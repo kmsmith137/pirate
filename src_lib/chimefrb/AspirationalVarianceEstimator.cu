@@ -235,7 +235,7 @@ ave_local_median(const float *V, float *median, const int nfreq, const int nout,
     const int f0 = g*group + group/2 - width/2;
     const int f1 = min(f0 + width, nfreq);
     const int f0c = max(f0, 0);
-    const int n = f1 - f0c;            // at most max_local_channels, see the constructor
+    const int n = f1 - f0c;            // at most max_local_channels, see initialize_checked()
 
     // Per-thread offset. Now shape (n,), stride nout: the values of the thread's vbin.
     V += ((long)ib * nfreq + f0c) * nout + i;
@@ -292,12 +292,11 @@ ave_weights(const float *V, float *W, const float *local_median, const float *ba
 
 // -------------------------------------------------------------------------------------------------
 //
-// Constructor
+// Constructor and initialize_checked()
 
 
-// Checks all arguments of the constructor, except the geometry and the band. Returns dt_sample.
-static double _checked_dt_sample(const string &class_name, const GpuTransform::Params &params, double max_drift, double max_sigma,
-                                 double min_V_local, double min_V_band, double alpha)
+// Checks all arguments of the constructor, except 'params'.
+static void _check_params(const string &class_name, double max_drift, double max_sigma, double min_V_local, double min_V_band, double alpha)
 {
     // Written so that NaN fails.
     auto check = [&](const char *name, double x, bool ok, const char *what) {
@@ -312,8 +311,6 @@ static double _checked_dt_sample(const string &class_name, const GpuTransform::P
     check("min_V_local", min_V_local, (min_V_local >= 0.0) && (min_V_local < 1.0), "in [0,1)");
     check("min_V_band", min_V_band, (min_V_band >= 0.0) && (min_V_band < 1.0), "in [0,1)");
     check("alpha", alpha, true, "finite");
-
-    return params.get_dt_sample();
 }
 
 
@@ -336,19 +333,30 @@ static long _nfreq_local(long nfreq, pair<double,double> freq_range)
 AspirationalVarianceEstimator::AspirationalVarianceEstimator(
     const Params &params_, double max_drift_, double max_sigma_, double min_V_local_, double min_V_band_, double alpha_) :
     GpuTransform("AspirationalVarianceEstimator", params_),
-    dt_sample(_checked_dt_sample(class_name, params_, max_drift_, max_sigma_, min_V_local_, min_V_band_, alpha_)),
     nt_lookback(params_.detrender_nt_node),
     max_drift(max_drift_),
     max_sigma(max_sigma_),
     min_V_local(min_V_local_),
     min_V_band(min_V_band_),
     alpha(alpha_),
-    freq_range(params_.get_freq_range()),
-    line_halfwidth(_line_halfwidth(dt_sample, max_drift_)),
-    nfreq_local(_nfreq_local(nfreq, freq_range)),
-    nvbin_saved(nt_lookback/32 + line_halfwidth),
     nvbin_out((nt_lookback + nt_padded)/32)
 {
+    _check_params(class_name, max_drift, max_sigma, min_V_local, min_V_band, alpha);
+
+    if ((nt_lookback < 0) || (nt_lookback % 32)) {
+        stringstream ss;
+        ss << class_name << ": expected nt_lookback to be a multiple of 32 and >= 0, got nt_lookback=" << nt_lookback;
+        throw runtime_error(ss.str());
+    }
+}
+
+
+void AspirationalVarianceEstimator::initialize_checked(PipelineContext &ctx)
+{
+    line_halfwidth = _line_halfwidth(dt_sample, max_drift);
+    nfreq_local = _nfreq_local(nfreq, freq_range);
+    nvbin_saved = nt_lookback/32 + line_halfwidth;
+
     stringstream ss;
     ss << class_name << ": ";
 
@@ -359,10 +367,6 @@ AspirationalVarianceEstimator::AspirationalVarianceEstimator(
     if (min(nfreq_local, nfreq) > max_local_channels) {
         ss << "the channels are too narrow: a range of " << local_MHz << " MHz can have at most " << max_local_channels << " channels, got nfreq="
            << nfreq << " and freq_range=(" << freq_range.first << ", " << freq_range.second << ")";
-        throw runtime_error(ss.str());
-    }
-    if ((nt_lookback < 0) || (nt_lookback % 32)) {
-        ss << "expected nt_lookback to be a multiple of 32 and >= 0, got nt_lookback=" << nt_lookback;
         throw runtime_error(ss.str());
     }
     if (line_halfwidth < 1) {
@@ -386,16 +390,7 @@ AspirationalVarianceEstimator::AspirationalVarianceEstimator(
         factor.data[f] = float(pow(freq / sqrt(lo * hi), alpha));
     }
     _spectral_factor = factor.to_gpu();
-}
 
-
-// -------------------------------------------------------------------------------------------------
-//
-// Arrays and launch
-
-
-void AspirationalVarianceEstimator::declare_arrays(PipelineContext &ctx)
-{
     pa_saved_S = add_pstate<float> (ctx, "saved_S", {nbeams, nfreq, nvbin_saved});
     pa_saved_nu = add_pstate<float> (ctx, "saved_nu", {nbeams, nfreq, nvbin_saved});
 
@@ -407,6 +402,11 @@ void AspirationalVarianceEstimator::declare_arrays(PipelineContext &ctx)
     pa_local_median = add_scratch<float> (ctx, "local_median", {nbeams, nfreq/nfreq_per_group, nvbin_out});
     pa_band_median = add_scratch<float> (ctx, "band_median", {nbeams, 1, nvbin_out});
 }
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// Launch
 
 
 void AspirationalVarianceEstimator::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
@@ -451,8 +451,8 @@ void AspirationalVarianceEstimator::time_selected()
 {
     const long F = 16384, C = 1024, U = 4096, P = 1024, T = U + P;
 
-    AspirationalVarianceEstimator t(Params::make_for_timing(1, F, C, U, P), 0.5, 0.15, 0.1, 3.0e-4, -1.0);
-    PipelineContext ctx(t);
+    AspirationalVarianceEstimator t(Params::make_for_timing(U, P), 0.5, 0.15, 0.1, 3.0e-4, -1.0);
+    PipelineContext ctx(t, make_plan_for_timing(1, F, C, U));
     ctx.allocate();
 
     Array<float> intensity({1,F,T}, af_gpu);

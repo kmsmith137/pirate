@@ -16,12 +16,12 @@ The fit is tested in test_joint_spline_fit.py, and the yaml form and the argumen
 import numpy as np
 
 from . import AspirationalVarianceEstimator, JointDetrender, JointSplineFitSettings, Pipeline, PipelineContext, ReferenceJointDetrender, RfiMaskPipeline
-from .joint_fit_testutils import (LARGE_EVERY, NUM_STREAMS, STREAM_NBLOCKS, ExactFit, check_stream, exact_tolerance, geometry_params, random_mask,
+from .joint_fit_testutils import (LARGE_EVERY, NUM_STREAMS, STREAM_NBLOCKS, ExactFit, check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask,
                                   random_stream, random_weights, variance_bound)
 from .ReferenceJointSplineFit import RCOND, joint_detrend, per_sample
 from .test_pipeline import _expect_raise
-from .testutils import ToyGlobalSource, default_rng, fill_masked_samples, make_context
-from .utils import CHIME_DT_SAMPLE, pack_rfi_mask
+from .testutils import make_plan, ToyGlobalSource, default_rng, fill_masked_samples, make_context
+from .utils import pack_rfi_mask
 
 
 def check_reference(rng):
@@ -96,7 +96,7 @@ def _launch_with_weights(x, good, W, geometry, **kwargs):
     t = JointDetrender(params, weights=(None if (W is None) else 'my_weights'), **kwargs)
     chain = Pipeline([source, t])
     x = cp.array(x, dtype=cp.float32)
-    chain.launch(x, cp.asarray(pack_rfi_mask(good)), make_context(chain))
+    chain.launch(x, cp.asarray(pack_rfi_mask(good)), make_context(chain, geometry_plan(geometry)))
     return (cp.asnumpy(x), t)
 
 
@@ -175,13 +175,13 @@ def check_in_rfi_removal(rng):
     (B, C, h) = (3, int(rng.choice([32, 64])), 32)
     (F, U, P) = (C * int(rng.choice([2, 16])), h * int(rng.integers(1, 4)), h)
     t = JointDetrender(geometry_params((B, C, C, U, P, h, int(rng.integers(1, 3)))), settings=JointSplineFitSettings(max_iterations=1))
-    chain = RfiMaskPipeline([t], F)
+    chain = RfiMaskPipeline([t])
     good = rng.uniform(size=(B, C, U + P)) >= rng.uniform(0.2, 0.5, size=(B, 1, 1))
     good[0] = True                                         # for this mask, one iteration is enough. For the others it isn't
     d = rng.normal(size=(B, F, U + P)) + rng.uniform(-10, 10, size=(B, F, 1))
     x0 = cp.asarray(fill_masked_samples(rng, d.astype(np.float32), np.repeat(good, F // C, axis=1)))
     (x, m) = (x0.copy(), cp.asarray(pack_rfi_mask(good)))
-    chain.launch(x, m, make_context(chain))
+    chain.launch(x, m, make_context(chain, make_plan(B, F, C, U)))
     failed = (t.failed_counts[:, 0] > 0).get()
     where = f'JointDetrender in an RfiMaskPipeline, {(B, F, C, U, P)}'
     assert not failed[0] and failed[1:].any(), f'{where}: failed={failed}'
@@ -199,18 +199,18 @@ def check_with_variance_estimator(rng):
     (h, F) = (int(rng.choice([128, 256])), 64 * int(rng.integers(2, 5)))
     (B, F, C, U, P) = (int(rng.integers(1, 3)), F, F // int(rng.choice([1, 16])), 1280, 256)
     g = (B, F, C, U, P, h, int(rng.integers(1, 7)))
-    params = geometry_params(g, dt_sample=CHIME_DT_SAMPLE)
+    (params, plan) = (geometry_params(g), geometry_plan(g))
     estimator = lambda params: AspirationalVarianceEstimator(params, max_drift=1.0, max_sigma=0.2, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0)
     detrender = lambda: JointDetrender(params, weights='W')
-    _expect_raise(RuntimeError, PipelineContext, detrender(), match="global 'W'")
+    _expect_raise(RuntimeError, PipelineContext, detrender(), plan, match="global 'W'")
     _expect_raise(ValueError, Pipeline, [estimator(params.replace(detrender_nt_node=h + 32)), detrender()], match='detrender_nt_node')
     # Without splines, the estimator makes weights that start with the block.
     no_splines = params.replace(detrender_nt_node=0, detrender_nfreq_intervals=0)
-    _expect_raise(RuntimeError, PipelineContext, Pipeline([estimator(no_splines), detrender()]), match="global 'W'")
+    _expect_raise(RuntimeError, PipelineContext, Pipeline([estimator(no_splines), detrender()]), plan, match="global 'W'")
 
     t = detrender()
     chain = Pipeline([estimator(params), t])
-    ctx = make_context(chain)
+    ctx = make_context(chain, plan)
     (rms, offset) = (10.0**rng.uniform(-1, 1, size=(B, F, 1)), rng.uniform(-20, 20, size=(B, F, 1)))
     rms[rng.uniform(size=rms.shape) < 0.1] = 0.0
     where = f'JointDetrender after AspirationalVarianceEstimator, geometry={g}'

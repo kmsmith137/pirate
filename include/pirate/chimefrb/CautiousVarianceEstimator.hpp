@@ -26,18 +26,17 @@ struct CautiousVarianceEstimator : public JointFitTransform
     CautiousVarianceEstimator(const Params &params, double variance_timescale, double variance_correction,
                               const JointSplineFitSettings &settings = {});
 
-    const double dt_sample;
     const double variance_timescale;
     const double variance_correction;
 
-    // Derived in the constructor.
-    const double var_weight;      // rate of the running mean, per segment: see BonsaiMaskFiller
+    // Known after initialize().
+    double var_weight = 0.0;      // rate of the running mean, per segment: see BonsaiMaskFiller
 
     PipelineArray<float> pa_state;          // pstate, (nbeams, 2, nfreq): V and its denominator D at the end of the unpadded block
     PipelineArray<float> pa_V;              // global, (nbeams, nfreq, nt_padded/32)
     PipelineArray<float> pa_squares;        // scratch, (nbeams, nfreq, nt_unpadded/32): the sums of squares
 
-    void declare_arrays(PipelineContext &ctx) override;
+    void initialize_checked(PipelineContext &ctx) override;
 
 private:
     // launch_for_test() returns

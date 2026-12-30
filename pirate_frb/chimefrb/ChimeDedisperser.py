@@ -242,14 +242,14 @@ class ChimeDedisperser(GpuPythonTransform):
 
     The config must be float32 (``GpuSbDedispersionKernel`` is float32-only), have one beam
     (``beams_per_gpu = 1``), keep the ring buffer entirely on the GPU (a large
-    ``max_gpu_clag``), and give every tree a stage-2 ``dd_rank >= 3``. The constructor lists
+    ``max_gpu_clag``), and give every tree a stage-2 ``dd_rank >= 3``. The initialization lists
     every problem before raising. For ``normalized_mean_square``, the block must be a multiple of 512 input samples, and
     a tree's data can be downsampled in time by at most 16.
 
     **Memory.** At CHIME's size, 6.1 GB (no subbands), 7.3 GB (half-bands), or 9.8 GB (16 subbands and early
     triggers). The ring buffer (4.2 GB) is a pstate array of the context, and ``sb_out`` (0.8, 1.9 or 4.3 GB) is
     scratch. The kernels have memory of their own (about 1 GB), which is not in the context: it is allocated by
-    ``declare_arrays()``, i.e. when the context is constructed. The constructor allocates nothing.
+    the initialization, i.e. when the context is constructed.
     ``normalized_mean_square`` adds 0.1 to 0.3 GB, and 5 ms (half-bands) or 11 ms (16 subbands) per block.
 
     In a yaml file::
@@ -258,12 +258,15 @@ class ChimeDedisperser(GpuPythonTransform):
 
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
-    - ``config`` -- the DedispersionConfig.
     - ``output_variance``, ``normalized_mean_square`` (bool) -- the constructor's arguments.
-    - ``plan`` -- the DedispersionPlan in ``params``.
+    - ``nblocks`` (int) -- blocks dedispersed so far.
+
+    The rest is only defined after the initialization:
+
+    - ``config`` -- the DedispersionConfig.
+    - ``plan`` -- the DedispersionPlan.
     - ``ntrees`` (int), ``trees`` (list of DedispersionTree) -- as in ``plan``.
     - ``wt_shapes`` (list of tuple) -- the shapes of the globals ``snrmap_weights_{i}``.
-    - ``nblocks`` (int) -- blocks dedispersed so far.
     - ``pa_sb_out`` (list of :class:`PipelineArray`) -- the dedispersed subband array, ``(1, Dpf, M, nt_ds)``,
       float32, where ``Dpf`` is the number of coarse DMs, ``M`` the number of (subband, fine DM) pairs, and
       ``nt_ds = nt_unpadded / 2^primary_tree_index``. It is scratch: ``ctx[cd.pa_sb_out[i]]`` is only
@@ -279,13 +282,13 @@ class ChimeDedisperser(GpuPythonTransform):
     """
 
     def __init__(self, params, output_variance=True, normalized_mean_square=False):
-        """Build every kernel, and check that the config is usable.
+        """Checks the arguments. The initialization builds every kernel, and checks that the dedispersion config is usable.
 
         Parameters
         ----------
         params : GpuTransformParams
-            For one beam. The dedispersion plan must have the kernels, for data with the highest frequency
-            first: ``DedispersionPlan(config, input_freq_descending=True)``. See the class docstring for the other requirements on the dedispersion config
+            The dedispersion plan must have the kernels, for data with the highest frequency
+            first: ``DedispersionPlan(config, input_freq_descending=True)``. See the class docstring for the requirements on the dedispersion config
             (e.g. ``configs/chimefrb/dedisperser_nosb.yml``).
         output_variance : bool, optional
             Whether to compute and create the globals ``output_variance_{i}``.
@@ -295,27 +298,29 @@ class ChimeDedisperser(GpuPythonTransform):
         Raises
         ------
         ValueError
-            If there is more than one beam.
-        RuntimeError
-            If the plan has no kernels, if the config is not usable (the message lists every problem), or if a kernel is
-            not compiled (the kernel registry's message).
+            If ``normalized_mean_square`` is True, and ``nt_unpadded`` is not a multiple of 512. The initialization raises it if there is
+            more than one beam, and RuntimeError if the plan has no kernels, if the config is not usable (the message lists every problem),
+            or if a kernel is not compiled (the kernel registry's message).
 
         """
+        super().__init__(params)
+        self.uses_dedispersion_weights = self.uses_dedispersion_kernels = True
 
+        self.output_variance = bool(output_variance)
+        self.normalized_mean_square = bool(normalized_mean_square)
+        self.nblocks = 0
+
+        # GpuPfSquare works on multiples of 32 samples.
+        if self.normalized_mean_square and (self.nt_unpadded % PIECE_NT):
+            raise ValueError(f'ChimeDedisperser: expected nt_unpadded to be a multiple of {PIECE_NT} (for normalized_mean_square), got {self.nt_unpadded}')
+
+    def initialize_checked(self, ctx):
         from ..kernels import (GpuDedispersionKernel, GpuLaggedDownsamplingKernel,
                                GpuPeakFindingKernel, GpuPfSquare, GpuSbDedispersionKernel,
                                GpuTreeGriddingKernel)
 
-        super().__init__(params)
-
-        config = get_search_config(params, 'ChimeDedisperser')
-        params.require_dedispersion_kernels('ChimeDedisperser')
-        self.uses_dedispersion_weights = self.uses_dedispersion_kernels = True
-
-        self.config = config
-        self.output_variance = bool(output_variance)
-        self.normalized_mean_square = bool(normalized_mean_square)
-        self.plan = plan = params.dedispersion_plan
+        self.config = get_search_config(self)
+        self.plan = plan = self.dedispersion_plan
         self.ntrees = int(plan.ntrees)
         self.trees = plan.trees     # plan.trees builds a new list on each access
 
@@ -341,10 +346,8 @@ class ChimeDedisperser(GpuPythonTransform):
                             ' or use fewer early triggers')
 
         if self.normalized_mean_square:
-            # GpuPfSquare works on multiples of 32 samples. The grid of the weights needs no check: one cell is a
-            # power of 2, so it is a multiple of a piece, or a fraction 1/2, 1/4, ... of it.
-            if self.nt_unpadded % PIECE_NT:
-                errs.append(f'time_samples_per_chunk = {self.nt_unpadded}, expected a multiple of {PIECE_NT} (for normalized_mean_square)')
+            # The grid of the weights needs no check: one cell is a power of 2, so it is a multiple of a piece, or a
+            # fraction 1/2, 1/4, ... of it.
             ds = 1 << (int(plan.num_primary_trees) - 1)
             if PIECE_NT % (32 * ds):
                 errs.append(f'there is a primary tree that is downsampled in time by {ds}, expected at most {PIECE_NT // 32}'
@@ -395,7 +398,8 @@ class ChimeDedisperser(GpuPythonTransform):
                                    int(pf.nprofiles)))
             self._sb_shapes.append((Dpf, M, nt_ds))
 
-        self.nblocks = 0
+        self._declare_arrays(ctx)
+        self._allocate_kernels()
 
     def to_yaml_dict(self):
         return {'class_name': 'ChimeDedisperser', 'output_variance': self.output_variance,
@@ -411,17 +415,7 @@ class ChimeDedisperser(GpuPythonTransform):
                 raise ValueError(f'ChimeDedisperser.from_yaml_dict: {k} must be true or false, got {d[k]!r}')
         return cls(params, **{k: d[k] for k in flags})
 
-    def declare_arrays(self, ctx):
-        import cupy as cp
-
-        # The constructor of a PipelineContext does not check this, and _allocate_kernels() below puts
-        # memory on the current device.
-        dev = int(cp.cuda.Device().id)
-        if dev != self.cuda_device_id:
-            raise RuntimeError(f'ChimeDedisperser.declare_arrays(): the current CUDA device is {dev}, but the transform'
-                               f' was constructed on device {self.cuda_device_id}. Construct the PipelineContext inside'
-                               f" 'with cupy.cuda.Device({self.cuda_device_id}):'")
-
+    def _declare_arrays(self, ctx):
         rb_nelts = int(self.plan.mega_ringbuf.gpu_global_nseg) * int(self.plan.nelts_per_segment)
         self.pa_ringbuf = self.add_pstate(ctx, 'ringbuf', (rb_nelts,), 'float32')
 
@@ -452,8 +446,6 @@ class ChimeDedisperser(GpuPythonTransform):
             # The sums of squares, for all pieces of one tree. The trees use the same memory.
             nelts = max(Dpf * M * int(tree.nprofiles) for ((Dpf, M, _), tree) in zip(self._sb_shapes, self.trees))
             self.pa_piece_sums = self.add_scratch(ctx, 'piece_sums', (self.nt_unpadded // PIECE_NT * nelts,), 'float64')
-
-        self._allocate_kernels()
 
     def _allocate_kernels(self):
         """Allocates the memory that is not in the PipelineContext.

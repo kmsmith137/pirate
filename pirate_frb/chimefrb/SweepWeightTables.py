@@ -70,7 +70,7 @@ def _check_band(filename, d, config):
                          f" {edges.tolist()}")
 
 
-def read_typical_noise(filename, config):
+def read_typical_noise(filename):
     """Reads the noise of an ordinary beam, which AspirationalSnrmapWeights calls its "typical noise".
 
     The file is a numpy .npz file with these arrays:
@@ -80,20 +80,25 @@ def read_typical_noise(filename, config):
     - ``zone_nfreq``, ``zone_freq_edges`` -- the channels, as in a dedispersion config.
     - ``description`` -- a string that says where the numbers come from.
 
-    Returns (W, V) as float64 arrays. Raises ValueError if the file is not for the channels of 'config'."""
+    Returns a dict with the arrays, where W and V are float64. Raises ValueError if something is wrong with the file. Whether it is for the
+    right channels is checked by check_typical_noise(), when they are known."""
 
     d = _read_npz(filename, ['W', 'V', 'zone_nfreq', 'zone_freq_edges', 'description'])
-    _check_band(filename, d, config)
     (W, V) = (d[k].astype(np.float64) for k in ['W', 'V'])
-    nfreq = int(config.get_total_nfreq())
+    nfreq = int(np.sum(d['zone_nfreq']))
     if (W.shape != (nfreq,)) or (V.shape != (nfreq,)):
         raise ValueError(f'AspirationalSnrmapWeights: {filename}: expected W and V to have shape ({nfreq},), got {W.shape} and {V.shape}')
     if not (np.all(np.isfinite(W)) and np.all(np.isfinite(V)) and (W.min() >= 0) and (V.min() >= 0) and np.any(W*V > 0)):
         raise ValueError(f'AspirationalSnrmapWeights: {filename}: W and V must be finite, not negative, and not all zero')
-    return W, V
+    return {**d, 'W': W, 'V': V}
 
 
-def read_loss_correction(filename, config, **detrender):
+def check_typical_noise(filename, d, config):
+    """Raises ValueError if the file is not for the frequency channels of the dedispersion config. 'd' is from read_typical_noise()."""
+    _check_band(filename, d, config)
+
+
+def read_loss_correction(filename, **detrender):
     """Reads correction factors for the approximations in DetrenderLossTable.
 
     That class computes the factor q, the share of the noise that survives the detrender, approximately. The file has
@@ -107,17 +112,14 @@ def read_loss_correction(filename, config, **detrender):
       ``nt_postpadding`` -- the dedispersion config and the detrender that the factors are for.
     - ``description`` -- a string that says where the numbers come from.
 
-    Returns a list with one namespace (subband, delay, correction) per tree. Raises ValueError if the file is for another config, or
-    another detrender. ('detrender' has nt_node, nfreq_intervals, nt_unpadded and nt_postpadding.) The nodes are not checked
-    here, but in SweepWeightTables."""
+    Returns a dict with zone_nfreq, zone_freq_edges, toplevel_tree_rank, and 'trees', a list with one namespace (subband, delay, correction)
+    per tree. Raises ValueError if the file is for another detrender. ('detrender' has nt_node, nfreq_intervals, nt_unpadded and
+    nt_postpadding.) Whether it is for the right dedispersion config is checked by check_loss_correction(), when the config is known, and
+    the nodes are checked in SweepWeightTables."""
 
-    geometry = {'toplevel_tree_rank': int(config.toplevel_tree_rank), **detrender}
-    d = _read_npz(filename, ['zone_nfreq', 'zone_freq_edges', 'description', *geometry])
-    _check_band(filename, d, config)
-    for (k, want) in geometry.items():
-        if int(d[k]) != want:
-            raise ValueError(f'AspirationalSnrmapWeights: {filename} is for {k}={int(d[k])}, but here {k}={want}. (The file is only'
-                             f' valid for one dedispersion config and one detrender. loss_correction: null does without it.)')
+    d = _read_npz(filename, ['zone_nfreq', 'zone_freq_edges', 'toplevel_tree_rank', 'description', *detrender])
+    for (k, want) in detrender.items():
+        _check_loss_parameter(filename, d, k, want)
     out = []
     while f'correction_{len(out)}' in d:
         i = len(out)
@@ -128,7 +130,19 @@ def read_loss_correction(filename, config, **detrender):
         if not (np.all(np.isfinite(t.correction)) and (t.correction.min() > 0)):
             raise ValueError(f'AspirationalSnrmapWeights: {filename}: correction_{i} must be finite and positive')
         out.append(t)
-    return out
+    return {'trees': out, **{k: d[k] for k in ['zone_nfreq', 'zone_freq_edges', 'toplevel_tree_rank']}}
+
+
+def _check_loss_parameter(filename, d, k, want):
+    if int(d[k]) != want:
+        raise ValueError(f'AspirationalSnrmapWeights: {filename} is for {k}={int(d[k])}, but here {k}={want}. (The file is only'
+                         f' valid for one dedispersion config and one detrender. loss_correction: null does without it.)')
+
+
+def check_loss_correction(filename, d, config):
+    """Raises ValueError if the file is for another dedispersion config. 'd' is from read_loss_correction()."""
+    _check_band(filename, d, config)
+    _check_loss_parameter(filename, d, 'toplevel_tree_rank', int(config.toplevel_tree_rank))
 
 
 ####################################   the tables   ####################################

@@ -53,11 +53,8 @@ class Pipeline(GpuContainerBase):
         (transforms, params) = self.check_transforms(transforms)
         super().__init__(params, transforms)
 
-    def declare_arrays(self, ctx):
-        pos = ctx.scratch_pos
-        for t in self.transforms:
-            ctx.scratch_pos = pos       # all transforms use the same scratch memory
-            t.declare_arrays(ctx)
+    def initialize_checked(self, ctx):
+        self.initialize_transforms(self.dedispersion_plan, ctx)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         # The pipeline's stream is current (GpuTransform.launch() made it so), which each
@@ -85,6 +82,4 @@ class Pipeline(GpuContainerBase):
         return cls(cls.transforms_from_json_elements(d['elements'], params, 'pipeline'))
 
     def __repr__(self):
-        return (f'Pipeline(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_coarse={self.nfreq_coarse},'
-                f' nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding},'
-                f' {len(self.transforms)} transform(s))')
+        return f'Pipeline({self._repr_geometry()}, {len(self.transforms)} transform(s))'

@@ -26,7 +26,8 @@ class GpuPythonTransform(GpuTransform):
                 super().__init__(params)
                 self.tau = float(tau)
 
-            def declare_arrays(self, ctx):      # not needed for a transform without arrays
+            def initialize_checked(self, ctx):      # self.nbeams, self.nfreq, self.dt_sample, ... are known here
+                self.decay = math.exp(-self.nt_unpadded * self.dt_sample / self.tau)
                 self.pa_avg = self.add_pstate(ctx, 'avg', (self.nbeams, self.nfreq), 'float32')
                 self.pa_V = self.create_global(ctx, 'V', (self.nbeams, self.nfreq), 'float32')
 
@@ -45,28 +46,32 @@ class GpuPythonTransform(GpuTransform):
     :class:`ExamplePythonTransform` is a complete example, without arrays of its own, in fifty lines.
 
     **Parameters.** The first constructor argument of every transform, ``params``, is a :class:`GpuTransformParams`. It has
-    what the transforms of a chain have in common: the dedispersion plan, whose config defines the data, the length of the block, the splines
-    of the detrender, and the random seed. It is afterwards available as ``self.params``. (``self.nbeams`` etc. are
-    shortcuts.) The splines and the seed can be missing, so a transform that needs them checks that, for
+    what the transforms of a chain have in common: the length of the block, the splines
+    of the detrender, and the random seed. It is afterwards available as ``self.params``. The splines and the seed can be missing, so a transform that needs them checks that, for
     example with ``params.get_seed('MyTransform')``. Its other parameters are its own constructor arguments, and
     the keys of its yaml form.
 
-    **Slow transforms.** If the transform has a running average that takes longer than a block to settle, then its constructor
-    sets ``self.prelude_timescale`` (seconds, see :class:`GpuTransform`).
+    **Two stages.** The constructor only knows what is in the yaml file. It should check everything that can be checked with this, so
+    that a bad file is refused immediately, and shouldn't use the GPU. The number of beams, the channels, the length of a time sample and the
+    dedispersion plan (``self.dedispersion_plan``) are known in the second stage, ``initialize_checked(ctx)``. A transform that
+    doesn't need it doesn't define it. See :class:`GpuTransform`.
+
+    - ``initialize_checked()`` is called once, when the context is constructed. **Don't keep its argument
+      ``ctx``:** it is a temporary object. (In ``launch_checked()``, ``ctx`` is the caller's context.)
+
+    **Slow transforms.** A transform with a running average that takes longer than a block to settle sets ``self.prelude_timescale``
+    (seconds, see :class:`GpuTransform`), in either stage.
 
     **Search transforms.** A transform that computes the weights of the search sets ``self.uses_dedispersion_weights = True`` in its
-    constructor. One that runs dedispersion kernels also sets ``self.uses_dedispersion_kernels = True``, and checks the dedispersion plan with
-    ``params.require_dedispersion_kernels('MyTransform')``. See :class:`GpuTransform`.
+    constructor. One that runs dedispersion kernels also sets ``self.uses_dedispersion_kernels = True``. See :class:`GpuTransform`.
 
     **Arrays.** Besides the intensity and the RFI mask, all arrays belong to a
     :class:`PipelineContext`, which describes the three kinds: scratch, pstate and globals. The
-    transform declares them in ``declare_arrays()``, with the methods
+    transform declares them in ``initialize_checked()``, with the methods
     :meth:`~GpuTransform.add_scratch`, :meth:`~GpuTransform.add_pstate`,
     :meth:`~GpuTransform.create_global` and :meth:`~GpuTransform.attach_global`. Each returns a
     :class:`PipelineArray`, and ``ctx[...]`` turns it into a cupy array at launch time.
 
-    - ``declare_arrays()`` is called once, when the context is constructed. **Don't keep its argument
-      ``ctx``:** it is a temporary object. (In ``launch_checked()``, ``ctx`` is the caller's context.)
     - A transform that needs an earlier block's values of a global keeps a copy in a pstate array. If the
       global is created by a later transform of the chain, then attach it with ``previous_launch=True``.
     - cupy's memory pool makes temporary arrays cheap, so scratch arrays are only worth it if they are
@@ -113,7 +118,7 @@ class GpuPythonTransform(GpuTransform):
     Three things to know about the class hierarchy. A pipeline accepts any
     :class:`GpuTransform`, C++ or python, so the ``isinstance`` checks in the package test
     that class, not this one. Subclassing one of the C++ transforms in python works for
-    python methods (a different ``to_yaml_dict``, say), but a ``launch_checked()`` defined
+    python methods (a different ``to_yaml_dict``, say), but a ``launch_checked()`` or ``initialize_checked()`` defined
     there is NOT called: those classes' computation is C++, and ``launch()`` runs the C++ one.
     And a subclass that forgets ``super().__init__()`` gets pybind11's ``TypeError:
     ...GpuTransform.__init__() must be called when overriding __init__``, which names the
@@ -122,10 +127,10 @@ class GpuPythonTransform(GpuTransform):
     Attributes (read-only):
 
     - ``params`` (:class:`GpuTransformParams`) -- the constructor's argument.
-    - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding`` -- the geometry,
-      from ``params``; ``nt_padded`` -- the arrays' time length, ``nt_unpadded + nt_postpadding``.
-    - ``cuda_device_id`` -- the CUDA device current at construction, on which ``launch()``
-      must run (see :class:`GpuTransform`).
+    - ``nt_unpadded``, ``nt_postpadding`` -- the block, from ``params``; ``nt_padded`` -- the arrays' time length,
+      ``nt_unpadded + nt_postpadding``.
+    - From the second stage on: ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``dt_sample``, ``freq_range``, ``dedispersion_plan`` and
+      ``cuda_device_id``, on which ``launch()`` must run (see :class:`GpuTransform`).
     """
 
     def __init__(self, params):
@@ -136,7 +141,7 @@ class GpuPythonTransform(GpuTransform):
         params : GpuTransformParams
             ``launch()`` will be given an intensity of shape (nbeams, nfreq,
             nt_padded), and an RFI mask of shape (nbeams, nfreq_coarse, nt_padded//32), where ``nt_padded =
-            nt_unpadded + nt_postpadding``. The docstring of :class:`GpuTransformParams` has the rules.
+            nt_unpadded + nt_postpadding`` is from these parameters. The docstring of :class:`GpuTransformParams` has the rules.
 
         Raises
         ------

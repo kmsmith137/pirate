@@ -31,14 +31,14 @@ channels in the wrong order: 0, 1 and 1. A ring buffer that is one block too sho
 import numpy as np
 import yaml
 
-from . import ChimeDedisperser, Pipeline
+from . import ChimeDedisperser, Pipeline, PipelineContext
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, PrimaryTree
 from ..utils import atomic_print
 from ..varmap.tests import _map_config, _random_map_config, _random_noise, _variance_by_loops
 from .CautiousSnrmapWeights import CautiousSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
 from .test_pipeline import _expect_raise
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_transform
+from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_plan, make_transform
 from .utils import transform_from_yaml_dict
 
 
@@ -83,10 +83,10 @@ class _Stream:
 
         (_, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = geometry
         nt_padded = nt_unpadded + nt_postpadding
-        self.source = ToyGlobalSource(make_params(*geometry, config=config), {'N_out': ((1, nfreq, nt_padded // 32), 'float32')})
-        self.weights = make_transform(CautiousSnrmapWeights, geometry, config=config, **kwargs)
+        self.source = ToyGlobalSource(make_params(*geometry[3:]), {'N_out': ((1, nfreq, nt_padded // 32), 'float32')})
+        (self.weights, plan) = make_transform(CautiousSnrmapWeights, geometry, config=config, **kwargs)
         self.chain = Pipeline([self.source, self.weights])
-        self.ctx = make_context(self.chain)
+        self.ctx = make_context(self.chain, plan)
         self.arrays = (cp.zeros((1, nfreq, nt_padded), dtype=cp.float32),
                        cp.zeros((1, nfreq_coarse, nt_padded // 32), dtype=cp.uint32))
         self.nseg = nt_unpadded // 32
@@ -368,13 +368,13 @@ def _test_dedisperser_times(rng, config_name):
     config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML[config_name])
     (nfreq, nt) = (16384, 4096)
     geometry = (1, nfreq, 1024, nt, 1024)
-    source = ToyGlobalSource(make_params(*geometry, config=config), {'N_out': ((1, nfreq, 160), 'float32')})
+    source = ToyGlobalSource(make_params(*geometry[3:]), {'N_out': ((1, nfreq, 160), 'float32')})
     # The guard is not linear in N_out, and would move the mean time a little.
-    t = CautiousSnrmapWeights(make_params(*geometry, config=config, nt_node=512, nfreq_intervals=6), guard=False, dm_min=0.0,
+    t = CautiousSnrmapWeights(make_params(*geometry[3:], nt_node=512, nfreq_intervals=6), guard=False, dm_min=0.0,
                               channel_correlation=None)
-    dd = ChimeDedisperser(make_params(*geometry, config=config, complete=True), output_variance=False)
+    dd = ChimeDedisperser(make_params(*geometry[3:]), output_variance=False)
     chain = Pipeline([source, t, dd])
-    ctx = make_context(chain)
+    ctx = make_context(chain, make_plan(*geometry, config=config, complete=True))
     trees = t.map.response.plan.trees
 
     # The burst: 1/32 of the band, and one step of 512 samples. It comes late enough that all sweeps through it start
@@ -449,14 +449,23 @@ def _test_yaml(rng):
 
     config = _random_config(rng)
     (geometry, kwargs) = _random_args(rng, config)
-    t = make_transform(CautiousSnrmapWeights, geometry, config=config, **kwargs)
+    t = _Stream(geometry, config, **kwargs).weights
 
     d = yaml.safe_load(yaml.safe_dump(t.to_yaml_dict()))
-    params = make_params(*geometry, config=config, **{k: kwargs.pop(k) for k in ('nt_node', 'nfreq_intervals')})
+    params = make_params(*geometry[3:], **{k: kwargs.pop(k) for k in ('nt_node', 'nfreq_intervals')})
     assert d == {'class_name': 'CautiousSnrmapWeights', **kwargs}
-    t2 = transform_from_yaml_dict(d, params)
-    assert (t2.to_yaml_dict() == d) and (t2.map is t.map)                  # equal parameters: not computed again
-    t3 = transform_from_yaml_dict({**d, 'guard': not d['guard']}, params)
+
+    def initialized(d):
+        t = transform_from_yaml_dict(d, params)
+        assert (t.to_yaml_dict() == d) and not hasattr(t, 'map')           # it is not computed by the constructor
+        source = ToyGlobalSource(params, {'N_out': ((1, geometry[1], t.nt_padded // 32), 'float32')})
+        PipelineContext(Pipeline([source, t]), make_plan(*geometry, config=config))
+        assert t.to_yaml_dict() == d
+        return t
+
+    t2 = initialized(d)
+    assert t2.map is t.map                                                 # equal parameters: not computed again
+    t3 = initialized({**d, 'guard': not d['guard']})
     assert (t3.map is not t.map) and (t3.map.guard != t.map.guard)
 
     del d['dm_min']
@@ -475,19 +484,24 @@ def _test_refusals():
     def refused(error, match, geometry=geometry, **kw):
         _expect_raise(error, make_transform, CautiousSnrmapWeights, geometry, config=config, **{**kwargs, **kw}, match=match)
 
-    refused(ValueError, 'one beam', geometry=(2, 2048, 1, 4096, 1024))
-    refused(RuntimeError, 'dedispersion config', geometry=(1, 2048, 1, 2048, 1024))
+    def refused_later(error, match, geometry=geometry, **kw):
+        """By the second stage of the initialization, since the constructor doesn't know the dedispersion config."""
+        (t, plan) = make_transform(CautiousSnrmapWeights, geometry, config=config, **{**kwargs, **kw})
+        _expect_raise(error, make_context, t, plan, match=match)
+
+    refused_later(ValueError, 'one beam', geometry=(2, 2048, 1, 4096, 1024))
+    refused_later(RuntimeError, 'dedispersion config', geometry=(1, 2048, 1, 2048, 1024))
     refused(ValueError, 'guard', guard=1)
     refused(ValueError, 'dm_min', dm_min=-1.0)
     refused(ValueError, 'dm_min', dm_min=float('nan'))
-    refused(RuntimeError, 'nt_node', nt_node=768)                          # not a divisor of the block
-    refused(RuntimeError, 'nt_postpadding', nt_node=2048)                  # nor of the postpadding
+    refused_later(RuntimeError, 'nt_node', nt_node=768)                          # not a divisor of the block
+    refused_later(RuntimeError, 'nt_postpadding', nt_node=2048)                  # nor of the postpadding
     refused(RuntimeError, 'nfreq_intervals', nfreq_intervals=0)
-    refused(RuntimeError, 'correlation', channel_correlation=[0.1] * 8)
-    _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry, config=config), match='detrender_nt_node')
+    refused(ValueError, 'correlation', channel_correlation=[0.1] * 8)
+    _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
 
     # No transform before it that creates N_out. A block that is left out.
-    _expect_raise(RuntimeError, make_context, make_transform(CautiousSnrmapWeights, geometry, config=config, **kwargs), match='N_out')
+    refused_later(RuntimeError, 'N_out')
     stream = _Stream(geometry, config, **kwargs)
     _expect_raise(RuntimeError, stream.weights.group_sums, stream.ctx, match='no block')
     stream.launch(np.ones((2048, 128)), 0)

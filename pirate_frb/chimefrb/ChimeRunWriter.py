@@ -78,7 +78,7 @@ class ChimeRunWriter:
         self.nchunks = int(nchunks)
         dd_config = config.dedispersion_config
         self._nt_chunk = chain.nt_unpadded
-        self.trees = chain.params.dedispersion_plan.trees
+        self.trees = chain.dedispersion_plan.trees
         bonsai = [t for t in chain.transforms if isinstance(t, BonsaiSnrmapWeights)]
         self.bonsai = bonsai[0] if bonsai else None             # (two would create the same globals, which is an error)
         self.cautious = self._find_cautious(chain)
@@ -156,7 +156,7 @@ class ChimeRunWriter:
         if ChimeRunWriter._find_cautious(chain) is not None:
             check({name: ((1, chain.nfreq, chain.nt_padded // 32), np.dtype(np.float32)) for name in ('V', 'N_out')})
 
-        plan = chain.params.dedispersion_plan
+        plan = chain.dedispersion_plan
         for (itree, tree) in enumerate(plan.trees):
             (ndm_out, nt_out) = (int(tree.ndm_out), int(tree.nt_out))
             want = {f'coarse_snr_{itree}': ((1, ndm_out, nt_out), np.dtype(plan.dtype)),

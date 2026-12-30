@@ -310,11 +310,13 @@ void GpuStdDevClipper::time_selected()
     for (int i = 0; i < niter_timing + 4; i++)
         masks.push_back(Array<uint> ({B, F, T/32}, af_gpu));
 
-    const Params params = Params::make_for_timing(B, F, F, T, /*nt_postpadding=*/0);
+    const Params params = Params::make_for_timing(T, /*nt_postpadding=*/0);
+    const shared_ptr<DedispersionPlan> plan = make_plan_for_timing(B, F, F, T);
 
     for (ClipperAxis axis: axes) {
         const bool freq = (axis == ClipperAxis::FREQ);
         GpuStdDevClipper probe(params, axis, sigma, 1, 1, two_pass);
+        PipelineContext probe_ctx(probe, plan);      // (initializes it)
 
         // Predicted global memory traffic. GpuWrmsKernel reads the intensity and the mask once,
         // the FREQ transpose reads and writes them once more, and steps 3-4 touch only the
@@ -332,7 +334,7 @@ void GpuStdDevClipper::time_selected()
 
         for (long W: warp_counts) {
             GpuStdDevClipper sd(params, axis, sigma, 1, 1, two_pass, W);
-            PipelineContext ctx(sd);
+            PipelineContext ctx(sd, plan);
             ctx.allocate();
 
             for (Array<uint> &m: masks)

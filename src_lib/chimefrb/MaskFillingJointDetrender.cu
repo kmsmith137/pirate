@@ -145,15 +145,12 @@ static double _checked_floor(double x)
 MaskFillingJointDetrender::MaskFillingJointDetrender(
     const Params &params_, double variance_timescale_, double reweighting_timescale_, double mask_fill_variance_floor_, const JointSplineFitSettings &settings_) :
     JointFitTransform("MaskFillingJointDetrender", params_, settings_, /*num_joint_fits=*/2, /*uses_noise=*/true),
-    dt_sample(BonsaiMaskFiller::checked_dt_sample(class_name, params_, variance_timescale_, reweighting_timescale_)),
     variance_timescale(variance_timescale_),
     reweighting_timescale(reweighting_timescale_),
-    mask_fill_variance_floor(_checked_floor(mask_fill_variance_floor_)),
-    var_weight(BonsaiMaskFiller::checked_var_weight(class_name, dt_sample, variance_timescale_)),
-    w_clamp(BonsaiMaskFiller::w_clamp_from_timescale(dt_sample, reweighting_timescale_))
+    mask_fill_variance_floor(_checked_floor(mask_fill_variance_floor_))
 {
+    BonsaiMaskFiller::check_timescales(class_name, params_, variance_timescale_, reweighting_timescale_);
     prelude_timescale = reweighting_timescale;       // as in BonsaiMaskFiller
-    floored_counts = Array<long>({nbeams}, af_gpu | af_zero);
 }
 
 
@@ -162,9 +159,13 @@ MaskFillingJointDetrender::MaskFillingJointDetrender(
 // Arrays and launch
 
 
-void MaskFillingJointDetrender::declare_arrays(PipelineContext &ctx)
+void MaskFillingJointDetrender::initialize_checked(PipelineContext &ctx)
 {
-    JointFitTransform::declare_arrays(ctx);
+    JointFitTransform::initialize_checked(ctx);
+
+    var_weight = BonsaiMaskFiller::checked_var_weight(class_name, dt_sample, variance_timescale);
+    w_clamp = BonsaiMaskFiller::w_clamp_from_timescale(dt_sample, reweighting_timescale);
+    floored_counts = Array<long>({nbeams}, af_gpu | af_zero);
 
     pa_state = add_pstate<float> (ctx, "state", {nbeams, 3, nfreq});
     pa_saved_V = add_pstate<float> (ctx, "saved_V", {nbeams, nfreq, nt_node/32});

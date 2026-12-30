@@ -58,13 +58,13 @@ namespace chimefrb {
 struct GpuSplineDetrender : public GpuTransform
 {
     // (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) is the geometry of the arrays
-    // launch() will be given, as in GpuTransform; the tables and the kernel geometry are built
+    // launch() will be given, as in GpuTransform; initialize() builds the tables and the kernel geometry
     // from it. The detrender treats all nt_padded samples alike. Note that the order of the sums
     // over channels depends on nt_padded (through channels_per_range), so the same data detrended
     // at two different nt_padded can differ by float32 roundoff.
     //
-    // Throws on whatever GpuTransform throws on, nbins < 1, nfreq < nbins (every bin must hold
-    // at least one channel), or epsilon <= 0. The old code's nfreq >= 16*nbins was an AVX2
+    // Throws on whatever GpuTransform throws on, nbins < 1, or epsilon <= 0; and initialize() if nfreq < nbins (every bin must
+    // hold at least one channel). The old code's nfreq >= 16*nbins was an AVX2
     // convenience and is not carried over.
     GpuSplineDetrender(const Params &params,
                        long nbins, double epsilon);
@@ -74,11 +74,12 @@ struct GpuSplineDetrender : public GpuTransform
     const long nbins;                  // equal bins; the spline is C^1 across bin edges
     const double epsilon;              // regularization strength (see the class comment)
 
-    // Derived in the constructor.
     const long N_phi;               // 2*(nbins+1): value and slope at each bin edge
-    const long nfrange;             // freq-ranges (an internal decomposition; see the .cu)
-    const long channels_per_range;  // freq-range width used, derived from (nfreq, nt_padded)
-    long solve_threads;             // block size of the solve kernel
+
+    // Known after initialize().
+    long nfrange = 0;               // freq-ranges (an internal decomposition; see the .cu)
+    long channels_per_range = 0;    // freq-range width used, derived from (nfreq, nt_padded)
+    long solve_threads = 0;         // block size of the solve kernel
 
     // The bin edges, channel indices of length nbins+1, running from 0 to nfreq. Exposed
     // so that a test can check them against the reference rather than recompute them.
@@ -88,7 +89,7 @@ struct GpuSplineDetrender : public GpuTransform
     PipelineArray<float> pa_gu;       // (nbeams, nfrange, 14, nt_padded): the sums of the normal equations
     PipelineArray<float> pa_acoef;    // (nbeams, N_phi, nt_padded): the coefficients of the spline
 
-    void declare_arrays(PipelineContext &ctx) override;
+    void initialize_checked(PipelineContext &ctx) override;
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
@@ -108,34 +109,17 @@ struct GpuSplineDetrender : public GpuTransform
     static void time_selected();
 
 private:
-    // Everything the constructor derives from (nfreq, nt_padded, nbins) alone: the bin edges,
-    // the freq-range decomposition, and the counts that fix the scratch arrays' shapes. Computed by
-    // _geometry() before the base class is constructed, and the public constructor delegates
-    // to the private one below with the result -- which is how the several const members
-    // taken from it can all come out of one _geometry() call.
-    struct Geometry {
-        std::vector<long> bin_edges;              // nbins+1 channel indices, 0 .. nfreq
-        std::vector<long> fr_lo, fr_hi, fr_j0;    // one freq-range per element (see the .cu)
-        long N_phi = 0;                           // 2*(nbins+1)
-        long channels_per_range = 0;
+    // Two parts of initialize_checked(). The first one computes _bin_edges, channels_per_range and nfrange, and fr_desc.
+    void _init_freq_ranges();
+    void _init_tables();
 
-        long nfrange() const { return long(fr_lo.size()); }
-    };
-
-    // Checks nbins, nfreq and the time geometry (see the public constructor), then fills a
-    // Geometry.
-    static Geometry _geometry(long nfreq, long nt_unpadded, long nt_postpadding, long nbins);
-
-    GpuSplineDetrender(const Params &params,
-                       long nbins, double epsilon, const Geometry &g);
-
-    // Tables on the GPU, built once in the constructor. See the .cu file.
+    // Tables on the GPU, built once. See the .cu file.
     ksgpu::Array<float> phi_tab;      // (nfreq, 4): the basis functions that are nonzero at each channel
     ksgpu::Array<float> prod_tab;     // (nfreq, 10): their pairwise products
     ksgpu::Array<float> reg_tab;      // (N_phi, 4): the bands of the penalty matrix
     ksgpu::Array<int> fr_desc;        // (nfrange, 3): the freq-ranges
 
-    const std::vector<long> _bin_edges;
+    std::vector<long> _bin_edges;
 };
 
 

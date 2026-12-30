@@ -40,7 +40,7 @@ from .AspirationalSnrmapWeights import AspirationalSnrmapWeights
 from .ReferenceAspirationalSnrmapWeights import ReferenceAspirationalSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
 from .test_pipeline import _expect_raise
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_transform
+from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_plan, make_transform
 from .utils import pack_rfi_mask, transform_from_yaml_dict
 
 
@@ -106,10 +106,10 @@ class _Stream:
 
         (_, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = geometry
         self.shape = (nfreq, (kwargs['nt_node'] + nt_unpadded + nt_postpadding) // 32)
-        self.source = ToyGlobalSource(make_params(*geometry, config=config), {k: ((1,) + self.shape, 'float32') for k in 'VW'})
-        self.weights = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
+        self.source = ToyGlobalSource(make_params(*geometry[3:]), {k: ((1,) + self.shape, 'float32') for k in 'VW'})
+        (self.weights, plan) = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
         self.chain = Pipeline([self.source, self.weights])
-        self.ctx = make_context(self.chain)
+        self.ctx = make_context(self.chain, plan)
         self.intensity = cp.full((1, nfreq, nt_unpadded + nt_postpadding), cp.nan, dtype=cp.float32)
 
     def launch(self, good, V, W, iblock, is_prelude=False):
@@ -429,7 +429,7 @@ def _test_chime(rng):
     assert t.to_yaml_dict() == d
 
     # The noise of the file, constant in time, for as long as it takes to fill the last sweep.
-    (W, V) = t._typical_noise
+    (W, V) = (t._typical_noise[k] for k in ('W', 'V'))
     nblocks = -(-max(int(x.first_cell.max()) for x in t.tables.trees) // 8) + 1
     noise = [np.repeat(x[:, None], 128, axis=1).astype(np.float32) for x in (V, W)]
     good = np.ones((1024, 4096), dtype=bool)
@@ -470,10 +470,11 @@ def _test_yaml(rng):
     assert d == {'class_name': 'AspirationalSnrmapWeights', **kwargs}
 
     def tables(d, **kw):
-        t = transform_from_yaml_dict(d, make_params(*geometry, config=config, **{**splines, **kw}))
-        assert (t.to_yaml_dict() == d) and (t.tables is None)        # they are not computed by the constructor
-        source = ToyGlobalSource(make_params(*geometry, config=config), {k: ((1,) + stream.shape, 'float32') for k in 'VW'})
-        make_context(Pipeline([source, t]))
+        t = transform_from_yaml_dict(d, make_params(*geometry[3:], **{**splines, **kw}))
+        assert (t.to_yaml_dict() == d) and not hasattr(t, 'tables')  # they are not computed by the constructor
+        source = ToyGlobalSource(make_params(*geometry[3:]), {k: ((1,) + stream.shape, 'float32') for k in 'VW'})
+        make_context(Pipeline([source, t]), make_plan(*geometry, config=config))
+        assert t.to_yaml_dict() == d
         return t.tables
 
     assert tables(d) is stream.weights.tables                        # equal parameters: not computed again
@@ -481,7 +482,7 @@ def _test_yaml(rng):
     assert tables(d, nfreq_intervals=7) is not stream.weights.tables if (d['loss_correction'] is None) else True
 
     del d['min_neff']
-    _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry, config=config, **splines), match='min_neff')
+    _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry[3:], **splines), match='min_neff')
 
 
 def _test_refusals(rng):
@@ -498,8 +499,13 @@ def _test_refusals(rng):
     def refused(match, geometry=geometry, config=config, **kw):
         _expect_raise((ValueError, RuntimeError), make_transform, AspirationalSnrmapWeights, geometry, config=config, **{**kwargs, **kw}, match=match)
 
-    refused('one beam', geometry=(2, 512, 32, 1024, 256))
-    refused('dedispersion config', geometry=(1, 512, 32, 2048, 256))
+    def refused_later(match, geometry=geometry, config=config, **kw):
+        """By the second stage of the initialization, since the constructor doesn't know the dedispersion config."""
+        (t, plan) = make_transform(AspirationalSnrmapWeights, geometry, config=config, **{**kwargs, **kw})
+        _expect_raise((ValueError, RuntimeError), make_context, t, plan, match=match)
+
+    refused_later('one beam', geometry=(2, 512, 32, 1024, 256))
+    refused_later('dedispersion config', geometry=(1, 512, 32, 2048, 256))
     refused('nt_node', nt_node=48)
     refused('nt_node', nt_node=512)                                  # does not divide the postpadding
     refused('nfreq_intervals', nfreq_intervals=0)
@@ -514,13 +520,13 @@ def _test_refusals(rng):
     other.time_samples_per_chunk = 1024
     other.primary_trees = [PrimaryTree(0, 32, 16, 256), PrimaryTree(1, 16, 16, 128)]
     other.validate()
-    refused('time resolution of 512', config=other)
+    refused_later('time resolution of 512', config=other)
 
     # Files for another band, or another number of channels.
-    refused('another band', typical_noise='chime_typical_noise.npz')
+    refused_later('another band', typical_noise='chime_typical_noise.npz')
     other = _set_weights_grid(_map_config(9, 512, [0, 1, 1], [32, 16], [0, 1]), 16, 1024)
     other.zone_freq_edges = [400.0, 700.0]
-    refused('another band', config=other)
+    refused_later('another band', config=other)
 
     # Correction factors for another detrender, another tree rank, another number of trees, and other subbands. The last two are only noticed
     # when the tables are computed.
@@ -529,18 +535,18 @@ def _test_refusals(rng):
     refused('is for nfreq_intervals=2', nfreq_intervals=3, **correction)
     refused('is for nt_postpadding=256', geometry=(1, 512, 32, 1024, 512), **correction)
     other = _set_weights_grid(_map_config(10, 512, [0, 1, 1], [32, 16], [0, 1]), 16, 1024)
-    refused('is for toplevel_tree_rank=9', config=other, **correction)
+    refused_later('is for toplevel_tree_rank=9', config=other, **correction)
     for (args, match) in [(([0, 0, 1], [32], [0]), 'for 3 trees'), (([0, 2, 1], [32, 16], [0, 1]), 'delays, subbands or profiles')]:
         other = _set_weights_grid(_map_config(9, 512, *args), 16, 1024)
         _expect_raise(ValueError, _Stream, geometry, other, **{**kwargs, **correction}, match=match)
 
     # V and W that start at another time. No transform that creates them. A block that is left out.
-    source = ToyGlobalSource(make_params(*geometry, config=config), {k: ((1, 512, 44), 'float32') for k in 'VW'})       # 128 samples before the block
-    t = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
-    _expect_raise(RuntimeError, make_context, Pipeline([source, t]), match='V')
-    _expect_raise(RuntimeError, make_context, make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs), match='V')
-    d = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs).to_yaml_dict()
-    _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry, config=config), match='detrender_nt_node')
+    source = ToyGlobalSource(make_params(*geometry[3:]), {k: ((1, 512, 44), 'float32') for k in 'VW'})       # 128 samples before the block
+    (t, plan) = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
+    d = t.to_yaml_dict()
+    _expect_raise(RuntimeError, make_context, Pipeline([source, t]), plan, match='V')
+    refused_later('V')
+    _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
     block = (np.ones((32, 1024), dtype=bool), np.ones((512, 32)), np.ones((512, 32)))
     stream = _Stream(geometry, config, **kwargs)
     stream.launch(*block, 0)
@@ -562,14 +568,14 @@ def _test_failed_fits(rng):
     nt = int(config.time_samples_per_chunk)
     nt_node = nt // int(rng.choice([4, 8]))
     geometry = (1, nfreq, nfreq // int(rng.choice([1, 16])), nt, nt_node * int(rng.integers(1, 3)))
-    params = make_params(*geometry, config=config, nt_node=nt_node, nfreq_intervals=int(rng.integers(1, 7)))
+    params = make_params(*geometry[3:], nt_node=nt_node, nfreq_intervals=int(rng.integers(1, 7)))
     files = _Files(rng, config)
 
     def make():
         estimator = AspirationalVarianceEstimator(params, max_drift=2.0, max_sigma=0.3, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0)
         ts = (estimator, JointDetrender(params, weights='W'),
               AspirationalSnrmapWeights(params, min_neff=0.1, channel_correlation=None, typical_noise=files.noise, loss_correction=None))
-        return (ts, make_context(Pipeline(list(ts))))
+        return (ts, make_context(Pipeline(list(ts)), make_plan(*geometry, config=config)))
 
     runs = [make(), make()]
     longest = max(int(x.first_cell.max()) for x in runs[0][0][2].tables.trees) * 512

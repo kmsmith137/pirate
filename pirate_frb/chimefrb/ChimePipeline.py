@@ -20,7 +20,7 @@ from .RfiMaskExtractor import RfiMaskExtractor
 class ChimePipeline:
     """Runs a chain of transforms on one beam's stream of :class:`AssembledChunk` objects. Usage::
 
-        pipe = ChimePipeline(chain, 1.0e-4)          # constructs and allocates the chain's context, pipe.ctx
+        pipe = ChimePipeline(chain, plan, 1.0e-4)    # constructs and allocates the chain's context, pipe.ctx
         for chunk in chunks:                         # in time order
             if pipe.put_chunk(chunk):                # True: a block was launched
                 snr = pipe.ctx.get_global('coarse_snr_0')
@@ -114,16 +114,19 @@ class ChimePipeline:
       :meth:`finish` is called.
     """
 
-    def __init__(self, chain, prescale, *, stream=None, check_alignment=True, cuda_device_id=None):
+    def __init__(self, chain, plan, prescale, *, stream=None, check_alignment=True, cuda_device_id=None):
         """Create a ChimePipeline.
 
         Parameters
         ----------
         chain : GpuTransform
-            Newly constructed: a :class:`Pipeline` (or any transform) with ``nbeams == 1``. Its
+            Newly constructed: a :class:`Pipeline` (or any transform), for one beam. Its
             ``nt_unpadded`` is the block length and its ``nt_postpadding`` the postpadding, both
             multiples of the chunk length (checked at the first chunk), with ``nt_postpadding <=
-            nt_unpadded``; and its ``nfreq_coarse`` must be the chunks' ``nfreq_coarse``.
+            nt_unpadded``.
+        plan : DedispersionPlan
+            Initializes the chain, see :class:`PipelineContext`. For one beam. The channels in its config must be the
+            chunks', ``nfreq`` and ``nfreq_coarse``.
         prescale : float
             Multiplies every intensity at decode time (:class:`ChimeDequantizationKernel`'s
             ``scale``), the way the CHIME L1 server's ``intensity_prescale`` did. No default:
@@ -138,39 +141,37 @@ class ChimePipeline:
             (see the class docstring). On by default; turn off for data that was not
             produced by an L1 server with a matching ``nt_align``.
         cuda_device_id : int or None, optional
-            The GPU that the class runs on. None means the chain's (``chain.cuda_device_id``,
-            the device it was built on); a transform keeps its GPU memory there, so any other
-            value is an error.
+            The GPU that the class runs on. The chain is initialized there. None means the current one.
 
         Raises
         ------
         ValueError
-            If the chain has ``nbeams != 1`` or ``nt_postpadding > nt_unpadded``, or ``prescale``
-            is not a positive number, or ``cuda_device_id`` or the stream is not on the chain's device.
+            If there is more than one beam, or ``nt_postpadding > nt_unpadded``, or ``prescale``
+            is not a positive number, or the stream is on another device.
         RuntimeError
-            If the chain's arrays can't be declared, e.g. because it was used before. Or if it runs dedispersion kernels, but its
-            dedispersion plan has none (:meth:`GpuTransform.check_dedispersion_plan`).
+            If the chain can't be initialized (see :meth:`GpuTransform.initialize`), e.g. because it was used before.
         """
         import cupy as cp
 
         if not isinstance(chain, GpuTransform):
             raise TypeError(f'ChimePipeline: expected a transform (a GpuTransform subclass),'
                             f' got {type(chain).__name__}')
-        if chain.nbeams != 1:
-            raise ValueError(f'ChimePipeline: expected a chain with nbeams == 1 (this version'
-                             f' drives one beam), got nbeams={chain.nbeams}')
+        if plan.config.beams_per_batch != 1:
+            raise ValueError(f'ChimePipeline: expected a dedispersion plan for one beam (this version'
+                             f' drives one beam), got {plan.config.beams_per_batch}')
         # A longer postpadding would have three blocks or more in assembly at once, which the
         # single block buffer (see put_chunk()) does not support.
         if chain.nt_postpadding > chain.nt_unpadded:
             raise ValueError(f'ChimePipeline: expected a chain with nt_postpadding <= nt_unpadded, got'
                              f' nt_unpadded={chain.nt_unpadded}, nt_postpadding={chain.nt_postpadding}')
 
-        # (Also checked by the PipelineContext, but that is after a part of the GPU memory has been allocated.)
-        chain.check_dedispersion_plan()
-
         prescale = float(prescale)
         if not (prescale > 0.0) or not np.isfinite(prescale):
             raise ValueError(f'ChimePipeline: expected a positive finite prescale, got {prescale!r}')
+
+        self.cuda_device_id = int(cp.cuda.Device().id) if (cuda_device_id is None) else int(cuda_device_id)
+        with cp.cuda.Device(self.cuda_device_id):
+            self.ctx = PipelineContext(chain, plan)       # initializes the chain, so its geometry is known below
 
         self.chain = chain
         self.nbeams = 1
@@ -181,10 +182,6 @@ class ChimePipeline:
         self.nt_padded = chain.nt_padded
         self.prescale = prescale
         self.check_alignment = bool(check_alignment)
-        self.cuda_device_id = chain.cuda_device_id if (cuda_device_id is None) else int(cuda_device_id)
-        if self.cuda_device_id != chain.cuda_device_id:
-            raise ValueError(f'ChimePipeline: cuda_device_id={self.cuda_device_id}, but the chain was'
-                             f' built on device {chain.cuda_device_id}, where its GPU memory is')
 
         # Fixed by the first chunk (see _initialize()).
         self.nt = None
@@ -248,7 +245,6 @@ class ChimePipeline:
             self.stream = stream
             self.intensity = cp.empty((1, self.nfreq, self.nt_padded), dtype=cp.float32)
             self.rfi_mask = cp.empty((1, self.nfreq_coarse, self.nt_padded // 32), dtype=cp.uint32)
-            self.ctx = PipelineContext(chain)
             self.ctx.allocate()
 
             # Only the producer thread uses the context after this. The global that an RfiMaskExtractor creates

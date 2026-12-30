@@ -432,7 +432,7 @@ GpuPolynomialDetrender::GpuPolynomialDetrender(const Params &params_, long polyd
 { }
 
 
-void GpuPolynomialDetrender::declare_arrays(PipelineContext &ctx)
+void GpuPolynomialDetrender::initialize_checked(PipelineContext &ctx)
 {
     // One factor record per row of the mask (see poly_gate_kernel).
     pa_records = add_scratch<float> (ctx, "records", {nbeams, nfreq_coarse, nt_padded / nt_chunk, factor_record_size(int(polydeg) + 1)});
@@ -537,9 +537,9 @@ void GpuPolynomialDetrender::time_selected()
              << endl;
 
         for (long W: warp_counts) {
-            GpuPolynomialDetrender det(Params::make_for_timing(M, c.nfreq, nfreq_coarse, T, /*nt_postpadding=*/0), polydeg, epsilon,
+            GpuPolynomialDetrender det(Params::make_for_timing(T, /*nt_postpadding=*/0), polydeg, epsilon,
                                        nt_chunk, W);
-            PipelineContext ctx(det);
+            PipelineContext ctx(det, make_plan_for_timing(M, c.nfreq, nfreq_coarse, T));
             ctx.allocate();
 
             KernelTimer kt(niter, 1);

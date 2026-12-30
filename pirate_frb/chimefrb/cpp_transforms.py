@@ -23,7 +23,7 @@ own.
 
 import ksgpu
 
-from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, DedispersionPlan, GpuBadChannelMask,
+from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, GpuBadChannelMask,
                                GpuIntensityClipper, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                                GpuTransform, GpuTransformParams, GpuWiDownsamplingKernel, GpuWrmsKernel, JointDetrender,
                                JointFitTransform, MaskFillingJointDetrender, PipelineArray, PipelineContext)
@@ -42,28 +42,15 @@ class GpuTransformParamsInjections:
     # notes/docstrings.md).
 
     # All parameters: the names of the constructor's arguments, and of the attributes.
-    names = ('dedispersion_plan', 'nt_unpadded', 'nt_postpadding', 'detrender_nt_node', 'detrender_nfreq_intervals', 'seed')
+    names = ('nt_unpadded', 'nt_postpadding', 'detrender_nt_node', 'detrender_nfreq_intervals', 'seed')
 
     def replace(self, **kwargs):
         """A copy with other values for the given parameters, e.g. ``params.replace(seed=5)``."""
         return GpuTransformParams(**{**{k: getattr(self, k) for k in self.names}, **kwargs})
 
-    def replace_config(self, **members):
-        """A copy whose dedispersion config has other values for the given members, e.g. ``params.replace_config(zone_nfreq=[64])``.
-
-        The copy has a new dedispersion plan, which is minimal: it can't be used to run dedispersion kernels."""
-        config = self.dedispersion_config           # (this is a copy)
-        for (k, v) in members.items():
-            if not hasattr(config, k):
-                raise AttributeError(f'DedispersionConfig has no member {k!r}')
-            setattr(config, k, v)
-        return self.replace(dedispersion_plan=DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False))
-
     def __repr__(self):
-        config = self.dedispersion_config
-        shape = f'nbeams={config.beams_per_batch}, zone_nfreq={list(config.zone_nfreq)}, zone_nfreq_coarse={list(config.zone_nfreq_coarse)}'
-        given = [f'{k}={getattr(self, k)}' for k in self.names[1:] if (k == 'nt_postpadding') or getattr(self, k)]
-        return f'GpuTransformParams(dedispersion_plan=<{shape}, gpu_kernels={self.dedispersion_plan.gpu_kernels}>, {", ".join(given)})'
+        given = [f'{k}={getattr(self, k)}' for k in self.names if (k == 'nt_postpadding') or getattr(self, k)]
+        return f'GpuTransformParams({", ".join(given)})'
 
 
 # -------------------------------------------------------------------------------------------------
@@ -83,6 +70,32 @@ class GpuTransformInjections:
     transform's computation. Which of the two arrays a transform modifies is stated in its
     class docstring.
 
+    **A transform is initialized in two stages.** The reason is that a real-time server reads its yaml files when it starts, but learns the
+    shape of the data much later.
+
+    1. The **constructor** knows what is in the yaml file: the transform's own parameters, and ``params``. It checks everything that can be
+       checked with these, so that a bad file is refused immediately. It doesn't use the GPU.
+    2. :meth:`initialize` also knows the data and the search (a :class:`~pirate_frb.DedispersionPlan`): the number of beams, the
+       frequency channels, the length of a time sample. It is called by the constructor of :class:`PipelineContext`.
+
+    **The dedispersion plan** is the plan for a dedispersion config, which defines the data that the transform receives, and the search.
+
+    - If there is no search, use the config from
+      :meth:`DedispersionConfig.make_placeholder_for_rfi() <pirate_frb.DedispersionConfig.make_placeholder_for_rfi>`.
+    - Most transforms only need a "minimal" plan, ``DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)``.
+      One that runs dedispersion kernels (:class:`ChimeDedisperser`) needs ``DedispersionPlan(config,
+      input_freq_descending=True)``, which takes a second to construct. The attribute ``uses_dedispersion_kernels`` says which.
+
+    Rules for the dedispersion config:
+
+    - ``beams_per_gpu == beams_per_batch``. A chain keeps state from block to block, for the beams of one block. If there
+      are several batches, then every batch needs its own chain, and a config with the beam counts of one batch.
+    - There is one frequency zone.
+    - ``time_samples_per_chunk == nt_unpadded``.
+
+    The transforms inside an :class:`RfiMaskPipeline` get another plan than the others, whose config has
+    ``zone_nfreq = zone_nfreq_coarse``.
+
     The time axis of a block has two parts: ``nt_unpadded`` samples, the block proper, then
     ``nt_postpadding`` samples of the data that follow it, which the chain sees as context, so
     ``nt_padded = nt_unpadded + nt_postpadding``. A driver that runs a chain on a stream of
@@ -91,7 +104,7 @@ class GpuTransformInjections:
 
     All other arrays belong to a :class:`PipelineContext`, ``ctx``: workspace (scratch), state that is
     kept from one block to the next (pstate), and named arrays that one transform passes to later ones
-    (globals). A transform declares the arrays that it needs in :meth:`declare_arrays`, with the methods
+    (globals). A transform declares the arrays that it needs in :meth:`initialize_checked`, with the methods
     :meth:`add_scratch`, :meth:`add_pstate`, :meth:`create_global` and :meth:`attach_global`. So a
     transform belongs to the one context that is constructed from its chain.
 
@@ -113,20 +126,28 @@ class GpuTransformInjections:
 
     - ``params`` (:class:`GpuTransformParams`) -- the first argument of every transform's constructor. It has the
       parameters that the transforms of a chain have in common.
-    - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding`` -- the geometry,
-      from ``params``: ``nfreq`` is a multiple of ``nfreq_coarse``, ``nt_unpadded`` a positive
-      multiple of 32, and ``nt_postpadding`` a multiple of 32 (0 allowed).
+    - ``nt_unpadded``, ``nt_postpadding`` -- the time samples of a block, from ``params``: a positive multiple of 32, and a
+      multiple of 32 (0 allowed).
     - ``nt_padded`` -- ``nt_unpadded + nt_postpadding``, the arrays' time length.
-    - ``cuda_device_id`` -- the CUDA device that was current at construction. The transform's
+    - ``is_initialized`` (bool) -- whether the second stage is done.
+
+    These are only known after the initialization, and raise RuntimeError before:
+
+    - ``dedispersion_plan`` -- the :class:`~pirate_frb.DedispersionPlan`. The next five attributes are from its config.
+    - ``nbeams``, ``nfreq``, ``nfreq_coarse`` -- the other two dimensions of a block. ``nfreq`` is a multiple of ``nfreq_coarse``.
+    - ``dt_sample`` (float) -- the length of a time sample, in seconds.
+    - ``freq_range`` (tuple) -- the (lowest, highest) frequency of the band, in MHz. Channel 0 has the HIGHEST frequency.
+    - ``cuda_device_id`` -- the CUDA device that was current at the initialization. The transform's
       GPU memory is there, so ``launch()`` must run with that device current (the current
       device is per thread, and a new thread starts on device 0).
+    - ``prelude_timescale``, see below.
 
-    Three attributes are set by the transform's constructor, after that of this class:
+    Three attributes are set by the transform itself, the first two in its constructor:
 
     - ``uses_dedispersion_weights`` (bool) -- True if the transform computes or uses the weights of the search. So the dedispersion config
       must be the one of the search, and not a placeholder. False by default; a container has the logical "or" of its elements.
-    - ``uses_dedispersion_kernels`` (bool) -- True if the transform runs dedispersion kernels. So the dedispersion plan must be
-      complete (:meth:`GpuTransformParams.require_dedispersion_kernels`). Then ``uses_dedispersion_weights`` must be True too. False by
+    - ``uses_dedispersion_kernels`` (bool) -- True if the transform runs dedispersion kernels. So the dedispersion plan must have
+      a ring buffer and the parameters of the kernels, for data with the highest frequency first. Then ``uses_dedispersion_weights`` must be True too. False by
       default; a container has the logical "or" of its elements.
     - ``prelude_timescale`` (float, seconds) -- how long the transform needs to settle if it starts with all pstate arrays zero,
       e.g. the time constant of its slowest running average. 0 (the default) if it settles within a block. A
@@ -162,7 +183,7 @@ class GpuTransformInjections:
         Raises
         ------
         RuntimeError
-            If the current CUDA device is not ``cuda_device_id``; if an array has the wrong shape, is
+            If the transform has not been initialized; if the current CUDA device is not ``cuda_device_id``; if an array has the wrong shape, is
             not C-contiguous, is not on the GPU, or overlaps the other one; if ``ctx`` is not
             allocated, or if its ``beam_ids``, ``t0`` or ``iblock`` are invalid; or if this transform's arrays were
             declared in another context.
@@ -210,8 +231,13 @@ class GpuTransformInjections:
             raise ValueError(f"{name}.from_yaml_dict: " + ", ".join(parts))
 
     def __repr__(self):
-        return (f'{type(self).__name__}(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_coarse={self.nfreq_coarse},'
-                f' nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding})')
+        return f'{type(self).__name__}({self._repr_geometry()})'
+
+    def _repr_geometry(self):
+        s = f'nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding}'
+        if not self.is_initialized:
+            return s + ', not initialized'
+        return f'nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_coarse={self.nfreq_coarse}, ' + s
 
 
 # -------------------------------------------------------------------------------------------------

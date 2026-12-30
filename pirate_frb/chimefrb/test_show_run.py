@@ -251,19 +251,18 @@ def test_show_run_pirate(iteration=0, rng=None):
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
     # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
     tau = chain.nt_unpadded * config.time_sample_ms * 1e-3 * rng.uniform(0.5, 2.0)
-    chain = with_filler(config, chain, tau, seed)
+    chain = with_filler(chain, tau, seed)
     prelude = (rng.uniform() < 0.5)
     toy = None
     toy_class = [None, ToySnrmapWeights, ToyCautiousWeights][int(rng.integers(3))]
     if toy_class is not None:
-        from ..pirate_pybind11 import DedispersionPlan
-        toy = toy_class(chain.params.replace(dedispersion_plan=DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)),
+        toy = toy_class(chain.params,
                         toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
     tmp = _scratch_dir('show_run_pirate')
     try:
         rundir = os.path.join(tmp, 'set', 'beam_0007')
         with TempChunkFiles(chunks, rng) as filenames:
-            s = ChimeOfflineDedisperser(search_config(rng, config, chain, int(rng.integers(1, min(16, chain.nfreq) + 1)), toy),
+            s = ChimeOfflineDedisperser(search_config(rng, config, chain, int(rng.integers(1, min(16, config.zone_nfreq[0]) + 1)), toy),
                                         classes=TOY_CLASSES + [ToySnrmapWeights, ToyCautiousWeights], prelude=prelude, prescale=prescale,
                                         save_rfimask=bool(rng.uniform() < 0.8), nthreads=1)
             s.run(filenames, rundir)

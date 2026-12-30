@@ -355,9 +355,7 @@ static double _checked_sigma(const string &class_name, const GpuTransform::Param
                              const array<long,2> &inner, double sigma, const optional<array<long,2>> &lags,
                              const optional<array<double,2>> &memory)
 {
-    params.require_full_resolution_mask(class_name);
-
-    const long nfreq = params.get_nfreq(), nt_unpadded = params.nt_unpadded;
+    const long nt_unpadded = params.nt_unpadded;
     stringstream ss;
     ss << class_name << ": ";
 
@@ -368,9 +366,6 @@ static double _checked_sigma(const string &class_name, const GpuTransform::Param
     else if (!_is_power_of_two(inner[0]) || !_is_power_of_two(inner[1]) || (inner[0] > outer[0]) || (inner[1] > outer[1]))
         ss << "expected 'inner' (channels, time samples) to be two powers of two, at most outer=("
            << outer[0] << "," << outer[1] << "), got (" << inner[0] << "," << inner[1] << ")";
-    else if (nfreq % outer[0])
-        ss << "expected nfreq to be a multiple of the channels in an outer box, got nfreq=" << nfreq
-           << " and outer=(" << outer[0] << "," << outer[1] << ")";
     else if (nt_unpadded % outer[1])
         ss << "expected nt_unpadded to be a multiple of the time samples in an outer box, got nt_unpadded="
            << nt_unpadded << " and outer=(" << outer[0] << "," << outer[1] << ")";
@@ -399,7 +394,6 @@ GpuNestedBoxClipper::GpuNestedBoxClipper(const Params &params_,
     sigma(_checked_sigma(class_name, params_, outer_, inner_, sigma_, lags_, memory_)),
     lags(lags_),
     memory(memory_),
-    dt_sample(memory_ ? optional<double> (params_.get_dt_sample()) : nullopt),
     _wrms_kernel(nt_padded, /*niter=*/1, /*iter_sigma=*/0.0, /*two_pass=*/true)
 {
     if (memory)
@@ -430,8 +424,17 @@ GpuNestedBoxClipper::Geometry GpuNestedBoxClipper::_geometry() const
 }
 
 
-void GpuNestedBoxClipper::declare_arrays(PipelineContext &ctx)
+void GpuNestedBoxClipper::initialize_checked(PipelineContext &ctx)
 {
+    require_full_resolution_mask();
+
+    if (nfreq % outer[0]) {
+        stringstream ss;
+        ss << class_name << ": expected nfreq to be a multiple of the channels in an outer box, got nfreq=" << nfreq
+           << " and outer=(" << outer[0] << "," << outer[1] << ")";
+        throw runtime_error(ss.str());
+    }
+
     const Geometry g = _geometry();
 
     pa_mean = add_scratch<float> (ctx, "mean", {nbeams * nfreq});
@@ -476,7 +479,7 @@ void GpuNestedBoxClipper::launch_checked(Array<float> &intensity, Array<uint> &r
     CUDA_PEEK("nested_box_flags_kernel");
 
     // Step 4. The weight of the present block in the running average is 1 - exp(-block/timescale).
-    const double weight = memory ? -expm1(-nt_unpadded * (*dt_sample) / (*memory)[0]) : 0.0;
+    const double weight = memory ? -expm1(-nt_unpadded * dt_sample / (*memory)[0]) : 0.0;
     const double threshold = memory ? (*memory)[1] : 0.0;
     nested_box_apply_kernel <<< nblocks(nbeams * g.P), nthreads, 0, stream >>>
         (rfi_mask.data, flags.data, average, float(weight), float(threshold), g);
@@ -527,8 +530,8 @@ void GpuNestedBoxClipper::time_selected()
              << "    two passes over the intensity and the mask = " << (nbytes / 1.0e9) << " GB" << endl;
 
         for (const Setting &s: settings) {
-            GpuNestedBoxClipper c(Params::make_for_timing(B, F, F, U, P), s.outer, s.inner, s.sigma, s.lags, s.memory);
-            PipelineContext ctx(c);
+            GpuNestedBoxClipper c(Params::make_for_timing(U, P), s.outer, s.inner, s.sigma, s.lags, s.memory);
+            PipelineContext ctx(c, make_plan_for_timing(B, F, F, U));
             ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);

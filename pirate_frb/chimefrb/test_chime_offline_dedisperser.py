@@ -79,8 +79,10 @@ import weakref
 
 import numpy as np
 
+from . import Pipeline, PipelineContext
 from ..utils import atomic_print
-from .testutils import ToyCautiousWeights, ToySnrmapWeights, default_rng as _default_rng, make_params
+from .testutils import (ToyCautiousWeights, ToyGlobalSource, ToySnrmapWeights, default_rng as _default_rng, make_context, make_params, make_plan,
+                        weight_arrays)
 
 
 def random_search_config(rng):
@@ -116,9 +118,11 @@ def random_search_config(rng):
         config.time_sample_ms = 384 * NANOSECONDS_PER_FPGA_COUNT / 1.0e6
         try:
             config.validate()
-            if min(int(p.dd_rank) for p in DedispersionPlan(config).stage2_dd_kernel_params) < 3:
+            plan = DedispersionPlan(config, input_freq_descending=True)
+            if min(int(p.dd_rank) for p in plan.stage2_dd_kernel_params) < 3:
                 continue
-            ChimeDedisperser(make_params(1, nfreq, nfreq_coarse, cpb * nt, 0, config=config, complete=True))
+            params = make_params(cpb * nt, 0)
+            PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params)]), plan)
             # BonsaiSnrmapWeights' defaults (8 DM bins, nclip0 = 32).
             ad = ChimeTreeAdapter(config)
             ChimeTransferMatrix(config, nfreq_bins=1, nclip=ad.nclip)
@@ -162,7 +166,7 @@ def _draw_case(rng):
     # Saved masks at the resolution of the chain's extractor, as in CHIME's files, so that the
     # mask counts are always compared. Random bits: a mask compared without its reversal, or
     # reversed twice, gives a different count.
-    nr = chain.nfreq_coarse
+    nr = nfreq_coarse
     for c in chunks:
         c.nrfifreq = nr
         c.rfi_mask = rng.integers(0, 256, size=(nr, nt // 8), dtype=np.uint8)
@@ -172,15 +176,14 @@ def _draw_case(rng):
     return (config, chain, chunks, nblocks, prescale, seed)
 
 
-def with_filler(config, chain, tau, seed):
+def with_filler(chain, tau, seed):
     """'chain' followed by a BonsaiMaskFiller.
 
-    The filler is appended by test_chime_pipeline.append_filler(). It is at the config's sample length,
+    The filler is appended by test_chime_pipeline.append_filler(). It has
     bonsai's variance timescale (200 s), reweighting_timescale = tau (seconds), and 'seed'."""
     from . import BonsaiMaskFiller
     from .test_chime_pipeline import append_filler
-    G = (chain.nbeams, chain.nfreq, chain.nfreq_coarse, chain.nt_unpadded, chain.nt_postpadding)
-    return append_filler(chain, BonsaiMaskFiller(make_params(*G, config=config, seed=seed), 200.0, tau))
+    return append_filler(chain, BonsaiMaskFiller(make_params(chain.nt_unpadded, chain.nt_postpadding, seed=seed), 200.0, tau))
 
 
 def search_config(rng, config, chain, nfreq_bins, toy=None, dedisperse=True):
@@ -270,20 +273,18 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     ToySnrmapWeights) if it is not None. Returns a dict of what the run directory should hold (with
     'toy': without BonsaiSnrmapWeights' diagnostics)."""
 
-    from . import AssembledChunk, BonsaiMaskFiller, BonsaiMaskFillingKernel, ReferenceBonsaiSnrmapWeights, Pipeline
+    from . import AssembledChunk, BonsaiMaskFiller, BonsaiMaskFillingKernel, ReferenceBonsaiSnrmapWeights
     from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
     from .ChimeVarianceRingbuf import variance_record
     from .test_chime_pipeline import OracleChain, decode_block
-    from .testutils import ToyGlobalSource, make_context
 
     chunks = [AssembledChunk.from_msgpack(fn) for fn in filenames]
-    (nfreq, ntime) = (chain.nfreq, chain.nt_unpadded)
+    ((nfreq,), (nfreq_coarse,), ntime) = (config.zone_nfreq, config.zone_nfreq_coarse, chain.nt_unpadded)
     (nt, fpc, beam_id) = (chunks[0].nt, chunks[0].fpga_counts_per_sample, chunks[0].beam_id)
     n = nprelude * cpb
     t_data = chunks[0].fpga_begin // fpc                  # the data's first sample
     t_prelude = t_data - n * nt                           # the prelude's
 
-    nfreq_coarse = chain.nfreq_coarse
     p = chain.nt_postpadding // nt
     nproc = nblocks - (1 if (p > 0) else 0)
     # One copy of the chain for the whole sequence, prelude and data: its pstate carries over. It
@@ -291,8 +292,11 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     # filled twice.
     f = chain.transforms[-1]
     assert isinstance(f, BonsaiMaskFiller), f'expected the chain to end in its filler, got {f!r}'
-    oracle = OracleChain(cp, Pipeline(list(chain.transforms[:-1])), cpb)
+    plan = make_plan(1, nfreq, nfreq_coarse, ntime, config=config)
+    oracle = OracleChain(cp, Pipeline(list(chain.transforms[:-1])), plan, cpb)
     # The filler's own rates (not from_timescales()): the comparison stays exact.
+    f = BonsaiMaskFiller(f.params, f.variance_timescale, f.reweighting_timescale)
+    PipelineContext(f, plan)
     filler = BonsaiMaskFillingKernel(nfreq, nfreq_coarse, ntime, f.var_weight, f.w_clamp, f.seed)
     state = filler.make_state()
 
@@ -322,10 +326,11 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     rw = ReferenceBonsaiSnrmapWeights(config, nfreq_bins=nfreq_bins) if (toy is None) else None
     G = (1, nfreq, nfreq_coarse, ntime, 0)
     cautious = isinstance(toy, ToyCautiousWeights)
-    cd = ChimeDedisperser(make_params(*G, config=config, complete=True), normalized_mean_square=cautious)
-    source = ToyGlobalSource(cd.params, {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
+    cd = ChimeDedisperser(make_params(*G[3:]), normalized_mean_square=cautious)
+    plan = make_plan(*G, config=config, complete=True)
+    source = ToyGlobalSource(cd.params, weight_arrays(plan))
     dd_chain = Pipeline([source, cd])
-    ctx = make_context(dd_chain)
+    ctx = make_context(dd_chain, plan)
     rfi_mask = cp.zeros((1, nfreq_coarse, ntime // 32), dtype=cp.uint32)      # not used
 
     keys = ('coarse_snr', 'argmax_token', 'nmsq', 'weights', 'mask', 'omega', 'm', 'vhat')
@@ -633,30 +638,34 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     tmax = 2.0 if (rng.uniform() < 2/3) else (nblocks if prelude else 2 * nblocks)
     dt_sample = config.time_sample_ms * 1e-3
     tau = ntime * dt_sample * rng.uniform(0.2, tmax)
-    nfreq_bins = int(rng.integers(1, min(16, chain.nfreq) + 1))
+    nfreq = config.zone_nfreq[0]
+    nfreq_bins = int(rng.integers(1, min(16, nfreq) + 1))
     save_rfimask = (rng.uniform() < 0.8)
     # Two thirds of the draws have a ToySnrmapWeights or a ToyCautiousWeights in place of BonsaiSnrmapWeights.
     toy = None
     toy_class = [None, ToySnrmapWeights, ToyCautiousWeights][int(rng.integers(3))]
     if toy_class is not None:
-        toy = toy_class(make_params(chain.nbeams, chain.nfreq, chain.nfreq_coarse, ntime, chain.nt_postpadding, config=config),
+        toy = toy_class(make_params(ntime, chain.nt_postpadding),
                         toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
+        PipelineContext(toy, make_plan(1, nfreq, config.zone_nfreq_coarse[0], ntime, config=config))        # for _by_hand()
     new = lambda chain, **kw: ChimeOfflineDedisperser(search_config(rng, config, chain, nfreq_bins, toy, **kw),
                                                       classes=TOY_CLASSES + [ToySnrmapWeights, ToyCautiousWeights], prelude=prelude, prescale=prescale,
                                                       save_rfimask=save_rfimask, nthreads=int(rng.integers(1, 4)))
 
     no_filler = copy_chain(chain)
-    chain = with_filler(config, chain, tau, seed)
+    chain = with_filler(chain, tau, seed)
     s = new(chain)
 
     # The length rules, with the prelude. A chain without slow transforms (tau = 0) has none.
     t_block = ntime * dt_sample
     nprelude = min(nblocks, max(1, int(np.floor(2 * tau / t_block)))) if prelude else 0
     nshort = int(np.ceil(tau / t_block)) - 1               # the most blocks shorter than tau
-    assert (no_filler.prelude_timescale, chain.prelude_timescale) == (0, tau)
+    for (c, want) in ((copy_chain(no_filler), 0), (copy_chain(chain), tau)):
+        PipelineContext(c, make_plan(1, nfreq, config.zone_nfreq_coarse[0], ntime, config=config))
+        assert c.prelude_timescale == want
     assert s._prelude_blocks(nblocks, 0.0) == 0
 
-    tag = (f'{"prelude" if prelude else "no prelude"}: nfreq={chain.nfreq} nt={nt} cpb={cpb} p={p}'
+    tag = (f'{"prelude" if prelude else "no prelude"}: nfreq={nfreq} nt={nt} cpb={cpb} p={p}'
            f' nblocks={nblocks} nprelude={nprelude} tau={tau / t_block:.2f} blocks'
            f' prescale={prescale:g}'
            f'{"" if (toy is None) else f" {type(toy).__name__} (trigger mask: {toy.trigger_mask})"}'

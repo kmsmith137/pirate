@@ -62,10 +62,13 @@ struct GpuBadChannelMask : public GpuTransform
                       long warps_per_block = 4);
 
     const std::vector<std::pair<double,double>> mask_ranges;   // MHz, as given
-    const std::pair<double,double> freq_range;                 // (lo, hi) MHz of the band, from 'params'
     const long warps_per_block;                                // 4, 8, 16 or 32
-    const long nmasked;                                        // number of mask channels with keep == 0
-    const ksgpu::Array<uint8_t> keep;                          // shape (nfreq_coarse,), IN GPU MEMORY, 0 or 1
+
+    // Known after initialize(), since they depend on the channels and the band.
+    long nmasked = 0;                                          // number of mask channels with keep == 0
+    ksgpu::Array<uint8_t> keep;                                // shape (nfreq_coarse,), IN GPU MEMORY, 0 or 1
+
+    void initialize_checked(PipelineContext &ctx) override;
 
     // launch_checked(): asynchronously launch the kernel, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.

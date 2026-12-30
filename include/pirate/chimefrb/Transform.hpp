@@ -16,7 +16,6 @@
 
 namespace pirate {
 
-struct DedispersionConfig;   // defined in DedispersionConfig.hpp
 struct DedispersionPlan;     // defined in DedispersionPlan.hpp
 
 namespace chimefrb {
@@ -42,8 +41,18 @@ namespace chimefrb {
 // then covers nfreq/nfreq_coarse consecutive channels of the intensity.
 //
 // All other arrays belong to a PipelineContext (PipelineContext.hpp, which describes the three kinds of
-// arrays: scratch, pstate and globals). A transform declares its arrays in declare_arrays(), and looks
-// them up when it is launched:
+// arrays: scratch, pstate and globals).
+//
+// A TRANSFORM IS INITIALIZED IN TWO STAGES. The reason is that a real-time server reads its yaml files when it starts, but learns
+// the shape of the data much later.
+//
+//   1. The constructor knows what is in the yaml file: the transform's own parameters, and Params. It should check everything that
+//      can be checked with these, so that a bad file is refused immediately. It doesn't use the GPU.
+//   2. initialize() also knows the data and the search (a DedispersionPlan): the number of beams, the frequency channels, the
+//      length of a time sample. It calls the virtual initialize_checked(), in which a transform computes what depends on these,
+//      and declares its arrays. The constructor of PipelineContext calls it, once.
+//
+// The transform looks its arrays up when it is launched:
 //
 //   struct VarianceEstimator : public GpuTransform
 //   {
@@ -52,7 +61,7 @@ namespace chimefrb {
 //       ...
 //   };
 //
-//   void VarianceEstimator::declare_arrays(PipelineContext &ctx)
+//   void VarianceEstimator::initialize_checked(PipelineContext &ctx)
 //   {
 //       pa_state = add_pstate<float> (ctx, "state", {nbeams, nfreq});
 //       pa_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
@@ -74,8 +83,8 @@ namespace chimefrb {
 //
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, and launch(), which checks its arguments and then calls the virtual
-// launch_checked(). A C++ subclass overrides launch_checked() in C++; a python subclass overrides it in
-// python, through a pybind11 trampoline in src_pybind11/pirate_pybind11_chimefrb.cpp (the two pipeline classes,
+// launch_checked(), and likewise initialize() and initialize_checked(). A C++ subclass overrides the two virtual methods in
+// C++; a python subclass overrides them in python, through a pybind11 trampoline in src_pybind11/pirate_pybind11_chimefrb.cpp (the two pipeline classes,
 // ExamplePythonTransform, and whatever a user writes). Which of the two arrays a transform
 // modifies is the transform's business, stated in its docstring.
 //
@@ -89,43 +98,14 @@ namespace chimefrb {
 
 struct GpuTransform
 {
-    // Params: the parameters that the transforms of a chain have in common. It is the first constructor argument of every
-    // transform. (For example, the transform that computes the weights of the search must know the splines of the detrender.
-    // If each had its own parameters, then a mismatch would give wrong weights.) A parameter that only one transform needs
-    // is an ordinary constructor argument.
-    //
-    // All transforms of a chain get the same Params, with one exception: the transforms inside an RfiMaskPipeline have a
-    // dedispersion config with zone_nfreq = zone_nfreq_coarse.
+    // Params: the parameters that the transforms of a chain have in common, as far as they are known before the data (see "two
+    // stages" above). It is the first constructor argument of every transform. (For example, the transform that computes the weights of the
+    // search must know the splines of the detrender. If each had its own parameters, then a mismatch would give wrong weights.) A
+    // parameter that only one transform needs is an ordinary constructor argument.
     //
     // The python name is pirate_frb.chimefrb.GpuTransformParams.
     struct Params
     {
-        // The data, and the search. Required. The shape of a block and the frequencies are not members of Params, since they are in the
-        // plan's config:
-        //
-        //    number of beams                    beams_per_batch      get_nbeams()
-        //    channels of the intensity          zone_nfreq           get_nfreq()
-        //    channels of the RFI mask           zone_nfreq_coarse    get_nfreq_coarse()
-        //    length of a time sample            time_sample_ms       get_dt_sample(), in seconds
-        //    lowest and highest frequency       zone_freq_edges      get_freq_range()
-        //
-        // Rules (the constructor of GpuTransform throws an exception otherwise):
-        //
-        //    - beams_per_gpu == beams_per_batch. A chain keeps state from block to block, for the beams of ONE block. If several
-        //      batches went through one chain, then their histories would be mixed. So every batch needs its own chain, and a config with
-        //      the beam counts of one batch.
-        //    - There is one frequency zone.
-        //    - time_samples_per_chunk == nt_unpadded.
-        //
-        // The config describes the data that the transform receives. (That's why zone_nfreq is different inside an RfiMaskPipeline.)
-        // It doesn't say how the channels are ordered: in a chain, channel 0 has the highest frequency.
-        //
-        // If there is no search: a plan for DedispersionConfig::make_placeholder_for_rfi().
-        //
-        // A "minimal" plan (DedispersionPlan::Params::minimal()) is enough, and much faster to construct, unless there is a transform
-        // that needs more, see require_dedispersion_kernels().
-        std::shared_ptr<DedispersionPlan> dedispersion_plan;
-
         // The time samples of a block. Both must be set.
         long nt_unpadded = 0;                  // time samples of the block proper, a positive multiple of 32
         long nt_postpadding = 0;               // time samples after them, a multiple of 32 (0 is allowed)
@@ -141,42 +121,21 @@ struct GpuTransform
         // Selects the random numbers that replace masked samples.
         uint64_t seed = 0;
 
-        // The plan's config. Throws std::runtime_error if there is no plan.
-        const DedispersionConfig &get_dedispersion_config() const;
-
-        // From the dedispersion config, see above. They throw std::runtime_error if there is no plan, or if the config has more than one
-        // frequency zone.
-        long get_nbeams() const;
-        long get_nfreq() const;
-        long get_nfreq_coarse() const;
-        double get_dt_sample() const;                        // in seconds
-        std::pair<double,double> get_freq_range() const;     // (lowest, highest), in MHz
-
         // For the constructor of a transform that needs an optional parameter: these throw std::runtime_error if it is
         // missing. The transform's 'class_name' is for the message.
         uint64_t get_seed(const std::string &class_name) const;
         void require_detrender(const std::string &class_name) const;
 
-        // For the constructor of a transform that runs dedispersion kernels: throws std::runtime_error unless the plan has the
-        // ring buffer and the parameters of the kernels (DedispersionPlan::Params::mega_ringbuf, gpu_kernels), for data with
-        // the highest frequency first (input_freq_descending).
-        void require_dedispersion_kernels(const std::string &class_name) const;
-
-        // For the constructor of a transform whose mask must have the resolution of the intensity: throws
-        // std::runtime_error if nfreq != nfreq_coarse.
-        void require_full_resolution_mask(const std::string &class_name) const;
-
         // For the time_selected() functions: this block, and CHIME's values for everything else.
-        static Params make_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded, long nt_postpadding);
+        static Params make_for_timing(long nt_unpadded, long nt_postpadding);
     };
 
     // 'class_name' is the class name as python sees it, and prefixes every message this class
     // throws ("GpuStdDevClipper: ...", "MyTransform.launch(): ..."). A C++ subclass passes
     // its own name; the python side passes type(self).__name__.
     //
-    // Throws std::runtime_error if the dedispersion plan is missing, or if its config breaks one of the rules above; if
-    // only one of the two detrender parameters is given (or if one is negative); and on whatever checked_nt_padded() below
-    // throws on.
+    // Throws std::runtime_error if nt_unpadded or nt_postpadding is not allowed, if only one of the two detrender parameters is
+    // given, or if one is negative.
     GpuTransform(const std::string &class_name, const Params &params);
     virtual ~GpuTransform() = default;
 
@@ -184,50 +143,90 @@ struct GpuTransform
     const Params params;
 
     // From 'params'.
-    const long nbeams;
-    const long nfreq;            // channels of the intensity
-    const long nfreq_coarse;     // channels of the RFI mask, a divisor of nfreq: the coarse channels of the telescope
     const long nt_unpadded;      // time samples of the block proper, a positive multiple of 32
     const long nt_postpadding;   // time samples after them, a multiple of 32 (may be 0)
     const long nt_padded;        // nt_unpadded + nt_postpadding: the arrays' time length
 
-    // What the transform needs from Params::dedispersion_plan. Set by the subclass, after the constructor of the base class. A container
-    // has the logical "or" of its elements.
+    // What the transform needs from the dedispersion plan. Set by the constructor of the subclass, so that the caller can look at them
+    // before it makes the plan. A container has the logical "or" of its elements.
     //
     //   uses_dedispersion_weights   it computes or uses the weights of the search. So the dedispersion config must be the one of the
     //                               search, not a placeholder.
-    //   uses_dedispersion_kernels   it runs dedispersion kernels, see Params::require_dedispersion_kernels(). Implies
-    //                               uses_dedispersion_weights.
+    //   uses_dedispersion_kernels   it runs dedispersion kernels. So the plan must have the ring buffer and the parameters of the
+    //                               kernels (DedispersionPlan::Params::mega_ringbuf, gpu_kernels), for data with the highest
+    //                               frequency first (input_freq_descending). Implies uses_dedispersion_weights.
     //
     // A placeholder can't be recognized. So code that makes one must check that the chain doesn't have these flags.
     bool uses_dedispersion_weights = false;
     bool uses_dedispersion_kernels = false;
 
-    // Throws std::runtime_error if the plan doesn't have what the flags say, or if the flags contradict each other. Called when a transform is put
-    // into a container, and by the constructor of PipelineContext.
-    void check_dedispersion_plan() const;
+    // initialize(): the second stage, see above. Checks 'plan', sets the members below, then calls initialize_checked(). To be
+    // called once, by the constructor of PipelineContext for the outermost transform, and by a container's initialize_checked() for its
+    // elements.
+    //
+    // The config of the plan defines the data that the transform receives, and the search. (So the transforms inside an RfiMaskPipeline
+    // get another plan than the others, with zone_nfreq = zone_nfreq_coarse.) If there is no search, use a plan for
+    // DedispersionConfig::make_placeholder_for_rfi(). A "minimal" plan (DedispersionPlan::Params::minimal()) is enough, and much
+    // faster to construct, unless the transform has the flag uses_dedispersion_kernels.
+    //
+    // Rules for the config:
+    //
+    //    - beams_per_gpu == beams_per_batch. A chain keeps state from block to block, for the beams of ONE block. If several
+    //      batches went through one chain, then their histories would be mixed. So every batch needs its own chain, and a config with
+    //      the beam counts of one batch.
+    //    - There is one frequency zone.
+    //    - time_samples_per_chunk == nt_unpadded.
+    //
+    // The config doesn't say how the channels are ordered: in a chain, channel 0 has the highest frequency.
+    //
+    // Throws std::runtime_error if there is no plan; if its config breaks one of these rules; if the plan doesn't have what the two
+    // flags say; or if the transform was initialized before. If it throws, then the transform can't be used any more.
+    void initialize(const std::shared_ptr<DedispersionPlan> &plan, PipelineContext &ctx);
+
+    // initialize_checked(): the subclass's part of the second stage. Computes what depends on the members below, and declares the
+    // arrays that the transform needs in 'ctx', by calling the methods add_scratch() etc., and keeps the PipelineArrays that they return.
+    // It can allocate GPU memory, on the current device. The transforms of a chain are initialized in the order in which they are
+    // launched. A transform that needs none of this doesn't override it.
+    virtual void initialize_checked(PipelineContext &ctx);
+
+    bool is_initialized() const { return _initialized; }     // true after a successful initialize()
+
+    // Known after initialize(), and in initialize_checked(). NOT IN THE CONSTRUCTOR, where they are zero. All but the first are from
+    // the plan's config.
+    std::shared_ptr<DedispersionPlan> dedispersion_plan;     // empty before initialize()
+    long nbeams = 0;                 // beams_per_batch
+    long nfreq = 0;                  // channels of the intensity (zone_nfreq)
+    long nfreq_coarse = 0;           // channels of the RFI mask, a divisor of nfreq: the coarse channels of the telescope (zone_nfreq_coarse)
+    double dt_sample = 0.0;          // length of a time sample, in seconds (time_sample_ms)
+    std::pair<double,double> freq_range = {0.0, 0.0};      // (lowest, highest), in MHz (zone_freq_edges). Channel 0 has the HIGHEST frequency.
+
+    // For the time_selected() functions: a minimal plan for this block, with CHIME's values for everything else.
+    static std::shared_ptr<DedispersionPlan> make_plan_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded);
+
+    // For the initialize_checked() of a transform whose mask must have the resolution of the intensity: throws
+    // std::runtime_error if nfreq != nfreq_coarse.
+    void require_full_resolution_mask() const;
 
     // How long the transform needs to settle, in seconds, if it starts with all pstate arrays zero. For example, the time constant
     // of its slowest running average. 0 if it settles within a block. A driver of saved data runs the chain for twice this time
     // before it uses the output, on a "prelude" (PipelineContext::is_prelude). A real-time driver ignores it.
     //
-    // Set by the subclass, after the constructor of the base class. A container has the maximum of its elements'.
+    // Set by the subclass, in the constructor or in initialize_checked(). So it is only valid after initialize(). A container has the
+    // maximum of its elements'.
     double prelude_timescale = 0.0;
 
     // The constructor's checks on the time geometry: nt_unpadded >= 32, nt_postpadding >= 0,
     // and both multiples of 32 (the number of time samples per word of the RFI mask). Returns
-    // nt_padded, or throws std::runtime_error with a message prefixed by 'class_name'. A subclass
-    // whose own argument checks need nt_padded calls it before the base class is constructed,
-    // so that a bad geometry is reported as such rather than as a symptom in those checks.
+    // nt_padded, or throws std::runtime_error with a message prefixed by 'class_name'.
     static long checked_nt_padded(const std::string &class_name, long nt_unpadded, long nt_postpadding);
 
-    // The CUDA device that was current when the transform was constructed. A transform
+    // The CUDA device that was current when the transform was initialized. A transform
     // allocates its GPU memory then, so it can only run there, and launch() throws if another
     // device is current. Note that the current device is per thread, and that a new thread
-    // starts on device 0.
-    const int cuda_device_id;
+    // starts on device 0. (-1 before initialize().)
+    int cuda_device_id = -1;
 
-    // launch(): check that the current device is cuda_device_id, and the arguments, then call
+    // launch(): check that the transform is initialized, that the current device is cuda_device_id, and the arguments, then call
     // launch_checked(). Asynchronous on 'stream'; nothing synchronizes. stream=NULL is allowed.
     //
     //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
@@ -236,7 +235,7 @@ struct GpuTransform
     //               memory. The format is in rfi_mask.hpp: a SET bit means good data. The
     //               intensity at a masked sample can be anything, including NaN.
     //
-    //   ctx         the context that this transform's arrays were declared in, i.e. the one that was
+    //   ctx         the context that this transform was initialized with, i.e. the one that was
     //               constructed from the chain that contains it. The caller sets ctx.beam_ids, ctx.t0,
     //               ctx.is_prelude and ctx.iblock before each launch of the chain.
     //
@@ -251,13 +250,7 @@ struct GpuTransform
     virtual void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                                 PipelineContext &ctx, cudaStream_t stream) const = 0;
 
-    // declare_arrays(): declares the arrays that the transform needs in 'ctx', by calling the methods
-    // below, and keeps the PipelineArrays that they return. Called once, by the PipelineContext
-    // constructor, in the order in which the transforms of a chain are launched. A transform that needs no
-    // arrays doesn't override it.
-    virtual void declare_arrays(PipelineContext &ctx);
-
-    // To be called from declare_arrays(). Shapes include the beam axis, and dimensions can be zero.
+    // To be called from initialize_checked(), to declare the transform's arrays. Shapes include the beam axis, and dimensions can be zero.
     // Within one transform and one kind of array, names must be unique. The versions with a 'dtype'
     // argument are for a dtype that is only known at runtime.
     //
@@ -317,8 +310,10 @@ protected:
                            const PipelineContext &ctx) const;
 
 private:
-    // The names of the declared arrays, for each kind. A name that comes twice is an error, which also
-    // catches a transform that is used in two contexts, or twice in one chain.
+    bool _initialize_called = false;
+    bool _initialized = false;       // true after a successful initialize()
+
+    // The names of the declared arrays, for each kind. A name that comes twice is an error.
     std::map<PipelineArrayKind, std::set<std::string>> _declared_names;
     void _record_name(PipelineArrayKind kind, const std::string &name);
 

@@ -694,7 +694,7 @@ def test_end_to_end(iteration=0, rng=None):
     # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
     tau = ntime * config.time_sample_ms * 1e-3 * rng.uniform(0.5, 2.0)
     prelude = (rng.uniform() < 0.5)
-    nfreq_bins = int(rng.integers(1, min(16, chain.nfreq) + 1))
+    nfreq_bins = int(rng.integers(1, min(16, config.zone_nfreq[0]) + 1))
     # Run 'c' searches the first k blocks only (at least 2, which tau and postpadding need).
     k = int(rng.integers(2, nblocks))
     tmp = _scratch_dir('compare_runs')
@@ -702,7 +702,7 @@ def test_end_to_end(iteration=0, rng=None):
         dirs = {}
         with TempChunkFiles(chunks, rng) as filenames:
             # One ChimeOfflineDedisperser for all runs, except for run 'b', which has another seed.
-            pc = search_config(rng, config, with_filler(config, chain, tau, seed), nfreq_bins)
+            pc = search_config(rng, config, with_filler(chain, tau, seed), nfreq_bins)
             pc_b = ChimePipelineConfig(pc.pipeline_yaml.replace(f'\nseed: {seed} ', f'\nseed: {seed + 1} '), pc.rfi_yaml, pc.dedispersion_yaml)
             assert (pc.seed, pc_b.seed) == (seed, seed + 1)
             (s, s_b) = (ChimeOfflineDedisperser(x, classes=TOY_CLASSES, prelude=prelude, prescale=prescale, nthreads=1) for x in (pc, pc_b))
@@ -712,9 +712,9 @@ def test_end_to_end(iteration=0, rng=None):
             # Two runs without files of the weights.
             for name in ('toy1', 'toy2'):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
-                toy = ToyCautiousWeights(make_params(chain.nbeams, chain.nfreq, chain.nfreq_coarse, ntime, chain.nt_postpadding, config=config),
+                toy = ToyCautiousWeights(make_params(ntime, chain.nt_postpadding),
                                          toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
-                pc_toy = search_config(rng, config, with_filler(config, chain, tau, seed), nfreq_bins, toy)
+                pc_toy = search_config(rng, config, with_filler(chain, tau, seed), nfreq_bins, toy)
                 ChimeOfflineDedisperser(pc_toy, classes=TOY_CLASSES + [ToyCautiousWeights], prelude=prelude, prescale=prescale,
                                         nthreads=1).run(filenames, dirs[name])
         # Run 'c' is the first chunks of run 'a', bit for bit, if both start from the same state: the
@@ -753,7 +753,7 @@ def test_end_to_end(iteration=0, rng=None):
             path = os.path.join(dirs['a3'], 'manifest.json')
             with open(path) as fp:
                 manifest = json.load(fp)
-            manifest['fits'] = [dict(class_name='JointDetrender', nfreq=chain.nfreq, prelude_failed=0, prelude_flagged=0,
+            manifest['fits'] = [dict(class_name='JointDetrender', nfreq=config.zone_nfreq[0], prelude_failed=0, prelude_flagged=0,
                                      failed_blocks=[], flagged_blocks=[], floored_channels=None)]
             with open(path, 'w') as fp:
                 json.dump(manifest, fp)

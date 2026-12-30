@@ -2,6 +2,7 @@
 #define _PIRATE_CHIMEFRB_JOINT_FIT_TRANSFORM_HPP
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include <utility>
@@ -40,17 +41,14 @@ namespace chimefrb {
 
 struct JointFitTransform : public GpuTransform
 {
-private:
-    const JointSplineFit _fit;    // declared first: the members below are initialized from it
-
-public:
     const long nt_node;           // samples between the nodes of the splines in time
     const long nfreq_intervals;   // intervals of the splines in frequency
     const JointSplineFitSettings settings;     // max_iterations is the limit in use, never 0
     const std::optional<uint64_t> seed;        // of the simulated noise, if the transform uses any
     const long nt_window;         // nt_node + nt_padded
 
-    // Counters, shape (nbeams, number of joint fits per launch), on the GPU. They are cumulative over the object's life.
+    // Counters, shape (nbeams, number of joint fits per launch), on the GPU. They are cumulative over the object's life. Empty before
+    // initialize().
     ksgpu::Array<long> flag_counts;         // fits that did not converge ("flagged")
     ksgpu::Array<long> iteration_counts;    // iterations of the solver
     ksgpu::Array<long> failed_counts;       // fits that failed
@@ -59,8 +57,9 @@ public:
     PipelineArray<float> pa_saved_look;     // pstate, (nbeams, nfreq, nt_node): the lookback's intensity
     PipelineArray<uint> pa_saved_mask;      // pstate, (nbeams, nfreq_coarse, nt_node/32): the lookback's mask
 
-    // Declares the arrays of this class. A subclass that has more arrays overrides it, and calls this one first.
-    void declare_arrays(PipelineContext &ctx) override;
+    // Makes the tables of the fit and the counters, and declares the arrays of this class. Throws if the number of channels breaks a rule in
+    // the python docstring. A subclass that has more to do overrides it, and calls this one first.
+    void initialize_checked(PipelineContext &ctx) override;
 
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx,
                         cudaStream_t stream) const final;
@@ -90,7 +89,9 @@ protected:
     virtual void launch_fits(FitWindow &w, PipelineContext &ctx) const = 0;
 
 private:
-    PipelineArray<char> _pa_fit_scratch;    // FitWindowArgs::scratch
+    const long _num_joint_fits;
+    std::unique_ptr<const JointSplineFit> _fit;    // null before initialize()
+    PipelineArray<char> _pa_fit_scratch;           // FitWindowArgs::scratch
 
     // See FitWindowArgs for the last three arguments, which can be empty.
     void _launch(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream,

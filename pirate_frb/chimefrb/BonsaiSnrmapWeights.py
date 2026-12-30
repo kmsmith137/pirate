@@ -63,10 +63,14 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
 
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
-    - ``config`` -- the DedispersionConfig.
-    - ``ntrees``, ``nfreq_bins``, ``nbins`` (int) -- trees, frequency bins of the variance record, DM bins per tree.
-    - ``adapter``, ``transfer_matrix``, ``vrb``, ``estimators`` (list) -- the pieces listed above.
+    - ``nfreq_bins``, ``nbins`` (int) -- frequency bins of the variance record, DM bins per tree.
     - ``nblocks`` (int) -- blocks so far, the prelude not included.
+
+    The rest is only defined after the initialization:
+
+    - ``config`` -- the DedispersionConfig.
+    - ``ntrees`` (int) -- the number of trees.
+    - ``adapter``, ``transfer_matrix``, ``vrb``, ``estimators`` (list) -- the pieces listed above.
     - ``record`` -- shape (nfreq_bins,), float64: the last block's entry of the variance record
       (:func:`variance_record`). None before the first block.
     - ``m`` -- per tree, shape (nbins, N, P), float64: the measured variance of the last FINISHED block, averaged
@@ -76,49 +80,42 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
     """
 
     def __init__(self, params, *, nfreq_bins=16, nbins=8, nclip0=32):
-        """Computing the transfer matrix takes one or two seconds at CHIME's size.
+        """Checks the arguments. The initialization computes the transfer matrix, which takes one or two seconds at CHIME's size.
 
         Parameters
         ----------
         params : GpuTransformParams
-            For one beam. The dedispersion config must have no early triggers (:class:`ChimeTreeAdapter`).
+            The dedispersion config must have one beam, and no early triggers (:class:`ChimeTreeAdapter`).
         nfreq_bins, nbins, nclip0 : int, optional
             Frequency bins of the variance record, DM bins per tree, and the DM indices left out at the bottom of
             the tree that starts at DM 0. The defaults are bonsai's production values. (``nclip0`` is for tests: a
             yaml file can't set it.)
         """
         super().__init__(params)
-
-        config = get_search_config(params, 'BonsaiSnrmapWeights')
         self.uses_dedispersion_weights = True
 
-        ad = ChimeTreeAdapter(config, nclip0=nclip0)
-        ctm = ChimeTransferMatrix(config, nfreq_bins=nfreq_bins, nbins=nbins, nclip=ad.nclip)
+        if (nfreq_bins < 1) or (nbins < 1):
+            raise ValueError(f'BonsaiSnrmapWeights: expected nfreq_bins and nbins to be positive, got {nfreq_bins} and {nbins}')
+
+        (self.nfreq_bins, self.nbins, self._nclip0) = (int(nfreq_bins), int(nbins), nclip0)
+        self.nblocks = 0
+
+    def initialize_checked(self, ctx):
+        config = get_search_config(self)
+        ad = ChimeTreeAdapter(config, nclip0=self._nclip0)
+        ctm = ChimeTransferMatrix(config, nfreq_bins=self.nfreq_bins, nbins=self.nbins, nclip=ad.nclip)
         vrb = ChimeVarianceRingbuf(ad.freq_lo, ad.freq_hi, ctm.nfreq_bins, nt_chunk=ad.nt_chunk, max_delay=ad.max_delay)
 
         self.config = config
         self.ntrees = ad.ntrees
-        self.nfreq_bins = ctm.nfreq_bins
-        self.nbins = ctm.nbins
         self.adapter = ad
         self.transfer_matrix = ctm
         self.vrb = vrb
         self.estimators = [ChimeVarianceEstimator(ctm.T[i], vrb, **ad.estimator_kwargs(i)) for i in range(ad.ntrees)]
-        self.nblocks = 0
         self.record = None
         self.m = [np.zeros(est.omega.shape) for est in self.estimators]
         self._unfinished = False        # the last block's launch was not followed by finish_block() yet
 
-    def to_yaml_dict(self):
-        return {'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': self.nfreq_bins, 'nbins': self.nbins}
-
-    @classmethod
-    def from_yaml_dict(cls, d, params):
-        """From the yaml form in the class docstring."""
-        cls.check_yaml_keys(d, ['nfreq_bins', 'nbins'])
-        return cls(params, nfreq_bins=d['nfreq_bins'], nbins=d['nbins'])
-
-    def declare_arrays(self, ctx):
         (self.pa_output_variance, self.pa_weights, self.pa_trigger_mask) = ([], [], [])
 
         shape = (1, self.nfreq, self.nt_padded // 32)
@@ -132,6 +129,15 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
                                                               previous_launch=True))
             self.pa_weights.append(self.create_global(ctx, f'snrmap_weights_{i}', wt_shape, 'float32'))
             self.pa_trigger_mask.append(self.create_global(ctx, f'trigger_mask_{i}', (1, self.adapter.ndm_out[i]), 'uint8'))
+
+    def to_yaml_dict(self):
+        return {'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': self.nfreq_bins, 'nbins': self.nbins}
+
+    @classmethod
+    def from_yaml_dict(cls, d, params):
+        """From the yaml form in the class docstring."""
+        cls.check_yaml_keys(d, ['nfreq_bins', 'nbins'])
+        return cls(params, nfreq_bins=d['nfreq_bins'], nbins=d['nbins'])
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp

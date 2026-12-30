@@ -377,6 +377,9 @@ class ChimeOfflineDedisperser:
         (free0, total) = cp.cuda.runtime.memGetInfo()
 
         chain = self.config.build_chain(classes=self.classes)
+        pipe = ChimePipeline(chain, self.config.build_plan(chain), self.prescale)
+        ctx = pipe.ctx
+        ChimeRunWriter.check_globals(chain, ctx)
 
         # The prelude's length is computed from the selected blocks, not the processed ones, so
         # that runs of the same files with and without postpadding have the same prelude.
@@ -392,10 +395,6 @@ class ChimeOfflineDedisperser:
             raise ValueError(f'ChimeOfflineDedisperser.run(): the data start at fpga_begin={b0}, less than'
                              f' the prelude\'s length ({n} files of {span} FPGA counts) after count 0,'
                              f' so the prelude\'s timestamps would be negative')
-
-        pipe = ChimePipeline(chain, self.prescale)
-        ctx = pipe.ctx
-        ChimeRunWriter.check_globals(chain, ctx)
 
         # Not before the chain is known to be usable: a refused chain leaves no empty directory.
         os.makedirs(rundir, exist_ok=True)

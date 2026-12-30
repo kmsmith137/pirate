@@ -7,6 +7,7 @@ A python port of rf_pipelines::wi_sub_pipeline. See the class docstring, and Pip
 for the plain (undownsampled) container.
 """
 
+from ..pirate_pybind11 import DedispersionPlan
 from .GpuContainerBase import GpuContainerBase
 from .cpp_transforms import GpuWiDownsamplingKernel
 from .utils import check_json_keys
@@ -31,7 +32,7 @@ class RfiMaskPipeline(GpuContainerBase):
     Two consequences worth knowing: ``launch()`` never modifies the full-resolution INTENSITY,
     and whatever the transforms do to the downsampled intensity is discarded.
     The transforms' geometry is (nbeams, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding), so
-    their dedispersion config has ``zone_nfreq = zone_nfreq_coarse``. The
+    they are initialized with a dedispersion config that has ``zone_nfreq = zone_nfreq_coarse``. The
     pipeline's own is (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding). The downsampled
     intensity covers all ``nt_padded`` samples.
 
@@ -50,41 +51,32 @@ class RfiMaskPipeline(GpuContainerBase):
       the FULL-RESOLUTION geometry.
     """
 
-    def __init__(self, transforms, nfreq):
+    def __init__(self, transforms):
         """Create an RfiMaskPipeline.
 
         Parameters
         ----------
         transforms : sequence
-            One or more transforms, all with the same params. Their dedispersion config has ``zone_nfreq =
-            zone_nfreq_coarse``: their intensity has one channel per channel of the mask.
-            ``nfreq_coarse`` must be a multiple of 32 (the output tile of GpuWiDownsamplingKernel).
-        nfreq : int
-            The channels of the full-resolution intensity: a multiple of ``nfreq_coarse``, and
-            not equal to it. (With nothing to downsample, the pipeline would only copy the
-            intensity, and discard the transforms' changes to it; a Pipeline is what to use.)
+            One or more transforms, all with the same params. The initialization tells them that the intensity has one channel per
+            channel of the mask.
 
         Raises
         ------
         ValueError
-            On a geometry that breaks those rules, or if a transform has ``uses_dedispersion_weights=True``: the search needs the data at
-            full resolution.
+            If the params disagree, or if a transform has ``uses_dedispersion_weights=True``: the search needs the data at
+            full resolution. The initialization raises it if ``nfreq == nfreq_coarse``, or if ``nfreq_coarse`` is not a multiple of 32.
         """
-        (transforms, params) = self.check_transforms(transforms)       # of the transforms, with nfreq = nfreq_coarse
-        (nfreq_in, nfreq_coarse) = (params.get_nfreq(), params.get_nfreq_coarse())
+        (transforms, params) = self.check_transforms(transforms)
 
         for t in transforms:
             if t.uses_dedispersion_weights:
                 raise ValueError(f'RfiMaskPipeline: {type(t).__name__} is a part of the search (it has uses_dedispersion_weights=True), which needs'
                                  f' the data at full resolution, so it must come after the RfiMaskPipeline, not inside')
-        if nfreq_in != nfreq_coarse:
-            raise ValueError(f'RfiMaskPipeline: the transforms must run at the resolution of the mask'
-                             f' (nfreq == nfreq_coarse), got nfreq={nfreq_in}, nfreq_coarse={nfreq_coarse}')
-        if not isinstance(nfreq, int):
-            raise ValueError(f'RfiMaskPipeline: expected nfreq to be an integer, got {nfreq!r}')
-        if (nfreq < 1) or (nfreq % nfreq_coarse):
-            raise ValueError(f'RfiMaskPipeline: expected nfreq to be a multiple of the channels of the'
-                             f' mask (nfreq_coarse={nfreq_coarse}), got nfreq={nfreq}')
+        super().__init__(params, transforms)
+
+    def initialize_checked(self, ctx):
+        (nfreq, nfreq_coarse) = (self.nfreq, self.nfreq_coarse)
+
         if nfreq == nfreq_coarse:
             raise ValueError(f'RfiMaskPipeline: nfreq == nfreq_coarse == {nfreq} is not supported. The'
                              f' pipeline would only copy the intensity, and would still discard the'
@@ -94,19 +86,19 @@ class RfiMaskPipeline(GpuContainerBase):
             raise ValueError(f'RfiMaskPipeline: nfreq_coarse={nfreq_coarse} must be a multiple of 32, the'
                              f' output tile of GpuWiDownsamplingKernel')
 
-        super().__init__(params.replace_config(zone_nfreq=[nfreq]), transforms)
         self._downsampler = GpuWiDownsamplingKernel(nfreq // nfreq_coarse, 1, False)
 
-    def declare_arrays(self, ctx):
-        # The downsampled intensity. Declared before 'pos' is taken, so that the transforms' scratch arrays
-        # come after it.
+        # The downsampled intensity. It is declared before the transforms are initialized, so that their scratch
+        # arrays come after it.
         self.pa_i_ds = self.add_scratch(ctx, 'i_ds', (self.nbeams, self.nfreq_coarse, self.nt_padded), 'float32')
 
+        # The transforms get the downsampled data. None of them runs dedispersion kernels, so a minimal plan is enough.
+        config = self.dedispersion_plan.config         # (this is a copy)
+        config.zone_nfreq = config.zone_nfreq_coarse
+        plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+
         ctx.push_globals()              # the transforms get globals of their own
-        pos = ctx.scratch_pos
-        for t in self.transforms:
-            ctx.scratch_pos = pos       # all transforms use the same scratch memory
-            t.declare_arrays(ctx)
+        self.initialize_transforms(plan, ctx)
         ctx.pop_globals()
 
     def launch_checked(self, intensity, rfi_mask, ctx):
@@ -125,8 +117,6 @@ class RfiMaskPipeline(GpuContainerBase):
     def from_yaml_dict(cls, d, params, classes=None):
         """The inverse of :meth:`to_yaml_dict`. See :meth:`read_yaml_file` for the arguments.
 
-        ``params`` has the FULL-RESOLUTION number of channels. The transforms get a copy with ``zone_nfreq = zone_nfreq_coarse``.
-
         Raises ValueError on a dict with the keys ``Df``, ``Dt`` or ``w_cutoff``, which an
         RfiMaskPipeline does not take, with a message that says what to do."""
 
@@ -139,53 +129,66 @@ class RfiMaskPipeline(GpuContainerBase):
                              f' Df = nfreq/nfreq_coarse, Dt = 1 and w_cutoff = 0; otherwise it cannot be expressed')
 
         cls.check_yaml_keys(d, ['transforms'])
-        transforms = cls.transforms_from_yaml_list(d, params.replace_config(zone_nfreq=[params.get_nfreq_coarse()]), classes)
-        return cls(transforms, params.get_nfreq())
+        return cls(cls.transforms_from_yaml_list(d, params, classes))
+
+    @staticmethod
+    def _json_downsampling(d, nfreq=None):
+        """(Df, Dt) of a legacy ``wi_sub_pipeline`` element, for data with nfreq channels.
+
+        The old object could be given (Df, Dt) directly, or as the downsampled channel count ``nfreq_out`` and the downsampled time
+        resolution ``nds_out``, with 0 meaning "not given". Both spellings are resolved as the old bind step did. Without ``nfreq``, Df
+        is None if it isn't given directly."""
+
+        check_json_keys(d, 'wi_sub_pipeline', ['sub_pipeline', 'w_cutoff', 'nfreq_out', 'nds_out', 'Df', 'Dt'])
+        (Df, Dt, nfreq_out, nds_out) = (int(d['Df']), int(d['Dt']), int(d['nfreq_out']), int(d['nds_out']))
+        who = 'RfiMaskPipeline.from_json_dict'
+
+        if min(Df, Dt, nfreq_out, nds_out) < 0:
+            raise ValueError(f'{who}: Df, Dt, nfreq_out and nds_out must all be >= 0 (0 means unspecified)')
+        if (Df == 0) and (nfreq_out == 0):
+            raise ValueError(f'{who}: either nfreq_out or Df must be specified')
+        if (Dt == 0) and (nds_out == 0):
+            raise ValueError(f'{who}: either nds_out or Dt must be specified')
+
+        # The data arriving here are not downsampled in time, so nds_out is Dt.
+        if Dt and nds_out and (nds_out != Dt):
+            raise ValueError(f'{who}: nds_out={nds_out} does not match Dt={Dt}')
+        Dt = Dt or nds_out
+
+        if nfreq is None:
+            return (Df or None, Dt)
+        if Df and nfreq_out and (nfreq != nfreq_out * Df):
+            raise ValueError(f'{who}: nfreq={nfreq} does not match nfreq_out*Df = {nfreq_out}*{Df}')
+        if (not Df) and (nfreq % nfreq_out):
+            raise ValueError(f'{who}: nfreq={nfreq} is not a multiple of nfreq_out={nfreq_out}')
+        return (Df or (nfreq // nfreq_out), Dt)
+
+    @staticmethod
+    def check_json_channels(d, nfreq, nfreq_coarse):
+        """Raises ValueError unless a legacy ``wi_sub_pipeline`` element downsamples ``nfreq`` to ``nfreq_coarse`` channels.
+
+        An RfiMaskPipeline always does that. So a chain with another downsampling can't be read at this geometry. This is not checked by
+        :meth:`from_json_dict`, which doesn't know the numbers of channels."""
+
+        (Df, _) = RfiMaskPipeline._json_downsampling(d, nfreq)
+        if (nfreq % Df) or (nfreq // Df != nfreq_coarse):
+            raise ValueError(f'RfiMaskPipeline.from_json_dict: this wi_sub_pipeline runs its transforms at nfreq/Df = {nfreq}/{Df} channels,'
+                             f' but the RFI mask has nfreq_coarse={nfreq_coarse}. An RfiMaskPipeline runs its'
+                             f' transforms at the resolution of the mask, so the chain cannot be read at this'
+                             f' geometry; it can be read with nfreq_coarse = nfreq/Df')
 
     @classmethod
     def from_json_dict(cls, d, params):
         """From a legacy rf_pipelines ``wi_sub_pipeline`` element.
 
-        ``params`` has the FULL-RESOLUTION number of channels. The old object could be given (Df, Dt)
-        directly, or as the downsampled channel count ``nfreq_out`` and the downsampled time
-        resolution ``nds_out``, with 0 meaning "not given"; both spellings are resolved as the old
-        bind step did. The element is refused unless it downsamples ``nfreq`` to ``nfreq_coarse``
-        channels, does not downsample in time, and has ``w_cutoff = 0``, since that is the one
-        thing an RfiMaskPipeline does. The old ``sub_pipeline`` is always a ``pipeline`` in
-        practice; its elements become this object's transforms (skipping the inert unported ones,
+        The element is refused unless it does not downsample in time, and has ``w_cutoff = 0``, since that is the one
+        thing an RfiMaskPipeline does. See :meth:`check_json_channels` for the downsampling in frequency. The old ``sub_pipeline`` is
+        always a ``pipeline`` in practice; its elements become this object's transforms (skipping the inert unported ones,
         see ``chimefrb.utils``), and a bare transform is accepted as a list of one.
         """
-        check_json_keys(d, 'wi_sub_pipeline', ['sub_pipeline', 'w_cutoff', 'nfreq_out', 'nds_out', 'Df', 'Dt'])
-        (Df_j, Dt_j, nfreq_out, nds_out) = (int(d['Df']), int(d['Dt']), int(d['nfreq_out']), int(d['nds_out']))
+        (_, Dt) = cls._json_downsampling(d)
         who = 'RfiMaskPipeline.from_json_dict'
-        (nfreq, nfreq_coarse) = (params.get_nfreq(), params.get_nfreq_coarse())
 
-        if min(Df_j, Dt_j, nfreq_out, nds_out) < 0:
-            raise ValueError(f'{who}: Df, Dt, nfreq_out and nds_out must all be >= 0 (0 means unspecified)')
-        if (Df_j == 0) and (nfreq_out == 0):
-            raise ValueError(f'{who}: either nfreq_out or Df must be specified')
-        if (Dt_j == 0) and (nds_out == 0):
-            raise ValueError(f'{who}: either nds_out or Dt must be specified')
-
-        if Df_j:
-            Df = Df_j
-            if nfreq_out and (nfreq != nfreq_out * Df):
-                raise ValueError(f'{who}: nfreq={nfreq} does not match nfreq_out*Df = {nfreq_out}*{Df}')
-        else:
-            if nfreq % nfreq_out:
-                raise ValueError(f'{who}: nfreq={nfreq} is not a multiple of nfreq_out={nfreq_out}')
-            Df = nfreq // nfreq_out
-
-        # The data arriving here are not downsampled in time, so nds_out is Dt.
-        Dt = Dt_j if Dt_j else nds_out
-        if nds_out and (nds_out != Dt):
-            raise ValueError(f'{who}: nds_out={nds_out} does not match Dt={Dt}')
-
-        if (nfreq % Df) or (nfreq // Df != nfreq_coarse):
-            raise ValueError(f'{who}: this wi_sub_pipeline runs its transforms at nfreq/Df = {nfreq}/{Df} channels,'
-                             f' but the RFI mask has nfreq_coarse={nfreq_coarse}. An RfiMaskPipeline runs its'
-                             f' transforms at the resolution of the mask, so the chain cannot be read at this'
-                             f' geometry; it can be read with nfreq_coarse = nfreq/Df')
         if Dt != 1:
             raise ValueError(f'{who}: this wi_sub_pipeline downsamples in time by Dt={Dt}. An RfiMaskPipeline'
                              f' runs its transforms at full time resolution, so the chain cannot be read')
@@ -200,11 +203,9 @@ class RfiMaskPipeline(GpuContainerBase):
             elements = sub['elements']
         else:
             elements = [sub]
-        transforms = cls.transforms_from_json_elements(elements, params.replace_config(zone_nfreq=[nfreq_coarse]), 'sub_pipeline')
+        transforms = cls.transforms_from_json_elements(elements, params, 'sub_pipeline')
 
-        return cls(transforms, nfreq)
+        return cls(transforms)
 
     def __repr__(self):
-        return (f'RfiMaskPipeline(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_coarse={self.nfreq_coarse},'
-                f' nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding},'
-                f' {len(self.transforms)} transform(s))')
+        return f'RfiMaskPipeline({self._repr_geometry()}, {len(self.transforms)} transform(s))'

@@ -24,7 +24,8 @@ import textwrap
 
 import numpy as np
 
-from . import AssembledChunk, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipeline, ChimePipelineConfig, GpuPythonTransform
+from . import (AssembledChunk, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipeline, ChimePipelineConfig, GpuPythonTransform,
+               PipelineContext)
 from ..utils import atomic_print
 from .test_pipeline import _expect_raise
 from .testutils import ToyClockTransform, ToyStatefulTransform, default_rng as _default_rng
@@ -97,7 +98,7 @@ def _check_random_pipeline(rng, tmp):
     G = (1, nfreq_coarse * nupfreq, nfreq_coarse, cpb * nt, nt * random_postpadding_chunks(rng, cpb))
     chain = random_chain(rng, *G[1:])
     if rng.uniform() < 0.7:
-        chain = append_filler(chain, random_filler(rng, chain))
+        chain = append_filler(chain, random_filler(rng, chain)[0])
     seed = chain.params.seed
     transforms = chain.to_yaml_dict()['transforms']
     splines = (0, 0)
@@ -131,8 +132,23 @@ def _check_random_pipeline(rng, tmp):
     assert c1 is not c2 and not any(t1 is t2 for (t1, t2) in zip(c1.transforms, c2.transforms))
     for c in (c1, c2):
         assert c.to_yaml_dict() == {'class_name': 'Pipeline', 'transforms': transforms}, f'{tag}\n{c.to_yaml_dict()}'
-        assert (c.nbeams, c.nfreq, c.nfreq_coarse, c.nt_unpadded, c.nt_postpadding) == G, tag
+        assert (c.nt_unpadded, c.nt_postpadding) == G[3:], tag
         assert (c.params.seed, c.params.detrender_nt_node, c.params.detrender_nfreq_intervals) == (seed, *splines), tag
+
+    # The plan has the kernels if there is a dedisperser. Without a mask filler, or without the output variance, the weights have no
+    # input, so the chain can't be initialized. Then the two search transforms are left out.
+    plan = config.build_plan(c1)
+    assert (plan.mega_ringbuf is not None, plan.gpu_kernels, plan.input_freq_descending) == (search, search, True), tag
+    assert plan.config.to_yaml_string() == dd.to_yaml_string(), tag
+    if search and not any(isinstance(t, BonsaiMaskFiller) for t in c1.transforms):
+        _expect_raise(RuntimeError, PipelineContext, c1, plan, match="'V'")
+        c1 = build(ntransforms=len(transforms) - 2)
+    if search and not flags['output_variance']:
+        _expect_raise(RuntimeError, PipelineContext, build(), plan)       # BonsaiSnrmapWeights needs it
+        c1 = build(ntransforms=len(transforms) - 2)
+    PipelineContext(c1, plan)
+    assert (c1.nbeams, c1.nfreq, c1.nfreq_coarse, c1.nt_unpadded, c1.nt_postpadding) == G, tag
+    assert c1.to_yaml_dict()['transforms'] == transforms[:len(c1.transforms)], tag
     for t in c1.transforms:
         if isinstance(t, BonsaiMaskFiller):
             assert (t.dt_sample, t.seed) == (float(dd.time_sample_ms) * 1e-3, seed), tag
@@ -249,10 +265,14 @@ def _check_errors(tmp):
     two_zones = 'zone_nfreq: [8192, 8192]\nzone_nfreq_coarse: [512, 512]\nzone_freq_edges: [400, 600, 800]\n' + dd[dd.index('time_sample_ms:'):]
     _expect_raise(ValueError, make, d=two_zones, match='d.yml: expected a single frequency zone')
 
-    # The number of beams: from the dedispersion file, or the argument of build_chain().
+    # The number of beams: from the dedispersion file, or the argument of build_plan().
     beams = lambda *n: make(d=dd.replace('beams_per_gpu: 1', f'beams_per_gpu: {n[0]}').replace('beams_per_batch: 1', f'beams_per_batch: {n[1]}'))
-    assert (beams(2, 2).build_chain().nbeams, beams(4, 2).build_chain(nbeams=3).nbeams) == (2, 3)
-    _expect_raise(RuntimeError, beams(4, 2).build_chain, match='beams_per_gpu == beams_per_batch')
+    for (config, kwargs, want) in ((beams(2, 2), {}, 2), (beams(4, 2), dict(nbeams=3), 3)):
+        chain = config.build_chain()
+        PipelineContext(chain, config.build_plan(chain, **kwargs))
+        assert chain.nbeams == want
+    chain = beams(4, 2).build_chain()
+    _expect_raise(RuntimeError, PipelineContext, chain, beams(4, 2).build_plan(chain), match='beams_per_gpu == beams_per_batch')
 
     # The yaml forms of the two transforms that need the dedispersion config.
     ext = '- {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}\n- {class_name: ChimeDedisperser, output_variance: %s, normalized_mean_square: %s}\n'
@@ -288,7 +308,7 @@ class RunningVariance(GpuPythonTransform):
         cls.check_yaml_keys(d, ['tau'])
         return cls(params, d['tau'])
 
-    def declare_arrays(self, ctx):
+    def initialize_checked(self, ctx):
         self.pa_avg = self.add_pstate(ctx, 'avg', (self.nbeams, self.nfreq), 'float32')
         self.pa_V = self.create_global(ctx, 'running_variance', (self.nbeams, self.nfreq), 'float32')
 
@@ -309,7 +329,7 @@ class DumpGlobal(GpuPythonTransform):
         cls.check_yaml_keys(d, ['array_name', 'outdir'])
         return cls(params, d['array_name'], d['outdir'])
 
-    def declare_arrays(self, ctx):
+    def initialize_checked(self, ctx):
         self.pa = self.attach_global(ctx, self.array_name)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
@@ -342,7 +362,8 @@ def _check_module(rng, tmp):
         sys.modules.pop(name, None)
     assert [c.__name__ for c in classes] == ['RunningVariance', 'DumpGlobal']
 
-    pipe = ChimePipeline(config.build_chain(classes=classes), 1.0)
+    chain = config.build_chain(classes=classes)
+    pipe = ChimePipeline(chain, config.build_plan(chain), 1.0)
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
     avg = np.zeros((1, nfreq))
     with TempChunkFiles(chunks, rng) as filenames:

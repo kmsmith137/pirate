@@ -14,17 +14,19 @@ transform has::
 
     params                   GpuTransformParams: the parameters that the transforms of a
                              chain have in common, the first argument of the constructor
-    nbeams, nfreq            ints: the beams and channels of the block it processes (from params)
     nt_unpadded,             ints: the block's time samples, then the samples after them
       nt_postpadding         that the chain also sees ("postpadding"; may be 0) (from params)
     nt_padded                int: nt_unpadded + nt_postpadding, the arrays' time length
-    nfreq_coarse             int: the channels of its RFI mask, a divisor of nfreq (from params)
     uses_dedispersion_weights,  bools: whether the transform needs the dedispersion config
       uses_dedispersion_kernels  of the search, and a complete dedispersion plan; False for most
     prelude_timescale        float: seconds until the transform has settled, if its pstate arrays
                              start from zero; 0.0 for most
+    nbeams, nfreq            ints: the beams and channels of the block it processes
+    nfreq_coarse             int: the channels of its RFI mask, a divisor of nfreq
+    dt_sample, freq_range    floats: seconds per time sample; (lowest, highest) frequency in MHz
 
-    declare_arrays(ctx)                                    declares the arrays that it needs
+    initialize(plan, ctx)                                  inherited from GpuTransform
+    initialize_checked(ctx)                                computes what depends on the data, and declares the arrays that it needs
     launch(intensity, rfi_mask, ctx, stream=None)          inherited from GpuTransform
     to_yaml_dict()                                         -> dict
     from_yaml_dict(d, params)                              classmethod -> instance
@@ -35,14 +37,18 @@ mask-saving role::
 
     from_json_dict(d, params)                              classmethod -> instance
 
+TWO STAGES. The constructor (or ``from_yaml_dict()``) only knows what is in the yaml file. ``initialize()`` is called by the constructor of
+:class:`PipelineContext`, with a dedispersion plan, and ``prelude_timescale`` and the attributes below it are only known after that. The
+docstring of :class:`GpuTransform` has more.
+
 Most transforms treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the unpadded part only.
 
-A clipper's mask has the resolution of the intensity, so its constructor raises an exception unless
+A clipper's mask has the resolution of the intensity, so its initialization raises an exception unless
 ``nfreq == nfreq_coarse``.
 
 ARRAYS. The intensity and the RFI mask are arguments of ``launch()``. All other arrays belong to a
 :class:`PipelineContext`, whose docstring describes the three kinds: scratch, pstate and globals. A
-transform declares its arrays in ``declare_arrays()``, which the context's constructor calls, with
+transform declares its arrays in ``initialize_checked()``, which the context's constructor calls, with
 the methods ``add_scratch()``, ``add_pstate()``, ``create_global()`` and ``attach_global()`` of
 :class:`GpuTransform`. So a transform belongs to one context, and a context to one stream of blocks. A new
 stream (another beam, or data after a gap) needs a new chain and a new context.
@@ -135,8 +141,23 @@ def channel_frequencies(dedispersion_config):
     return np.interp(np.arange(first[-1]) + 0.5, first, edges)[::-1].copy()
 
 
+def make_placeholder_plan(nbeams, nfreq, nfreq_coarse, nt_unpadded, *, freq_range=CHIME_FREQ_RANGE, time_sample_ms=None):
+    """A dedispersion plan for a chain that is used without a search (see :func:`check_no_search`).
+
+    It says what the data look like. Its trees are made up, see
+    :meth:`DedispersionConfig.make_placeholder_for_rfi() <pirate_frb.DedispersionConfig.make_placeholder_for_rfi>`.
+    ``freq_range`` is in MHz, and ``time_sample_ms=None`` means CHIME's sample length."""
+
+    from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
+    config = DedispersionConfig.make_placeholder_for_rfi(
+        nfreq=nfreq, nfreq_coarse=nfreq_coarse, freq_min_MHz=freq_range[0], freq_max_MHz=freq_range[1],
+        time_sample_ms=(CHIME_TIME_SAMPLE_MS if (time_sample_ms is None) else time_sample_ms),
+        time_samples_per_chunk=nt_unpadded, nbeams=nbeams)
+    return DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+
+
 def check_no_search(chain, where):
-    """Raises ValueError if a chain needs the dedispersion config of a search. For code that builds the chain with a placeholder.
+    """Raises ValueError if a chain needs the dedispersion config of a search. For code that runs a chain with :func:`make_placeholder_plan`.
 
     ``where`` is for the message, e.g. the name of the chain's file."""
     if chain.uses_dedispersion_weights or chain.uses_dedispersion_kernels:
@@ -144,13 +165,13 @@ def check_no_search(chain, where):
                          f' removal only')
 
 
-def get_search_config(params, class_name):
-    """The dedispersion config in ``params``, for the constructor of the dedisperser or of a transform that computes its weights.
+def get_search_config(transform):
+    """The dedispersion config, for ``initialize_checked()`` of the dedisperser or of a transform that computes its weights.
 
-    These transforms take one beam only. Raises an exception if there are more. ``class_name`` is the transform, for the message."""
-    if params.get_nbeams() != 1:
-        raise ValueError(f'{class_name}: expected a dedispersion config with one beam, got {params.get_nbeams()}')
-    return params.dedispersion_config
+    These transforms take one beam only. Raises an exception if there are more."""
+    if transform.nbeams != 1:
+        raise ValueError(f'{type(transform).__name__}: expected a dedispersion config with one beam, got {transform.nbeams}')
+    return transform.dedispersion_plan.config
 
 
 def source_configs_dir():
@@ -466,6 +487,16 @@ def _legacy_leaves(d):
         yield d
 
 
+def _legacy_sub_pipelines(d):
+    """All 'wi_sub_pipeline' elements of a legacy json tree, in document order. (They are not nested.)"""
+    name = d.get('class_name') if isinstance(d, dict) else None
+    if name == 'pipeline':
+        for e in d.get('elements', []):
+            yield from _legacy_sub_pipelines(e)
+    elif name == 'wi_sub_pipeline':
+        yield d
+
+
 def legacy_clipper_nt_chunk(d):
     """The ``nt_chunk`` that the clippers of a legacy json tree agree on, or None.
 
@@ -485,8 +516,8 @@ def legacy_clipper_nt_chunk(d):
     return next(iter(values)) if values else None
 
 
-def legacy_chain_from_json(d, nbeams, nfreq, nfreq_coarse, nt_unpadded=None, nt_postpadding=None):
-    """Build the transform that a WHOLE legacy rf_pipelines json describes, at the given geometry.
+def legacy_chain_from_json(d, nfreq, nfreq_coarse, nt_unpadded=None, nt_postpadding=None):
+    """Build the transform that a WHOLE legacy rf_pipelines json describes, for data with the given numbers of channels.
 
     This is the entry point for a legacy file (``Pipeline.read_json_file`` and
     ``pirate_frb cfrb json2yaml`` both come here).
@@ -497,10 +528,6 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_coarse, nt_unpadded=None, nt_
     that common value -- which is then required: a chain whose clippers all have 0, or that
     has none, needs ``nt_unpadded`` given. A given ``nt_unpadded`` must equal it.
     ``nt_postpadding=None`` means 0: the old code had no postpadding.
-
-    THE BAND and the length of a time sample are not in a legacy file either. They are CHIME's (:data:`CHIME_FREQ_RANGE`,
-    :data:`CHIME_TIME_SAMPLE_MS`). The band matters for a ``badchannel_mask``, so if there is one, a note on stderr says so. (The old
-    code took it from the stream.)
 
     THE LAST ``mask_counter`` IS THE EXTRACTION POINT. The old CHIME L1 server saved the RFI
     mask at the last ``mask_counter`` of its chain, in document order, and used the others
@@ -514,11 +541,11 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_coarse, nt_unpadded=None, nt_
 
     Since every transform modifies one mask, at ``nfreq_coarse`` channels, some legacy chains
     cannot be read: a ``wi_sub_pipeline`` must downsample ``nfreq`` to ``nfreq_coarse`` channels,
-    with no downsampling in time and ``w_cutoff = 0``, and a clipper must run at ``nfreq_coarse``
-    channels, i.e. inside a ``wi_sub_pipeline`` unless ``nfreq == nfreq_coarse``. Such a chain is
-    refused with a message that says which element is the problem.
+    with no downsampling in time and ``w_cutoff = 0``. Such a chain is
+    refused with a message that says which element is the problem. And a clipper must run at ``nfreq_coarse``
+    channels, i.e. inside a ``wi_sub_pipeline`` unless ``nfreq == nfreq_coarse``. This is only noticed when the chain is initialized.
 
-    Returns the top-level transform, or None if the top-level element has no pirate
+    Returns the top-level transform (not initialized), or None if the top-level element has no pirate
     counterpart (a lone writer, say).
     """
 
@@ -538,10 +565,6 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_coarse, nt_unpadded=None, nt_
                          f" chain; pirate takes the mask at the RfiMaskExtractor, before them",
                          fd=2)
 
-    if any(e.get('class_name') == 'badchannel_mask' for e in leaves):
-        atomic_print(f'legacy_chain_from_json: assuming the band {CHIME_FREQ_RANGE} MHz for the badchannel_mask (it is not in the'
-                     f' legacy json)', fd=2)   # stderr, so that a converter writing yaml to stdout stays clean
-
     common = legacy_clipper_nt_chunk(d)
     if nt_unpadded is None:
         if common is None:
@@ -555,19 +578,18 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_coarse, nt_unpadded=None, nt_
     if nt_postpadding is None:
         nt_postpadding = 0
 
-    from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
-    from .cpp_transforms import GpuTransformParams      # here, not at module level: import cycle
-    config = DedispersionConfig.make_placeholder_for_rfi(
-        nfreq=nfreq, nfreq_coarse=nfreq_coarse, freq_min_MHz=CHIME_FREQ_RANGE[0], freq_max_MHz=CHIME_FREQ_RANGE[1],
-        time_sample_ms=CHIME_TIME_SAMPLE_MS, time_samples_per_chunk=nt_unpadded, nbeams=nbeams)
-    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
-    chain = transform_from_json_dict(d, GpuTransformParams(dedispersion_plan=plan, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding))
+    from .RfiMaskPipeline import RfiMaskPipeline        # here, not at module level: import cycle
+    from .cpp_transforms import GpuTransformParams
+    for e in _legacy_sub_pipelines(d):
+        RfiMaskPipeline.check_json_channels(e, nfreq, nfreq_coarse)
+
+    chain = transform_from_json_dict(d, GpuTransformParams(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding))
     check_no_search(chain, 'legacy_chain_from_json')
     return chain
 
 
 # CHIME's sample length: 384 FPGA counts of 2.56 us (bonsai's dt_sample). In milliseconds, as in a DedispersionConfig, and in seconds, as
-# returned by GpuTransformParams.get_dt_sample().
+# in GpuTransform.dt_sample.
 CHIME_TIME_SAMPLE_MS = 0.98304
 CHIME_DT_SAMPLE = 1.0e-3 * CHIME_TIME_SAMPLE_MS
 

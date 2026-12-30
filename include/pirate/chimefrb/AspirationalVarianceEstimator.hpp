@@ -56,24 +56,22 @@ struct AspirationalVarianceEstimator : public GpuTransform
     //   min_V_band    the same, for the median over the band.
     //   alpha         exponent of the frequency in W.
     //
-    // Throws std::runtime_error if an argument breaks these rules.
+    // Throws std::runtime_error if an argument breaks these rules. initialize() throws if the data break one of the geometry rules above.
     AspirationalVarianceEstimator(const Params &params, double max_drift, double max_sigma, double min_V_local, double min_V_band,
                                   double alpha);
 
-    const double dt_sample;
     const long nt_lookback;       // 'V' and 'W' start this many samples before the block: Params::detrender_nt_node
     const double max_drift;
     const double max_sigma;
     const double min_V_local;
     const double min_V_band;
     const double alpha;
-    const std::pair<double,double> freq_range;    // (lowest, highest), in MHz. Channel 0 has the HIGHEST frequency.
-
-    // Derived in the constructor.
-    const long line_halfwidth;    // in vbins: the line at vbin i is fitted to vbins i-line_halfwidth, ..., i+line_halfwidth
-    const long nfreq_local;       // channels of the local median (local_MHz, but at least nfreq_per_group channels)
-    const long nvbin_saved;       // nt_lookback/32 + line_halfwidth: the vbins in pstate
     const long nvbin_out;         // (nt_lookback + nt_padded)/32: the time length of V and W
+
+    // Known after initialize().
+    long line_halfwidth = 0;      // in vbins: the line at vbin i is fitted to vbins i-line_halfwidth, ..., i+line_halfwidth
+    long nfreq_local = 0;         // channels of the local median (local_MHz, but at least nfreq_per_group channels)
+    long nvbin_saved = 0;         // nt_lookback/32 + line_halfwidth: the vbins in pstate
 
     PipelineArray<float> pa_saved_S;        // pstate, (nbeams, nfreq, nvbin_saved)
     PipelineArray<float> pa_saved_nu;       // pstate, same shape
@@ -84,7 +82,7 @@ struct AspirationalVarianceEstimator : public GpuTransform
     PipelineArray<float> pa_local_median;   // scratch, (nbeams, nfreq/nfreq_per_group, nvbin_out). 0 = no usable channel
     PipelineArray<float> pa_band_median;    // scratch, (nbeams, 1, nvbin_out)
 
-    void declare_arrays(PipelineContext &ctx) override;
+    void initialize_checked(PipelineContext &ctx) override;
 
     // See GpuTransform::launch(). The intensity and the mask are only read.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,

@@ -15,7 +15,7 @@ The yaml form and the arguments are tested in test_joint_fit_transform.py.
 import numpy as np
 
 from . import JointSplineFitSettings, MaskFillingJointDetrender
-from .joint_fit_testutils import (DOCUMENTED_RCOND, EPS32, LARGE_EVERY, NUM_STREAMS, WELL_SPECTRUM_MIN, DenseProjection, check_stream, exact_tolerance, geometry_params, random_mask,
+from .joint_fit_testutils import (DOCUMENTED_RCOND, EPS32, LARGE_EVERY, NUM_STREAMS, WELL_SPECTRUM_MIN, DenseProjection, check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask,
                                   random_stream, unit_diagonal)
 from .ReferenceJointSplineFit import basis_matrix, gram_matrices, joint_detrend, per_sample
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
@@ -181,12 +181,17 @@ def random_rates(rng):
 
 
 def filler_from_rates(geometry, var_weight, w_clamp, floor, seed, max_iterations=0):
-    """A MaskFillingJointDetrender with the given rates per segment. It is built from the timescales that give these rates."""
+    """(transform, plan): a MaskFillingJointDetrender with the given rates per segment. It is built from the timescales that give these rates.
+
+    assert_rates() checks this, after the transform was initialized with the plan."""
     dt = 1.0e-3
-    t = MaskFillingJointDetrender(geometry_params(geometry, dt_sample=dt, seed=seed), dt * (32.0 / var_weight)**1.5, 32 * dt / w_clamp, floor,
+    t = MaskFillingJointDetrender(geometry_params(geometry, seed=seed), dt * (32.0 / var_weight)**1.5, 32 * dt / w_clamp, floor,
                                   settings=JointSplineFitSettings(max_iterations=max_iterations))
+    return (t, geometry_plan(geometry, dt_sample=dt))
+
+
+def assert_rates(t, var_weight, w_clamp):
     assert np.allclose([t.var_weight, t.w_clamp], [var_weight, w_clamp], rtol=1.0e-12)
-    return t
 
 
 # The largest difference of the output from that of a reference that runs on its own, relative to its 2-norm. MEASURED (3000 streams): at most 6e-4.
@@ -236,9 +241,10 @@ def check_kernels(rng, large=False, measure=None):
             assert name == 'w2', name
             c.roundings('the weights of fit 2', got, want)
 
-    t = filler_from_rates(s.geometry, var_weight, w_clamp, floor, s.seed, s.max_iterations)
+    (t, plan) = filler_from_rates(s.geometry, var_weight, w_clamp, floor, s.seed, s.max_iterations)
     make_reference = lambda joint_fit: ReferenceMaskFillingJointDetrender(F, U, P, h, nf, t.var_weight, t.w_clamp, floor, joint_fit)
-    check_stream(rng, s, t, make_reference, compare, state=('pa_state', 'state', state), own_tolerance=OWN_TOL, measure=measure)
+    check_stream(rng, s, t, make_reference, compare, state=('pa_state', 'state', state), own_tolerance=OWN_TOL, measure=measure, plan=plan)
+    assert_rates(t, var_weight, w_clamp)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -311,8 +317,9 @@ def check_invisibility(rng, measure=None):
 
     def run(goods):
         """The output of the second block, on its unpadded part; and per beam, whether a fit failed."""
-        t = filler_from_rates(geometry, 1.0e-9, 1.0e-9, 0.01, seed)
-        ctx = make_context(t)
+        (t, plan) = filler_from_rates(geometry, 1.0e-9, 1.0e-9, 0.01, seed)
+        ctx = make_context(t, plan)
+        assert_rates(t, 1.0e-9, 1.0e-9)
         ctx[t.pa_state][...] = cp.asarray(state)
         ctx.beam_ids = list(range(B))
         t0 = 128 * int(rng.integers(1, 2**30))

@@ -20,7 +20,7 @@ The yaml form and the arguments are tested in test_joint_fit_transform.py.
 import numpy as np
 
 from . import CautiousDetrender, JointSplineFitSettings
-from .joint_fit_testutils import (EPS32, LARGE_EVERY, NUM_STREAMS, STREAM_NBLOCKS, DenseProjection, check_stream, exact_tolerance, geometry_params,
+from .joint_fit_testutils import (EPS32, LARGE_EVERY, NUM_STREAMS, STREAM_NBLOCKS, DenseProjection, check_stream, exact_tolerance, geometry_params, geometry_plan,
                                   random_stream)
 from .ReferenceCautiousDetrender import ReferenceCautiousDetrender
 from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
@@ -438,9 +438,8 @@ def check_kernels(rng, large=False, measure=None):
     (dt, floor, lo) = (1.0e-3, float(np.exp(rng.uniform(np.log(0.01), 0))), float(rng.uniform(300, 600)))
     own_args = (-0.032 / np.log1p(-kappa), floor, float(rng.uniform(-2, 2)) if (rng.uniform() < 0.5) else 0.0)     # n_out_timescale, floor, spectral_index
     freq_range = (lo, lo * float(rng.uniform(1.1, 3)))
-    t = CautiousDetrender(geometry_params(s.geometry, dt_sample=dt, freq_range=freq_range, seed=s.seed), *own_args,
+    t = CautiousDetrender(geometry_params(s.geometry, seed=s.seed), *own_args,
                           settings=JointSplineFitSettings(max_iterations=s.max_iterations))
-    assert np.isclose(t.kappa, kappa, rtol=1.0e-12)
 
     def compare(c, name, got, want):
         if name == 'vbar':
@@ -456,7 +455,9 @@ def check_kernels(rng, large=False, measure=None):
                 assert np.array_equal(got[:, :h//32], want[:, :h//32]), f'the factor on the lookback is not that of the launch before, {c.where}'
 
     check_stream(rng, s, t, lambda joint_fit: ReferenceCautiousDetrender(F, U, P, dt, h, nf, *own_args, freq_range, joint_fit), compare,
-                 arrays={'V': [V[:, k].astype(np.float32) for k in range(n)]}, state=('pa_averages', 'averages', averages), own_tolerance=OWN_TOL, measure=measure)
+                 arrays={'V': [V[:, k].astype(np.float32) for k in range(n)]}, state=('pa_averages', 'averages', averages), own_tolerance=OWN_TOL, measure=measure,
+                 plan=geometry_plan(s.geometry, dt_sample=dt, freq_range=freq_range))
+    assert np.isclose(t.kappa, kappa, rtol=1.0e-12)
 
 
 def test_cautious_detrender(iteration=0, rng=None):

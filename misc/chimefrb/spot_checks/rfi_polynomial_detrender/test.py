@@ -43,7 +43,7 @@ import harness
 from pirate_frb.chimefrb.ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from pirate_frb.chimefrb.test_polynomial_detrender import (gate_bracket, random_weights,
                                                            random_intensity)
-from pirate_frb.chimefrb.utils import pack_rfi_mask, unpack_rfi_mask
+from pirate_frb.chimefrb.utils import make_placeholder_plan, pack_rfi_mask, unpack_rfi_mask
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 137
@@ -172,7 +172,6 @@ def main():
     gpu = None
     try:
         import cupy as cp
-        from pirate_frb import DedispersionConfig, DedispersionPlan
         from pirate_frb.chimefrb import GpuPolynomialDetrender, GpuTransformParams, PipelineContext
         gpu = (cp, GpuPolynomialDetrender)
     except ImportError:
@@ -196,13 +195,11 @@ def main():
         # The GPU takes an RFI mask, which can express weights 0 and 1 only.
         if (gpu is not None) and (axis == 'time') and np.all((x[1] == 0) | (x[1] == 1)):
             (cp, Gpu) = gpu
-            config = DedispersionConfig.make_placeholder_for_rfi(nfreq=F, nfreq_coarse=F, freq_min_MHz=400.0, freq_max_MHz=800.0,
-                                                                 time_sample_ms=0.98304, time_samples_per_chunk=T, nbeams=1)
-            params = GpuTransformParams(dedispersion_plan=DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False), nt_unpadded=T, nt_postpadding=0)
+            params = GpuTransformParams(nt_unpadded=T, nt_postpadding=0)
             det = Gpu(params, polydeg, epsilon, nt_chunk)
             gi = cp.asarray(x[0][None])
             gm = cp.asarray(pack_rfi_mask(x[1][None] > 0))
-            ctx = PipelineContext(det)
+            ctx = PipelineContext(det, make_placeholder_plan(1, F, F, T))
             ctx.allocate()
             det.launch(gi, gm, ctx)
             cp.cuda.get_current_stream().synchronize()

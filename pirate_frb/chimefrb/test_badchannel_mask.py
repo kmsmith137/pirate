@@ -26,11 +26,11 @@ would pass here. That is what misc/chimefrb/spot_checks/rfi_badchannel_mask/ is 
 
 import numpy as np
 
-from . import GpuBadChannelMask, ReferenceBadChannelMask
+from . import GpuBadChannelMask, PipelineContext, ReferenceBadChannelMask
 from .ReferenceBadChannelMask import FUDGE, badchannel_keep
 from ..utils import atomic_print
 from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples,
-                        make_context, random_good_samples, make_params)
+                        make_context, random_good_samples, make_params, make_plan)
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
@@ -184,7 +184,8 @@ def _check_kernel(cp, rng, verbose):
     (B, F, nfreq_coarse, T) = (c['B'], c['F'], c['nfreq_coarse'], c['T'])
     r = F // nfreq_coarse
 
-    g = GpuBadChannelMask(make_params(B, F, nfreq_coarse, T, 0, freq_range=c['band']), c['ranges'], c['warps'])
+    g = GpuBadChannelMask(make_params(T, 0), c['ranges'], c['warps'])
+    ctx = make_context(g, make_plan(B, F, nfreq_coarse, T, freq_range=c['band']))
     assert (g.nbeams, g.nfreq, g.nfreq_coarse, g.nt_unpadded, g.nt_postpadding, g.nt_padded) \
         == (B, F, nfreq_coarse, T, 0, T)
     assert g.nmasked == int((~c['keep']).sum())
@@ -197,7 +198,6 @@ def _check_kernel(cp, rng, verbose):
                                     np.repeat(good, r, axis=1))
     i_gpu = cp.asarray(intensity)
     m_gpu = cp.asarray(pack_rfi_mask(good))
-    ctx = make_context(g)
     assert (ctx.scratch_nbytes, ctx.pstate_nbytes, ctx.global_nbytes) == (0, 0, 0)
     g.launch(i_gpu, m_gpu, ctx)
 
@@ -377,7 +377,9 @@ def _check_keep(cp, rng, verbose):
     # The C++ port of the same arithmetic, read back through the 'keep' member. Exact: the
     # C++ forces the same two roundings the python does (see BadChannelMask.cu). The keep array
     # is at the resolution of the mask, which is all that matters here.
-    cxx = cp.asnumpy(GpuBadChannelMask(make_params(1, nfreq, nfreq, 32, 0, freq_range=(flo, fhi)), ranges).keep)
+    g = GpuBadChannelMask(make_params(32, 0), ranges)
+    PipelineContext(g, make_plan(1, nfreq, nfreq, 32, freq_range=(flo, fhi)))
+    cxx = cp.asnumpy(g.keep)
     if not np.array_equal(cxx, got):
         f = int(np.flatnonzero(cxx != got)[0])
         raise AssertionError(
@@ -420,7 +422,8 @@ def _check_production(cp):
     assert np.array_equal(keep, expected), 'the production mask at 1024 channels has changed'
     assert int((keep == 0).sum()) == 129
 
-    g = GpuBadChannelMask(make_params(1, 16384, 1024, 64, 0), PRODUCTION_MASK_RANGES)
+    g = GpuBadChannelMask(make_params(64, 0), PRODUCTION_MASK_RANGES)
+    ctx = make_context(g, make_plan(1, 16384, 1024, 64))
     assert (g.nfreq, g.nfreq_coarse, g.nmasked) == (16384, 1024, 129)
     assert np.array_equal(cp.asnumpy(g.keep), expected), 'the C++ conversion of the production mask differs'
     assert g.mask_ranges == [tuple(r) for r in PRODUCTION_MASK_RANGES]
@@ -429,7 +432,7 @@ def _check_production(cp):
     # The production chain: 16384 channels of intensity and 1024 of the mask, which is masked
     # in exactly those 129 channels.
     m = cp.full((1, 1024, 2), 0xffffffff, dtype=cp.uint32)
-    g.launch(cp.zeros((1, 16384, 64), dtype=cp.float32), m, make_context(g))
+    g.launch(cp.zeros((1, 16384, 64), dtype=cp.float32), m, ctx)
     good = np.ones((1, 1024, 64), dtype=bool)
     good[:, expected == 0] = False
     assert np.array_equal(cp.asnumpy(m), pack_rfi_mask(good)), 'the production bad-channel mask has changed'
@@ -444,14 +447,15 @@ def _check_production(cp):
     assert masked([(800.0 - 7*400.0/1024, 800.0)]) == list(range(7)), 'a channel-aligned range'
 
     # The lower half of the band alone, with the same channels: they are masked as in the whole band.
-    g = GpuBadChannelMask(make_params(1, 8192, 512, 64, 0, freq_range=(400.0, 600.0)), PRODUCTION_MASK_RANGES)
+    g = GpuBadChannelMask(make_params(64, 0), PRODUCTION_MASK_RANGES)
+    PipelineContext(g, make_plan(1, 8192, 512, 64, freq_range=(400.0, 600.0)))
     assert np.array_equal(cp.asnumpy(g.keep), expected[512:]), 'the production ranges at 400-600 MHz'
 
 
 def _check_raises():
     """The inputs that both conversions refuse. A malformed range is caught by the python __init__ of GpuBadChannelMask."""
 
-    params = make_params(1, 1024, 1024, 64, 0)
+    params = make_params(64, 0)
     for ranges in ([(500.0, 500.0)], [(501.0, 500.0)], [(410.0, 420.0), (350.0, 300.0)], [(410.0, float('nan'))]):
         _expect_raise(ValueError, badchannel_keep, ranges, 1024, 400.0, 800.0)
         _expect_raise(RuntimeError, GpuBadChannelMask, params, ranges, match='lo < hi')
@@ -468,14 +472,14 @@ def _check_arguments(cp):
     At 8 mask channels over 400-800 MHz, (500, 510) masks channel 5 and nothing else."""
 
     ranges = [(500.0, 510.0)]
-    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 16, 8, 32, 0), ranges, 5)   # warps_per_block
+    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(32, 0), ranges, 5)   # warps_per_block
 
-    g = GpuBadChannelMask(make_params(2, 16, 8, 64, 0), ranges)
+    g = GpuBadChannelMask(make_params(64, 0), ranges)
+    ctx = make_context(g, make_plan(2, 16, 8, 64))
     assert g.nmasked == 1 and np.array_equal(cp.asnumpy(g.keep), [1, 1, 1, 1, 1, 0, 1, 1])
 
     i = cp.zeros((2, 16, 64), dtype=cp.float32)
     m = cp.zeros((2, 8, 2), dtype=cp.uint32)
-    ctx = make_context(g)
     s = dict(ctx=ctx)
     _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 9, 2), dtype=cp.uint32), **s)     # wrong nfreq_coarse
     _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 3), dtype=cp.uint32), **s)     # wrong nt_padded/32

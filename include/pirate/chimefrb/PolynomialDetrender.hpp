@@ -86,7 +86,7 @@ struct GpuPolynomialDetrender : public GpuTransform
     // the first kernel computes for the second (see the .cu file).
     PipelineArray<float> pa_records;
 
-    void declare_arrays(PipelineContext &ctx) override;
+    void initialize_checked(PipelineContext &ctx) override;
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.

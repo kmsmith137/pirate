@@ -32,7 +32,7 @@ struct JointDetrender : public JointFitTransform
 
     PipelineArray<float> pa_W;    // global, (nbeams, nfreq, nt_window/32): starts nt_node samples BEFORE the block. Only with weights
 
-    void declare_arrays(PipelineContext &ctx) override;
+    void initialize_checked(PipelineContext &ctx) override;
 
 private:
     void launch_fits(FitWindow &w, PipelineContext &ctx) const override;

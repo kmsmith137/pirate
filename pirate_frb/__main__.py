@@ -1904,16 +1904,15 @@ def parse_cfrb_json2yaml(subparsers):
     parser.set_defaults(func=cfrb_json2yaml)
     parser.add_argument('json_file', metavar='PIPELINE_JSON',
                         help='a legacy rf_pipelines chain (e.g. misc/chimefrb/configs/21-03-07-low-latency-uniform-badchannel-mask-noplot.json)')
-    parser.add_argument('--nbeams', type=int, default=1, help='beams the chain is BUILT at (default 1)')
-    parser.add_argument('--nfreq', type=int, default=16384, help='channels the chain is BUILT at (default 16384, the full CHIME band)')
+    parser.add_argument('--nfreq', type=int, default=16384, help='channels of the data (default 16384, the full CHIME band)')
     parser.add_argument('--nfreq-coarse', type=int, default=CHIME_NFREQ_COARSE,
-                        help=f'channels of the RFI mask the chain is BUILT at (default {CHIME_NFREQ_COARSE}, the coarse'
+                        help=f'channels of the RFI mask (default {CHIME_NFREQ_COARSE}, the coarse'
                              f' channels of CHIME\'s data)')
     parser.add_argument('--nt-unpadded', type=int, default=None, metavar='N',
-                        help='the block length the chain is BUILT at (default: the nt_chunk the legacy clippers agree on;'
+                        help='the block length (default: the nt_chunk the legacy clippers agree on;'
                              ' required if they all have 0; if given, it must equal theirs)')
     parser.add_argument('--nt-postpadding', type=int, default=0, metavar='P',
-                        help='the samples after each block that the chain also sees, which it is BUILT at (default 0, as in the'
+                        help='the samples after each block that the chain also sees (default 0, as in the'
                              ' old code)')
     parser.add_argument('-w', '--width', type=int, default=YAML_WIDTH, metavar='COLS',
                         help=f"wrap each transform's parameters at COLS columns (default {YAML_WIDTH});"
@@ -1928,18 +1927,17 @@ def cfrb_json2yaml(args):
     exactly one at the top level. The other elements of the chain, such as the detrenders after it,
     are printed to stderr: they belong in a pipeline file.
 
-    The geometry flags are needed to BUILD the chain -- every transform is constructed for a
-    block shape. The yaml does not record the geometry. The block length defaults to the legacy
+    The geometry flags are needed since not every chain can run at every block shape, and one that can't is
+    refused. The yaml does not record the geometry. The block length defaults to the legacy
     clippers' common nt_chunk (chimefrb.utils.legacy_chain_from_json, which also refuses
     clippers that disagree). The chain's last mask_counter becomes an RfiMaskExtractor and the
     others are skipped (chimefrb.utils.legacy_chain_from_json). Notes from the conversion
-    (elements skipped because they have no pirate counterpart, the CHIME band assumed for
-    badchannel_mask, a clipper after the extraction point) go to stderr, so that stdout is
-    clean yaml.
+    (elements skipped because they have no pirate counterpart, a clipper after the extraction point)
+    go to stderr, so that stdout is clean yaml.
 
     """
-    from .chimefrb import Pipeline, RfiMaskPipeline
-    from .chimefrb.utils import legacy_chain_from_json, pipeline_yaml_header, read_json, yaml_string
+    from .chimefrb import Pipeline, PipelineContext, RfiMaskPipeline
+    from .chimefrb.utils import legacy_chain_from_json, make_placeholder_plan, pipeline_yaml_header, read_json, yaml_string
 
     # Below 40, every parameter wraps (a transform's opening '- {class_name: ...,' is
     # already ~38 columns) and the inline form buys nothing; pyyaml would also silently
@@ -1948,12 +1946,14 @@ def cfrb_json2yaml(args):
         sys.exit(f'pirate_frb cfrb json2yaml: expected -w/--width >= 40, got {args.width}')
 
     try:
-        chain = legacy_chain_from_json(read_json(args.json_file), args.nbeams, args.nfreq, args.nfreq_coarse,
+        chain = legacy_chain_from_json(read_json(args.json_file), args.nfreq, args.nfreq_coarse,
                                        nt_unpadded=args.nt_unpadded, nt_postpadding=args.nt_postpadding)
+        if chain is None:
+            sys.exit(f'{args.json_file}: the top-level element has no pirate counterpart')
+        # Initializes the chain, only to see whether it can run at this geometry.
+        PipelineContext(chain, make_placeholder_plan(1, args.nfreq, args.nfreq_coarse, chain.nt_unpadded))
     except (ValueError, RuntimeError) as e:
         sys.exit(f'pirate_frb cfrb json2yaml: {args.json_file}: {e}')
-    if chain is None:
-        sys.exit(f'{args.json_file}: the top-level element has no pirate counterpart')
 
     elements = chain.transforms if isinstance(chain, Pipeline) else [chain]
     rfi = [t for t in elements if isinstance(t, RfiMaskPipeline)]
@@ -1971,7 +1971,7 @@ def cfrb_json2yaml(args):
     # clippers). The 'pirate_frb' prefix is literal (argv[0] is the __main__.py path under
     # 'python -m pirate_frb').
     cmdline = (f'pirate_frb cfrb json2yaml {shlex.quote(args.json_file)}'
-               f' --nbeams {args.nbeams} --nfreq {args.nfreq} --nfreq-coarse {args.nfreq_coarse}'
+               f' --nfreq {args.nfreq} --nfreq-coarse {args.nfreq_coarse}'
                f' --nt-unpadded {chain.nt_unpadded} --nt-postpadding {chain.nt_postpadding}'
                f' -w {args.width}')
     header = (f'# Created with: {cmdline}\n\n'
@@ -2068,7 +2068,8 @@ def cfrb_time_pipeline(args):
 
     for nbeams in args.nbeams:
         try:
-            chain = config.build_chain(nbeams, classes=classes, ntransforms=args.ntransforms)
+            chain = config.build_chain(classes=classes, ntransforms=args.ntransforms)
+            ctx = PipelineContext(chain, config.build_plan(chain, nbeams))
         except (ValueError, RuntimeError) as e:
             sys.exit(f'pirate_frb cfrb time_pipeline: {e}' + (' (--ntransforms N leaves out the last transforms)' if (nbeams > 1) else ''))
 
@@ -2083,7 +2084,6 @@ def cfrb_time_pipeline(args):
         # The transforms keep their state from launch to launch, as in a stream of blocks. The blocks here
         # are unrelated, so the history means nothing, but costs the same. Likewise t0 advances by
         # nt_unpadded per chunk, and iblock by 1.
-        ctx = PipelineContext(chain)
         ctx.allocate()
         ctx.beam_ids = list(range(nbeams))
         ctx.t0 = 0

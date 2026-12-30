@@ -50,8 +50,8 @@ import numpy as np
 
 from ..pirate_pybind11 import launch_sweep_sums, launch_sweep_weights
 from .GpuPythonTransform import GpuPythonTransform
-from .SweepWeightTables import (CORRELATED_DISTANCE, NGROUPS, NT_CELL, Q_MAX, SweepWeightTables, read_loss_correction,
-                                read_typical_noise)
+from .SweepWeightTables import (CORRELATED_DISTANCE, NGROUPS, NT_CELL, Q_MAX, SweepWeightTables, check_loss_correction,
+                                check_typical_noise, read_loss_correction, read_typical_noise)
 from .utils import get_search_config
 
 
@@ -132,7 +132,7 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
     In a prelude block (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.iblock`` must count the blocks 0, 1, 2,
     ..., since the dedisperser starts at block 0 too. One beam only. It doesn't wait for the GPU.
 
-    **Start-up time.** Constructing the :class:`PipelineContext` takes about 10 seconds at CHIME's size, since the transform computes tables
+    **Start-up time.** The constructor only reads the two data files. Constructing the :class:`PipelineContext` takes about 10 seconds at CHIME's size, since the transform computes tables
     that depend on the dedispersion config and the detrender. They are kept for the next AspirationalSnrmapWeights, if it has the
     same parameters. The tables need 0.6 GB of GPU memory.
 
@@ -157,25 +157,28 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
 
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
-    - ``config`` -- the DedispersionConfig.
     - ``nt_node``, ``nfreq_intervals`` (int) -- the splines of the detrender, from ``params``.
     - ``min_neff`` (float), ``channel_correlation`` (array), ``typical_noise``, ``loss_correction`` (str) -- the constructor's
       arguments.
-    - ``tables`` -- the ``SweepWeightTables``, with its arrays in host memory. None before the context is constructed.
-    - ``ntrees`` (int), ``wt_shapes`` (list of tuple) -- number of trees, shapes of the globals ``snrmap_weights_{i}``.
     - ``nblocks`` (int) -- blocks so far, the prelude not included.
+
+    The rest is only defined after the initialization:
+
+    - ``config`` -- the DedispersionConfig.
+    - ``tables`` -- the ``SweepWeightTables``, with its arrays in host memory.
+    - ``ntrees`` (int), ``wt_shapes`` (list of tuple) -- number of trees, shapes of the globals ``snrmap_weights_{i}``.
     - ``q`` (list) -- the share of the noise that survives the detrender, in the last block: a cupy array of shape (ncells, N, P), where
       ``ncells`` is a divisor of ``ndm_wt``. None before the first block.
     """
 
     def __init__(self, params, *, min_neff, channel_correlation, typical_noise, loss_correction):
-        """Reads the two data files. The tables are computed later, see the class docstring.
+        """Checks the arguments, and reads the two data files. The tables are computed by the initialization.
 
         Parameters
         ----------
         params : GpuTransformParams
-            For one beam. It must have the splines of the detrender. See the class docstring for the requirements on the dedispersion
-            config. Early triggers and any set of subbands are allowed.
+            It must have the splines of the detrender. The dedispersion config must have one beam. See the class docstring for the other
+            requirements on it. Early triggers and any set of subbands are allowed.
         min_neff : float
             In [0,1): smallest effective number of channels, as a fraction of the channels of the subband.
         channel_correlation : list of float, or None
@@ -190,27 +193,19 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
         Raises
         ------
         ValueError
-            On an argument that is not allowed, or if a file is for another dedispersion config or another detrender.
+            On an argument that is not allowed, or if the second file is for another detrender. The initialization raises it if the
+            dedispersion config is not allowed, or if a file is for another one.
         """
 
         super().__init__(params)
         name = type(self).__name__
 
-        config = get_search_config(params, name)
         self.uses_dedispersion_weights = True
         params.require_detrender(name)
         (nt_unpadded, nt_postpadding) = (params.nt_unpadded, params.nt_postpadding)
         (nt_node, nfreq_intervals) = (params.detrender_nt_node, params.detrender_nfreq_intervals)
         if nt_unpadded % NT_CELL:
             raise ValueError(f'{name}: expected nt_unpadded to be a multiple of {NT_CELL}, got {nt_unpadded}')
-        for (i, t) in enumerate(config.primary_trees):
-            if (int(t.wt_time_downsampling) << i) != NT_CELL:
-                raise ValueError(f'{name}: expected weights with a time resolution of {NT_CELL} input samples in all trees, but'
-                                 f' primary tree {i} has wt_time_downsampling={t.wt_time_downsampling}, i.e. {t.wt_time_downsampling << i} input samples')
-            if int(t.wt_dm_downsampling) % 4:
-                raise ValueError(f'{name}: expected wt_dm_downsampling to be a multiple of 4, got {t.wt_dm_downsampling}')
-        if int(config.toplevel_tree_rank) < 8:
-            raise ValueError(f'{name}: expected toplevel_tree_rank >= 8, got {config.toplevel_tree_rank}')
 
         if (nt_node < 32) or (nt_node % 32):
             raise ValueError(f'{name}: expected nt_node to be a positive multiple of 32, got {nt_node}')
@@ -225,7 +220,6 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
         if (self.channel_correlation.shape != (CORRELATED_DISTANCE,)) or not np.all(np.abs(self.channel_correlation) < 1):
             raise ValueError(f'{name}: expected channel_correlation to be {CORRELATED_DISTANCE} numbers between -1 and 1, or None, got {channel_correlation}')
 
-        self.config = config
         self.nt_node = nt_node
         self.nfreq_intervals = nfreq_intervals
         self.min_neff = float(min_neff)
@@ -233,17 +227,12 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
         self.loss_correction = None if (loss_correction is None) else str(loss_correction)
 
         self._detrender = dict(nt_node=nt_node, nfreq_intervals=nfreq_intervals, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding)
-        self._typical_noise = read_typical_noise(self.typical_noise, self.config)
+        self._typical_noise = read_typical_noise(self.typical_noise)
         self._loss_correction = None
         if self.loss_correction is not None:
-            self._loss_correction = read_loss_correction(self.loss_correction, self.config, **self._detrender)
+            self._loss_correction = read_loss_correction(self.loss_correction, **self._detrender)
 
-        trees = params.dedispersion_plan.trees
-        self.ntrees = len(trees)
-        self.wt_shapes = [(1, int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in trees]
-        self.tables = None
         self.nblocks = 0
-        self.q = [None] * self.ntrees
 
 
     _yaml_keys = ('min_neff', 'channel_correlation', 'typical_noise', 'loss_correction')
@@ -260,11 +249,39 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
         return cls(params, **{k: d[k] for k in cls._yaml_keys})
 
 
-    def declare_arrays(self, ctx):
+    def _init_config(self):
+        """The first part of the initialization: checks the dedispersion config, and that the data files are for it."""
+
+        name = type(self).__name__
+        self.config = config = get_search_config(self)
+
+        for (i, t) in enumerate(config.primary_trees):
+            if (int(t.wt_time_downsampling) << i) != NT_CELL:
+                raise ValueError(f'{name}: expected weights with a time resolution of {NT_CELL} input samples in all trees, but'
+                                 f' primary tree {i} has wt_time_downsampling={t.wt_time_downsampling}, i.e. {t.wt_time_downsampling << i} input samples')
+            if int(t.wt_dm_downsampling) % 4:
+                raise ValueError(f'{name}: expected wt_dm_downsampling to be a multiple of 4, got {t.wt_dm_downsampling}')
+        if int(config.toplevel_tree_rank) < 8:
+            raise ValueError(f'{name}: expected toplevel_tree_rank >= 8, got {config.toplevel_tree_rank}')
+
+        check_typical_noise(self.typical_noise, self._typical_noise, config)
+        if self.loss_correction is not None:
+            check_loss_correction(self.loss_correction, self._loss_correction, config)
+
+        trees = self.dedispersion_plan.trees
+        self.ntrees = len(trees)
+        self.wt_shapes = [(1, int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in trees]
+        self.q = [None] * self.ntrees
+
+
+    def initialize_checked(self, ctx):
         import cupy as cp
         import cupyx.scipy.sparse
 
-        self.tables = _get_tables(self.config, self._typical_noise, self._loss_correction, self.channel_correlation, **self._detrender)
+        self._init_config()
+        self.tables = _get_tables(self.config, (self._typical_noise['W'], self._typical_noise['V']),
+                                  None if (self._loss_correction is None) else self._loss_correction['trees'],
+                                  self.channel_correlation, **self._detrender)
         trees = self.tables.trees
         self._output_times = [self._find_output_times(t) for t in trees]
 

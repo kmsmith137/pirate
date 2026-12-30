@@ -41,7 +41,7 @@ struct GpuNestedBoxClipper : public GpuTransform
 {
     // A box size is {frequency channels, time samples}. All four numbers are powers of two.
     //
-    //   outer    at least {2,2}. nfreq must be a multiple of outer[0], and nt_unpadded of outer[1].
+    //   outer    at least {2,2}. nfreq must be a multiple of outer[0] (checked by initialize()), and nt_unpadded of outer[1].
     //   inner    at most 'outer'.
     //   sigma    threshold, > 0.
     //   lags     {first, last} time lag, in units of inner[1], with 1 <= first <= last <
@@ -49,7 +49,7 @@ struct GpuNestedBoxClipper : public GpuTransform
     //   memory   {time constant in seconds, smallest flagged fraction}. If empty, then the flags of a
     //            block don't depend on earlier blocks.
     //
-    // The mask must have the resolution of the intensity (nfreq_coarse == nfreq).
+    // The mask must have the resolution of the intensity (nfreq_coarse == nfreq, checked by initialize()).
     //
     // Throws std::runtime_error if an argument breaks these rules, or those of GpuTransform.
     GpuNestedBoxClipper(const Params &params,
@@ -62,7 +62,6 @@ struct GpuNestedBoxClipper : public GpuTransform
     const double sigma;
     const std::optional<std::array<long,2>> lags;
     const std::optional<std::array<double,2>> memory;
-    const std::optional<double> dt_sample;    // length of a time sample in seconds. Empty if 'memory' is.
 
     // Scratch arrays.
     PipelineArray<float> pa_mean, pa_var;  // (nbeams*nfreq,)
@@ -74,7 +73,7 @@ struct GpuNestedBoxClipper : public GpuTransform
     // the flagged fraction, per half outer box in frequency.
     PipelineArray<float> pa_average;
 
-    void declare_arrays(PipelineContext &ctx) override;
+    void initialize_checked(PipelineContext &ctx) override;
 
     // See GpuTransform::launch(). The intensity is only read, and bits of the RFI mask are cleared.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,

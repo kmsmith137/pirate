@@ -192,7 +192,8 @@ void GpuIntensityClipper::time_selected()
         CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
     }
 
-    const Params params = Params::make_for_timing(B, F, F, T, /*nt_postpadding=*/0);
+    const Params params = Params::make_for_timing(T, /*nt_postpadding=*/0);
+    const shared_ptr<DedispersionPlan> plan = make_plan_for_timing(B, F, F, T);
 
     for (const TimingConfig &c: configs) {
         const long F_ds = F / c.Df;
@@ -201,6 +202,7 @@ void GpuIntensityClipper::time_selected()
 
         GpuIntensityClipper probe(params, c.axis, c.sigma, c.Df, c.Dt,
                                   c.niter, c.iter_sigma, two_pass);
+        PipelineContext probe_ctx(probe, plan);      // (initializes it)
         GpuWrmsKernel wprobe(probe.wrms_L, c.niter, c.iter_sigma, two_pass);
 
         // Predicted global memory traffic. With I the full-resolution intensity, M the mask
@@ -233,7 +235,7 @@ void GpuIntensityClipper::time_selected()
         for (long W: warp_counts) {
             GpuIntensityClipper ic(params, c.axis, c.sigma, c.Df, c.Dt,
                                    c.niter, c.iter_sigma, two_pass, W);
-            PipelineContext ctx(ic);
+            PipelineContext ctx(ic, plan);
             ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);

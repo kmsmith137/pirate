@@ -24,7 +24,7 @@ from ..utils import atomic_print
 from . import (CautiousDetrender, CautiousVarianceEstimator, JointDetrender, JointFitTransform, JointSplineFitSettings, MaskFillingJointDetrender,
                Pipeline, PipelineContext)
 from .test_pipeline import _expect_raise
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_transform
+from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_plan, make_transform
 from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, transform_from_yaml_dict, yaml_string
 
 
@@ -61,8 +61,10 @@ TRANSFORMS = {
 
 
 def _make(name, geometry, nt_node, nfreq_intervals, **kwargs):
-    """The transform ``name`` of TRANSFORMS. ``kwargs`` replaces some of its arguments there, or is ``settings``."""
-    return make_transform(TRANSFORMS[name]['cls'], geometry, nt_node=nt_node, nfreq_intervals=nfreq_intervals, **{**TRANSFORMS[name]['args'], **kwargs})
+    """The transform ``name`` of TRANSFORMS. ``kwargs`` replaces some of its arguments there, or is ``settings``.
+
+    From the geometry, it only gets the length of the block. The rest is for make_plan()."""
+    return make_transform(TRANSFORMS[name]['cls'], geometry, nt_node=nt_node, nfreq_intervals=nfreq_intervals, **{**TRANSFORMS[name]['args'], **kwargs})[0]
 
 
 def _make_source(name, geometry, nt_node):
@@ -72,19 +74,29 @@ def _make_source(name, geometry, nt_node):
     inputs = TRANSFORMS[name]['reads']
     if not inputs:
         return []
-    source = ToyGlobalSource(make_params(*geometry), {x: (shapes[x], 'float32') for x in inputs})
+    source = ToyGlobalSource(make_params(*geometry[3:]), {x: (shapes[x], 'float32') for x in inputs})
     source.values.update({x: np.float32(1.0) for x in inputs})
     return [source]
 
 
 def _check_arguments(name):
-    """What the constructor refuses: first the arguments that all transforms share, then those of its own. And a boolean in the yaml form."""
+    """What the constructor refuses: first the arguments that all transforms share, then those of its own. And a boolean in the yaml form.
+
+    With later=True, it is the second stage of the initialization that refuses it, since the constructor doesn't know the data."""
     g = dict(nbeams=2, nfreq=64, nfreq_coarse=64, nt_unpadded=128, nt_postpadding=64)
 
-    def refused(exc, match, **bad):
+    def refused(exc, match, later=False, **bad):
         geometry = [bad.pop(k, v) for (k, v) in g.items()]
         args = {**dict(nt_node=64, nfreq_intervals=2), **bad}
-        _expect_raise(exc, lambda: _make(name, geometry, **args), match=match)
+        if later:
+            _expect_raise(exc, PipelineContext, _make(name, geometry, **args), make_plan(*geometry), match=match)
+        else:
+            _expect_raise(exc, lambda: _make(name, geometry, **args), match=match)
+
+    def allowed(geometry, *args, **kwargs):
+        t = _make(name, geometry, *args, **kwargs)
+        PipelineContext(Pipeline(_make_source(name, geometry, args[0]) + [t]), make_plan(*geometry))
+        return t
 
     (cls, own_args) = (TRANSFORMS[name]['cls'], TRANSFORMS[name]['args'])
     refused(RuntimeError, f"{cls.__name__}: the parameters 'detrender_nt_node' and 'detrender_nfreq_intervals'", nt_node=0, nfreq_intervals=0)
@@ -95,10 +107,10 @@ def _check_arguments(name):
     for nt_postpadding in (0, 32, 96):
         refused(RuntimeError, f'{cls.__name__}: expected nt_unpadded and nt_postpadding', nt_postpadding=nt_postpadding)
     refused(RuntimeError, 'at most 15', nt_unpadded=16 * 64)
-    for nfreq_intervals in (5, 8):                           # 64 channels are enough for 4 intervals
-        refused(RuntimeError, 'nfreq_intervals', nfreq_intervals=nfreq_intervals)
-    refused(RuntimeError, '16 or 1', nfreq_coarse=32)
-    refused(RuntimeError, 'multiple of 16', nfreq=72, nfreq_coarse=72)
+    refused(RuntimeError, 'nfreq_intervals', nfreq_intervals=8)
+    refused(RuntimeError, 'nfreq_intervals', later=True, nfreq_intervals=5)             # 64 channels are enough for 4 intervals
+    refused(RuntimeError, '16 or 1', later=True, nfreq_coarse=32)
+    refused(RuntimeError, 'multiple of 16', later=True, nfreq=72, nfreq_coarse=72)
     refused(TypeError, 'incompatible', settings=16)
 
     # With simulated noise, nt_unpadded must be a multiple of 128.
@@ -107,16 +119,15 @@ def _check_arguments(name):
     if has_noise:
         _expect_raise(RuntimeError, _make, name, geometry, 64, 2, match='multiple of 128')
     else:
-        _make(name, geometry, 64, 2)
+        allowed(geometry, 64, 2)
     for (k, v) in own_args.items():
         if isinstance(v, float):
             refused(TypeError, 'incompatible', **{k: str(v)})
     for (k, bad) in TRANSFORMS[name]['refused']:
         refused(RuntimeError, k, **{k: bad})
     if 'variance_timescale' in own_args:
-        refused(RuntimeError, 'var_weight', variance_timescale=0.1)
-    allowed = {k: v for (k, v) in dict(mask_fill_variance_floor=1.0).items() if k in own_args}      # this is at the limit
-    _make(name, list(g.values()), 64, 2, **allowed)
+        refused(RuntimeError, 'var_weight', later=True, variance_timescale=0.1)
+    allowed(list(g.values()), 64, 2, **{k: v for (k, v) in dict(mask_fill_variance_floor=1.0).items() if k in own_args})      # this is at the limit
 
     # In C++, true would be 1.
     t = _make(name, list(g.values()), 64, 2)
@@ -148,9 +159,9 @@ def _check_yaml(rng, name):
     What is in GpuTransformParams is not in the yaml form. (_check_params() in test_pipeline.py tests what happens if a parameter is missing.)"""
     g = (int(rng.integers(1, 3)), 64, int(rng.choice([4, 64])), 128, 64)
     lo = float(rng.uniform(300, 600))
-    values = dict(dt_sample=float(rng.uniform(0.5e-3, 1.5e-3)), seed=int(rng.integers(1, 1 << 62)), nt_node=int(rng.choice([32, 64])),
-                  nfreq_intervals=int(rng.integers(1, 5)), freq_range=(lo, 2 * lo))
-    params = make_params(*g, **values)
+    values = dict(seed=int(rng.integers(1, 1 << 62)), nt_node=int(rng.choice([32, 64])), nfreq_intervals=int(rng.integers(1, 5)))
+    params = make_params(*g[3:], **values)
+    plan = make_plan(*g, dt_sample=float(rng.uniform(0.5e-3, 1.5e-3)), freq_range=(lo, 2 * lo))
     (cls, args) = (TRANSFORMS[name]['cls'], TRANSFORMS[name]['args'])
     own_args = {k: (v * float(rng.uniform(0.5, 1.0)) if isinstance(v, float) else v) for (k, v) in args.items() if k in cls.yaml_keys}
     d = {'class_name': cls.__name__, **own_args}
@@ -159,10 +170,10 @@ def _check_yaml(rng, name):
     t = transform_from_yaml_dict(d, params)
     assert isinstance(t, cls) and (t.to_yaml_dict() == d), f'{name}: {t.to_yaml_dict()}, not {d}'
     values.update({k: d[k] for k in cls.yaml_keys})
-    values.update(dt_sample=params.get_dt_sample())            # can differ in the last bit, since the config has milliseconds
-    has_dt = [k for k in ('dt_sample', 'freq_range') if hasattr(t, k)]
-    for k in ('nt_node', 'nfreq_intervals', *has_dt, *args):
+    for k in ('nt_node', 'nfreq_intervals', *args):
         assert getattr(t, k) == values[k], f'{name}: {k} = {getattr(t, k)}, not {values[k]}'
+    PipelineContext(Pipeline(_make_source(name, g, params.detrender_nt_node) + [t]), plan)
+    assert (t.dt_sample, t.freq_range) == (1.0e-3 * plan.config.time_sample_ms, (lo, 2 * lo)) and (t.to_yaml_dict() == d), name
 
     def refused(d, match):
         _expect_raise(ValueError, transform_from_yaml_dict, d, params, match=match)
@@ -177,7 +188,7 @@ def _check_yaml(rng, name):
 def _check_old_class_names():
     """Older yaml files are refused, with a message that says what to write instead."""
     for (name, weights) in (('GpuJointDetrender', 'null'), ('WeightedJointDetrender', 'W')):
-        _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': name, 'nt_node': 32, 'nfreq_intervals': 2}, make_params(1, 64, 64, 128, 64),
+        _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': name, 'nt_node': 32, 'nfreq_intervals': 2}, make_params(128, 64),
                       match=f"Write 'class_name: JointDetrender', and add the key 'weights: {weights}'")
 
 
@@ -186,14 +197,15 @@ def _check_globals(name):
 
     And the length of the prelude, which a pipeline takes from its transforms."""
     g = (1, 64, 64, 128, 64)
+    plan = make_plan(*g)
     make_chain = lambda n: Pipeline(_make_source(name, g, 64) + [_make(name, g, 64, 2) for _ in range(n)])
     for x in TRANSFORMS[name]['reads']:
-        _expect_raise(RuntimeError, PipelineContext, _make(name, g, 64, 2), match=f"global '{x}'")
+        _expect_raise(RuntimeError, PipelineContext, _make(name, g, 64, 2), plan, match=f"global '{x}'")
     chain = make_chain(1)
-    ctx = PipelineContext(chain)
+    ctx = PipelineContext(chain, plan)
     for x in TRANSFORMS[name]['creates']:
         assert ctx.has_global(x), f'{name}: no global {x}'
-        _expect_raise(RuntimeError, PipelineContext, make_chain(2), match="can't create global")
+        _expect_raise(RuntimeError, PipelineContext, make_chain(2), plan, match="can't create global")
     assert np.isclose(chain.prelude_timescale, TRANSFORMS[name].get('prelude', 0.0), rtol=1.0e-12, atol=0), f'{name}: {chain.prelude_timescale}'
 
 
@@ -214,7 +226,7 @@ def _check_launches(rng, name):
     for method in ('launch', 'launch_timed', 'launch_for_test'):
         t = _make(name, g, nt_node, nf)
         source = _make_source(name, g, nt_node)
-        ctx = make_context(Pipeline(source + [t]))
+        ctx = make_context(Pipeline(source + [t]), make_plan(*g))
         ctx.beam_ids = [7 + b for b in range(B)]
         runs.append((method, t, source, ctx))
 
@@ -255,7 +267,7 @@ def _check_refused_launches(rng, name):
     runs = []
     for _ in range(2):
         chain = Pipeline(_make_source(name, g, 32) + [_make(name, g, 32, 1)])
-        runs.append((chain, make_context(chain)))
+        runs.append((chain, make_context(chain, make_plan(*g))))
     refused = ((dict(beam_ids=[], t0=0), 'expected known'), (dict(beam_ids=[0, 1], t0=-1), 'expected known'),
                (dict(beam_ids=[0, 1], t0=64), 'multiple of 128'), (dict(beam_ids=[0, 2], t0=0), 'consecutive'))
     for k in range(2):
@@ -323,7 +335,7 @@ def time_selected():
             source = _make_source(name, g, nt_node)
             for s in source:
                 s.values.update({x: (variance if (x == 'V') else 1 / variance) for x in s.values})
-            ctx = make_context(Pipeline(source + [t]))
+            ctx = make_context(Pipeline(source + [t]), make_plan(*g))
             ctx.beam_ids = [0]
             times = []
             for i in range(niter):

@@ -20,10 +20,8 @@ namespace chimefrb {
 // Constructor
 
 
-// Called after the base class is constructed (so a bad geometry is reported as such), and before
-// the kernel is, so that a bad rate is reported in terms of the timescales.
-double BonsaiMaskFiller::checked_dt_sample(const string &class_name, const Params &params, double variance_timescale,
-                                           double reweighting_timescale)
+void BonsaiMaskFiller::check_timescales(const string &class_name, const Params &params, double variance_timescale,
+                                        double reweighting_timescale)
 {
     // The tests below are written so that NaN fails.
     auto positive = [](double x) { return (x > 0.0) && isfinite(x); };
@@ -38,7 +36,7 @@ double BonsaiMaskFiller::checked_dt_sample(const string &class_name, const Param
     else if (!positive(reweighting_timescale))
         ss << "expected reweighting_timescale to be positive and finite, got " << reweighting_timescale;
     else
-        return params.get_dt_sample();
+        return;
 
     throw runtime_error(ss.str());
 }
@@ -76,14 +74,11 @@ double BonsaiMaskFiller::w_clamp_from_timescale(double dt_sample, double reweigh
 
 BonsaiMaskFiller::BonsaiMaskFiller(const Params &params_, double variance_timescale_, double reweighting_timescale_) :
     GpuTransform("BonsaiMaskFiller", params_),
-    dt_sample(checked_dt_sample(class_name, params_, variance_timescale_, reweighting_timescale_)),
     variance_timescale(variance_timescale_),
     reweighting_timescale(reweighting_timescale_),
-    seed(params_.get_seed(class_name)),
-    var_weight(checked_var_weight(class_name, dt_sample, variance_timescale_)),
-    w_clamp(w_clamp_from_timescale(dt_sample, reweighting_timescale_)),
-    _kernel(nfreq, nfreq_coarse, nt_unpadded, var_weight, w_clamp, seed)
+    seed(params_.get_seed(class_name))
 {
+    check_timescales(class_name, params_, variance_timescale_, reweighting_timescale_);
     prelude_timescale = reweighting_timescale;
 }
 
@@ -93,8 +88,13 @@ BonsaiMaskFiller::BonsaiMaskFiller(const Params &params_, double variance_timesc
 // Arrays and launch
 
 
-void BonsaiMaskFiller::declare_arrays(PipelineContext &ctx)
+void BonsaiMaskFiller::initialize_checked(PipelineContext &ctx)
 {
+    // The rates are checked before the kernel is constructed, so that a bad rate is reported in terms of the timescales.
+    var_weight = checked_var_weight(class_name, dt_sample, variance_timescale);
+    w_clamp = w_clamp_from_timescale(dt_sample, reweighting_timescale);
+    _kernel = make_unique<const BonsaiMaskFillingKernel> (nfreq, nfreq_coarse, nt_unpadded, var_weight, w_clamp, seed);
+
     pa_state = add_pstate<float> (ctx, "state", {nbeams, 3, nfreq});
     pa_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
     pa_W = create_global<float> (ctx, "W", {nbeams, nfreq, nt_padded/32});
@@ -137,7 +137,7 @@ void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_
         Array<float> x = intensity.slice(0, b).slice(1, 0, nt_unpadded);
         Array<uint> m = rfi_mask.slice(0, b).slice(1, 0, nt_unpadded / 32);
         Array<float> s = state.slice(0, b);
-        _kernel.launch(x, s, x, m, ctx.beam_ids[b], ctx.t0, stream, V.slice(0, b), W.slice(0, b));
+        _kernel->launch(x, s, x, m, ctx.beam_ids[b], ctx.t0, stream, V.slice(0, b), W.slice(0, b));
     }
 }
 

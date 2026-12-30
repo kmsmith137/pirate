@@ -108,9 +108,8 @@ __global__ void __launch_bounds__(128) cd_output_variance(const FitGeometry g, c
 // Constructor
 
 
-// Checks the parameters that are not checked elsewhere. Returns dt_sample.
-static double _checked_dt_sample(const string &class_name, const GpuTransform::Params &params, double n_out_timescale,
-                                 double variance_floor, double spectral_index)
+// Checks the parameters that are not checked elsewhere.
+static void _check_params(const string &class_name, double n_out_timescale, double variance_floor, double spectral_index)
 {
     stringstream ss;
     ss << class_name << ": ";
@@ -123,7 +122,7 @@ static double _checked_dt_sample(const string &class_name, const GpuTransform::P
     else if (!isfinite(spectral_index))
         ss << "expected a finite spectral_index, got " << spectral_index;
     else
-        return params.get_dt_sample();
+        return;
 
     throw runtime_error(ss.str());
 }
@@ -133,14 +132,27 @@ CautiousDetrender::CautiousDetrender(
     const Params &params_, double n_out_timescale_, double mask_fill_variance_floor_, double spectral_index_,
     const JointSplineFitSettings &settings_) :
     JointFitTransform("CautiousDetrender", params_, settings_, /*num_joint_fits=*/1, /*uses_noise=*/true),
-    dt_sample(_checked_dt_sample(class_name, params_, n_out_timescale_, mask_fill_variance_floor_, spectral_index_)),
     n_out_timescale(n_out_timescale_),
     mask_fill_variance_floor(mask_fill_variance_floor_),
-    spectral_index(spectral_index_),
-    freq_range(params_.get_freq_range()),
-    kappa(-expm1(-32.0 * dt_sample / n_out_timescale_))
+    spectral_index(spectral_index_)
 {
+    _check_params(class_name, n_out_timescale, mask_fill_variance_floor, spectral_index);
     prelude_timescale = n_out_timescale;
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// Arrays and launch
+
+
+void CautiousDetrender::initialize_checked(PipelineContext &ctx)
+{
+    const long nseg_look = nt_node/32, nseg_padded = nt_padded/32, nseg_window = nt_window/32;
+
+    JointFitTransform::initialize_checked(ctx);
+
+    kappa = -expm1(-32.0 * dt_sample / n_out_timescale);
     floored_counts = Array<long>({nbeams}, af_gpu | af_zero);
 
     // Channel 0 has the highest frequency.
@@ -151,19 +163,6 @@ CautiousDetrender::CautiousDetrender(
         factor.data[f] = float(pow(nu / sqrt(lo * hi), 2.0 * spectral_index));
     }
     _spectral_factor = factor.to_gpu();
-}
-
-
-// -------------------------------------------------------------------------------------------------
-//
-// Arrays and launch
-
-
-void CautiousDetrender::declare_arrays(PipelineContext &ctx)
-{
-    const long nseg_look = nt_node/32, nseg_padded = nt_padded/32, nseg_window = nt_window/32;
-
-    JointFitTransform::declare_arrays(ctx);
 
     pa_averages = add_pstate<float> (ctx, "averages", {nbeams, 2, nfreq});
     pa_saved_V = add_pstate<float> (ctx, "saved_V", {nbeams, nfreq, nseg_look});

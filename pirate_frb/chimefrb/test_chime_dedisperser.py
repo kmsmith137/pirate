@@ -5,9 +5,8 @@ normalized_mean_square().
 
 Dispatched from ``python -m pirate_frb test --cfrb`` (test_chime_dedisperser_random(), and
 test_normalized_mean_square() and test_normalized_mean_square_global(), described at the end),
-which runs the test body on a small random config. test_chime_dedisperser_random() also checks that no memory is allocated on a CUDA
-device other than the one the transform was built on (with two or more
-GPUs). The same body, test_chime_dedisperser(), is run
+which runs the test body on a small random config. test_chime_dedisperser_random() also checks what the
+initialization refuses. The same body, test_chime_dedisperser(), is run
 by hand on the CHIME configs, since at that size the CPU reference takes minutes::
 
     from pirate_frb.chimefrb.test_chime_dedisperser import test_chime_configs
@@ -67,7 +66,7 @@ from ..core import BumpAllocator, CudaStreamPool
 from ..kernels import GpuPeakFindingKernel, ReferencePfSquare
 from ..utils import atomic_print
 from .ChimeDedisperser import ChimeDedisperser, expand_pf_weights, normalized_mean_square, strided_pf_weights
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, merge_zones, random_nt_postpadding
+from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_plan, weight_arrays, merge_zones, random_nt_postpadding
 
 
 # sb_out tolerance (epsabs and epsrel, in the sense of ksgpu.assert_arrays_equal()): the default
@@ -182,10 +181,13 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
     def new_chain(nt_postpadding, **kwds):
         """Returns (the toy transform that creates the weights, ChimeDedisperser, their chain, its context)."""
         G = (1, nfreq, 1, nt_in, nt_postpadding)
-        cd = ChimeDedisperser(make_params(*G, config=config, complete=True), **kwds)
-        source = ToyGlobalSource(make_params(*G, config=config), {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
+        plan = make_plan(*G, config=config, complete=True)
+        cd = ChimeDedisperser(make_params(*G[3:]), **kwds)
+        source = ToyGlobalSource(make_params(*G[3:]), weight_arrays(plan))
         chain = Pipeline([source, cd])
-        return (source, cd, chain, make_context(chain))
+        ctx = make_context(chain, plan)
+        assert source.arrays == {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)}
+        return (source, cd, chain, ctx)
 
     def launch(chain, ctx, x, iblock, is_prelude=False):
         """Launches the chain on 'x' (NaN if None), with NaNs in the postpadding, scratch and globals."""
@@ -450,8 +452,8 @@ def _geometry(config):
     return (1, int(config.get_total_nfreq()), 1, int(config.time_samples_per_chunk), 0)
 
 
-def _test_constructor_rejects(good_config, rng):
-    """Checks that the constructor rejects a wrong geometry, and a bad config.
+def _test_rejects(good_config, rng):
+    """Checks that the initialization rejects a wrong geometry, and a bad config.
 
     The geometry is one other than the config's. The error for a bad config must list every problem. The
     config has a random set of problems: float16, host ring-buffer segments, and stage-2
@@ -465,9 +467,10 @@ def _test_constructor_rejects(good_config, rng):
 
     G = _geometry(good_config)
     for (exc, bad) in ((ValueError, (2,) + G[1:]), (RuntimeError, G[:3] + (G[3] + 32, 0))):
-        _expect_raise(exc, ChimeDedisperser, make_params(*bad, config=good_config, complete=True), match='dedispersion config')
+        plan = make_plan(bad[0], *G[1:4], config=good_config, complete=True)
+        _expect_raise(exc, PipelineContext, ChimeDedisperser(make_params(*bad[3:])), plan, match='dedispersion config')
     if G[3] % 512:
-        _expect_raise(RuntimeError, ChimeDedisperser, make_params(*G, config=good_config, complete=True), normalized_mean_square=True, match='multiple of 512')
+        _expect_raise(ValueError, ChimeDedisperser, make_params(*G[3:]), normalized_mean_square=True, match='multiple of 512')
 
     base, expected = good_config, []
     if rng.uniform() < 0.5:
@@ -507,7 +510,7 @@ def _test_constructor_rejects(good_config, rng):
         return
 
     try:
-        ChimeDedisperser(make_params(*_geometry(config), config=config, complete=True))
+        PipelineContext(ChimeDedisperser(make_params(*_geometry(config)[3:])), make_plan(*_geometry(config), config=config, complete=True))
     except RuntimeError as e:
         msg = str(e)
         missing = [k for k in expected if k not in msg]
@@ -516,35 +519,16 @@ def _test_constructor_rejects(good_config, rng):
         raise AssertionError(f'ChimeDedisperser accepted a config with problems {expected}')
 
 
-def _test_device(config):
-    """Checks that ChimeDedisperser refuses to run on another CUDA device than its own.
-
-    Its declare_arrays() allocates memory, so it raises an exception if the current CUDA device is not
-    the one that the transform was built on. (With one GPU, this checks nothing.)"""
-
-    import cupy as cp
-
-    here = int(cp.cuda.Device().id)
-    ndev = cp.cuda.runtime.getDeviceCount()
-    if ndev < 2:
-        return
-    with cp.cuda.Device((here + 1) % ndev):
-        cd = ChimeDedisperser(make_params(*_geometry(config), config=config, complete=True))
-    _expect_raise(RuntimeError, PipelineContext, cd, match='CUDA device')
-
-
 def test_chime_dedisperser_random(iteration=0, rng=None):
     """The wired test: test_chime_dedisperser() on a random small config, and a few more checks.
 
-    The others are the weight expansion against to_gpu(), the constructor's rejections, and the
-    device check."""
+    The others are the weight expansion against to_gpu(), and what the initialization rejects."""
 
     rng = _default_rng(rng)
     _test_weight_expansion(rng)
 
     (config, nchunks) = _draw_config(rng)
-    _test_constructor_rejects(config, rng)
-    _test_device(config)
+    _test_rejects(config, rng)
     test_chime_dedisperser(config, nchunks, rng=rng)
 
 
@@ -683,10 +667,11 @@ def test_normalized_mean_square_global(iteration=0, rng=None):
     npieces = nt // 512
 
     G = _geometry(config)
-    cd = ChimeDedisperser(make_params(*G, config=config, complete=True), output_variance=True, normalized_mean_square=True)
-    source = ToyGlobalSource(make_params(*G, config=config), {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
+    plan = make_plan(*G, config=config, complete=True)
+    cd = ChimeDedisperser(make_params(*G[3:]), output_variance=True, normalized_mean_square=True)
+    source = ToyGlobalSource(make_params(*G[3:]), weight_arrays(plan))
     chain = Pipeline([source, cd])
-    ctx = make_context(chain)
+    ctx = make_context(chain, plan)
 
     sb = [[] for _ in cd.trees]
     (nnan, npart, nelts, maxdiff, maxdiff_const) = (0, 0, 0, 0.0, 0.0)
@@ -730,7 +715,8 @@ def test_normalized_mean_square_global(iteration=0, rng=None):
         d = yaml.safe_load(CHIME_CONFIG_YAML['dedisperser_nosb.yml'])
         d['primary_trees'] = 6 * [d['primary_trees'][-1]]
         c = DedispersionConfig.from_yaml_string(yaml.safe_dump(d))
-        _expect_raise(RuntimeError, ChimeDedisperser, make_params(*_geometry(c), config=c, complete=True), normalized_mean_square=True, match='downsampled in time by 32')
+        cd = ChimeDedisperser(make_params(*_geometry(c)[3:]), normalized_mean_square=True)
+        _expect_raise(RuntimeError, PipelineContext, cd, make_plan(*_geometry(c), config=c, complete=True), match='downsampled in time by 32')
 
 
 ####################################   by hand, CHIME size   ####################################

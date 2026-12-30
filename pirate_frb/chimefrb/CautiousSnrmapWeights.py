@@ -91,15 +91,17 @@ class CautiousSnrmapWeights(GpuPythonTransform):
 
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
-    - ``config`` -- the DedispersionConfig.
     - ``nt_node``, ``nfreq_intervals`` (int) -- the splines of the detrender, from ``params``.
-    - ``dm_min`` (float) -- the constructor's argument.
-    - ``map`` -- the :class:`~pirate_frb.varmap.DetrendedVarianceMap`, with its arrays in host memory. It has the two
-      other arguments.
+    - ``guard`` (bool), ``dm_min`` (float), ``channel_correlation`` (list of float, or None) -- the constructor's arguments.
+    - ``nblocks`` (int) -- blocks so far, the prelude not included.
+
+    The rest is only defined after the initialization:
+
+    - ``config`` -- the DedispersionConfig.
+    - ``map`` -- the :class:`~pirate_frb.varmap.DetrendedVarianceMap`, with its arrays in host memory.
     - ``ntrees`` (int), ``wt_shapes`` (list of tuple) -- number of trees, shapes of the globals
       ``snrmap_weights_{i}``.
     - ``nsteps`` (int) -- steps of 512 samples per block.
-    - ``nblocks`` (int) -- blocks so far, the prelude not included.
     - ``first_step`` (list) -- shape (ndm_wt,): the first step whose weights can be nonzero, counted from the start of
       block 0.
     - ``ring_length`` (int) -- how many steps are kept.
@@ -107,7 +109,7 @@ class CautiousSnrmapWeights(GpuPythonTransform):
     """
 
     def __init__(self, params, *, guard, dm_min, channel_correlation):
-        """Compute the variance map.
+        """Checks the arguments. The variance map is computed by the initialization.
 
         This takes about 3 seconds at CHIME's size, except if the last CautiousSnrmapWeights had the same
         parameters.
@@ -115,9 +117,9 @@ class CautiousSnrmapWeights(GpuPythonTransform):
         Parameters
         ----------
         params : GpuTransformParams
-            For one beam, and ``nt_unpadded`` a multiple of 512. It must have the splines of the detrender. Early
-            triggers and any set of subbands are allowed. See :class:`~pirate_frb.varmap.DetrendedVarianceMap` for the
-            other requirements on the dedispersion config.
+            ``nt_unpadded`` must be a multiple of 512, and it must have the splines of the detrender. The dedispersion config
+            must have one beam. Early triggers and any set of subbands are allowed. See
+            :class:`~pirate_frb.varmap.DetrendedVarianceMap` for the other requirements on the config.
         guard : bool
             Whether to raise the predicted variance by an amount that matters if few channels have most of the noise.
         dm_min : float
@@ -131,31 +133,38 @@ class CautiousSnrmapWeights(GpuPythonTransform):
 
         super().__init__(params)
 
-        config = get_search_config(params, 'CautiousSnrmapWeights')
         self.uses_dedispersion_weights = True
         params.require_detrender('CautiousSnrmapWeights')
-        (nt_unpadded, nt_postpadding) = (params.nt_unpadded, params.nt_postpadding)
-        if nt_unpadded % NT_STEP:
-            raise ValueError(f'CautiousSnrmapWeights: expected nt_unpadded to be a multiple of {NT_STEP}, got {nt_unpadded}')
+        if self.nt_unpadded % NT_STEP:
+            raise ValueError(f'CautiousSnrmapWeights: expected nt_unpadded to be a multiple of {NT_STEP}, got {self.nt_unpadded}')
         if not isinstance(guard, bool):
             raise ValueError(f'CautiousSnrmapWeights: expected guard to be True or False, got {guard!r}')
         if not (0 <= dm_min < np.inf):
             raise ValueError(f'CautiousSnrmapWeights: expected dm_min >= 0, got {dm_min!r}')
         if channel_correlation is not None:
             channel_correlation = [float(x) for x in channel_correlation]
+            if (len(channel_correlation) != 16) or not all(abs(x) < 1 for x in channel_correlation):
+                raise ValueError(f'CautiousSnrmapWeights: expected channel_correlation to be 16 numbers between -1 and 1, or None, got {channel_correlation}')
 
-        self.config = config
         self.nt_node = params.detrender_nt_node
         self.nfreq_intervals = params.detrender_nfreq_intervals
+        self.guard = guard
         self.dm_min = float(dm_min)
-        self.nsteps = nt_unpadded // NT_STEP
+        self.channel_correlation = channel_correlation
+        self.nsteps = self.nt_unpadded // NT_STEP
         self.nblocks = 0
+
+
+    def initialize_checked(self, ctx):
+        import cupy as cp
+
+        self.config = get_search_config(self)
 
         # input_freq_descending: channel 0 has the highest frequency, a convention that this class shares with
         # ChimeDedisperser.
-        self.map = _get_map(config, nt_node=self.nt_node, nfreq_intervals=self.nfreq_intervals,
-                            nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding, guard=guard,
-                            input_freq_descending=True, channel_correlation=channel_correlation)
+        self.map = _get_map(self.config, nt_node=self.nt_node, nfreq_intervals=self.nfreq_intervals,
+                            nt_unpadded=self.nt_unpadded, nt_postpadding=self.nt_postpadding, guard=self.guard,
+                            input_freq_descending=True, channel_correlation=self.channel_correlation)
 
         self._plan = self.map.response.plan
         self._trees = self._plan.trees             # plan.trees builds a new list on each access
@@ -172,6 +181,24 @@ class CautiousSnrmapWeights(GpuPythonTransform):
         longest = int(np.ceil(max(delay.max() for delays in self._delays for delay in delays)))
         self.ring_length = self.nsteps * int(np.ceil((longest + self.nsteps) / self.nsteps))
 
+        self.pa_N_out = self.attach_global(ctx, 'N_out', (1, self.nfreq, self.nt_padded // 32), 'float32')
+        self.pa_weights = [self.create_global(ctx, f'snrmap_weights_{i}', shape, 'float32')
+                           for (i, shape) in enumerate(self.wt_shapes)]
+
+        # A ring buffer of noise states, see DetrendedVarianceMap.noise_state(). The last axis is the step, modulo
+        # ring_length.
+        nq = 2 if (self.channel_correlation is None) else 3
+        self.pa_group_sums = self.add_pstate(ctx, 'group_sums', (1, nq, 256, self.ring_length), 'float32')
+
+        self._gpu_map = self.map.to_cupy()
+        self._gpu_delays = [tuple(self._split_delay(delay) for delay in delays) for delays in self._delays]
+        self._gpu_allowed = []
+        for tree in self._trees:
+            # The DM in the middle of each cell.
+            dm = tree.dm_min + (np.arange(tree.ndm_wt) + 0.5) * (tree.dm_max - tree.dm_min) / tree.ndm_wt
+            self._gpu_allowed.append(cp.asarray(dm >= self.dm_min))
+        self._gpu_first_step = [cp.asarray(x) for x in self.first_step]
+
 
     def _find_first_step(self, itree):
         """For each DM cell of the weights array, the first step whose outputs are all steady (see the class docstring)."""
@@ -184,9 +211,7 @@ class CautiousSnrmapWeights(GpuPythonTransform):
 
 
     def to_yaml_dict(self):
-        rho = self.map.channel_correlation
-        rho = None if (rho is None) else rho.tolist()
-        return {'class_name': 'CautiousSnrmapWeights', 'guard': self.map.guard, 'dm_min': self.dm_min, 'channel_correlation': rho}
+        return {'class_name': 'CautiousSnrmapWeights', 'guard': self.guard, 'dm_min': self.dm_min, 'channel_correlation': self.channel_correlation}
 
     @classmethod
     def from_yaml_dict(cls, d, params):
@@ -194,28 +219,6 @@ class CautiousSnrmapWeights(GpuPythonTransform):
         keys = ['guard', 'dm_min', 'channel_correlation']
         cls.check_yaml_keys(d, keys)
         return cls(params, **{k: d[k] for k in keys})
-
-
-    def declare_arrays(self, ctx):
-        import cupy as cp
-
-        self.pa_N_out = self.attach_global(ctx, 'N_out', (1, self.nfreq, self.nt_padded // 32), 'float32')
-        self.pa_weights = [self.create_global(ctx, f'snrmap_weights_{i}', shape, 'float32')
-                           for (i, shape) in enumerate(self.wt_shapes)]
-
-        # A ring buffer of noise states, see DetrendedVarianceMap.noise_state(). The last axis is the step, modulo
-        # ring_length.
-        nq = 2 if (self.map.channel_correlation is None) else 3
-        self.pa_group_sums = self.add_pstate(ctx, 'group_sums', (1, nq, 256, self.ring_length), 'float32')
-
-        self._gpu_map = self.map.to_cupy()
-        self._gpu_delays = [tuple(self._split_delay(delay) for delay in delays) for delays in self._delays]
-        self._gpu_allowed = []
-        for tree in self._trees:
-            # The DM in the middle of each cell.
-            dm = tree.dm_min + (np.arange(tree.ndm_wt) + 0.5) * (tree.dm_max - tree.dm_min) / tree.ndm_wt
-            self._gpu_allowed.append(cp.asarray(dm >= self.dm_min))
-        self._gpu_first_step = [cp.asarray(x) for x in self.first_step]
 
 
     def launch_checked(self, intensity, rfi_mask, ctx):

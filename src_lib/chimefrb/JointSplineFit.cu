@@ -120,22 +120,14 @@ static long freq_interval(long f, long nfreq, long nif, double *u = nullptr)
 }
 
 
-// The geometry rules in the python docstring of JointFitTransform, except for the one about the seed. Returns nt_node.
-static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded,
-                             long nt_postpadding, long nt_node, long nfreq_intervals)
+void JointSplineFit::check_splines(const string &class_name, long nt_unpadded, long nt_postpadding, long nt_node, long nfreq_intervals)
 {
     const long nt_padded = GpuTransform::checked_nt_padded(class_name, nt_unpadded, nt_postpadding);
     stringstream ss;
     ss << class_name << ": ";
 
-    if (nbeams < 1)
-        ss << "expected nbeams >= 1, got nbeams=" << nbeams;
-    else if ((nfreq_coarse < 1) || (nfreq % nfreq_coarse) || ((nfreq / nfreq_coarse != 16) && (nfreq / nfreq_coarse != 1)) || (nfreq % 16))
-        ss << "expected nfreq/nfreq_coarse to be 16 or 1 (the compiled mask tiles) and nfreq a multiple of 16, got nfreq="
-           << nfreq << ", nfreq_coarse=" << nfreq_coarse;
-    else if ((nfreq_intervals < 1) || (nfreq_intervals > jd_nif_max) || (nfreq < 16*nfreq_intervals))
-        ss << "expected 1 <= nfreq_intervals <= " << jd_nif_max << " and nfreq >= 16*nfreq_intervals, got nfreq="
-           << nfreq << ", nfreq_intervals=" << nfreq_intervals;
+    if ((nfreq_intervals < 1) || (nfreq_intervals > jd_nif_max))
+        ss << "expected 1 <= nfreq_intervals <= " << jd_nif_max << ", got nfreq_intervals=" << nfreq_intervals;
     else if (!((nt_node == 32) || (nt_node == 64) || ((nt_node >= 128) && (nt_node % 128 == 0))))
         ss << "expected nt_node to be 32, 64 or a multiple of 128, got nt_node=" << nt_node;
     else if ((nt_unpadded % nt_node) || (nt_postpadding % nt_node) || (nt_postpadding < nt_node))
@@ -146,14 +138,36 @@ static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, 
            << ((nt_node + nt_padded) / nt_node) << " time intervals of nt_node=" << nt_node << ", at most "
            << jd_nit_max << " are compiled";
     else
+        return;
+
+    throw runtime_error(ss.str());
+}
+
+
+// The geometry rules in the python docstring of JointFitTransform, except for the one about the seed. Returns nt_node.
+static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded,
+                             long nt_postpadding, long nt_node, long nfreq_intervals)
+{
+    JointSplineFit::check_splines(class_name, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals);
+
+    stringstream ss;
+    ss << class_name << ": ";
+
+    if (nbeams < 1)
+        ss << "expected nbeams >= 1, got nbeams=" << nbeams;
+    else if ((nfreq_coarse < 1) || (nfreq % nfreq_coarse) || ((nfreq / nfreq_coarse != 16) && (nfreq / nfreq_coarse != 1)) || (nfreq % 16))
+        ss << "expected nfreq/nfreq_coarse to be 16 or 1 (the compiled mask tiles) and nfreq a multiple of 16, got nfreq="
+           << nfreq << ", nfreq_coarse=" << nfreq_coarse;
+    else if (nfreq < 16*nfreq_intervals)
+        ss << "expected nfreq >= 16*nfreq_intervals, got nfreq=" << nfreq << ", nfreq_intervals=" << nfreq_intervals;
+    else
         return nt_node;
 
     throw runtime_error(ss.str());
 }
 
 
-// Checks the settings, and replaces max_iterations = 0 by the default.
-static JointSplineFitSettings _checked_settings(const string &class_name, JointSplineFitSettings s, long default_max_iterations)
+JointSplineFitSettings JointSplineFit::checked_settings(const string &class_name, JointSplineFitSettings s, long default_max_iterations)
 {
     if (s.max_iterations < 0) {
         stringstream ss;
@@ -202,7 +216,7 @@ JointSplineFit::JointSplineFit(const string &class_name_, long nbeams_, long nfr
     nt_node(_checked_nt_node(class_name_, nbeams_, nfreq_, nfreq_coarse_, nt_unpadded_, nt_postpadding_, nt_node_,
                              nfreq_intervals_)),
     nfreq_intervals(nfreq_intervals_),
-    settings(_checked_settings(class_name_, settings_, default_max_iterations)),
+    settings(checked_settings(class_name_, settings_, default_max_iterations)),
     nt_window(nt_node_ + nt_padded),
     nint_t(nt_window / nt_node_),
     nrow_stride(_nrow_stride(nfreq_, nfreq_intervals_))

@@ -3,6 +3,7 @@
 
 #include <string>
 #include <vector>
+#include <memory>
 #include <cstdint>
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
@@ -60,24 +61,23 @@ struct BonsaiMaskFiller : public GpuTransform
     // Needs Params::seed. nt_unpadded must be a multiple of 128 (the
     // kernel's rule). The timescales are in seconds.
     //
-    // Throws on whatever GpuTransform throws on, on variance_timescale or
-    // reweighting_timescale not positive and finite, and if var_weight is not in (0, 0.2) (a variance timescale too short for the time sample).
+    // Throws on whatever GpuTransform throws on, and on variance_timescale or reweighting_timescale not positive and finite. initialize()
+    // throws if var_weight is not in (0, 0.2) (a variance timescale too short for the time sample).
     BonsaiMaskFiller(const Params &params, double variance_timescale, double reweighting_timescale);
 
-    const double dt_sample;
     const double variance_timescale;
     const double reweighting_timescale;
     const uint64_t seed;
 
-    // The kernel's two rates, from the formulas above (as doubles; the kernel uses them in float32).
-    const double var_weight;
-    const double w_clamp;
+    // The kernel's two rates, from the formulas above (as doubles; the kernel uses them in float32). Known after initialize().
+    double var_weight = 0.0;
+    double w_clamp = 0.0;
 
     // See above.
     PipelineArray<float> pa_state;     // pstate, (nbeams, 3, nfreq)
     PipelineArray<float> pa_V, pa_W;   // globals, (nbeams, nfreq, nt_padded/32)
 
-    void declare_arrays(PipelineContext &ctx) override;
+    void initialize_checked(PipelineContext &ctx) override;
 
     // launch_checked(): asynchronously launch the kernel once per beam, and return without
     // synchronizing. Called by GpuTransform::launch(), which checks the arguments first.
@@ -93,16 +93,16 @@ struct BonsaiMaskFiller : public GpuTransform
     // The rules and formulas above, for transforms that also run bonsai's estimator and draw its noise
     // (MaskFillingJointDetrender): the checks on nt_unpadded and the times, the two rates (var_weight
     // is checked), and launch()'s checks on beam_ids and t0. They throw std::runtime_error, with
-    // messages prefixed by 'class_name'. checked_dt_sample() returns dt_sample.
-    static double checked_dt_sample(const std::string &class_name, const Params &params, double variance_timescale,
-                                    double reweighting_timescale);
+    // messages prefixed by 'class_name'.
+    static void check_timescales(const std::string &class_name, const Params &params, double variance_timescale,
+                                 double reweighting_timescale);
     static double checked_var_weight(const std::string &class_name, double dt_sample, double variance_timescale);
     static double w_clamp_from_timescale(double dt_sample, double reweighting_timescale);
     static void check_beam_ids_and_t0(const std::string &class_name, const std::vector<long> &beam_ids, long t0);
 
 private:
-    // One kernel for every beam: its launches differ only in their arrays and beam id.
-    const BonsaiMaskFillingKernel _kernel;
+    // One kernel for every beam: its launches differ only in their arrays and beam id. Null before initialize().
+    std::unique_ptr<const BonsaiMaskFillingKernel> _kernel;
 };
 
 

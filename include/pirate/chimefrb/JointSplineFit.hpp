@@ -104,6 +104,11 @@ public:
                    long nt_postpadding, long nt_node, long nfreq_intervals, const JointSplineFitSettings &settings,
                    long default_max_iterations);
 
+    // Two of the constructor's checks, for a transform that doesn't know the number of channels yet: the rules for the splines and the
+    // block length, and the settings. The second function returns the settings with max_iterations = 0 replaced by the default.
+    static void check_splines(const std::string &class_name, long nt_unpadded, long nt_postpadding, long nt_node, long nfreq_intervals);
+    static JointSplineFitSettings checked_settings(const std::string &class_name, JointSplineFitSettings settings, long default_max_iterations);
+
     const std::string class_name;
     const long nbeams;
     const long nfreq;

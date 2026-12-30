@@ -96,29 +96,21 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
 
     from . import AssembledChunk, AssembledChunkReader, ChimePipeline, GpuTransformParams, RfiMaskPipeline
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
-    from .utils import CHIME_FREQ_RANGE, check_no_search
+    from .utils import check_no_search, make_placeholder_plan
     from ..core import SlabAllocator
-    from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 
     pairs = list_chunk_files(acqdir)
 
     # The first file's header fixes the chunk length, the channel counts and the sample length,
-    # which the chain is built for: the RFI mask has one channel per coarse channel. Every later
+    # which the chain is initialized for: the RFI mask has one channel per coarse channel. Every later
     # file must match (ChimePipeline checks).
     md = AssembledChunk.from_msgpack(os.path.join(acqdir, pairs[0][0]), metadata_only=True)
 
-    # The chain's transforms keep GPU memory from their construction, on the current device,
-    # so the chain is built on the GPU it will run on.
-    import cupy as cp
-    with cp.cuda.Device(gpu):
-        config = DedispersionConfig.make_placeholder_for_rfi(
-            nfreq=md.nfreq, nfreq_coarse=md.nfreq_coarse, freq_min_MHz=CHIME_FREQ_RANGE[0], freq_max_MHz=CHIME_FREQ_RANGE[1],
-            time_sample_ms=1.0e3*md.fpga_counts_per_sample*SECONDS_PER_FPGA_COUNT, time_samples_per_chunk=nt_unpadded, nbeams=1)
-        plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
-        params = GpuTransformParams(dedispersion_plan=plan, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
-                                    detrender_nt_node=detrender_nt_node, detrender_nfreq_intervals=detrender_nfreq_intervals)
-        chain = RfiMaskPipeline.read_yaml_file(rfi_file, params)
-        check_no_search(chain, rfi_file)
+    params = GpuTransformParams(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
+                                detrender_nt_node=detrender_nt_node, detrender_nfreq_intervals=detrender_nfreq_intervals)
+    chain = RfiMaskPipeline.read_yaml_file(rfi_file, params)
+    check_no_search(chain, rfi_file)
+    plan = make_placeholder_plan(1, md.nfreq, md.nfreq_coarse, nt_unpadded, time_sample_ms=1.0e3*md.fpga_counts_per_sample*SECONDS_PER_FPGA_COUNT)
     if nt_unpadded % md.nt:
         raise ValueError(f'the block length {nt_unpadded} is not a multiple of the chunk length {md.nt}')
     chunks_per_block = nt_unpadded // md.nt
@@ -138,9 +130,10 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
     # A non-blocking stream of its own, so that the driver's work is not ordered with
     # anything else on the GPU (the default stream would be). Nothing here reads the driver's
     # GPU arrays, so no other code needs to know which stream it is.
+    import cupy as cp
     with cp.cuda.Device(gpu):
         stream = cp.cuda.Stream(non_blocking=True)
-    pipe = ChimePipeline(chain, prescale, stream=stream, cuda_device_id=gpu)
+    pipe = ChimePipeline(chain, plan, prescale, stream=stream, cuda_device_id=gpu)
     if not pipe.has_rfimask:
         raise ValueError(f'{rfi_file}: the chain has no RfiMaskExtractor, so there is no RFI mask to compare. Add one at'
                          f' the point of the chain where the mask is to be taken')

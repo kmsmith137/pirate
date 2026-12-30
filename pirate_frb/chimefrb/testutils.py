@@ -8,7 +8,7 @@ import numpy as np
 
 from .GpuPythonTransform import GpuPythonTransform
 from .cpp_transforms import GpuTransformParams, PipelineContext
-from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, CHIME_TIME_SAMPLE_MS, pack_rfi_mask, unpack_rfi_mask
+from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, make_placeholder_plan, pack_rfi_mask, unpack_rfi_mask
 
 
 def default_rng(rng=None):
@@ -27,33 +27,35 @@ def default_rng(rng=None):
     return np.random.default_rng(np.random.randint(0, 1 << 32)) if rng is None else rng
 
 
-def make_params(nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, *, config=None, dt_sample=None, freq_range=CHIME_FREQ_RANGE,
-                nt_node=0, nfreq_intervals=0, seed=0, complete=False):
-    """A GpuTransformParams, with shorter names, and the geometry in the order in which our tests draw it.
+def make_params(nt_unpadded, nt_postpadding, *, nt_node=0, nfreq_intervals=0, seed=0):
+    """A GpuTransformParams, with shorter names. If (B, F, C, U, P) is the geometry in our tests, this needs (U, P)."""
+    return GpuTransformParams(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding, detrender_nt_node=nt_node,
+                              detrender_nfreq_intervals=nfreq_intervals, seed=int(seed))
 
-    With 'config' (a DedispersionConfig with nfreq channels), the transform gets a copy that has nbeams beams and nfreq_coarse
+
+def make_plan(nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding=0, *, config=None, dt_sample=None, freq_range=CHIME_FREQ_RANGE,
+              complete=False):
+    """The DedispersionPlan that a transform is initialized with, for the geometry in the order in which our tests draw it.
+
+    (nt_postpadding is ignored. It is here so that a test can call ``make_plan(*geometry)``.)
+
+    With 'config' (a DedispersionConfig with nfreq channels), the plan gets a copy that has nbeams beams and nfreq_coarse
     coarse channels. Without it, a placeholder with the band 'freq_range' (MHz) and the sample length 'dt_sample' (seconds, None = CHIME's).
 
-    The dedispersion plan is a minimal one, unless 'complete' is True. ChimeDedisperser needs a complete one, which can take a second."""
-    from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
+    The plan is a minimal one, unless 'complete' is True. ChimeDedisperser needs a complete one, which can take a second."""
+    from ..pirate_pybind11 import DedispersionPlan
 
     if config is None:
-        # The made-up trees depend on nfreq_coarse, not on nfreq. So if a test builds an RfiMaskPipeline by hand, then the params of the
-        # transforms inside and outside only differ in zone_nfreq, as they must.
-        time_sample_ms = CHIME_TIME_SAMPLE_MS if (dt_sample in (None, CHIME_DT_SAMPLE)) else (1.0e3 * dt_sample)
-        config = DedispersionConfig.make_placeholder_for_rfi(
-            nfreq=nfreq_coarse, nfreq_coarse=nfreq_coarse, freq_min_MHz=freq_range[0], freq_max_MHz=freq_range[1],
-            time_sample_ms=time_sample_ms, time_samples_per_chunk=nt_unpadded, nbeams=nbeams)
-        config.zone_nfreq = [nfreq]
-    else:
-        assert dt_sample is None
-        assert list(config.zone_nfreq) == [nfreq]
-        config = config.clone()
-        config.beams_per_gpu = config.beams_per_batch = nbeams
-        config.zone_nfreq_coarse = [nfreq_coarse]
-    plan = DedispersionPlan(config, mega_ringbuf=complete, gpu_kernels=complete, input_freq_descending=complete)
-    return GpuTransformParams(dedispersion_plan=plan, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding, detrender_nt_node=nt_node,
-                              detrender_nfreq_intervals=nfreq_intervals, seed=int(seed))
+        assert not complete
+        time_sample_ms = None if (dt_sample in (None, CHIME_DT_SAMPLE)) else (1.0e3 * dt_sample)
+        return make_placeholder_plan(nbeams, nfreq, nfreq_coarse, nt_unpadded, freq_range=freq_range, time_sample_ms=time_sample_ms)
+
+    assert dt_sample is None
+    assert list(config.zone_nfreq) == [nfreq]
+    config = config.clone()
+    config.beams_per_gpu = config.beams_per_batch = nbeams
+    config.zone_nfreq_coarse = [nfreq_coarse]
+    return DedispersionPlan(config, mega_ringbuf=complete, gpu_kernels=complete, input_freq_descending=complete)
 
 
 def merge_zones(config):
@@ -68,10 +70,14 @@ def merge_zones(config):
 
 
 def make_transform(cls, geometry, **kwargs):
-    """``cls(make_params(*geometry, ...), ...)``, where each keyword argument goes to the one of the two calls that has it."""
-    keys = ('config', 'dt_sample', 'freq_range', 'nt_node', 'nfreq_intervals', 'seed')
-    params = make_params(*geometry, **{k: v for (k, v) in kwargs.items() if k in keys})
-    return cls(params, **{k: v for (k, v) in kwargs.items() if k not in keys})
+    """Returns (transform, plan), for :func:`make_context`.
+
+    The transform is ``cls(make_params(...), ...)``, and each keyword argument goes to the function that has it: make_params(), make_plan()
+    or the constructor."""
+    pop = lambda keys: {k: kwargs.pop(k) for k in keys if k in kwargs}
+    plan_args = pop(('config', 'dt_sample', 'freq_range'))
+    params = make_params(*geometry[3:], **pop(('nt_node', 'nfreq_intervals', 'seed')))
+    return (cls(params, **kwargs), make_plan(*geometry, **plan_args))
 
 
 def draw_within_budget(rng, candidates, cost, budget):
@@ -307,11 +313,11 @@ def assert_same_bits(got, want, what):
                              f' got {got[i]!r}, want {want[i]!r}')
 
 
-def make_context(t):
-    """An allocated PipelineContext for the transform t, with scratch and globals full of NaNs.
+def make_context(t, plan):
+    """An allocated PipelineContext for the transform t and a DedispersionPlan, with scratch and globals full of NaNs.
 
     Once per transform: a fresh start needs a new transform."""
-    ctx = PipelineContext(t)
+    ctx = PipelineContext(t, plan)
     ctx.allocate()
     ctx.poison_for_test()
     return ctx
@@ -323,21 +329,28 @@ class ToyGlobalSource(GpuPythonTransform):
     It creates globals with given names, and fills them at each launch with values that the test has
     set.
 
-    'arrays' is a dict ``{name: (shape, dtype)}``. Before the first launch, the test sets ``values[name]`` for every name: a
+    'arrays' is a dict ``{name: (shape, dtype)}``, or a function that returns it, which is called when the transform is initialized. Before the first launch, the test sets ``values[name]`` for every name: a
     numpy or cupy array that can be broadcast to the shape. It can change the values before any launch."""
 
     def __init__(self, params, arrays):
         super().__init__(params)
-        self.arrays = dict(arrays)
+        self.arrays = arrays
         self.values = {}
 
-    def declare_arrays(self, ctx):
+    def initialize_checked(self, ctx):
+        self.arrays = dict(self.arrays() if callable(self.arrays) else self.arrays)
         self.pa = {name: self.create_global(ctx, name, shape, dtype) for (name, (shape, dtype)) in self.arrays.items()}
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
         for (name, pa) in self.pa.items():
             ctx[pa][...] = cp.asarray(self.values[name])
+
+
+def weight_arrays(plan):
+    """The globals ``snrmap_weights_{i}`` that a ChimeDedisperser reads, for a :class:`ToyGlobalSource`."""
+    shapes = [(1, int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in plan.trees]
+    return {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(shapes)}
 
 
 class ToySnrmapWeights(GpuPythonTransform):
@@ -348,13 +361,9 @@ class ToySnrmapWeights(GpuPythonTransform):
     index (:meth:`values`). A yaml reader needs ``classes=[ToySnrmapWeights]``."""
 
     def __init__(self, params, toy_seed, trigger_mask):
-        from .ChimeTreeAdapter import ChimeTreeAdapter
-
         super().__init__(params)
         self.uses_dedispersion_weights = True
         (self.toy_seed, self.trigger_mask) = (int(toy_seed), bool(trigger_mask))
-        adapter = ChimeTreeAdapter(params.dedispersion_config)
-        (self.wt_shapes, self.ndm_out) = (adapter.wt_shapes, adapter.ndm_out)
 
     def to_yaml_dict(self):
         return {'class_name': type(self).__name__, 'toy_seed': self.toy_seed, 'trigger_mask': self.trigger_mask}
@@ -371,7 +380,11 @@ class ToySnrmapWeights(GpuPythonTransform):
         masks = [rng.integers(0, 2, size=(1, n), dtype=np.uint8) for n in self.ndm_out]
         return (weights, masks)
 
-    def declare_arrays(self, ctx):
+    def initialize_checked(self, ctx):
+        from .ChimeTreeAdapter import ChimeTreeAdapter
+
+        adapter = ChimeTreeAdapter(self.dedispersion_plan.config)
+        (self.wt_shapes, self.ndm_out) = (adapter.wt_shapes, adapter.ndm_out)
         ntrees = len(self.wt_shapes)
         self.pa_weights = [self.create_global(ctx, f'snrmap_weights_{i}', self.wt_shapes[i], 'float32') for i in range(ntrees)]
         self.pa_masks = [self.create_global(ctx, f'trigger_mask_{i}', (1, self.ndm_out[i]), 'uint8')
@@ -417,8 +430,8 @@ class ToyCautiousWeights(ToySnrmapWeights):
         return (rng.uniform(0.0, 5.0, size=(1, self.nfreq, self.nt_padded // 32)).astype(np.float32),
                 rng.uniform(size=(2 + self.toy_seed % 2, 256, self.nt_unpadded // 512)).astype(np.float32))
 
-    def declare_arrays(self, ctx):
-        super().declare_arrays(ctx)
+    def initialize_checked(self, ctx):
+        super().initialize_checked(ctx)
         self.pa_N_out = self.create_global(ctx, 'N_out', (1, self.nfreq, self.nt_padded // 32), 'float32')
 
     def launch_checked(self, intensity, rfi_mask, ctx):
@@ -466,7 +479,7 @@ class ToyStatefulTransform(GpuPythonTransform):
             raise ValueError(f'ToyStatefulTransform: expected period >= 1, got {period!r}')
         self.period = int(period)
 
-    def declare_arrays(self, ctx):
+    def initialize_checked(self, ctx):
         self.pa_s = self.add_pstate(ctx, 's', (self.nbeams, self.nfreq), 'float32')
 
     def launch_checked(self, intensity, rfi_mask, ctx):

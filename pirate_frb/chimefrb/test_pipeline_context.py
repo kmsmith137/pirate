@@ -20,7 +20,7 @@ import numpy as np
 
 from . import GpuPythonTransform, PipelineContext
 from ..utils import atomic_print
-from .testutils import default_rng as _default_rng, make_params
+from .testutils import default_rng as _default_rng, make_params, make_plan
 
 
 # The geometry of every toy. It doesn't matter, since the arrays have random shapes.
@@ -44,6 +44,11 @@ def _global_value(name, iblock):
     return 0 if (iblock < 0) else 1 + (int(name[1:]) + 7*iblock) % 100
 
 
+def _new_context(t):
+    """A PipelineContext for the transform t, at the geometry of our toys."""
+    return PipelineContext(t, make_plan(*_GEOMETRY))
+
+
 class _Toy(GpuPythonTransform):
     """A transform that declares the arrays in 'decls'.
 
@@ -54,11 +59,11 @@ class _Toy(GpuPythonTransform):
     it has attached."""
 
     def __init__(self, decls=()):
-        super().__init__(make_params(*_GEOMETRY))
+        super().__init__(make_params(*_GEOMETRY[3:]))
         self.decls = list(decls)
         self.pas = []
 
-    def declare_arrays(self, ctx):
+    def initialize_checked(self, ctx):
         for (method, name, shape, dtype, kwargs) in self.decls:
             self.pas.append(getattr(self, method)(ctx, name, shape, dtype, **kwargs))
 
@@ -84,14 +89,14 @@ class _ToyContainer(_Toy):
         self.elements = list(elements)
         self.own_globals = own_globals
 
-    def declare_arrays(self, ctx):
-        super().declare_arrays(ctx)
+    def initialize_checked(self, ctx):
+        super().initialize_checked(ctx)
         if self.own_globals:
             ctx.push_globals()
         pos = ctx.scratch_pos
         for t in self.elements:
             ctx.scratch_pos = pos
-            t.declare_arrays(ctx)
+            t.initialize(self.dedispersion_plan, ctx)
         if self.own_globals:
             ctx.pop_globals()
 
@@ -302,7 +307,7 @@ def _check_random_tree(cp, rng):
         root = _ToyContainer([], [root] + creators, own_globals=False)
         root.expected = []
     assert not model.waiting[0]
-    ctx = PipelineContext(root)
+    ctx = _new_context(root)
 
     toys = list(_walk(root))
     pas = [pa for t in toys for pa in t.pas]
@@ -396,20 +401,26 @@ def _check_errors(cp):
     previous = lambda **kwargs: attach(previous_launch=True, **kwargs)
     pstate = ('add_pstate', 'x', S, 'float32', {})
     scratch = ('add_scratch', 'x', S, 'float32', {})
-    context = lambda t: (lambda: PipelineContext(t))
+    context = lambda t: (lambda: _new_context(t))
 
     # A name that is declared twice by one transform, in each kind of array. (In different kinds it's fine.)
     for method in ('add_scratch', 'add_pstate', 'create_global'):
         _expect(context(_A([(method, 'x', S, 'float32', {})] * 2)), '_A', "'x'", 'declared twice')
     _expect(context(chain(_B([create()]), _A([attach(), attach()]))), '_A', "'V'", 'declared twice')
-    PipelineContext(_A([scratch, pstate, create('x')]))
+    _new_context(_A([scratch, pstate, create('x')]))
 
     # A transform in two contexts, or twice in one chain.
-    t = _A([pstate])
-    PipelineContext(t)
-    _expect(context(t), '_A', "'x'", 'two PipelineContexts')
-    t = _A([pstate])
-    _expect(context(chain(t, t)), '_A', "'x'", 'twice in one chain')
+    for decls in ([pstate], []):
+        t = _A(decls)
+        _new_context(t)
+        _expect(context(t), '_A', 'two PipelineContexts')
+        t = _A(decls)
+        _expect(context(chain(t, t)), '_A', 'twice in one chain')
+
+    # One whose first initialization has failed.
+    t = _A([attach()])
+    _expect(context(t), '_A', "'V'", 'no global')
+    _expect(context(t), '_A', 'its first initialization has failed')
 
     # A global that is created twice; that doesn't exist; that has another shape or dtype.
     _expect(context(chain(_A([create()]), _B([create()]))), '_A', '_B', "'V'", 'already created')
@@ -423,15 +434,15 @@ def _check_errors(cp):
     # Globals don't pass between a pipeline and a sub-pipeline, in either direction.
     _expect(context(chain(_A([create()]), sub(_B([attach()])))), '_B', "'V'", 'no global')
     _expect(context(chain(sub(_A([create()])), _B([attach()]))), '_B', "'V'", 'no global')
-    ctx = PipelineContext(chain(sub(_A([create()])), _B([create()])))
+    ctx = _new_context(chain(sub(_A([create()])), _B([create()])))
     assert ctx.has_global('V') and not ctx.has_global('W')
 
     # An exported global: visible to later transforms of the outermost pipeline, from any depth, but not inside
     # the sub-pipeline, where the name is still free. In the outermost pipeline, the name can be used only once.
     t = _B([attach()])
-    assert PipelineContext(chain(sub(sub(_A([create(export=True)]))), t)).has_global('V') and (t.pas[0].class_name == '_A')
+    assert _new_context(chain(sub(sub(_A([create(export=True)]))), t)).has_global('V') and (t.pas[0].class_name == '_A')
     _expect(context(sub(_A([create(export=True)]), _B([attach()]))), '_B', "'V'", 'no global')
-    PipelineContext(sub(_A([create(export=True)]), _B([create()])))
+    _new_context(sub(_A([create(export=True)]), _B([create()])))
     _expect(context(chain(_A([create()]), sub(_B([create(export=True)])))), '_A', '_B', "'V'", 'already created')
     _expect(context(chain(sub(_A([create(export=True)])), _B([create()]))), '_A', '_B', "'V'", 'already created')
 
@@ -452,7 +463,7 @@ def _check_errors(cp):
     _expect(context(chain(sub(_A([previous()])), _B([create()]))), '_A', "'V'", 'nobody has created')
     _expect(context(sub(_A([previous()]), _B([create(export=True)]))), '_A', "'V'", 'nobody has created')
     _expect(context(chain(_A([previous()]), sub(_B([create()])))), '_A', "'V'", 'nobody has created')
-    PipelineContext(chain(_A([previous()]), sub(_B([create(export=True)]))))
+    _new_context(chain(_A([previous()]), sub(_B([create(export=True)]))))
 
     # Bad shapes and dtypes.
     _expect(context(_A([create(shape=())])), '_A', "'V'", 'dimensions')
@@ -465,7 +476,7 @@ def _check_errors(cp):
         def __init__(self, f):
             super().__init__()
             self.f = f
-        def declare_arrays(self, ctx):
+        def initialize_checked(self, ctx):
             self.f(ctx)
             self.add_scratch(ctx, 'x', S, 'float32')
 
@@ -478,29 +489,30 @@ def _check_errors(cp):
     _expect(context(_Bad(lambda ctx: ctx.push_globals())), 'without pop_globals')
     for pos in (-128, 64):
         _expect(context(_Bad(set_pos(pos))), '_Bad', "'x'", f'scratch_pos={pos}')
-    PipelineContext(_Bad(set_pos(256)))
+    _new_context(_Bad(set_pos(256)))
 
-    # A python exception in declare_arrays() comes out unchanged.
+    # A python exception in initialize_checked() comes out unchanged.
     def fail(ctx):
         raise KeyError('hello')
     try:
-        PipelineContext(_Bad(fail))
+        _new_context(_Bad(fail))
     except KeyError as e:
         assert e.args == ('hello',)
     else:
-        raise AssertionError('test_pipeline_context: an exception in declare_arrays() was lost')
+        raise AssertionError('test_pipeline_context: an exception in initialize_checked() was lost')
 
-    # Declaring after the constructor.
+    # Declaring, and initializing, after the constructor.
     (a, b) = (_A([create(), scratch]), _B())
-    ctx = PipelineContext(a)
+    ctx = _new_context(a)
     for method in ('add_scratch', 'add_pstate', 'create_global', 'attach_global'):
-        _expect(lambda: getattr(b, method)(ctx, 'V', S, 'float32'), '_B', 'declare_arrays()')
-    _expect(ctx.push_globals, 'declare_arrays()')
-    _expect(ctx.pop_globals, 'declare_arrays()')
+        _expect(lambda: getattr(b, method)(ctx, 'V', S, 'float32'), '_B', 'only initialized')
+    _expect(lambda: b.initialize(make_plan(*_GEOMETRY), ctx), '_B', 'only initialized')
+    _expect(ctx.push_globals, 'only initialized')
+    _expect(ctx.pop_globals, 'only initialized')
 
     # Using an array before allocate(), or one from another context; and a second allocate().
     other = _A([create()])
-    PipelineContext(other)
+    _new_context(other)
     _expect(lambda: ctx[a.pas[0]], '_A', "'V'", 'allocate()')
     _expect(lambda: ctx.get_global('V'), 'allocate()')
     _expect(ctx.poison_for_test, 'allocate()')
@@ -512,12 +524,12 @@ def _check_errors(cp):
     # allocate() on another device.
     ndev = cp.cuda.runtime.getDeviceCount()
     if ndev > 1:
-        ctx = PipelineContext(_A([create()]))
+        ctx = _new_context(_A([create()]))
         with cp.cuda.Device((ctx.cuda_device_id + 1) % ndev):
             _expect(ctx.allocate, f'device {ctx.cuda_device_id}')
 
     # A transform that declares nothing, and a context without memory.
-    ctx = PipelineContext(GpuPythonTransform(make_params(*_GEOMETRY)))
+    ctx = _new_context(GpuPythonTransform(make_params(*_GEOMETRY[3:])))
     ctx.allocate()
     ctx.poison_for_test()
     assert (ctx.scratch_nbytes, ctx.pstate_nbytes, ctx.global_nbytes) == (0, 0, 0)

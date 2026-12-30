@@ -23,23 +23,15 @@ namespace chimefrb {
 // Constructor helpers. _checked_params() runs the clipper's argument checks and returns
 // 'params', so that the constructor can call it as an argument of the GpuTransform
 // constructor -- i.e. before any member is initialized, since a base class is
-// initialized first. That ordering is load-bearing: F_ds and T_ds divide by Df and Dt, so a Df
-// of 0 has to be rejected before they are computed. (They also use xdiv(), which asserts the
-// divisor and the divisibility, so the member initializers are safe even if that ordering is
-// ever disturbed -- but xdiv's message names a line of inlines.hpp, where
-// _checked_params' names the parameter, so the check below is the one a caller wants to
-// hit.)
+// initialized first. That ordering is load-bearing: T_ds divides by Dt, so a Dt
+// of 0 has to be rejected before it is computed.
 
 
 static const GpuTransform::Params &_checked_params(const char *class_name, const GpuTransform::Params &params, long Df, long Dt,
                                                    long niter, double iter_sigma)
 {
-    const long nfreq = params.get_nfreq();
-
-    // The dedispersion config is checked by GpuTransform. The time geometry is checked first,
-    // since the checks below need nt_padded.
+    // The time geometry is checked first, since the last check below needs nt_padded.
     const long nt_padded = GpuTransform::checked_nt_padded(class_name, params.nt_unpadded, params.nt_postpadding);
-    params.require_full_resolution_mask(class_name);
 
     if (Df < 1)
         throw runtime_error(string(class_name) + ": expected Df >= 1");
@@ -55,12 +47,11 @@ static const GpuTransform::Params &_checked_params(const char *class_name, const
     // output tile size and the clip kernels' warp width. It is slightly stronger than
     // strictly necessary -- ClipperAxis::TIME and ::NONE at (Df,Dt)=(1,1) run no downsampler,
     // and so need only nt_padded % 32 == 0 -- but one rule is worth more than the extra
-    // freedom, since the tests compare axes against each other on the same geometry.
-    if ((nfreq % (32*Df)) || (nt_padded % (32*Dt))) {
+    // freedom, since the tests compare axes against each other on the same geometry. (The rule for
+    // nfreq is in GpuClipperBase::initialize_checked().)
+    if (nt_padded % (32*Dt)) {
         stringstream ss;
-        ss << class_name << ": expected nfreq divisible by 32*Df and nt_padded divisible"
-           << " by 32*Dt, got (nfreq,nt_padded)=(" << nfreq << "," << nt_padded << ") with (Df,Dt)=("
-           << Df << "," << Dt << ")";
+        ss << class_name << ": expected nt_padded divisible by 32*Dt, got nt_padded=" << nt_padded << " and Dt=" << Dt;
         throw runtime_error(ss.str());
     }
 
@@ -95,9 +86,7 @@ GpuClipperBase::GpuClipperBase(const char *class_name_, const Params &params_, C
     GpuTransform(class_name_, _checked_params(class_name_, params_, Df_, Dt_, niter_, iter_sigma_)),
     axis(axis_), Df(Df_), Dt(Dt_),
     niter(niter_), iter_sigma(iter_sigma_), two_pass(two_pass_),
-    F_ds(xdiv(nfreq, Df_)), T_ds(xdiv(nt_padded, Dt_)),
-    wrms_L(_wrms_L(axis_, xdiv(nfreq, Df_), xdiv(nt_padded, Dt_))),
-    wrms_R(_wrms_R(axis_, nbeams, xdiv(nfreq, Df_), xdiv(nt_padded, Dt_)))
+    T_ds(xdiv(nt_padded, Dt_))
 { }
 
 
@@ -190,8 +179,20 @@ static void _launch_transpose(Array<float> &out_i, Array<uint> &out_mask,
 // The statistic: steps 1-2 of the comment in ClipperBase.hpp.
 
 
-void GpuClipperBase::declare_arrays(PipelineContext &ctx)
+void GpuClipperBase::initialize_checked(PipelineContext &ctx)
 {
+    require_full_resolution_mask();
+
+    if (nfreq % (32*Df)) {
+        stringstream ss;
+        ss << class_name << ": expected nfreq divisible by 32*Df, got nfreq=" << nfreq << " and Df=" << Df;
+        throw runtime_error(ss.str());
+    }
+
+    F_ds = xdiv(nfreq, Df);
+    wrms_L = _wrms_L(axis, F_ds, T_ds);
+    wrms_R = _wrms_R(axis, nbeams, F_ds, T_ds);
+
     const bool need_ds = (Df != 1) || (Dt != 1);
 
     // The downsampled pair. At (Df,Dt) == (1,1) the downsample is the identity, and the

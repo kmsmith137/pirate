@@ -24,62 +24,6 @@ namespace chimefrb {
 // Params
 
 
-static const DedispersionPlan &_checked_plan(const string &class_name, const GpuTransform::Params &params)
-{
-    if (!params.dedispersion_plan)
-        throw runtime_error(class_name + ": the parameter 'dedispersion_plan' is missing. If there is no search, use a plan for"
-                            " DedispersionConfig::make_placeholder_for_rfi()");
-    return *params.dedispersion_plan;
-}
-
-
-// The dedispersion config, after checking that there is one, with one frequency zone. 'class_name' is for the message.
-static const DedispersionConfig &_single_zone_config(const string &class_name, const GpuTransform::Params &params)
-{
-    const DedispersionConfig &config = _checked_plan(class_name, params).config;
-
-    if ((config.zone_nfreq.size() != 1) || (config.zone_nfreq_coarse.size() != 1) || (config.zone_freq_edges.size() != 2)) {
-        stringstream ss;
-        ss << class_name << ": expected a dedispersion config with a single frequency zone, got zone_nfreq=" << ksgpu::tuple_str(config.zone_nfreq)
-           << ", zone_nfreq_coarse=" << ksgpu::tuple_str(config.zone_nfreq_coarse) << " and " << config.zone_freq_edges.size() << " zone_freq_edges";
-        throw runtime_error(ss.str());
-    }
-    return config;
-}
-
-
-const DedispersionConfig &GpuTransform::Params::get_dedispersion_config() const
-{
-    return _checked_plan("GpuTransform::Params", *this).config;
-}
-
-long GpuTransform::Params::get_nbeams() const
-{
-    return _single_zone_config("GpuTransform::Params", *this).beams_per_batch;
-}
-
-long GpuTransform::Params::get_nfreq() const
-{
-    return _single_zone_config("GpuTransform::Params", *this).zone_nfreq[0];
-}
-
-long GpuTransform::Params::get_nfreq_coarse() const
-{
-    return _single_zone_config("GpuTransform::Params", *this).zone_nfreq_coarse[0];
-}
-
-double GpuTransform::Params::get_dt_sample() const
-{
-    return 1.0e-3 * _single_zone_config("GpuTransform::Params", *this).time_sample_ms;
-}
-
-pair<double,double> GpuTransform::Params::get_freq_range() const
-{
-    const vector<double> &edges = _single_zone_config("GpuTransform::Params", *this).zone_freq_edges;
-    return { edges[0], edges[1] };
-}
-
-
 uint64_t GpuTransform::Params::get_seed(const string &class_name) const
 {
     if (seed == 0)
@@ -97,45 +41,22 @@ void GpuTransform::Params::require_detrender(const string &class_name) const
 }
 
 
-void GpuTransform::Params::require_dedispersion_kernels(const string &class_name) const
-{
-    const DedispersionPlan::Params &p = _checked_plan(class_name, *this).params;
-
-    if (!p.mega_ringbuf || !p.gpu_kernels || !p.input_freq_descending) {
-        stringstream ss;
-        ss << class_name << ": expected a dedispersion plan with mega_ringbuf=true, gpu_kernels=true and input_freq_descending=true, since the"
-           << " transform runs dedispersion kernels, got mega_ringbuf=" << (p.mega_ringbuf ? "true" : "false") << ", gpu_kernels="
-           << (p.gpu_kernels ? "true" : "false") << " and input_freq_descending=" << (p.input_freq_descending ? "true" : "false");
-        throw runtime_error(ss.str());
-    }
-}
-
-
-void GpuTransform::Params::require_full_resolution_mask(const string &class_name) const
-{
-    const long nfreq = get_nfreq(), nfreq_coarse = get_nfreq_coarse();
-
-    if (nfreq != nfreq_coarse) {
-        stringstream ss;
-        ss << class_name << ": the transform needs an RFI mask with one channel per channel of the intensity, got nfreq=" << nfreq
-           << " and nfreq_coarse=" << nfreq_coarse << ". Put it inside an RfiMaskPipeline, which runs its transforms at nfreq_coarse channels";
-        throw runtime_error(ss.str());
-    }
-}
-
-
-GpuTransform::Params GpuTransform::Params::make_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded, long nt_postpadding)
+GpuTransform::Params GpuTransform::Params::make_for_timing(long nt_unpadded, long nt_postpadding)
 {
     Params ret;
-    ret.dedispersion_plan = make_shared<DedispersionPlan> (
-        DedispersionConfig::make_placeholder_for_rfi(nfreq, nfreq_coarse, 400.0, 800.0, 0.98304, nt_unpadded, nbeams),
-        DedispersionPlan::Params::minimal());
     ret.nt_unpadded = nt_unpadded;
     ret.nt_postpadding = nt_postpadding;
     ret.detrender_nt_node = 512;
     ret.detrender_nfreq_intervals = 6;
     ret.seed = 137;
     return ret;
+}
+
+
+shared_ptr<DedispersionPlan> GpuTransform::make_plan_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded)
+{
+    DedispersionConfig config = DedispersionConfig::make_placeholder_for_rfi(nfreq, nfreq_coarse, 400.0, 800.0, 0.98304, nt_unpadded, nbeams);
+    return make_shared<DedispersionPlan> (config, DedispersionPlan::Params::minimal());
 }
 
 
@@ -162,30 +83,16 @@ long GpuTransform::checked_nt_padded(const string &class_name, long nt_unpadded,
 }
 
 
-// The rules for Params, see Transform.hpp. Returns 'params'.
+// The constructor's checks. Returns 'params'.
 static const GpuTransform::Params &_checked_params(const string &class_name, const GpuTransform::Params &params)
 {
-    const DedispersionConfig &config = _single_zone_config(class_name, params);
-    stringstream ss;
-    ss << class_name << ": ";
-
-    if (config.beams_per_gpu != config.beams_per_batch) {
-        ss << "expected a dedispersion config with beams_per_gpu == beams_per_batch, since a chain is for the beams of one batch, got beams_per_gpu="
-           << config.beams_per_gpu << " and beams_per_batch=" << config.beams_per_batch;
-        throw runtime_error(ss.str());
-    }
     GpuTransform::checked_nt_padded(class_name, params.nt_unpadded, params.nt_postpadding);
-
-    if (config.time_samples_per_chunk != params.nt_unpadded) {
-        ss << "expected nt_unpadded to be time_samples_per_chunk of the dedispersion config, got nt_unpadded=" << params.nt_unpadded
-           << " and time_samples_per_chunk=" << config.time_samples_per_chunk;
-        throw runtime_error(ss.str());
-    }
 
     const long nt_node = params.detrender_nt_node, nfreq_intervals = params.detrender_nfreq_intervals;
 
     if ((nt_node < 0) || (nfreq_intervals < 0) || ((nt_node == 0) != (nfreq_intervals == 0))) {
-        ss << "expected detrender_nt_node and detrender_nfreq_intervals to be both positive, or both zero (not given), got "
+        stringstream ss;
+        ss << class_name << ": expected detrender_nt_node and detrender_nfreq_intervals to be both positive, or both zero (not given), got "
            << nt_node << " and " << nfreq_intervals;
         throw runtime_error(ss.str());
     }
@@ -203,25 +110,100 @@ static int _current_device()
 
 GpuTransform::GpuTransform(const string &class_name_, const Params &params_) :
     class_name(class_name_),
-    params(_checked_params(class_name_, params_)),      // before the members below, which are from it
-    nbeams(params_.get_nbeams()),
-    nfreq(params_.get_nfreq()),
-    nfreq_coarse(params_.get_nfreq_coarse()),
+    params(_checked_params(class_name_, params_)),
     nt_unpadded(params_.nt_unpadded),
     nt_postpadding(params_.nt_postpadding),
-    nt_padded(params_.nt_unpadded + params_.nt_postpadding),
-    cuda_device_id(_current_device())
+    nt_padded(params_.nt_unpadded + params_.nt_postpadding)
 { }
 
 
-void GpuTransform::check_dedispersion_plan() const
+// -------------------------------------------------------------------------------------------------
+//
+// initialize()
+
+
+// The rules for the plan's config, see Transform.hpp.
+static void _check_config(const string &class_name, const DedispersionConfig &config, long nt_unpadded)
 {
-    if (!uses_dedispersion_kernels)
+    stringstream ss;
+    ss << class_name << ": ";
+
+    if ((config.zone_nfreq.size() != 1) || (config.zone_nfreq_coarse.size() != 1) || (config.zone_freq_edges.size() != 2))
+        ss << "expected a dedispersion config with a single frequency zone, got zone_nfreq=" << ksgpu::tuple_str(config.zone_nfreq)
+           << ", zone_nfreq_coarse=" << ksgpu::tuple_str(config.zone_nfreq_coarse) << " and " << config.zone_freq_edges.size() << " zone_freq_edges";
+    else if (config.beams_per_gpu != config.beams_per_batch)
+        ss << "expected a dedispersion config with beams_per_gpu == beams_per_batch, since a chain is for the beams of one batch, got beams_per_gpu="
+           << config.beams_per_gpu << " and beams_per_batch=" << config.beams_per_batch;
+    else if (config.time_samples_per_chunk != nt_unpadded)
+        ss << "expected nt_unpadded to be time_samples_per_chunk of the dedispersion config, got nt_unpadded=" << nt_unpadded
+           << " and time_samples_per_chunk=" << config.time_samples_per_chunk;
+    else
         return;
-    if (!uses_dedispersion_weights)
+
+    throw runtime_error(ss.str());
+}
+
+
+// For a transform with uses_dedispersion_kernels=true.
+static void _check_kernels(const string &class_name, const DedispersionPlan::Params &p)
+{
+    if (p.mega_ringbuf && p.gpu_kernels && p.input_freq_descending)
+        return;
+
+    stringstream ss;
+    ss << class_name << ": expected a dedispersion plan with mega_ringbuf=true, gpu_kernels=true and input_freq_descending=true, since the"
+       << " transform runs dedispersion kernels, got mega_ringbuf=" << (p.mega_ringbuf ? "true" : "false") << ", gpu_kernels="
+       << (p.gpu_kernels ? "true" : "false") << " and input_freq_descending=" << (p.input_freq_descending ? "true" : "false");
+    throw runtime_error(ss.str());
+}
+
+
+void GpuTransform::initialize(const shared_ptr<DedispersionPlan> &plan, PipelineContext &ctx)
+{
+    ctx._check_declaring(class_name + ".initialize()");
+
+    if (_initialize_called)
+        throw runtime_error(class_name + ": the transform was initialized before. Either it is used in two PipelineContexts, or twice in one"
+                            " chain (construct one transform for each use), or its first initialization has failed");
+    if (!plan)
+        throw runtime_error(class_name + ": there is no dedispersion plan. If there is no search, use a plan for"
+                            " DedispersionConfig::make_placeholder_for_rfi()");
+
+    const DedispersionConfig &config = plan->config;
+    _check_config(class_name, config, nt_unpadded);
+
+    if (uses_dedispersion_kernels && !uses_dedispersion_weights)
         throw runtime_error(class_name + ": the transform has uses_dedispersion_kernels=true, but uses_dedispersion_weights=false. The first one"
                             " implies the second one, so the constructor must set both");
-    params.require_dedispersion_kernels(class_name);
+    if (uses_dedispersion_kernels)
+        _check_kernels(class_name, plan->params);
+
+    _initialize_called = true;
+
+    dedispersion_plan = plan;
+    nbeams = config.beams_per_batch;
+    nfreq = config.zone_nfreq[0];
+    nfreq_coarse = config.zone_nfreq_coarse[0];
+    dt_sample = 1.0e-3 * config.time_sample_ms;
+    freq_range = { config.zone_freq_edges[0], config.zone_freq_edges[1] };
+    cuda_device_id = ctx.cuda_device_id;
+
+    initialize_checked(ctx);
+    _initialized = true;
+}
+
+
+void GpuTransform::initialize_checked(PipelineContext &ctx) { }
+
+
+void GpuTransform::require_full_resolution_mask() const
+{
+    if (nfreq != nfreq_coarse) {
+        stringstream ss;
+        ss << class_name << ": the transform needs an RFI mask with one channel per channel of the intensity, got nfreq=" << nfreq
+           << " and nfreq_coarse=" << nfreq_coarse << ". Put it inside an RfiMaskPipeline, which runs its transforms at nfreq_coarse channels";
+        throw runtime_error(ss.str());
+    }
 }
 
 
@@ -279,20 +261,23 @@ void GpuTransform::check_launch_args(const Array<float> &intensity, const Array<
 {
     auto fail = [this](const string &msg) { throw runtime_error(class_name + ".launch(): " + msg); };
 
+    if (!_initialized)
+        fail("the transform has not been initialized. Construct a PipelineContext from it, or from the chain that contains it");
+
     // Checked first: on the wrong device, the arrays below may well be wrong too, and the
     // device is the cause to report. Without this check, the symptom is an illegal memory
     // access, reported later and far from here.
     const int dev = _current_device();
     if (dev != cuda_device_id) {
         stringstream ss;
-        ss << "the current CUDA device is " << dev << ", but the transform was constructed on device "
+        ss << "the current CUDA device is " << dev << ", but the transform was initialized on device "
            << cuda_device_id << ", where its GPU memory is (in python, launch inside"
            << " 'with cupy.cuda.Device(" << cuda_device_id << "):')";
         fail(ss.str());
     }
     if (ctx.cuda_device_id != cuda_device_id)
         fail("the PipelineContext is on CUDA device " + to_string(ctx.cuda_device_id) + ", but the transform was"
-             " constructed on device " + to_string(cuda_device_id));
+             " initialized on device " + to_string(cuda_device_id));
     if (!ctx.is_allocated())
         fail("the PipelineContext has no memory yet, call PipelineContext.allocate() first");
 
@@ -326,15 +311,10 @@ void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, Pipeli
 // Declaring arrays in a PipelineContext
 
 
-void GpuTransform::declare_arrays(PipelineContext &ctx) { }
-
-
 void GpuTransform::_record_name(PipelineArrayKind kind, const string &name)
 {
     if (!_declared_names[kind].insert(name).second)
-        throw runtime_error(class_name + ": " + kind_to_string(kind) + " array '" + name + "' is declared twice. If"
-                            " declare_arrays() only declares it once, then this transform is used in two"
-                            " PipelineContexts, or twice in one chain: construct one transform for each use");
+        throw runtime_error(class_name + ": " + kind_to_string(kind) + " array '" + name + "' is declared twice");
 }
 
 

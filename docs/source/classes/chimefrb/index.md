@@ -191,7 +191,7 @@ samples followed by `nt_postpadding` samples of the data after it (`nt_padded` i
 transform normally treats them all alike. Most of the transforms above
 are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(params)`, a
-`declare_arrays(ctx)` if it needs arrays of its own, a
+`initialize_checked(ctx)` if it needs to know the shape of the data, or arrays of its own, a
 `launch_checked(intensity, rfi_mask, ctx)` that does the work in
 cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair:
 
@@ -208,11 +208,13 @@ class ChannelNormalizer(GpuPythonTransform):
     def __init__(self, params, tau):
         super().__init__(params)                                             # params: see below
         self.tau = float(tau)
-        block_seconds = self.nt_unpadded * params.get_dt_sample()
-        self.decay = float(np.exp(-block_seconds / self.tau))                # from one block to the next
         self.prelude_timescale = self.tau                                    # how long it takes to settle, see below
 
-    def declare_arrays(self, ctx):
+    def initialize_checked(self, ctx):
+        # Unlike the constructor, this method knows the data: self.nbeams, self.nfreq, self.dt_sample, ...
+        block_seconds = self.nt_unpadded * self.dt_sample
+        self.decay = float(np.exp(-block_seconds / self.tau))                # from one block to the next
+
         shape = (self.nbeams, self.nfreq)
         self.pa_sum_x2 = self.add_pstate(ctx, 'sum_x2', shape, 'float32')    # zero before the first block
         self.pa_sum_n = self.add_pstate(ctx, 'sum_n', shape, 'float32')
@@ -293,11 +295,13 @@ later transforms with `create_global()`; and an array that an earlier transform 
 - `attach_global(..., previous_launch=True)`: the transform reads a global that a *later* transform creates, and gets the
   values of the previous launch, or zeros in the first launch.
 
-To run a chain by hand, construct its context, and allocate it. (`ChimePipeline` does this for a stream of chunks, and
-`ChimePipelineConfig.build_chain()` makes a chain from yaml files.)
+To run a chain by hand, construct its context, and allocate it. (`ChimePipeline` does this for a stream of chunks.) The context
+needs a dedispersion plan, which also says what the data look like. `ChimePipelineConfig` makes both from yaml files:
 
 ```python
-ctx = PipelineContext(chain)
+config = ChimePipelineConfig.from_files('my_pipeline.yml')
+chain = config.build_chain(classes=[ChannelNormalizer])
+ctx = PipelineContext(chain, config.build_plan(chain))
 ctx.allocate()
 for (intensity, rfi_mask, t0) in blocks:       # in time order
     (ctx.beam_ids, ctx.t0) = ([beam_id], t0)
@@ -323,13 +327,16 @@ Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 `pirate_frb.chimefrb` is handed to the yaml readers as `classes=[ChannelNormalizer]`.
 
 The first constructor argument of every transform, `params`, is a `GpuTransformParams`: what the transforms of a chain have in
-common. The reader makes it from the keys at the root of the pipeline file and from the dedispersion file. It has the dedispersion plan,
-whose config defines the data: `params.get_dt_sample()` is the length of a time sample in seconds, and `params.get_freq_range()` the band. (The
-numbers of beams and channels are attributes of the transform.) It also has the splines of the detrenders and the random seed.
-These two are optional, so a transform that needs them must check: `params.require_detrender('ChannelNormalizer')`
+common. The reader makes it from the keys at the root of the pipeline file. It has the length of a block, the splines of the detrenders and the random seed.
+The last two are optional, so a transform that needs them must check: `params.require_detrender('ChannelNormalizer')`
 and `params.get_seed('ChannelNormalizer')` raise an exception with a clear message.
 
-If a transform has a slow running average, then its constructor sets `self.prelude_timescale` to the time that the average needs to settle,
+A transform is initialized in two stages. The constructor only knows what is in the pipeline file. It should check everything that can be checked with this, so that
+a mistake in the file is found immediately, and it shouldn't use the GPU. What depends on the data belongs in `initialize_checked(ctx)`, which is called when the context is constructed: there, the numbers of
+beams and channels (`self.nbeams`, `self.nfreq`, `self.nfreq_coarse`), the length of a time sample in seconds (`self.dt_sample`), the band (`self.freq_range`)
+and the dedispersion plan (`self.dedispersion_plan`) are known. In the constructor, these attributes raise an exception.
+
+If a transform has a slow running average, then it sets `self.prelude_timescale` to the time that the average needs to settle,
 in seconds. Before it searches the data, `run_acq` runs the chain for twice the longest of these times.
 
 If a transform computes the weights of the search (the globals `snrmap_weights_{i}`), then its constructor sets

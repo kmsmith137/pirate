@@ -41,15 +41,21 @@ const char *kind_to_string(PipelineArrayKind kind)
 }
 
 
-PipelineContext::PipelineContext(GpuTransform &chain) :
-    cuda_device_id(chain.cuda_device_id),
+static int _current_device()
+{
+    int dev = -1;
+    CUDA_CALL(cudaGetDevice(&dev));
+    return dev;
+}
+
+
+PipelineContext::PipelineContext(GpuTransform &chain, const shared_ptr<DedispersionPlan> &plan) :
+    cuda_device_id(_current_device()),
     _context_id(_new_context_id()),
     _globals(1)
 {
-    chain.check_dedispersion_plan();
-
     _declaring = true;
-    chain.declare_arrays(*this);
+    chain.initialize(plan, *this);
     _declaring = false;
 
     if (_globals.size() != 1)
@@ -61,8 +67,8 @@ PipelineContext::PipelineContext(GpuTransform &chain) :
 void PipelineContext::_check_declaring(const string &what) const
 {
     if (!_declaring)
-        throw runtime_error(what + ": arrays can only be declared in declare_arrays(), which the PipelineContext"
-                            " constructor calls");
+        throw runtime_error(what + ": transforms are only initialized, and arrays declared, while the constructor of PipelineContext runs"
+                            " (it calls GpuTransform::initialize())");
 }
 
 
@@ -247,11 +253,10 @@ void PipelineContext::allocate()
     if (_allocated)
         throw runtime_error("PipelineContext.allocate(): called twice");
 
-    int dev = -1;
-    CUDA_CALL(cudaGetDevice(&dev));
+    const int dev = _current_device();
     if (dev != cuda_device_id) {
         stringstream ss;
-        ss << "PipelineContext.allocate(): the current CUDA device is " << dev << ", but the chain was constructed on"
+        ss << "PipelineContext.allocate(): the current CUDA device is " << dev << ", but the context was constructed on"
            << " device " << cuda_device_id << " (in python, call allocate() inside 'with cupy.cuda.Device("
            << cuda_device_id << "):')";
         throw runtime_error(ss.str());
@@ -274,7 +279,7 @@ Array<void> PipelineContext::_view(PipelineArrayKind kind, Dtype dtype, const ve
 {
     if (kind == PipelineArrayKind::unset)
         throw runtime_error("PipelineContext: got a PipelineArray that was never declared (it should be assigned"
-                            " in the transform's declare_arrays())");
+                            " in the transform's initialize_checked())");
 
     const string what = "PipelineContext: array '" + name + "' of " + class_name;
     if (context_id != _context_id)

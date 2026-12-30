@@ -30,8 +30,9 @@ it; the containers' yaml files, and the legacy json's block length; every commit
 configs/chimefrb/ (every pipeline can be built); a list of arguments that
 must be refused; the base class's contract for a python subclass (the arguments
 launch_checked() receives, the stream, the error messages); one smoke launch of a chain of the
-REAL transforms; ExamplePythonTransform on planted outliers; and GpuTransformParams, the parameters that the
-transforms of a chain have in common (a missing one is refused by the transforms that need it).
+REAL transforms; ExamplePythonTransform on planted outliers; GpuTransformParams, the parameters that the
+transforms of a chain have in common (a missing one is refused by the transforms that need it); and the two stages of the
+initialization (what each one refuses, and what is only known after the second).
 
 Where the arrays of a chain are in memory is the subject of test_pipeline_context.py.
 """
@@ -51,8 +52,8 @@ from .utils import (legacy_chain_from_json, pack_rfi_mask, transform_from_json_d
                     unpack_rfi_mask, yaml_string)
 from ..utils import atomic_print
 from .cpp_transforms import GpuWiDownsamplingKernel
-from .testutils import (ToyStatefulTransform, default_rng as _default_rng, fill_masked_samples, make_context,
-                        make_params, random_good_samples, random_nt_postpadding)
+from .testutils import (ToyGlobalSource, ToyStatefulTransform, default_rng as _default_rng, fill_masked_samples, make_context,
+                        make_params, make_plan, random_good_samples, random_nt_postpadding, weight_arrays)
 
 
 # -------------------------------------------------------------------------------------------------
@@ -72,7 +73,7 @@ class _ToyAdd(GpuPythonTransform):
         super().__init__(params)
         self.c = float(c)
 
-    def declare_arrays(self, ctx):
+    def initialize_checked(self, ctx):
         self.pa_junk = self.add_scratch(ctx, 'junk', (1024,), 'float32')
 
     def launch_checked(self, intensity, rfi_mask, ctx):
@@ -131,8 +132,10 @@ class _ToyThreshold(GpuPythonTransform):
 
     def __init__(self, params, cutoff):
         super().__init__(params)
-        params.require_full_resolution_mask('_ToyThreshold')
         self.cutoff = float(cutoff)
+
+    def initialize_checked(self, ctx):
+        self.require_full_resolution_mask()
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         rfi_mask &= pack_rfi_mask(~(intensity > self.cutoff))
@@ -157,11 +160,8 @@ class _ToyContainer(GpuContainerBase):
         (transforms, params) = self.check_transforms(transforms)
         super().__init__(params, transforms)
 
-    def declare_arrays(self, ctx):
-        pos = ctx.scratch_pos
-        for t in self.transforms:
-            ctx.scratch_pos = pos
-            t.declare_arrays(ctx)
+    def initialize_checked(self, ctx):
+        self.initialize_transforms(self.dedispersion_plan, ctx)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         for t in self.transforms:
@@ -184,11 +184,10 @@ class _DuckTransform:
 
     def __init__(self, params):
         self.params = params
-        (self.nbeams, self.nfreq, self.nfreq_coarse) = (params.get_nbeams(), params.get_nfreq(), params.get_nfreq_coarse())
         (self.nt_unpadded, self.nt_postpadding) = (params.nt_unpadded, params.nt_postpadding)
         self.nt_padded = params.nt_unpadded + params.nt_postpadding
 
-    def declare_arrays(self, ctx):
+    def initialize(self, plan, ctx):
         pass
 
     def launch(self, intensity, rfi_mask, ctx, stream=None):
@@ -210,7 +209,7 @@ class _ToySpy(GpuPythonTransform):
         super().__init__(params)
         self.seen = None
 
-    def declare_arrays(self, ctx):
+    def initialize_checked(self, ctx):
         self.pa_count = self.add_pstate(ctx, 'count', (self.nbeams, 5), 'int64')
 
     def launch_checked(self, intensity, rfi_mask, ctx):
@@ -232,7 +231,7 @@ class _ToyGlobal(GpuPythonTransform):
         self.value = value
         self.kwargs = kwargs
 
-    def declare_arrays(self, ctx):
+    def initialize_checked(self, ctx):
         f = self.attach_global if (self.value is None) else self.create_global
         self.pa_x = f(ctx, 'x', (3,), 'float32', **self.kwargs)
 
@@ -305,7 +304,7 @@ def random_time_geometry(rng):
 
 
 def random_pipeline(rng):
-    """One random pipeline of toys in the production's shape.
+    """One random pipeline of toys in the production's shape. Returns (pipeline, geometry).
 
     It is a Pipeline holding, in a random order, a _ToyAdd, a _ToyScale, and an RfiMaskPipeline of
     [_ToyAdd, _ToyThreshold, _ToyZeroChannels], also in a random order, at a random time geometry
@@ -324,16 +323,16 @@ def random_pipeline(rng):
     nfreq = r * nfreq_coarse
 
     g = (nbeams, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding)
-    inner = [_ToyAdd(make_params(*g), int(rng.integers(1, 6))),
-             _ToyThreshold(make_params(*g), int(rng.integers(20, 200)) + 0.4),
-             _ToyZeroChannels(make_params(*g), int(rng.integers(1, 4)))]
+    inner = [_ToyAdd(make_params(*g[3:]), int(rng.integers(1, 6))),
+             _ToyThreshold(make_params(*g[3:]), int(rng.integers(20, 200)) + 0.4),
+             _ToyZeroChannels(make_params(*g[3:]), int(rng.integers(1, 4)))]
     inner = [inner[k] for k in rng.permutation(3)]
 
     G = (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding)
-    outer = [_ToyAdd(make_params(*G), int(rng.integers(1, 6))),
-             _ToyScale(make_params(*G), int(rng.integers(2, 5))),
-             RfiMaskPipeline(inner, nfreq)]
-    return Pipeline([outer[k] for k in rng.permutation(3)])
+    outer = [_ToyAdd(make_params(*G[3:]), int(rng.integers(1, 6))),
+             _ToyScale(make_params(*G[3:]), int(rng.integers(2, 5))),
+             RfiMaskPipeline(inner)]
+    return (Pipeline([outer[k] for k in rng.permutation(3)]), G)
 
 
 def random_data(rng, p):
@@ -392,7 +391,7 @@ def _expect_raise(exc, f, *args, match=None, **kwargs):
 
 # A legacy rf_pipelines json, just long enough to reach every branch of the reader, at
 # (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = (1, 512, 128, 1024, 0): an ignored
-# element in each pipeline; a badchannel_mask (whose band is assumed); a wi_sub_pipeline in the
+# element in each pipeline; a badchannel_mask; a wi_sub_pipeline in the
 # nfreq_out/nds_out spelling wrapping a 'pipeline' whose clippers use nt_chunk = 0 and 1024 (both
 # the block) and iter_sigma = 0
 # (-> sigma), and whose polydeg is a double; a wi_sub_pipeline in the Df/Dt spelling wrapping
@@ -427,7 +426,8 @@ LEGACY_JSON = {
 def _check_legacy_json():
     (nbeams, nfreq, nfreq_coarse, ntime) = (1, 512, 128, 1024)
     geom = (nbeams, nfreq, nfreq_coarse, ntime, 0)
-    p = Pipeline.from_json_dict(LEGACY_JSON, make_params(*geom))
+    p = Pipeline.from_json_dict(LEGACY_JSON, make_params(*geom[3:]))
+    PipelineContext(p, make_plan(*geom))
     assert (p.nbeams, p.nfreq, p.nfreq_coarse, p.nt_unpadded, p.nt_postpadding) == geom
     assert len(p.transforms) == 4, 'mask_counter should have been skipped'
 
@@ -457,7 +457,7 @@ def _check_legacy_json():
     d = p.to_yaml_dict()
     d2 = yaml.safe_load(yaml.safe_dump(d, sort_keys=False))
     assert d2 == d, 'yaml.safe_dump/safe_load changed the dict (a non-plain type in to_yaml_dict?)'
-    p2 = Pipeline.from_yaml_dict(d2, make_params(*geom))
+    p2 = Pipeline.from_yaml_dict(d2, make_params(*geom[3:]))
     assert p2.to_yaml_dict() == d
     assert d['transforms'][1] == {'class_name': 'RfiMaskPipeline', 'transforms': d['transforms'][1]['transforms']}
     # The file-level string's layout (chimefrb.utils._YamlDumper): a pipeline stays in block
@@ -472,25 +472,27 @@ def _check_legacy_json():
     with tempfile.TemporaryDirectory() as tmp:
         fname = os.path.join(tmp, 'chain.yml')
         p.write_yaml_file(fname)
-        p3 = Pipeline.read_yaml_file(fname, make_params(*geom))
+        p3 = Pipeline.read_yaml_file(fname, make_params(*geom[3:]))
         assert p3.to_yaml_dict() == d, 'write_yaml_file/read_yaml_file changed the pipeline'
         assert open(fname).readline().startswith('#'), 'write_yaml_file should start with a comment header'
     assert _count_transforms(d) == 1 + 4 + 3 + 1, 'the legacy json produced the wrong nesting'
 
     # The consistency check when both spellings are given.
     both = dict(LEGACY_JSON['elements'][2], Df=4, Dt=1)
-    assert len(RfiMaskPipeline.from_json_dict(both, make_params(*geom)).transforms) == 3
-    _expect_raise(ValueError, RfiMaskPipeline.from_json_dict, dict(both, Df=2), make_params(*geom))
-    _expect_raise(ValueError, RfiMaskPipeline.from_json_dict, dict(both, nfreq_out=100, Df=0), make_params(*geom))
+    assert len(RfiMaskPipeline.from_json_dict(both, make_params(*geom[3:])).transforms) == 3
+    RfiMaskPipeline.check_json_channels(both, nfreq, nfreq_coarse)
+    _expect_raise(ValueError, RfiMaskPipeline.check_json_channels, dict(both, Df=2), nfreq, nfreq_coarse)
+    _expect_raise(ValueError, RfiMaskPipeline.check_json_channels, dict(both, nfreq_out=100, Df=0), nfreq, nfreq_coarse)
 
-    # The legacy chains that cannot be read: each refused with a message that names the problem.
+    # The legacy chains that cannot be read: each refused with a message that names the problem. (from_json_dict() doesn't know the
+    # numbers of channels, so the last one is found by legacy_chain_from_json().)
     sub = LEGACY_JSON['elements'][2]
     for (what, d, match) in [('downsampling in time', dict(sub, nds_out=2), 'Dt=2'),
                              ('downsampling in time, Df/Dt spelling', dict(sub, Df=4, Dt=2, nds_out=0), 'Dt=2'),
                              ('a nonzero cutoff', dict(sub, w_cutoff=1.5), 'w_cutoff'),
                              ('another frequency resolution', dict(sub, nfreq_out=256), 'nfreq_coarse=128')]:
         try:
-            RfiMaskPipeline.from_json_dict(d, make_params(*geom))
+            legacy_chain_from_json(d, nfreq, nfreq_coarse, ntime)
         except ValueError as e:
             assert (match in str(e)) and ('cannot be read' in str(e)), f'{what}: unhelpful message: {e}'
         else:
@@ -499,27 +501,30 @@ def _check_legacy_json():
     # A clipper outside a sub-pipeline, at a geometry with nfreq != nfreq_coarse, and the same file
     # read at nfreq == nfreq_coarse, where it is fine.
     j = {'class_name': 'pipeline', 'name': 'p', 'elements': [sub['sub_pipeline']['elements'][0]]}
-    _expect_raise(RuntimeError, Pipeline.from_json_dict, j, make_params(*geom), match='RfiMaskPipeline')
-    assert isinstance(Pipeline.from_json_dict(j, make_params(nbeams, nfreq_coarse, nfreq_coarse, ntime, 0)).transforms[0], GpuStdDevClipper)
+    _expect_raise(RuntimeError, PipelineContext, Pipeline.from_json_dict(j, make_params(ntime, 0)), make_plan(*geom), match='RfiMaskPipeline')
+    p = Pipeline.from_json_dict(j, make_params(ntime, 0))
+    PipelineContext(p, make_plan(nbeams, nfreq_coarse, nfreq_coarse, ntime))
+    assert isinstance(p.transforms[0], GpuStdDevClipper)
 
 
 def _check_json2yaml():
     """'pirate_frb cfrb json2yaml' writes the RfiMaskPipeline of a legacy json chain.
 
     The test runs its command-line function, through the real parser. It writes nothing else, with the
-    command line in the first line. A chain with two of them, or none, is refused."""
+    command line in the first line. A chain with two of them, or none, is refused, and so is one that can't run at the given geometry."""
 
     import contextlib
     import io
     import json
     from ..__main__ import get_parser
 
-    def convert(elements):
+    def convert(elements, nt_postpadding=0):
         with tempfile.TemporaryDirectory() as tmp:
             jpath = os.path.join(tmp, 'chain.json')
             with open(jpath, 'w') as f:
                 json.dump(dict(LEGACY_JSON, elements=elements), f)
-            args = get_parser().parse_args(['cfrb', 'json2yaml', jpath, '--nbeams', '1', '--nfreq', '512', '--nfreq-coarse', '128', '--nt-unpadded', '1024'])
+            args = get_parser().parse_args(['cfrb', 'json2yaml', jpath, '--nfreq', '512', '--nfreq-coarse', '128', '--nt-unpadded', '1024',
+                                           '--nt-postpadding', str(nt_postpadding)])
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 args.func(args)
@@ -530,15 +535,17 @@ def _check_json2yaml():
     assert len(subs) == 2
     text = convert(elements[:subs[1]] + elements[subs[1]+1:])
     assert text.startswith('# Created with: pirate_frb cfrb json2yaml ') and (' --nt-unpadded 1024 ' in text.splitlines()[0]), text[:300]
-    assert yaml.safe_load(text) == RfiMaskPipeline.from_json_dict(elements[subs[0]], make_params(1, 512, 128, 1024, 0)).to_yaml_dict()
+    assert yaml.safe_load(text) == RfiMaskPipeline.from_json_dict(elements[subs[0]], make_params(1024, 0)).to_yaml_dict()
 
-    for bad in (elements, elements[:1]):
+    clipper = elements[subs[0]]['sub_pipeline']['elements'][0]
+    for (bad, match) in ((elements, 'exactly one RfiMaskPipeline'), (elements[:1], 'exactly one RfiMaskPipeline'),
+                         (elements[:subs[1]] + [clipper], 'Put it inside an RfiMaskPipeline')):        # a clipper at full resolution
         try:
             convert(bad)
         except SystemExit as e:
-            assert 'exactly one RfiMaskPipeline' in str(e), str(e)
+            assert match in str(e), str(e)
         else:
-            raise AssertionError('json2yaml accepted a chain without exactly one wi_sub_pipeline')
+            raise AssertionError(f'json2yaml accepted a bad chain: {match}')
 
 
 def _check_yaml_files():
@@ -548,12 +555,11 @@ def _check_yaml_files():
     refuses another root class, and a nested container with a key that belongs in a pipeline
     file."""
 
-    (B, F, C) = (1, 64, 32)
     with tempfile.TemporaryDirectory() as tmp:
         fname = os.path.join(tmp, 'chain.yml')
-        read = lambda cls=Pipeline, U=96, P=64: cls.read_yaml_file(fname, make_params(B, F, C, U, P), classes=TOY_CLASSES)
+        read = lambda cls=Pipeline, U=96, P=64: cls.read_yaml_file(fname, make_params(U, P), classes=TOY_CLASSES)
 
-        p = Pipeline([_ToyAdd(make_params(B, F, C, 96, 64), 1.0), RfiMaskPipeline([_ToyScale(make_params(B, C, C, 96, 64), 2.0)], F)])
+        p = Pipeline([_ToyAdd(make_params(96, 64), 1.0), RfiMaskPipeline([_ToyScale(make_params(96, 64), 2.0)])])
         p.write_yaml_file(fname)
         d = yaml.safe_load(open(fname))
         assert d == p.to_yaml_dict()
@@ -570,12 +576,12 @@ def _check_yaml_files():
 
     # A clipper's yaml form has no nt_chunk; a file that has one is told what to do.
     clip = {'class_name': 'GpuStdDevClipper', 'axis': 'time', 'sigma': 3.0, 'Df': 1, 'Dt': 1, 'two_pass': True}
-    assert transform_from_yaml_dict(clip, make_params(B, C, C, 64, 0)).to_yaml_dict() == clip
+    assert transform_from_yaml_dict(clip, make_params(64, 0)).to_yaml_dict() == clip
     for name in ('GpuStdDevClipper', 'GpuIntensityClipper'):
         d = dict(clip, class_name=name, nt_chunk=64)
         if name == 'GpuIntensityClipper':
             d.update(niter=2, iter_sigma=3.0)
-        _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(B, C, C, 64, 0), match='nt_unpadded')
+        _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(64, 0), match='nt_unpadded')
 
 
 def _check_legacy_block_length():
@@ -584,7 +590,7 @@ def _check_legacy_block_length():
     It is the clippers' common nonzero nt_chunk (LEGACY_JSON has 0 and 1024), which a given nt_unpadded
     must equal; nt_postpadding defaults to 0."""
 
-    geom = (1, 512, 128)
+    geom = (512, 128)
     p = legacy_chain_from_json(LEGACY_JSON, *geom, 1024, 0)
     q = legacy_chain_from_json(LEGACY_JSON, *geom)
     assert (q.nt_unpadded, q.nt_postpadding) == (1024, 0) and (q.to_yaml_dict() == p.to_yaml_dict())
@@ -601,68 +607,69 @@ def _check_legacy_block_length():
 
     # A polynomial detrender's json nt_chunk 0 is the block it sees, nt_padded.
     pd = {'class_name': 'polynomial_detrender', 'epsilon': 0.01, 'polydeg': 4, 'nt_chunk': 0, 'axis': 'AXIS_TIME'}
-    assert GpuPolynomialDetrender.from_json_dict(pd, make_params(1, 64, 32, 512, 512)).nt_chunk == 1024
+    assert GpuPolynomialDetrender.from_json_dict(pd, make_params(512, 512)).nt_chunk == 1024
 
 
 def _check_arguments():
     (B, F, C, T) = (1, 128, 64, 64)
     G = (B, F, C, T, 0)
-    add = _ToyAdd(make_params(*G), 1)
+    add = _ToyAdd(make_params(*G[3:]), 1)
 
     _expect_raise(ValueError, Pipeline, [])
-    _expect_raise(ValueError, Pipeline, [add, _ToyAdd(make_params(B, 2*F, C, T, 0), 1)])               # mixed nfreq
-    _expect_raise(ValueError, Pipeline, [add, _ToyAdd(make_params(B, F, 2*C, T, 0), 1)])               # mixed nfreq_coarse
     _expect_raise(TypeError, Pipeline, [add, 'not a transform'])
-    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(make_params(B, C, C, T, 0), 1)], C)            # nothing to downsample
-    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(make_params(B, C, C, T, 0), 1)], 3*C + 1)      # not a multiple
-    _expect_raise(ValueError, RfiMaskPipeline, [add], 2*F)                                 # inner nfreq != nfreq_coarse
-    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(make_params(B, 48, 48, T, 0), 1)], 96)         # inner nfreq % 32
-    _expect_raise(TypeError, Pipeline, [add, _DuckTransform(make_params(*G))])                          # not a GpuTransform
+    _expect_raise(ValueError, RfiMaskPipeline, [])
+    rfi = lambda: RfiMaskPipeline([_ToyAdd(make_params(T, 0), 1)])
+    PipelineContext(rfi(), make_plan(*G))
+    _expect_raise(ValueError, PipelineContext, rfi(), make_plan(B, C, C, T), match='nfreq == nfreq_coarse')       # nothing to downsample
+    _expect_raise(ValueError, PipelineContext, RfiMaskPipeline([rfi()]), make_plan(*G), match='nfreq == nfreq_coarse')
+    _expect_raise(ValueError, PipelineContext, rfi(), make_plan(B, 96, 48, T), match='multiple of 32')
+    _expect_raise(TypeError, Pipeline, [add, _DuckTransform(make_params(*G[3:]))])                          # not a GpuTransform
 
     # A container refuses elements that see the same arrays (nt_padded) but split them
     # differently into the block and its postpadding: the full time geometry must agree.
-    _expect_raise(ValueError, Pipeline, [_ToyAdd(make_params(B, F, C, T, 32), 1), _ToyAdd(make_params(B, F, C, T + 32, 0), 1)],
-                  match='time_samples_per_chunk')
-    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(make_params(B, C, C, T, 32), 1), _ToyAdd(make_params(B, C, C, T + 32, 0), 1)], F,
-                  match='time_samples_per_chunk')
+    for cls in (Pipeline, RfiMaskPipeline):
+        _expect_raise(ValueError, cls, [_ToyAdd(make_params(T, 32), 1), _ToyAdd(make_params(T + 32, 0), 1)], match='nt_unpadded')
+        _expect_raise(ValueError, cls, [_ToyAdd(make_params(T, 32), 1), _ToyAdd(make_params(T, 0), 1)], match='nt_postpadding')
 
-    _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': 'NoSuchTransform'}, make_params(*G))
-    _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0}, make_params(*G))  # no classes=
-    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0, 'd': 2}, make_params(*G))  # extra key
-    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd'}, make_params(*G))              # missing key
-    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyScale', 'c': 1.0}, make_params(*G))  # wrong class
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'transforms': []}, make_params(*G))
+    _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': 'NoSuchTransform'}, make_params(*G[3:]))
+    _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0}, make_params(*G[3:]))  # no classes=
+    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0, 'd': 2}, make_params(*G[3:]))  # extra key
+    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd'}, make_params(*G[3:]))              # missing key
+    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyScale', 'c': 1.0}, make_params(*G[3:]))  # wrong class
+    _expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'transforms': []}, make_params(*G[3:]))
     _expect_raise(ValueError, GpuPolynomialDetrender.from_yaml_dict,
                   {'class_name': 'GpuPolynomialDetrender', 'polydeg': 4, 'epsilon': 0.01,
-                   'nt_chunk': 64, 'axis': 'freq'}, make_params(*G))                               # wrong axis
+                   'nt_chunk': 64, 'axis': 'freq'}, make_params(*G[3:]))                               # wrong axis
 
     # An RfiMaskPipeline in the yaml form with (Df, Dt, w_cutoff), which it does not take: refused,
     # with a message that says what to do.
     old = {'class_name': 'RfiMaskPipeline', 'Df': 2, 'Dt': 1, 'w_cutoff': 0.0,
            'transforms': [{'class_name': 'ExamplePythonTransform', 'sigma': 3.0}]}
     try:
-        RfiMaskPipeline.from_yaml_dict(old, make_params(*G))
+        RfiMaskPipeline.from_yaml_dict(old, make_params(*G[3:]))
     except ValueError as e:
         assert ("'Df', 'Dt', 'w_cutoff'" in str(e)) and ('Delete these lines' in str(e)), f'unhelpful message: {e}'
     else:
         raise AssertionError('an RfiMaskPipeline with Df, Dt and w_cutoff was accepted')
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'transforms': [old]}, make_params(*G),
+    _expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'transforms': [old]}, make_params(*G[3:]),
                   match='Delete these lines')
     del old['Df']
-    _expect_raise(ValueError, RfiMaskPipeline.from_yaml_dict, old, make_params(*G), match="['Dt', 'w_cutoff']")
+    _expect_raise(ValueError, RfiMaskPipeline.from_yaml_dict, old, make_params(*G[3:]), match="['Dt', 'w_cutoff']")
 
     # A clipper at a geometry where its mask would be coarser than its intensity.
     clip = {'class_name': 'GpuStdDevClipper', 'axis': 'time', 'sigma': 3.0, 'Df': 1, 'Dt': 1, 'two_pass': True}
-    _expect_raise(RuntimeError, transform_from_yaml_dict, clip, make_params(*G), match='RfiMaskPipeline')
-    assert isinstance(transform_from_yaml_dict(clip, make_params(B, C, C, T, 0)), GpuStdDevClipper)
+    _expect_raise(RuntimeError, PipelineContext, transform_from_yaml_dict(clip, make_params(*G[3:])), make_plan(*G), match='RfiMaskPipeline')
+    t = transform_from_yaml_dict(clip, make_params(T, 0))
+    PipelineContext(t, make_plan(B, C, C, T))
+    assert isinstance(t, GpuStdDevClipper)
 
-    _expect_raise(ValueError, transform_from_json_dict, {'class_name': 'mask_expander'}, make_params(*G))      # unported
+    _expect_raise(ValueError, transform_from_json_dict, {'class_name': 'mask_expander'}, make_params(*G[3:]))      # unported
     _expect_raise(ValueError, GpuStdDevClipper.from_json_dict,
                   {'class_name': 'std_dev_clipper', 'Df': 1, 'Dt': 1, 'sigma': 3, 'two_pass': True,
-                   'axis': 'AXIS_TIME', 'nt_chunk': 32}, make_params(B, C, C, T, 0))              # nt_chunk != nt_unpadded
+                   'axis': 'AXIS_TIME', 'nt_chunk': 32}, make_params(T, 0))              # nt_chunk != nt_unpadded
     _expect_raise(ValueError, GpuPolynomialDetrender.from_json_dict,
                   {'class_name': 'polynomial_detrender', 'epsilon': 0.01, 'polydeg': 4.5,
-                   'nt_chunk': 64, 'axis': 'AXIS_TIME'}, make_params(*G))                         # non-integer polydeg
+                   'nt_chunk': 64, 'axis': 'AXIS_TIME'}, make_params(*G[3:]))                         # non-integer polydeg
 
 
 def _check_base_class(cp):
@@ -682,8 +689,9 @@ def _check_base_class(cp):
     rfi_mask = cp.full((B, C, T // 32), 0xffffffff, dtype=cp.uint32)
 
     # Two launches: the state persists.
-    spy = _ToySpy(make_params(B, F, C, U, P))
-    ctx = make_context(spy)
+    plan = make_plan(B, F, C, U)
+    spy = _ToySpy(make_params(U, P))
+    ctx = make_context(spy, plan)
     stream = cp.cuda.Stream()
     (ctx.beam_ids, ctx.t0) = ([7, 11], 3 * 4096)
     for n in (1, 2):
@@ -714,9 +722,10 @@ def _check_base_class(cp):
     _expect_raise(TypeError, spy.launch, intensity, rfi_mask, match='ctx')
     _expect_raise(TypeError, spy.launch, intensity, rfi_mask, None)
 
-    # The context: not allocated; or another transform's, where this one hasn't declared its array.
-    other = _ToySpy(make_params(B, F, C, U, P))
-    _expect_raise(RuntimeError, other.launch, intensity, rfi_mask, PipelineContext(other), match='allocate()')
+    # Not initialized. The context: not allocated; or another transform's, where this one hasn't declared its array.
+    other = _ToySpy(make_params(U, P))
+    _expect_raise(RuntimeError, other.launch, intensity, rfi_mask, ctx, match='_ToySpy.launch(): the transform has not been initialized')
+    _expect_raise(RuntimeError, other.launch, intensity, rfi_mask, PipelineContext(other, plan), match='allocate()')
     _expect_raise(RuntimeError, other.launch, intensity, rfi_mask, ctx, match='another PipelineContext')
 
     # beam_ids is empty or has one id per beam, in [0, 2^32); t0 is -1 or >= 0.
@@ -733,8 +742,8 @@ def _check_base_class(cp):
 
     # The stubs a subclass must replace, reached through the trampoline (launch_checked) or
     # directly (to_yaml_dict).
-    bare = GpuPythonTransform(make_params(B, F, C, U, P))
-    _expect_raise(NotImplementedError, bare.launch, intensity, rfi_mask, make_context(bare))
+    bare = GpuPythonTransform(make_params(U, P))
+    _expect_raise(NotImplementedError, bare.launch, intensity, rfi_mask, make_context(bare, plan))
     _expect_raise(NotImplementedError, bare.to_yaml_dict)
 
     # A python class that subclasses the C++ base directly, skipping GpuPythonTransform, is
@@ -742,15 +751,14 @@ def _check_base_class(cp):
     # RuntimeError that says where to derive from, and its launch_checked() is never reached.
     class _Direct(GpuTransform):
         def __init__(self):
-            super().__init__(class_name='_Direct', params=make_params(B, F, C, U, P))
+            super().__init__(class_name='_Direct', params=make_params(U, P))
 
         def launch_checked(self, intensity, rfi_mask, ctx):
             raise AssertionError('a launch_checked() defined outside GpuPythonTransform was called')
 
-    d = _Direct()
-    assert (d.nbeams, d.nfreq, d.nfreq_coarse, d.nt_unpadded, d.nt_postpadding, d.nt_padded) == (B, F, C, U, P, T), repr(d)
-    for t in (GpuTransform('Bare', make_params(B, F, C, U, P)), d):
-        _expect_raise(RuntimeError, t.launch, intensity, rfi_mask, make_context(t), match='GpuPythonTransform')
+    for t in (GpuTransform('Bare', make_params(U, P)), _Direct()):
+        _expect_raise(RuntimeError, t.launch, intensity, rfi_mask, make_context(t, plan), match='GpuPythonTransform')
+        assert (t.nbeams, t.nfreq, t.nfreq_coarse, t.nt_unpadded, t.nt_postpadding, t.nt_padded) == (B, F, C, U, P, T), repr(t)
 
     # check_yaml_keys() by name: the class's own name, exactly the given keys.
     _ToyAdd.check_yaml_keys({'class_name': '_ToyAdd', 'c': 1.0}, ['c'])
@@ -758,8 +766,8 @@ def _check_base_class(cp):
     _expect_raise(ValueError, _ToyAdd.check_yaml_keys, {'class_name': '_ToyAdd', 'c': 1.0, 'd': 2}, ['c'])
     _expect_raise(ValueError, _ToyAdd.check_yaml_keys, 'not a dict', ['c'])
 
-    bcm = GpuBadChannelMask(make_params(B, F, C, U, P), [(500.0, 520.0)])
-    for t in (bcm, spy, Pipeline([spy]), RfiMaskPipeline([_ToyAdd(make_params(B, 32, 32, U, P), 1.0)], 64)):
+    bcm = GpuBadChannelMask(make_params(U, P), [(500.0, 520.0)])
+    for t in (bcm, spy, Pipeline([spy]), RfiMaskPipeline([_ToyAdd(make_params(U, P), 1.0)])):
         assert isinstance(t, GpuTransform), f'{type(t).__name__} is not a GpuTransform'
     assert isinstance(spy, GpuPythonTransform) and isinstance(Pipeline([spy]), GpuPythonTransform)
     assert not isinstance(bcm, GpuPythonTransform)
@@ -776,12 +784,12 @@ def _check_launch_arguments(cp, rng):
     F = r * C
     (U, P) = random_time_geometry(rng)
     T = U + P
-    spies = lambda nfreq: [_ToySpy(make_params(B, nfreq, C, U, P)) for _ in range(int(rng.integers(1, 3)))]
+    spies = lambda: [_ToySpy(make_params(U, P)) for _ in range(int(rng.integers(1, 3)))]
 
-    (a, b, c, d) = (spies(F), spies(F), spies(C), spies(C))
-    elements = a + [Pipeline(b), RfiMaskPipeline(c + [Pipeline(d)], F)]
+    (a, b, c, d) = (spies(), spies(), spies(), spies())
+    elements = a + [Pipeline(b), RfiMaskPipeline(c + [Pipeline(d)])]
     chain = Pipeline([elements[k] for k in rng.permutation(len(elements))])
-    ctx = make_context(chain)
+    ctx = make_context(chain, make_plan(B, F, C, U))
     stream = cp.cuda.Stream()
 
     intensity = cp.zeros((B, F, T), dtype=cp.float32)
@@ -810,39 +818,39 @@ def _check_globals(cp):
     version."""
 
     (B, F, C, T) = (1, 64, 32, 32)
-    G = (B, F, C, T, 0)
-    g = (B, C, C, T, 0)
-    (r1, r2, r3) = (_ToyGlobal(make_params(*g)), _ToyGlobal(make_params(*G)), _ToyGlobal(make_params(*G)))
-    chain = Pipeline([Pipeline([_ToyGlobal(make_params(*G), value=1)]),
-                      RfiMaskPipeline([_ToyGlobal(make_params(*g), value=2), Pipeline([r1])], F),
+    params = make_params(T, 0)
+    plan = make_plan(B, F, C, T)
+    (r1, r2, r3) = (_ToyGlobal(params), _ToyGlobal(params), _ToyGlobal(params))
+    chain = Pipeline([Pipeline([_ToyGlobal(params, value=1)]),
+                      RfiMaskPipeline([_ToyGlobal(params, value=2), Pipeline([r1])]),
                       Pipeline([r2]), r3])
-    ctx = make_context(chain)
+    ctx = make_context(chain, plan)
     chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
     assert (r1.seen, r2.seen, r3.seen) == ([2]*3, [1]*3, [1]*3), (r1.seen, r2.seen, r3.seen)
     assert ctx.get_global('x').get().tolist() == [1]*3
 
     # A global doesn't pass from a pipeline to an RfiMaskPipeline inside it, or the other way.
-    _expect_raise(RuntimeError, PipelineContext, Pipeline([_ToyGlobal(make_params(*G), value=1), RfiMaskPipeline([_ToyGlobal(make_params(*g))], F)]),
+    _expect_raise(RuntimeError, PipelineContext, Pipeline([_ToyGlobal(params, value=1), RfiMaskPipeline([_ToyGlobal(params)])]), plan,
                   match="no global 'x'")
-    _expect_raise(RuntimeError, PipelineContext, Pipeline([RfiMaskPipeline([_ToyGlobal(make_params(*g), value=1)], F), _ToyGlobal(make_params(*G))]),
+    _expect_raise(RuntimeError, PipelineContext, Pipeline([RfiMaskPipeline([_ToyGlobal(params, value=1)]), _ToyGlobal(params)]), plan,
                   match="no global 'x'")
 
     # An exported global does pass from an RfiMaskPipeline to later transforms outside, and to the caller. The
     # transforms inside don't see it: there, 'x' is another array.
-    (r1, r2) = (_ToyGlobal(make_params(*g)), _ToyGlobal(make_params(*G)))
-    inner = [_ToyGlobal(make_params(*g), value=1), Pipeline([_ToyGlobal(make_params(*g), value=2, export=True)]), r1]
-    chain = Pipeline([Pipeline([RfiMaskPipeline(inner, F)]), r2])
-    ctx = make_context(chain)
+    (r1, r2) = (_ToyGlobal(params), _ToyGlobal(params))
+    inner = [_ToyGlobal(params, value=1), Pipeline([_ToyGlobal(params, value=2, export=True)]), r1]
+    chain = Pipeline([Pipeline([RfiMaskPipeline(inner)]), r2])
+    ctx = make_context(chain, plan)
     chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
     assert (r1.seen, r2.seen) == ([1]*3, [2]*3), (r1.seen, r2.seen)
     assert ctx.get_global('x').get().tolist() == [2]*3
-    _expect_raise(RuntimeError, PipelineContext, RfiMaskPipeline([_ToyGlobal(make_params(*g), value=1, export=True), _ToyGlobal(make_params(*g))], F),
+    _expect_raise(RuntimeError, PipelineContext, RfiMaskPipeline([_ToyGlobal(params, value=1, export=True), _ToyGlobal(params)]), plan,
                   match="no global 'x'")
 
     # The previous launch's values, inside an RfiMaskPipeline: zeros, then what the creator wrote last time.
-    (r1, w1) = (_ToyGlobal(make_params(*g), previous_launch=True), _ToyGlobal(make_params(*g), value=5))
-    chain = Pipeline([RfiMaskPipeline([r1, w1], F)])
-    ctx = make_context(chain)
+    (r1, w1) = (_ToyGlobal(params, previous_launch=True), _ToyGlobal(params, value=5))
+    chain = Pipeline([RfiMaskPipeline([r1, w1])])
+    ctx = make_context(chain, plan)
     for want in (0, 5, 6):
         chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
         assert r1.seen == [want]*3, (want, r1.seen)
@@ -864,19 +872,19 @@ def _check_stateful_toys(cp, rng):
     (U, P) = random_time_geometry(rng)
     T = U + P
     periods = [int(x) for x in rng.choice(np.arange(2, 12), size=4, replace=False)]
-    inner = [ToyStatefulTransform(make_params(B, C, C, U, P), periods[0]), ToyStatefulTransform(make_params(B, C, C, U, P), periods[1])]
+    inner = [ToyStatefulTransform(make_params(U, P), periods[0]), ToyStatefulTransform(make_params(U, P), periods[1])]
     if rng.uniform() < 0.5:
-        inner.insert(1, _ToyThreshold(make_params(B, C, C, U, P), 60.4))
-    outer = [ToyStatefulTransform(make_params(B, F, C, U, P), periods[2]), ToyStatefulTransform(make_params(B, F, C, U, P), periods[3]),
-             RfiMaskPipeline(inner, F)]
+        inner.insert(1, _ToyThreshold(make_params(U, P), 60.4))
+    outer = [ToyStatefulTransform(make_params(U, P), periods[2]), ToyStatefulTransform(make_params(U, P), periods[3]),
+             RfiMaskPipeline(inner)]
     outer = [outer[k] for k in rng.permutation(3)]
     p = Pipeline(outer)
-    ctx = make_context(p)
+    ctx = make_context(p, make_plan(B, F, C, U))
 
     def alone(t):
         """A copy of the toy 't', as a function that launches it."""
         t2 = type(t).from_yaml_dict(t.to_yaml_dict(), t.params)
-        ctx2 = make_context(t2)
+        ctx2 = make_context(t2, t.dedispersion_plan)
         return lambda i, m: t2.launch(i, m, ctx2)
 
     launch_alone = {id(t): alone(t) for t in inner + outer if not isinstance(t, RfiMaskPipeline)}
@@ -911,16 +919,18 @@ def _check_stateful_toys(cp, rng):
 
 
 def _check_devices(cp):
-    """Every transform records the CUDA device current at its construction, where its GPU memory is.
+    """Every transform records the CUDA device current at its initialization, where its GPU memory is.
 
-    launch() raises on any other device, or with a context on another device, and a container refuses
-    elements built on another device. With one GPU, only the recording is checked."""
+    It doesn't matter where it was constructed. launch() raises on any other device, or with a context on another
+    device. With one GPU, only the recording is checked."""
 
     (B, F, C, T) = (1, 64, 64, 64)
     here = cp.cuda.Device().id
-    t = _ToySpy(make_params(B, F, C, T, 0))
-    assert t.cuda_device_id == here, (t.cuda_device_id, here)
-    assert Pipeline([t]).cuda_device_id == here
+    plan = make_plan(B, F, C, T)
+    t = _ToySpy(make_params(T, 0))
+    p = Pipeline([t])
+    ctx = PipelineContext(p, plan)
+    assert t.cuda_device_id == p.cuda_device_id == ctx.cuda_device_id == here, (t.cuda_device_id, here)
 
     ndev = cp.cuda.runtime.getDeviceCount()
     if ndev < 2:
@@ -930,10 +940,10 @@ def _check_devices(cp):
         return (cp.zeros((B, F, T), dtype=cp.float32), cp.full((B, C, T // 32), 0xffffffff, dtype=cp.uint32))
 
     other = (here + 1) % ndev
+    t = _ToySpy(make_params(T, 0))
+    p = Pipeline([GpuBadChannelMask(make_params(T, 0), [(500.0, 520.0)]), t])       # the first one has a C++ array of its own
     with cp.cuda.Device(other):
-        t = _ToySpy(make_params(B, F, C, T, 0))
-        p = Pipeline([t])
-        ctx = make_context(p)
+        ctx = make_context(p, plan)
         p.launch(*arrays(), ctx)                # its own device: fine
         cp.cuda.get_current_stream().synchronize()
     assert (t.cuda_device_id, p.cuda_device_id) == (other, other)
@@ -947,10 +957,11 @@ def _check_devices(cp):
         except RuntimeError as e:
             assert f'current CUDA device is {here}' in str(e) and f'device {other}' in str(e), str(e)
         else:
-            raise AssertionError(f'{type(x).__name__} launched on device {here}, built on {other}')
+            raise AssertionError(f'{type(x).__name__} launched on device {here}, initialized on {other}')
 
-    _expect_raise(RuntimeError, _ToySpy(make_params(B, F, C, T, 0)).launch, *arrays(), ctx, match='PipelineContext is on CUDA device')
-    _expect_raise(ValueError, Pipeline, [t])     # a container built on 'here' with an element from 'other'
+    t = _ToySpy(make_params(T, 0))
+    PipelineContext(t, plan)
+    _expect_raise(RuntimeError, t.launch, *arrays(), ctx, match='PipelineContext is on CUDA device')
 
 
 def _check_container_base(cp):
@@ -966,33 +977,33 @@ def _check_container_base(cp):
     (B, F, C, U, P) = (1, 64, 32, 64, 32)
     T = U + P
     G = (B, F, C, U, P)
-    p = Pipeline([_ToyContainer([_ToyAdd(make_params(*G), 2.0), _ToyScale(make_params(*G), 3.0)])])
+    p = Pipeline([_ToyContainer([_ToyAdd(make_params(*G[3:]), 2.0), _ToyScale(make_params(*G[3:]), 3.0)])])
     d = p.to_yaml_dict()
     assert d['transforms'][0]['class_name'] == '_ToyContainer'
     assert _count_transforms(d) == 1 + 1 + 2
 
-    back = Pipeline.from_yaml_dict(d, make_params(*G), classes=TOY_CLASSES)
+    back = Pipeline.from_yaml_dict(d, make_params(*G[3:]), classes=TOY_CLASSES)
     assert back.to_yaml_dict() == d, "a caller's own container did not round-trip through yaml"
     # ... and the classes= list really is what finds the nested toys.
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, d, make_params(*G))
+    _expect_raise(ValueError, Pipeline.from_yaml_dict, d, make_params(*G[3:]))
 
     # It runs: (i + 2) * 3, through the container, on the caller's arrays.
-    (gi, _) = _run(cp, back, make_context(back), np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
+    (gi, _) = _run(cp, back, make_context(back, make_plan(*G)), np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
     _assert_equal(gi, 9.0 * np.ones((B, F, T), dtype=np.float32), 'intensity through _ToyContainer')
 
     # Containers are GpuContainerBase; leaf transforms are not.
     assert isinstance(p, GpuContainerBase) and isinstance(back.transforms[0], GpuContainerBase)
-    assert isinstance(RfiMaskPipeline([_ToyAdd(make_params(B, C, C, U, P), 1.0)], F), GpuContainerBase)
-    assert not isinstance(_ToyAdd(make_params(*G), 1.0), GpuContainerBase)
-    assert not isinstance(GpuBadChannelMask(make_params(*G), [(500.0, 520.0)]), GpuContainerBase)
+    assert isinstance(RfiMaskPipeline([_ToyAdd(make_params(U, P), 1.0)]), GpuContainerBase)
+    assert not isinstance(_ToyAdd(make_params(*G[3:]), 1.0), GpuContainerBase)
+    assert not isinstance(GpuBadChannelMask(make_params(*G[3:]), [(500.0, 520.0)]), GpuContainerBase)
 
     # check_transforms(), called by name: it reports the class it was called on.
-    (ts, params) = _ToyContainer.check_transforms([_ToyAdd(make_params(*G), 1.0)])
-    assert (repr(params) == repr(make_params(*G))) and (len(ts) == 1) and isinstance(ts, tuple)
+    (ts, params) = _ToyContainer.check_transforms([_ToyAdd(make_params(*G[3:]), 1.0)])
+    assert (repr(params) == repr(make_params(*G[3:]))) and (len(ts) == 1) and isinstance(ts, tuple)
     _expect_raise(ValueError, _ToyContainer.check_transforms, [])
-    _expect_raise(TypeError, _ToyContainer.check_transforms, [_DuckTransform(make_params(*G))])
+    _expect_raise(TypeError, _ToyContainer.check_transforms, [_DuckTransform(make_params(*G[3:]))])
     try:
-        _ToyContainer.check_transforms([_ToyAdd(make_params(*G), 1.0), _ToyAdd(make_params(B, 2 * F, C, U, P), 1.0)])
+        _ToyContainer.check_transforms([_ToyAdd(make_params(*G[3:]), 1.0), _ToyAdd(make_params(U + 32, P), 1.0)])
     except ValueError as e:
         assert str(e).startswith('_ToyContainer:'), str(e)
     else:
@@ -1005,61 +1016,33 @@ def _check_params(rng):
     A transform that needs an optional parameter must raise an exception if it is missing. In a container, transforms can
     have parameters that are missing in others, but not different ones."""
 
-    (B, F, C) = (int(rng.integers(1, 4)), 128, 64)
-    G = (B, F, C, 256, 128)
-    (dt, lo) = (float(rng.uniform(0.5e-3, 1.5e-3)), float(rng.uniform(300, 600)))
-    band = dict(dt_sample=dt, freq_range=(lo, 2*lo))
     given = dict(nt_node=int(rng.choice([32, 64, 128])), nfreq_intervals=int(rng.integers(1, 4)), seed=int(rng.integers(1, 1 << 63)))
-    p = make_params(*G, **band, **given)
-    values = lambda p: {k: (v.config.to_yaml_string() if (k == 'dedispersion_plan') else v) for k in p.names for v in [getattr(p, k)]}
-
-    # The getters.
-    assert (p.get_nbeams(), p.get_nfreq(), p.get_nfreq_coarse(), p.get_freq_range()) == (B, F, C, (lo, 2*lo))
-    assert np.isclose(p.get_dt_sample(), dt, rtol=1.0e-15, atol=0)
+    p = make_params(256, 128, **given)
+    values = lambda p: {k: getattr(p, k) for k in p.names}
+    assert values(p) == dict(nt_unpadded=256, nt_postpadding=128, detrender_nt_node=given['nt_node'],
+                             detrender_nfreq_intervals=given['nfreq_intervals'], seed=given['seed'])
     t = _ToyAdd(p, 1.0)
-    assert (t.nbeams, t.nfreq, t.nfreq_coarse, t.nt_unpadded, t.nt_postpadding, t.nt_padded) == (*G, 384)
+    assert (t.nt_unpadded, t.nt_postpadding, t.nt_padded) == (256, 128, 384)
     assert values(t.params) == values(p)
 
-    # replace() and replace_config() change one value, and nothing else. The plan is shared, and its config can't be modified.
-    q = p.replace_config(zone_nfreq=[C])
-    assert (q.get_nfreq(), p.get_nfreq()) == (C, F)
-    assert values(q.replace_config(zone_nfreq=[F])) == values(p)
+    # replace() changes one value, and nothing else.
     assert values(p.replace(seed=5)) == {**values(p), 'seed': 5}
-    r = p.replace(dedispersion_plan=p.dedispersion_plan)
-    assert r.dedispersion_plan is p.dedispersion_plan is t.params.dedispersion_plan
-    for c in (p.dedispersion_config, p.dedispersion_plan.config):
-        assert c.to_yaml_string() == p.dedispersion_plan.config.to_yaml_string()
-        c.zone_nfreq = [1]
-    assert p.get_nfreq() == r.get_nfreq() == F
     _expect_raise(AttributeError, setattr, p, 'seed', 5)
-    _expect_raise(AttributeError, p.replace_config, no_such_member=1, match='no_such_member')
-    _expect_raise(TypeError, p.replace, dedispersion_plan=None)
-
-    # The rules for the dedispersion config. With more than one frequency zone, the getters raise an exception too.
-    bad = p.replace_config(beams_per_gpu=2*B)
-    _expect_raise(RuntimeError, _ToyAdd, bad, 1.0, match='beams_per_gpu == beams_per_batch')
-    _expect_raise(RuntimeError, _ToyAdd, p.replace(nt_unpadded=128), 1.0, match='nt_unpadded to be time_samples_per_chunk')
-    bad = p.replace_config(zone_nfreq=[F//2, F//2], zone_nfreq_coarse=[C//2, C//2], zone_freq_edges=[lo, 1.5*lo, 2*lo])
-    for f in (lambda: _ToyAdd(bad, 1.0), bad.get_nbeams, bad.get_nfreq, bad.get_nfreq_coarse, bad.get_dt_sample, bad.get_freq_range):
-        _expect_raise(RuntimeError, f, match='single frequency zone')
-    for member in (dict(zone_nfreq_coarse=[C - 1]), dict(zone_freq_edges=[2*lo, lo]), dict(time_sample_ms=0.0), dict(toplevel_tree_rank=0)):
-        _expect_raise(RuntimeError, p.replace_config, **member)           # there is no plan for a config that isn't valid
+    _expect_raise(TypeError, p.replace, no_such_parameter=1)
 
     # The splines must be given together.
     for bad in (dict(detrender_nt_node=0), dict(detrender_nfreq_intervals=0), dict(detrender_nt_node=-32)):
         _expect_raise(RuntimeError, _ToyAdd, p.replace(**bad), 1.0, match='detrender_nt_node')
 
     # Every transform with every parameter that it needs missing.
-    p = make_params(1, 64, 64, 256, 128, **band, **given)
     (splines, seed) = (dict(detrender_nt_node=0, detrender_nfreq_intervals=0), dict(seed=0))
-    long_block = lambda p: p.replace(nt_unpadded=2048).replace_config(time_samples_per_chunk=2048)
     cases = [(lambda p: BonsaiMaskFiller(p, 200.0, 400.0), (seed,)),
              (lambda p: MaskFillingJointDetrender(p, 200.0, 400.0, 0.02), (seed, splines)),
              (lambda p: CautiousVarianceEstimator(p, 200.0, 1.0), (splines,)),
              (lambda p: CautiousDetrender(p, 8.0, 0.02, 0.0), (seed, splines)),
              (lambda p: JointDetrender(p), (splines,)),
              (lambda p: JointDetrender(p, 'W'), (splines,)),
-             (lambda p: AspirationalVarianceEstimator(long_block(p), 1.0, 0.2, 0.1, 0.0, 0.0), ()),
+             (lambda p: AspirationalVarianceEstimator(p, 1.0, 0.2, 0.1, 0.0, 0.0), ()),
              (lambda p: GpuNestedBoxClipper(p, (16, 16), (16, 1), 4.5, None, (60.0, 0.003)), ())]
     for (make, needs) in cases:
         t = make(p)
@@ -1069,19 +1052,13 @@ def _check_params(rng):
             else:
                 make(p.replace(**missing))
 
-    # A container has what any of its transforms has, and an RfiMaskPipeline changes nfreq.
-    bare = make_params(1, 64, 64, 256, 128, **band)
-    c = Pipeline([_ToyAdd(bare, 1.0), JointDetrender(p.replace(seed=0), 'W'), BonsaiMaskFiller(p, 200.0, 400.0)])
+    # A container has what any of its transforms has.
+    bare = make_params(256, 128)
+    c = Pipeline([_ToyAdd(bare, 1.0), RfiMaskPipeline([_ToyAdd(bare, 1.0)]), JointDetrender(p.replace(seed=0), 'W'), BonsaiMaskFiller(p, 200.0, 400.0)])
     assert values(c.params) == values(p)
-    r = RfiMaskPipeline([_ToyAdd(bare, 1.0), _ToyScale(p, 1.0)], 128)
-    assert values(r.params) == values(p.replace_config(zone_nfreq=[128]))
+    assert values(RfiMaskPipeline([_ToyAdd(bare, 1.0), _ToyScale(p, 1.0)]).params) == values(p)
     for k in ('seed', 'detrender_nt_node', 'detrender_nfreq_intervals'):
         _expect_raise(ValueError, Pipeline, [_ToyAdd(p, 1.0), _ToyAdd(p.replace(**{k: getattr(p, k) + 1}), 1.0)], match=k)
-
-    # Any difference of the dedispersion configs is noticed, also in the last bit of a number.
-    t_ms = p.dedispersion_config.time_sample_ms
-    for (k, v) in (('time_sample_ms', float(np.nextafter(t_ms, 1.0e9))), ('zone_freq_edges', [lo, 3*lo]), ('future_write_max_samples', 32)):
-        _expect_raise(ValueError, Pipeline, [_ToyAdd(p, 1.0), _ToyAdd(p.replace_config(**{k: v}), 1.0)], match=f'another dedispersion config than an earlier transform: "{k}')
 
 
 class _ToyFlags(GpuPythonTransform):
@@ -1099,53 +1076,199 @@ def _flags(t):
     return (t.uses_dedispersion_weights, t.uses_dedispersion_kernels)
 
 
-def _check_dedispersion_plan(rng):
-    """The flags uses_dedispersion_{weights,kernels}, in containers and against the dedispersion plan.
+def _check_initialize(rng):
+    """GpuTransform.initialize(): what a transform gets from the dedispersion plan, and which plans it refuses.
 
-    (The flags of the transforms that are not toys: _check_config_files().)"""
+    Also the flags uses_dedispersion_{weights,kernels} in containers. (The flags of the transforms that are not toys:
+    _check_config_files(). A transform that is initialized twice: test_pipeline_context.py.)"""
+
     from ..pirate_pybind11 import DedispersionPlan
     from . import ChimeDedisperser, ChimePipeline
     from .utils import check_no_search
 
-    (F, C) = (128, 64)
-    minimal = make_params(1, F, C, 256, 0)
-    complete = make_params(1, F, C, 256, 0, complete=True)
-    ascending = complete.replace(dedispersion_plan=DedispersionPlan(complete.dedispersion_config))
-    no_kernels = complete.replace(dedispersion_plan=DedispersionPlan(complete.dedispersion_config, gpu_kernels=False, input_freq_descending=True))
-    coarse = make_params(1, C, C, 256, 0)
+    # What the plan says, inside and outside of an RfiMaskPipeline.
+    (B, F, C, U, P) = (int(rng.integers(1, 4)), 128, 64, 256, 128)
+    (dt, lo) = (float(rng.uniform(0.5e-3, 1.5e-3)), float(rng.uniform(300, 600)))
+    params = make_params(U, P)
+    plan = make_plan(B, F, C, U, dt_sample=dt, freq_range=(lo, 2*lo))
+    (t, u) = (_ToyAdd(params, 1.0), _ToyAdd(params, 1.0))
+    rfi = RfiMaskPipeline([Pipeline([u])])
+    chain = Pipeline([t, rfi])
+    assert not any(x.is_initialized for x in (t, u, rfi, chain))
+    PipelineContext(chain, plan)
+    for (x, nfreq) in ((t, F), (u, C), (rfi, F), (chain, F)):
+        assert x.is_initialized and (x.nbeams, x.nfreq, x.nfreq_coarse, x.nt_unpadded, x.nt_postpadding, x.nt_padded) == (B, nfreq, C, U, P, U + P), x
+        assert x.freq_range == (lo, 2*lo) and np.isclose(x.dt_sample, dt, rtol=1.0e-15, atol=0), x
+        assert list(x.dedispersion_plan.config.zone_nfreq) == [nfreq], x
+    assert chain.dedispersion_plan is t.dedispersion_plan is rfi.dedispersion_plan is plan
+    assert plan.config.zone_nfreq == [F]                    # the RfiMaskPipeline has changed a copy
 
-    plans = [(p.dedispersion_plan.mega_ringbuf is not None, p.dedispersion_plan.gpu_kernels, p.dedispersion_plan.input_freq_descending)
-             for p in (minimal, complete, ascending, no_kernels)]
+    # The rules for the config.
+    def refused(match, **members):
+        config = plan.config
+        for (k, v) in members.items():
+            setattr(config, k, v)
+        bad = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+        for make in (lambda: _ToyAdd(params, 1.0), lambda: Pipeline([RfiMaskPipeline([_ToyAdd(params, 1.0)])])):
+            _expect_raise(RuntimeError, PipelineContext, make(), bad, match=match)
+
+    refused('beams_per_gpu == beams_per_batch', beams_per_gpu=2*B)
+    refused('nt_unpadded to be time_samples_per_chunk', time_samples_per_chunk=2*U)
+    refused('single frequency zone', zone_nfreq=[F//2, F//2], zone_nfreq_coarse=[C//2, C//2], zone_freq_edges=[lo, 1.5*lo, 2*lo])
+    _expect_raise(TypeError, PipelineContext, _ToyAdd(params, 1.0), None)
+    _expect_raise(TypeError, PipelineContext, _ToyAdd(params, 1.0), plan.config)
+    _expect_raise(TypeError, PipelineContext, _ToyAdd(params, 1.0))
+
+    # The flags of a container, at two depths.
+    params = make_params(U, 0)
+    config = make_plan(1, F, C, U).config
+    minimal = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+    complete = DedispersionPlan(config, input_freq_descending=True)
+    ascending = DedispersionPlan(config)
+    no_kernels = DedispersionPlan(config, gpu_kernels=False, input_freq_descending=True)
+    plans = [(p.mega_ringbuf is not None, p.gpu_kernels, p.input_freq_descending) for p in (minimal, complete, ascending, no_kernels)]
     assert plans == [(False, False, False), (True, True, True), (True, True, False), (True, False, True)]
 
-    # The default, and the "or" of a container, at two depths. It takes the most complete plan, whichever comes first.
-    assert _flags(_ToyAdd(minimal, 1.0)) == (False, False)
+    assert _flags(_ToyAdd(params, 1.0)) == (False, False)
     for (weights, kernels) in ((False, False), (True, False), (True, True)):
-        for swap in (False, True):
-            elements = [Pipeline([_ToyAdd(minimal, 1.0), _ToyFlags(complete, weights, kernels)]), RfiMaskPipeline([_ToyAdd(coarse, 1.0)], F),
-                        _ToyFlags(minimal, bool(rng.integers(2)) and weights, False)]
-            chain = Pipeline(elements[::-1] if swap else elements)
-            assert _flags(elements[0]) == _flags(chain) == (weights, kernels)
-            assert elements[0].params.dedispersion_plan is chain.params.dedispersion_plan is complete.dedispersion_plan
-            assert _flags(elements[1]) == (False, False)
-            PipelineContext(chain)
-            ChimePipeline(chain=_ToyFlags(complete, weights, kernels), prescale=1.0)
-            if weights:
-                _expect_raise(ValueError, check_no_search, chain, 'my_file.yml', match='my_file.yml: the chain has a transform')
-            else:
-                check_no_search(chain, 'my_file.yml')
+        elements = [Pipeline([_ToyAdd(params, 1.0), _ToyFlags(params, weights, kernels)]), RfiMaskPipeline([_ToyAdd(params, 1.0)]),
+                    _ToyFlags(params, bool(rng.integers(2)) and weights, False)]
+        chain = Pipeline(elements[::-1] if rng.integers(2) else elements)
+        assert _flags(elements[0]) == _flags(chain) == (weights, kernels)
+        assert _flags(elements[1]) == (False, False)
+        PipelineContext(chain, complete if kernels else minimal)
+        ChimePipeline(chain=_ToyFlags(params, weights, kernels), plan=complete, prescale=1.0)
+        if weights:
+            _expect_raise(ValueError, check_no_search, chain, 'my_file.yml', match='my_file.yml: the chain has a transform')
+        else:
+            check_no_search(chain, 'my_file.yml')
 
-    # A transform whose plan isn't good enough, or with contradictory flags, is refused by a container, by a PipelineContext, and by a ChimePipeline.
-    for (p, kernels_only, match) in ((minimal, False, '_ToyFlags: expected a dedispersion plan with'), (ascending, False, 'input_freq_descending=false'),
-                                     (no_kernels, False, 'gpu_kernels=false'), (complete, True, 'implies')):
-        t = _ToyFlags(p, not kernels_only, True)
-        for f in (lambda: Pipeline([_ToyAdd(minimal, 1.0), t]), lambda: PipelineContext(t), lambda: ChimePipeline(t, 1.0), t.check_dedispersion_plan):
+    # A plan that isn't good enough, or contradictory flags.
+    for (plan, weights, match) in ((minimal, True, '_ToyFlags: expected a dedispersion plan with'), (ascending, True, 'input_freq_descending=false'),
+                                   (no_kernels, True, 'gpu_kernels=false'), (complete, False, 'implies')):
+        make = lambda: _ToyFlags(params, weights, True)
+        for f in (lambda: PipelineContext(make(), plan), lambda: ChimePipeline(make(), plan, 1.0)):
             _expect_raise(RuntimeError, f, match=match)
-        if p is not complete:
-            _expect_raise(RuntimeError, ChimeDedisperser, p, match='ChimeDedisperser: expected a dedispersion plan with')
+        _expect_raise(RuntimeError, PipelineContext, Pipeline([_ToyAdd(params, 1.0), make()]), plan, match=match.replace('_ToyFlags', 'Pipeline'))
+        if plan is not complete:
+            _expect_raise(RuntimeError, PipelineContext, ChimeDedisperser(params), plan, match='ChimeDedisperser: expected a dedispersion plan with')
 
     # The search needs the data at full resolution.
-    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(coarse, 1.0), _ToyFlags(coarse, True, False)], F, match='_ToyFlags is a part of the search')
+    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(params, 1.0), _ToyFlags(params, True, False)], match='_ToyFlags is a part of the search')
+
+
+# Attributes of C++ transforms that are only known after the initialization, besides those of GpuTransform.
+_FIT_COUNTS = ('flag_counts', 'iteration_counts', 'failed_counts', 'limit_counts')
+_LATE_ATTRIBUTES = {
+    'GpuBadChannelMask': ('nmasked', 'keep'),
+    'GpuStdDevClipper': ('F_ds', 'wrms_L', 'wrms_R'),
+    'GpuIntensityClipper': ('F_ds', 'wrms_L', 'wrms_R'),
+    'GpuSplineDetrender': ('nfrange', 'channels_per_range', 'solve_threads'),
+    'BonsaiMaskFiller': ('var_weight', 'w_clamp'),
+    'JointDetrender': _FIT_COUNTS,
+    'MaskFillingJointDetrender': (*_FIT_COUNTS, 'var_weight', 'w_clamp', 'floored_counts'),
+    'CautiousVarianceEstimator': (*_FIT_COUNTS, 'var_weight'),
+    'CautiousDetrender': (*_FIT_COUNTS, 'kappa', 'floored_counts'),
+    'AspirationalVarianceEstimator': ('line_halfwidth', 'nfreq_local'),
+}
+
+
+def _check_late_attributes():
+    """An attribute that is only known after the initialization raises an exception before, instead of returning a meaningless number.
+
+    And what a transform must have before: its yaml form, and its repr()."""
+
+    params = make_params(1024, 128, nt_node=128, nfreq_intervals=2, seed=1)
+    transforms = [
+        GpuBadChannelMask(params, [(500.0, 520.0)]),
+        GpuStdDevClipper(params, 'time', 3.0, 1, 1, True),
+        GpuIntensityClipper(params, 'freq', 5.0, 1, 1, 2, 3.0, True),
+        GpuNestedBoxClipper(params, (16, 16), (16, 1), 4.5, None, (60.0, 0.003)),
+        GpuPolynomialDetrender(params, 2, 0.01, 128),
+        GpuSplineDetrender(params, 3, 3.0e-4),
+        BonsaiMaskFiller(params, 200.0, 400.0),
+        JointDetrender(params),
+        MaskFillingJointDetrender(params, 200.0, 400.0, 0.02),
+        CautiousVarianceEstimator(params, 200.0, 1.0),
+        CautiousDetrender(params, 8.0, 0.02, 0.0),
+        AspirationalVarianceEstimator(params, 1.0, 0.2, 0.1, 0.0, 0.0),
+        ExamplePythonTransform(params),
+        Pipeline([_ToyAdd(params, 1.0)])]
+    assert set(_LATE_ATTRIBUTES) <= {type(t).__name__ for t in transforms}
+
+    plan = make_plan(1, 64, 64, 1024)
+    for t in transforms:
+        name = type(t).__name__
+        late = ('nbeams', 'nfreq', 'nfreq_coarse', 'dt_sample', 'freq_range', 'dedispersion_plan', 'cuda_device_id', 'prelude_timescale',
+                *_LATE_ATTRIBUTES.get(name, ()))
+        for k in late:
+            _expect_raise(RuntimeError, getattr, t, k, match=f'{name}.{k} is only known after')
+        assert repr(t).startswith(f'{name}(nt_unpadded=1024, nt_postpadding=128, not initialized'), repr(t)
+        d = t.to_yaml_dict()
+
+        if name == 'CautiousDetrender':                  # it needs a global 'V'
+            source = ToyGlobalSource(params, {'V': ((1, 64, 36), 'float32')})
+            PipelineContext(Pipeline([source, t]), plan)
+        else:
+            PipelineContext(t, plan)
+        for k in late:
+            assert getattr(t, k) is not None, (name, k)
+        assert repr(t).startswith(f'{name}(nbeams=1, nfreq=64, nfreq_coarse=64, nt_unpadded=1024, nt_postpadding=128'), repr(t)
+        assert t.to_yaml_dict() == d, name
+
+
+def _check_fail_fast():
+    """The first stage of the initialization, for the pipeline files in configs/chimefrb/.
+
+    It works in a process that can't see a GPU. And it refuses these files, after a typical mistake."""
+
+    import glob
+    import subprocess
+    import sys
+    from . import ChimePipelineConfig
+    from .utils import source_configs_dir
+
+    paths = sorted(glob.glob(os.path.join(source_configs_dir(), 'pipeline_*.yml')))
+    if not paths:
+        return           # (_check_config_files() explains this)
+
+    dedispersion = os.path.join(source_configs_dir(), 'dedisperser_nosb.yml')
+    code = ('import sys\n'
+            'from pirate_frb.chimefrb import ChimePipelineConfig\n'
+            'for path in sys.argv[2:]:\n'
+            '    chain = ChimePipelineConfig.from_files(path, dedispersion=sys.argv[1]).build_chain()\n'
+            '    assert chain.uses_dedispersion_kernels and not chain.is_initialized\n'
+            '    chain.to_yaml_dict()\n')
+    r = subprocess.run([sys.executable, '-c', code, dedispersion, *paths], env={**os.environ, 'CUDA_VISIBLE_DEVICES': ''}, capture_output=True, text=True)
+    assert r.returncode == 0, f'test_pipeline: the chains of configs/chimefrb/ could not be built without a GPU:\n{r.stderr}'
+
+    def refused(pipeline, old, new, match, role='pipeline'):
+        config = ChimePipelineConfig.from_files(os.path.join(source_configs_dir(), pipeline), dedispersion=dedispersion)
+        texts = dict(pipeline=config.pipeline_yaml, rfi=config.rfi_yaml)
+        assert texts[role].count(old) >= 1, (pipeline, old)
+        texts[role] = texts[role].replace(old, new, 1)
+        f = lambda: ChimePipelineConfig(texts['pipeline'], texts['rfi'], config.dedispersion_yaml).build_chain()
+        _expect_raise((ValueError, RuntimeError, TypeError), f, match=match)
+
+    (cautious, aspirational, original) = ('pipeline_cautious.yml', 'pipeline_aspirational.yml', 'pipeline_fake_bonsai_original.yml')
+    refused(cautious, 'detrender_nt_node: 512', 'detrender_nt_node: 768', 'multiples of nt_node')
+    refused(cautious, 'nt_postpadding: 1024', 'nt_postpadding: 1000', 'nt_postpadding')
+    refused(cautious, 'nt_postpadding: 1024', 'nt_postpadding: 0', 'nt_postpadding')
+    refused(cautious, 'seed: 137', '', "'seed' is missing")
+    refused(cautious, 'variance_correction: 1.0044', 'variance_correction: -1.0', 'variance_correction')
+    refused(cautious, 'n_out_timescale: 8.0', 'n_out_timescal: 8.0', 'n_out_timescal')
+    refused(cautious, 'guard: true', 'guard: 1', 'guard')
+    refused(cautious, 'channel_correlation: [0.187,', 'channel_correlation: [', 'channel_correlation')
+    refused(cautious, 'normalized_mean_square: true', 'normalized_mean_square: 1', 'normalized_mean_square')
+    refused(aspirational, 'chime_typical_noise.npz', 'chime_typical_nois.npz', 'no such file')
+    refused(aspirational, 'detrender_nfreq_intervals: 6', 'detrender_nfreq_intervals: 5', 'is for nfreq_intervals=6')       # of the loss correction
+    refused(aspirational, 'max_drift: 0.5', 'max_drift: 0.0', 'max_drift')
+    refused(original, 'variance_timescale: ', 'variance_timescale: -', 'variance_timescale')
+    refused(original, 'class_name: ChimeDedisperser', 'class_name: ChimeDedispenser', 'ChimeDedispenser')
+    refused(original, 'mask_ranges:', 'mask_range:', 'mask_range', role='rfi')
+    refused(original, '- [440.2099609375, 440.4052734375]', '- [440.4052734375, 440.2099609375]', 'lo < hi', role='rfi')
+    refused(cautious, '-   class_name: GpuBadChannelMask', '-   {class_name: ChimeDedisperser, output_variance: true, normalized_mean_square: false}\n-   class_name: GpuBadChannelMask',
+            'ChimeDedisperser is a part of the search', role='rfi')
 
 
 def _check_real_transforms(cp, rng):
@@ -1158,14 +1281,14 @@ def _check_real_transforms(cp, rng):
     (B, F, C, T) = (1, 128, 64, 128)
     (U, P) = (T, 0) if (rng.uniform() < 0.5) else (T - 64, 64)
     g = (B, C, C, U, P)
-    inner = [GpuStdDevClipper(make_params(B, C, C, U, P), 'time', 3.0, 1, 1, True),
-             GpuIntensityClipper(make_params(B, C, C, U, P), 'freq', 5.0, 1, 1, 2, 3.0, True),
-             GpuPolynomialDetrender(make_params(*g), 2, 0.01, 64),
-             GpuSplineDetrender(make_params(*g), 3, 3.0e-4),
-             ExamplePythonTransform(make_params(*g), 3.0)]
-    p = Pipeline([GpuBadChannelMask(make_params(B, F, C, U, P), [(500.0, 520.0)]),
-                  RfiMaskPipeline(inner, F),
-                  GpuPolynomialDetrender(make_params(B, F, C, U, P), 2, 0.01, T)])
+    inner = [GpuStdDevClipper(make_params(U, P), 'time', 3.0, 1, 1, True),
+             GpuIntensityClipper(make_params(U, P), 'freq', 5.0, 1, 1, 2, 3.0, True),
+             GpuPolynomialDetrender(make_params(*g[3:]), 2, 0.01, 64),
+             GpuSplineDetrender(make_params(*g[3:]), 3, 3.0e-4),
+             ExamplePythonTransform(make_params(*g[3:]), 3.0)]
+    p = Pipeline([GpuBadChannelMask(make_params(U, P), [(500.0, 520.0)]),
+                  RfiMaskPipeline(inner),
+                  GpuPolynomialDetrender(make_params(U, P), 2, 0.01, T)])
 
     assert _count_transforms(p.to_yaml_dict()) == 1 + 1 + 1 + 5 + 1
 
@@ -1174,7 +1297,7 @@ def _check_real_transforms(cp, rng):
     good = (rng.uniform(size=(B, C, T)) < 0.9)
     intensity = fill_masked_samples(rng, intensity, np.repeat(good, F // C, axis=1))
 
-    (gi, gg) = _run(cp, p, make_context(p), intensity, good)
+    (gi, gg) = _run(cp, p, make_context(p, make_plan(B, F, C, U)), intensity, good)
     assert np.isfinite(gi[np.repeat(gg, F // C, axis=1)]).all(), 'the real chain produced non-finite output'
     assert (~gg).sum() > (~good).sum(), 'the real chain masked nothing'
     assert not (gg & ~good).any(), 'a masked sample became good'
@@ -1196,8 +1319,8 @@ def _check_example_transform(cp, rng):
     planted = planted.reshape(B, F, T)
     intensity[planted] = 10.0 * rng.choice([-1.0, 1.0], size=8)
 
-    ex = ExamplePythonTransform(make_params(B, F, F, T, 0), sigma=3.0)
-    ctx = make_context(ex)
+    ex = ExamplePythonTransform(make_params(T, 0), sigma=3.0)
+    ctx = make_context(ex, make_plan(B, F, F, T))
     (gi, gg) = _run(cp, ex, ctx, intensity, good)
 
     assert np.array_equal(gi, intensity), 'ExamplePythonTransform modified the intensity'
@@ -1212,10 +1335,10 @@ def _check_example_transform(cp, rng):
     (_, gg1) = _run(cp, ex, ctx, poisoned, good)
     assert np.array_equal(gg0, gg1), 'a NaN at a masked sample changed the result'
 
-    _expect_raise(RuntimeError, ExamplePythonTransform, make_params(B, 2 * F, F, T, 0))    # nfreq_coarse != nfreq
+    _expect_raise(RuntimeError, PipelineContext, ExamplePythonTransform(make_params(T, 0)), make_plan(B, F, F // 2, T))    # nfreq_coarse != nfreq
 
     d = ex.to_yaml_dict()
-    assert transform_from_yaml_dict(d, make_params(B, F, F, T, 0)).to_yaml_dict() == d
+    assert transform_from_yaml_dict(d, make_params(T, 0)).to_yaml_dict() == d
 
 
 # -------------------------------------------------------------------------------------------------
@@ -1270,8 +1393,8 @@ def _check_config_files(verbose=False):
 
     import glob
     from . import BonsaiSnrmapWeights, ChimeDedisperser, ChimePipelineConfig
-    from ..pirate_pybind11 import DedispersionConfig
-    from .utils import CHIME_DT_SAMPLE, read_yaml, source_configs_dir
+    from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
+    from .utils import read_yaml, source_configs_dir
 
     paths = sorted(glob.glob(os.path.join(source_configs_dir(), '*.yml')))
     if not paths:
@@ -1290,15 +1413,19 @@ def _check_config_files(verbose=False):
     clippers = []       # of the files rfi_21_03_07_*.yml
     for path in rfi_files:
         d = read_yaml(path)
-        chain = RfiMaskPipeline.read_yaml_file(path, make_params(1, 16384, 1024, 4096, 1024, dt_sample=CHIME_DT_SAMPLE, nt_node=512, nfreq_intervals=6))
+        chain = RfiMaskPipeline.read_yaml_file(path, make_params(4096, 1024, nt_node=512, nfreq_intervals=6))
+        PipelineContext(chain, make_plan(1, 16384, 1024, 4096))
         assert chain.to_yaml_dict() == d, f'{path}: the chain built from the file has a different yaml form'
         if os.path.basename(path).startswith('rfi_21_03_07_'):
             clippers.append([t for t in d['transforms'] if (t['class_name'] != 'GpuNestedBoxClipper') and ('Detrender' not in t['class_name'])])
     assert (len(clippers) >= 2) and all(c == clippers[0] for c in clippers), \
         'the files configs/chimefrb/rfi_21_03_07_*.yml have different bad channels or clippers'
 
+    plans = {}          # text of a dedispersion file -> plan. A plan takes a second, and can be used for all chains
     for path in dedispersion:
-        ChimeDedisperser(make_params(1, 16384, 1024, 4096, 0, config=DedispersionConfig.from_yaml(path), complete=True))
+        plan = plans[open(path).read()] = DedispersionPlan(DedispersionConfig.from_yaml(path), input_freq_descending=True)
+        params = make_params(4096, 0)
+        PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params)]), plan)
 
     for path in pipelines:
         d = read_yaml(path)
@@ -1306,12 +1433,19 @@ def _check_config_files(verbose=False):
         for dd in ([None] if (d['default_files']['dedispersion'] is not None) else dedispersion):
             c = ChimePipelineConfig.from_files(path, dedispersion=dd)
             trees = c.dedispersion_config.primary_trees
+            chain = c.build_chain()
+            assert chain.uses_dedispersion_kernels, path
+            plan = plans[c.dedispersion_yaml]
             if ('BonsaiSnrmapWeights' in classes) and any(pt.num_early_triggers for pt in trees):
-                _expect_raise(ValueError, c.build_chain, match='expected no early triggers')
+                _expect_raise(ValueError, PipelineContext, chain, plan, match='expected no early triggers')
             elif ('CautiousSnrmapWeights' in classes) and any(pt.wt_dm_downsampling != 64 for pt in trees):
-                _expect_raise(RuntimeError, c.build_chain, match='wt_dm_downsampling=')
+                _expect_raise(RuntimeError, PipelineContext, chain, plan, match='wt_dm_downsampling=')
             else:
-                (config, chain) = (c, c.build_chain())
+                d1 = chain.to_yaml_dict()
+                PipelineContext(chain, plan)
+                assert chain.to_yaml_dict() == d1, path
+                good = (c, chain, plan)
+        (config, chain, plan) = good
 
         leaves = [x for t in chain.transforms for x in getattr(t, 'transforms', [t])]
         for t in leaves:
@@ -1326,7 +1460,7 @@ def _check_config_files(verbose=False):
 
         assert [type(t) for t in chain.transforms[-2:]] == [BonsaiSnrmapWeights, ChimeDedisperser], path
         chain = config.build_chain(ntransforms=len(chain.transforms) - 2)
-        ctx = PipelineContext(chain)
+        ctx = PipelineContext(chain, plan)
         assert ctx.has_global('V') and ctx.has_global('W'), path
         (scratch, pstate) = _CHAIN_NBYTES[os.path.basename(path)]
         assert (ctx.scratch_nbytes <= scratch) and (ctx.pstate_nbytes <= pstate), \
@@ -1339,7 +1473,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     It is then round-tripped through yaml; on iteration 0, also the legacy json reader, the
     committed configs/chimefrb/ files, the refused arguments, GpuPythonTransform's contract for a
     python transform, the device rules, a smoke launch of the real transforms,
-    ExamplePythonTransform, and GpuTransformParams."""
+    ExamplePythonTransform, GpuTransformParams, and the two stages of the initialization."""
 
     try:
         import cupy as cp
@@ -1350,31 +1484,31 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
 
     rng = _default_rng(rng)
 
-    p = random_pipeline(rng)
+    (p, shape) = random_pipeline(rng)
+    ctx = make_context(p, make_plan(*shape))
     (intensity, good) = random_data(rng, p)
     (want_i, want_g) = predict(p, intensity, good)
     tag = f'({p!r})'
 
     # (a) The pipeline against its prediction.
-    ctx = make_context(p)
     (gi, gg) = _run(cp, p, ctx, intensity, good)
     _assert_equal(gi, want_i, f'intensity {tag}')
     _assert_equal(gg, want_g, f'mask {tag}')
 
     # (b) yaml round trip: the dict, and the reconstruction's output. The toys are not part of
     # pirate_frb.chimefrb, so the reader needs classes=; without it, it must say so.
-    shape = (p.nbeams, p.nfreq, p.nfreq_coarse, p.nt_unpadded, p.nt_postpadding)
+    assert (p.nbeams, p.nfreq, p.nfreq_coarse, p.nt_unpadded, p.nt_postpadding) == shape, tag
     d = p.to_yaml_dict()
     d2 = yaml.safe_load(yaml.safe_dump(d, sort_keys=False))
     assert d2 == d, f'yaml.safe_dump/safe_load changed the dict {tag}'
-    p2 = Pipeline.from_yaml_dict(d2, make_params(*shape), classes=TOY_CLASSES)
+    p2 = Pipeline.from_yaml_dict(d2, make_params(*shape[3:]), classes=TOY_CLASSES)
     assert p2.to_yaml_dict() == d, f'yaml round trip changed the pipeline {tag}'
-    ctx2 = make_context(p2)
+    ctx2 = make_context(p2, make_plan(*shape))
     assert ctx2.scratch_nbytes == ctx.scratch_nbytes
     (gi, gg) = _run(cp, p2, ctx2, intensity, good)
     _assert_equal(gi, want_i, f'intensity after yaml round trip {tag}')
     _assert_equal(gg, want_g, f'mask after yaml round trip {tag}')
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, d2, make_params(*shape))
+    _expect_raise(ValueError, Pipeline.from_yaml_dict, d2, make_params(*shape[3:]))
 
     # Several blocks: stateful transforms, and what the elements of a nested chain are told about the block.
     _check_stateful_toys(cp, rng)
@@ -1393,7 +1527,9 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
         _check_devices(cp)
         _check_real_transforms(cp, rng)
         _check_params(rng)
-        _check_dedispersion_plan(rng)
+        _check_initialize(rng)
+        _check_late_attributes()
+        _check_fail_fast()
         _check_example_transform(cp, rng)
 
     if verbose:

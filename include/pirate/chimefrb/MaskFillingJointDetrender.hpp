@@ -32,14 +32,13 @@ struct MaskFillingJointDetrender : public JointFitTransform
     MaskFillingJointDetrender(const Params &params, double variance_timescale, double reweighting_timescale,
                               double mask_fill_variance_floor, const JointSplineFitSettings &settings = {});
 
-    const double dt_sample;
     const double variance_timescale;
     const double reweighting_timescale;
     const double mask_fill_variance_floor;
 
-    // Derived in the constructor.
-    const double var_weight;               // the estimator's rates per segment: see BonsaiMaskFiller
-    const double w_clamp;
+    // Known after initialize().
+    double var_weight = 0.0;               // the estimator's rates per segment: see BonsaiMaskFiller
+    double w_clamp = 0.0;
 
     // A counter besides those of JointFitTransform, shape (nbeams,), on the GPU: channels with 0 < V < floor * Vbar at the end of
     // the unpadded block, summed over launches.
@@ -58,7 +57,7 @@ struct MaskFillingJointDetrender : public JointFitTransform
     PipelineArray<float> pa_w2, pa_amp;      // same: fit 2's weights before the mask, and the noise in its data (mf_launch_noise_model())
     PipelineArray<float> pa_vbar;            // (nbeams,)
 
-    void declare_arrays(PipelineContext &ctx) override;
+    void initialize_checked(PipelineContext &ctx) override;
 
 private:
     // launch_for_test() returns

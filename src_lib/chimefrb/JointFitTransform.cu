@@ -14,10 +14,11 @@ namespace chimefrb {
 #endif
 
 
-// Throws if the splines are missing in 'params'.
+// Throws if the splines are missing in 'params', or not allowed.
 static long _checked_nt_node(const string &class_name, const GpuTransform::Params &params)
 {
     params.require_detrender(class_name);
+    JointSplineFit::check_splines(class_name, params.nt_unpadded, params.nt_postpadding, params.detrender_nt_node, params.detrender_nfreq_intervals);
     return params.detrender_nt_node;
 }
 
@@ -38,24 +39,27 @@ static optional<uint64_t> _checked_seed(const string &class_name, const GpuTrans
 JointFitTransform::JointFitTransform(const string &class_name_, const Params &params_, const JointSplineFitSettings &settings_,
                                      long num_joint_fits, bool uses_noise, long default_max_iterations) :
     GpuTransform(class_name_, params_),
-    _fit(class_name_, nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, _checked_nt_node(class_name_, params_),
-         params_.detrender_nfreq_intervals, settings_, default_max_iterations),
-    nt_node(params_.detrender_nt_node),
+    nt_node(_checked_nt_node(class_name_, params_)),
     nfreq_intervals(params_.detrender_nfreq_intervals),
-    settings(_fit.settings),
+    settings(JointSplineFit::checked_settings(class_name_, settings_, default_max_iterations)),
     seed(_checked_seed(class_name_, params_, uses_noise)),
-    nt_window(_fit.nt_window)
+    nt_window(nt_node + nt_padded),
+    _num_joint_fits(num_joint_fits)
+{ }
+
+
+void JointFitTransform::initialize_checked(PipelineContext &ctx)
 {
+    _fit = make_unique<const JointSplineFit> (class_name, nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
+                                              settings, settings.max_iterations);
+    xassert_eq(_fit->nt_window, nt_window);
+
     for (Array<long> *counts: { &flag_counts, &iteration_counts, &failed_counts, &limit_counts })
-        *counts = Array<long>({nbeams, num_joint_fits}, af_gpu | af_zero);
-}
+        *counts = Array<long>({nbeams, _num_joint_fits}, af_gpu | af_zero);
 
-
-void JointFitTransform::declare_arrays(PipelineContext &ctx)
-{
     pa_saved_look = add_pstate<float> (ctx, "saved_look", {nbeams, nfreq, nt_node});
     pa_saved_mask = add_pstate<uint> (ctx, "saved_mask", {nbeams, nfreq_coarse, nt_node/32});
-    _pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.scratch_nbytes()});
+    _pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit->scratch_nbytes()});
 }
 
 
@@ -93,7 +97,7 @@ void JointFitTransform::_launch(Array<float> &intensity, Array<uint> &rfi_mask, 
     args.force_fail = force_fail;
 
     // Whatever can throw comes before the FitWindow, whose constructor changes the state.
-    FitWindow w(_fit, args);
+    FitWindow w(*_fit, args);
     launch_fits(w, ctx);
     w.finish();
 }

@@ -71,21 +71,24 @@ struct GpuClipperBase : public GpuTransform
     // Derived geometry. Public because the unit tests rebuild steps 1-2 from
     // GpuWiDownsamplingKernel and GpuWrmsKernel, and compare -- which is how rf_kernels'
     // own tests check the clippers.
-    const long F_ds, T_ds;         // nfreq/Df, nt_padded/Dt
-    const long wrms_L;             // samples per statistic row
-    const long wrms_R;             // statistic rows: nbeams*F_ds (TIME), nbeams*T_ds (FREQ), nbeams (NONE)
+    const long T_ds;               // nt_padded/Dt
 
-    // Declares the scratch arrays below, which are all that the clippers need.
-    void declare_arrays(PipelineContext &ctx) override;
+    // The rest of the derived geometry, known after initialize().
+    long F_ds = 0;                 // nfreq/Df
+    long wrms_L = 0;               // samples per statistic row
+    long wrms_R = 0;               // statistic rows: nbeams*F_ds (TIME), nbeams*T_ds (FREQ), nbeams (NONE)
+
+    // Throws if nfreq % (32*Df) != 0, or if nfreq_coarse != nfreq. Declares the scratch arrays below, which are all that the
+    // clippers need.
+    void initialize_checked(PipelineContext &ctx) override;
 
 protected:
     // 'class_name' prefixes every exception message, so that a caller sees "GpuStdDevClipper:
     // ..." rather than "GpuClipperBase: ...".
     //
-    // Throws on: nfreq % (32*Df) != 0 or nt_padded % (32*Dt) != 0 (the 32 is
-    // GpuWiDownsamplingKernel's output tile size, and the clip kernels' warp width); Df < 1;
-    // Dt < 1; niter < 1; iter_sigma < 0; nfreq_coarse != nfreq; and whatever GpuTransform throws on (nbeams or nfreq
-    // < 1, the time geometry). The derived class checks its own parameters.
+    // Throws on: nt_padded % (32*Dt) != 0 (the 32 is GpuWiDownsamplingKernel's output tile size, and the clip kernels' warp
+    // width); Df < 1; Dt < 1; niter < 1; iter_sigma < 0; and whatever GpuTransform throws on (the time geometry). The derived class
+    // checks its own parameters.
     GpuClipperBase(const char *class_name, const Params &params, ClipperAxis axis, long Df, long Dt, long niter,
                    double iter_sigma, bool two_pass);
 

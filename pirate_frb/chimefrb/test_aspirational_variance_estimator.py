@@ -16,7 +16,7 @@ from . import (AspirationalVarianceEstimator, CautiousVarianceEstimator, Pipelin
                ReferenceAspirationalVarianceEstimator)
 from .ReferenceAspirationalVarianceEstimator import lower_median
 from .test_pipeline import _expect_raise
-from .testutils import default_rng as _default_rng, fill_masked_samples, make_context, make_params, make_transform
+from .testutils import default_rng as _default_rng, fill_masked_samples, make_context, make_params, make_plan, make_transform
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, channel_frequencies, pack_rfi_mask, transform_from_yaml_dict, yaml_string
 
 
@@ -136,11 +136,11 @@ def check_estimator_stream(prob, measure=None):
     (B, F, C, U, P) = g = prob['geometry']
     args = prob['args']
     refargs = [args[k] for k in ('dt_sample', 'nt_lookback', 'max_drift', 'max_sigma', 'min_V_local', 'min_V_band', 'alpha', 'freq_range')]
-    t = make_transform(AspirationalVarianceEstimator, g, nt_node=args['nt_lookback'], nfreq_intervals=int(args['nt_lookback'] > 0),
-                       **{k: v for (k, v) in args.items() if k != 'nt_lookback'})
+    (t, plan) = make_transform(AspirationalVarianceEstimator, g, nt_node=args['nt_lookback'], nfreq_intervals=int(args['nt_lookback'] > 0),
+                               **{k: v for (k, v) in args.items() if k != 'nt_lookback'})
     ref = ReferenceAspirationalVarianceEstimator(F, U, P, *refargs)
+    ctx = make_context(t, plan)
     assert (t.line_halfwidth, t.nfreq_local) == (ref.line_halfwidth, min(ref.nfreq_local, 2*F))
-    ctx = make_context(t)
     pstate = ref.initial_pstate()
 
     for (k, good) in enumerate(prob['masks']):
@@ -221,7 +221,7 @@ def _config(zone_nfreq, edges):
 def _check_yaml(rng):
     """The yaml form: a round trip through text, and what the reader refuses.
 
-    The params supply dt_sample, the band and nt_lookback. Also: in a pipeline, the prelude's length, and the refusal of a second
+    The params supply nt_lookback. Also: in a pipeline, the prelude's length, and the refusal of a second
     transform that creates 'V'. And the factor (f/f_mid)^alpha of W, against channel_frequencies()."""
     import cupy as cp
 
@@ -234,28 +234,30 @@ def _check_yaml(rng):
     assert yaml.safe_load(yaml_string(d)) == d
 
     lo = float(rng.uniform(300, 600))
-    params = make_params(*g, freq_range=(lo, 2*lo), nt_node=nt_lookback, nfreq_intervals=int(nt_lookback > 0))
+    params = make_params(*g[3:], nt_node=nt_lookback, nfreq_intervals=int(nt_lookback > 0))
     t = transform_from_yaml_dict(d, params)
     assert isinstance(t, AspirationalVarianceEstimator) and (t.to_yaml_dict() == d)
-    assert (t.dt_sample, t.freq_range, t.nt_lookback) == (CHIME_DT_SAMPLE, (lo, 2*lo), nt_lookback)
+    assert t.nt_lookback == nt_lookback
 
     k = str(rng.choice([k for k in d if k != 'class_name']))
     _expect_raise(ValueError, transform_from_yaml_dict, {q: v for (q, v) in d.items() if q != k}, params, match=k)
 
     chain = Pipeline([t])
+    plan = make_plan(*g, freq_range=(lo, 2*lo))
+    ctx = make_context(chain, plan)
     assert chain.prelude_timescale == t.prelude_timescale == 0
-    ctx = make_context(chain)
+    assert (t.dt_sample, t.freq_range) == (CHIME_DT_SAMPLE, (lo, 2*lo))
     x = cp.asarray(rng.normal(size=(g[0], F, g[3] + g[4])), dtype=cp.float32)
     chain.launch(x, cp.full((g[0], g[2], (g[3] + g[4]) // 32), 0xffffffff, dtype=cp.uint32), ctx)
     (V, W) = (cp.asnumpy(ctx.get_global(name)).astype(np.float64) for name in ('V', 'W'))
     assert V.shape == W.shape == (g[0], F, (nt_lookback + g[3] + g[4]) // 32)
-    (freqs, i) = (channel_frequencies(params.dedispersion_config), V.shape[2] // 2)
+    (freqs, i) = (channel_frequencies(plan.config), V.shape[2] // 2)
     assert (freqs.shape == (F,)) and (np.diff(freqs) < 0).all() and np.isclose(freqs.mean(), 1.5*lo, rtol=1.0e-12)
     assert (W[:, :, i] > 0).all() and np.allclose(V[:, :, i] * W[:, :, i], (freqs / (lo * np.sqrt(2)))**d['alpha'], rtol=1.0e-5, atol=0)
 
-    other = CautiousVarianceEstimator(make_params(1, 64, 64, 1024, 128, nt_node=128, nfreq_intervals=1), 200.0, 1.0)
-    chain = Pipeline([other, AspirationalVarianceEstimator(make_params(1, 64, 64, 1024, 128), 0.5, 0.15, 0.1, 0.0, 0.0)])
-    _expect_raise(RuntimeError, PipelineContext, chain, match="AspirationalVarianceEstimator: can't create global 'V', since CautiousVarianceEstimator")
+    other = CautiousVarianceEstimator(make_params(1024, 128, nt_node=128, nfreq_intervals=1), 200.0, 1.0)
+    chain = Pipeline([other, AspirationalVarianceEstimator(make_params(1024, 128), 0.5, 0.15, 0.1, 0.0, 0.0)])
+    _expect_raise(RuntimeError, PipelineContext, chain, make_plan(1, 64, 64, 1024), match="AspirationalVarianceEstimator: can't create global 'V', since CautiousVarianceEstimator")
 
 
 def _check_channel_frequencies(rng):
@@ -269,22 +271,24 @@ def _check_channel_frequencies(rng):
 
 
 def _check_refusals():
-    """The constructor's refusals, on fixed small cases."""
+    """What the constructor and the second stage of the initialization refuse, on fixed small cases."""
     g = (2, 128, 8, 32*41, 32)
     ok = dict(nt_node=512, nfreq_intervals=1, max_drift=0.5, max_sigma=0.15, min_V_local=0.1, min_V_band=3.0e-4, alpha=-1.0)
     make = lambda g=g, **kw: (lambda: make_transform(AspirationalVarianceEstimator, g, **{**ok, **kw}))
-    assert make()().line_halfwidth == 25
-    make(min_V_local=0.0, min_V_band=0.0, nt_node=0, nfreq_intervals=0)()
+    (t, plan) = make()()
+    PipelineContext(t, plan)
+    assert t.line_halfwidth == 25
+    PipelineContext(*make(min_V_local=0.0, min_V_band=0.0, nt_node=0, nfreq_intervals=0)())
     (nan, inf) = (float('nan'), float('inf'))
     for (k, bad) in (('max_drift', 0.0), ('max_drift', inf), ('max_sigma', 0.0), ('min_V_local', 1.0),
                      ('min_V_local', -0.1), ('min_V_band', nan), ('alpha', nan), ('nt_node', 48),
-                     ('nt_node', -32), ('max_drift', 30.0)):
+                     ('nt_node', -32)):
         what = 'nt_' if (k == 'nt_node') else k
         _expect_raise(RuntimeError, make(**{k: bad}), match=what)
-    _expect_raise(RuntimeError, make(nt_node=544), match='too short')                 # one vbin more than the block has
-    _expect_raise(RuntimeError, make(max_drift=0.1), match='too short')
-    _expect_raise(RuntimeError, make((2, 96, 6, 32*41, 32)), match='nfreq')
-    _expect_raise(RuntimeError, make((2, 1088, 68, 32*41, 32), freq_range=(400.0, 426.0)), match='too narrow')
+    for (args, match) in ((make(max_drift=30.0), 'max_drift'), (make(nt_node=544), 'too short'),       # one vbin more than the block has
+                          (make(max_drift=0.1), 'too short'), (make((2, 96, 6, 32*41, 32)), 'nfreq'),
+                          (make((2, 1088, 68, 32*41, 32), freq_range=(400.0, 426.0)), 'too narrow')):
+        _expect_raise(RuntimeError, PipelineContext, *args(), match=match)
     _expect_raise(TypeError, make(alpha='-1'))
 
 

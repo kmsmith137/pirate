@@ -4,8 +4,6 @@ Pipeline and RfiMaskPipeline are the two in this package; a user may write anoth
 the class docstring for what a subclass supplies and what it inherits.
 """
 
-import itertools
-
 from .GpuPythonTransform import GpuPythonTransform
 from .cpp_transforms import GpuTransform, GpuTransformParams
 from .utils import (legacy_chain_from_json, pipeline_yaml_header, read_json, read_yaml, transform_from_json_dict,
@@ -23,24 +21,18 @@ class GpuContainerBase(GpuPythonTransform):
     containers nest.
 
     A subclass supplies its ``__init__`` (which calls :meth:`check_transforms` first, then
-    ``super().__init__(params, transforms)``), its ``declare_arrays()`` and
+    ``super().__init__(params, transforms)``), its ``initialize_checked()`` and
     ``launch_checked()``, and its yaml and legacy-json methods.
     This class supplies the pieces those share: the validation, the attributes that follow from the elements, the yaml list of elements, the two
     element-building helpers, and the three file methods.
 
-    DECLARE_ARRAYS() of a container declares the container's own arrays, and then calls
-    ``declare_arrays()`` of the elements, in launch order. The elements run one after another, so they
-    can use the same scratch memory (see :class:`PipelineContext`)::
+    INITIALIZE_CHECKED() of a container declares the container's own arrays, if any, and then calls
+    :meth:`initialize_transforms`, which initializes the elements::
 
-        def declare_arrays(self, ctx):
-            # The container's own arrays, if any. Declared before 'pos' is taken, so that the
-            # elements' scratch arrays come after its own.
+        def initialize_checked(self, ctx):
+            # The container's own arrays come first, so that the elements' scratch arrays come after them.
             self.pa_x = self.add_scratch(ctx, 'x', ...)
-
-            pos = ctx.scratch_pos
-            for t in self.transforms:
-                ctx.scratch_pos = pos
-                t.declare_arrays(ctx)
+            self.initialize_transforms(self.dedispersion_plan, ctx)
 
     With ``ctx.push_globals()`` before the elements and ``ctx.pop_globals()`` after them, the elements have
     globals of their own, as in an RfiMaskPipeline. Without, they share the globals of the pipeline that
@@ -69,9 +61,10 @@ class GpuContainerBase(GpuPythonTransform):
       container runs them.
     - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- as for
       any transform.
-    - ``params`` -- those of the elements. If the container downsamples, then the dedispersion config has another ``zone_nfreq``.
+    - ``params`` -- those of the elements.
     - ``uses_dedispersion_weights``, ``uses_dedispersion_kernels`` -- True if it is for one of the elements.
     - ``prelude_timescale`` -- the largest ``prelude_timescale`` of the elements (at any depth, since that is what a container among them has).
+      As for any transform, it is known after the initialization.
     """
 
     # ---------------------------------------------------------------------------------
@@ -84,20 +77,16 @@ class GpuContainerBase(GpuPythonTransform):
         """Validate a sequence of transforms that are to share one block.
 
         The rules: each is a :class:`GpuTransform` (which guarantees the geometry attributes and
-        the checked ``launch()``), all have the same :class:`GpuTransformParams` (with equal dedispersion configs), and
-        all were built on the current CUDA device, which is the one the container is built on. An optional parameter
-        can be missing in some of the transforms, and some can have a dedispersion plan without kernels. Returns ``(tuple_of_transforms, params)``,
-        where a parameter is only missing if it is missing in all of them, and the plan is the most complete one.
+        the checked ``launch()``), and all have the same :class:`GpuTransformParams`. An optional parameter
+        can be missing in some of the transforms. Returns ``(tuple_of_transforms, params)``,
+        where a parameter is only missing if it is missing in all of them.
 
         Raises
         ------
         ValueError
-            If the sequence is empty, the parameters disagree, or a transform was built on
-            another device.
+            If the sequence is empty, or the parameters disagree.
         TypeError
             If an element is not a transform.
-        RuntimeError
-            If the dedispersion plan of a transform is not what it needs (:meth:`GpuTransform.check_dedispersion_plan`).
         """
 
         who = cls.__name__
@@ -105,45 +94,21 @@ class GpuContainerBase(GpuPythonTransform):
         if len(transforms) == 0:
             raise ValueError(f'{who}: expected at least one transform')
 
-        import cupy as cp
-        device = cp.cuda.Device().id
-
         required = ('nt_unpadded', 'nt_postpadding')
         params = {}                                    # name -> value, for the parameters that are given
-        config_yaml = None                             # text of the dedispersion config of the first transform
         for (i, t) in enumerate(transforms):
             what = f'{who}: transforms[{i}] ({type(t).__name__})'
             if not isinstance(t, GpuTransform):
                 raise TypeError(f"{what} is not a transform: it does not subclass GpuTransform; see"
                                 f" pirate_frb.chimefrb.utils for what a transform is")
 
-            t.check_dedispersion_plan()
-
-            plan = t.params.dedispersion_plan
-            if plan is not params.get('dedispersion_plan'):
-                # Configs are compared as text. (It has all digits of a double.)
-                text = plan.config.to_yaml_string()
-                config_yaml = config_yaml or text
-                if text != config_yaml:
-                    (a, b) = next(((x, y) for (x, y) in itertools.zip_longest(text.splitlines(), config_yaml.splitlines(), fillvalue='')
-                                   if x != y))
-                    raise ValueError(f'{what} has another dedispersion config than an earlier transform: "{a.strip()}", not "{b.strip()}";'
-                                     f' all transforms of a pipeline have the same GpuTransformParams')
-                if ('dedispersion_plan' not in params) or (plan.gpu_kernels and not params['dedispersion_plan'].gpu_kernels):
-                    params['dedispersion_plan'] = plan
-
             for k in GpuTransformParams.names:
                 v = getattr(t.params, k)
-                if (k == 'dedispersion_plan') or ((k not in required) and not v):
-                    continue           # done, or an optional parameter that is missing
+                if (k not in required) and not v:
+                    continue           # an optional parameter that is missing
                 if params.setdefault(k, v) != v:
                     raise ValueError(f'{what} has the parameter {k}={v}, but an earlier transform has {params[k]}; all transforms'
                                      f' of a pipeline have the same GpuTransformParams')
-
-            # A container launches its elements on its own device, the current one now.
-            if t.cuda_device_id != device:
-                raise ValueError(f'{what} was built on CUDA device {t.cuda_device_id}, but the container'
-                                 f' is being built on device {device}; build both on one device')
 
         return (transforms, GpuTransformParams(**params))
 
@@ -153,7 +118,7 @@ class GpuContainerBase(GpuPythonTransform):
         Parameters
         ----------
         params : GpuTransformParams
-            Those of the container. They differ from the elements' if the container downsamples.
+            As returned by :meth:`check_transforms`.
         transforms : tuple of GpuTransform
             As returned by :meth:`check_transforms`.
         """
@@ -161,7 +126,18 @@ class GpuContainerBase(GpuPythonTransform):
         self.transforms = transforms
         self.uses_dedispersion_weights = any(t.uses_dedispersion_weights for t in transforms)
         self.uses_dedispersion_kernels = any(t.uses_dedispersion_kernels for t in transforms)
-        self.prelude_timescale = max(t.prelude_timescale for t in transforms)
+
+    def initialize_transforms(self, plan, ctx):
+        """For ``initialize_checked()`` of a subclass: initializes the elements, in launch order.
+
+        They get the dedispersion plan ``plan``, which is the container's own, unless it changes the data. The elements run one after
+        another, so they all use the same scratch memory. Also sets ``prelude_timescale``."""
+
+        pos = ctx.scratch_pos
+        for t in self.transforms:
+            ctx.scratch_pos = pos
+            t.initialize(plan, ctx)
+        self.prelude_timescale = max(t.prelude_timescale for t in self.transforms)
 
     # ---------------------------------------------------------------------------------
     #
@@ -175,8 +151,7 @@ class GpuContainerBase(GpuPythonTransform):
     def transforms_from_yaml_list(cls, d, params, classes):
         """The inverse of :meth:`transforms_yaml_list`: builds the transforms in ``d['transforms']``.
 
-        They are built with the given ``params``, which are those the container RUNS them with, so a
-        container that downsamples passes a modified copy. ``classes`` is passed down, so that a transform of the
+        They are built with the given ``params``. ``classes`` is passed down, so that a transform of the
         caller's own is found at any depth."""
 
         if not (isinstance(d['transforms'], list) and (len(d['transforms']) > 0)):
@@ -214,8 +189,7 @@ class GpuContainerBase(GpuPythonTransform):
         ----------
         filename : str
         params : GpuTransformParams
-            What the file doesn't have: the dedispersion plan (at FULL RESOLUTION, for a container that downsamples), the
-            length of the block, and the optional parameters that the transforms need.
+            What the file doesn't have: the length of the block, and the optional parameters that the transforms need.
         classes : sequence of type or None, optional
             Transform classes of your own that the file may name (matched by class name);
             anything in ``pirate_frb.chimefrb`` is found without this.
@@ -233,16 +207,15 @@ class GpuContainerBase(GpuPythonTransform):
         return cls.from_yaml_dict(d, params, classes=classes)
 
     @classmethod
-    def read_json_file(cls, filename, *, nbeams, nfreq, nfreq_coarse, nt_unpadded=None, nt_postpadding=None):
+    def read_json_file(cls, filename, *, nfreq, nfreq_coarse, nt_unpadded=None, nt_postpadding=None):
         """Read a legacy rf_pipelines json file whose top-level element is this class's.
 
-        The file is one written by the old ``jsonize()``. The container is built for the given data
-        geometry. Elements with no pirate counterpart that do not modify the data are skipped, with
+        The file is one written by the old ``jsonize()``. The container is for data with the given numbers of channels. Elements with no pirate counterpart that do not modify the data are skipped, with
         a note on stderr, and the chain's last ``mask_counter`` becomes an
         :class:`RfiMaskExtractor`; see ``chimefrb.utils.legacy_chain_from_json``, which also says
         which chains cannot be read, and where the block length comes from when ``nt_unpadded`` is
         None (the clippers' common ``nt_chunk``; ``nt_postpadding`` None means 0)."""
-        chain = legacy_chain_from_json(read_json(filename), nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding)
+        chain = legacy_chain_from_json(read_json(filename), nfreq, nfreq_coarse, nt_unpadded, nt_postpadding)
         if not isinstance(chain, cls):
             raise ValueError(f'{cls.__name__}.read_json_file: the top-level element of {filename!r}'
                              f' is a {type(chain).__name__}, not a {cls.__name__}')

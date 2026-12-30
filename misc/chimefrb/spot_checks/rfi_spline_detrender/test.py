@@ -48,7 +48,7 @@ import harness
 
 from pirate_frb.chimefrb import ReferenceSplineDetrender
 from pirate_frb.chimefrb.test_spline_detrender import random_intensity, random_weights
-from pirate_frb.chimefrb.utils import pack_rfi_mask
+from pirate_frb.chimefrb.utils import make_placeholder_plan, pack_rfi_mask
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -101,7 +101,6 @@ def main():
 
     try:
         import cupy as cp
-        from pirate_frb import DedispersionConfig, DedispersionPlan
         from pirate_frb.chimefrb import GpuSplineDetrender, GpuTransformParams, PipelineContext
     except ImportError:
         cp = None
@@ -143,12 +142,10 @@ def main():
 
         # The GPU takes an RFI mask, which can express weights 0 and 1 only.
         if (cp is not None) and np.all((x[1] == 0) | (x[1] == 1)):
-            config = DedispersionConfig.make_placeholder_for_rfi(nfreq=nfreq, nfreq_coarse=nfreq, freq_min_MHz=400.0, freq_max_MHz=800.0,
-                                                                 time_sample_ms=0.98304, time_samples_per_chunk=NT, nbeams=1)
-            params = GpuTransformParams(dedispersion_plan=DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False), nt_unpadded=NT, nt_postpadding=0)
+            params = GpuTransformParams(nt_unpadded=NT, nt_postpadding=0)
             det = GpuSplineDetrender(params, nbins, epsilon)
             gi = cp.asarray(x[0][None, :, :])
-            ctx = PipelineContext(det)
+            ctx = PipelineContext(det, make_placeholder_plan(1, nfreq, nfreq, NT))
             ctx.allocate()
             det.launch(gi, cp.asarray(pack_rfi_mask(x[1][None, :, :] > 0)), ctx)
             cp.cuda.get_current_stream().synchronize()

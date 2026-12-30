@@ -35,14 +35,12 @@ struct CautiousDetrender : public JointFitTransform
     CautiousDetrender(const Params &params, double n_out_timescale, double mask_fill_variance_floor, double spectral_index,
                       const JointSplineFitSettings &settings = {});
 
-    const double dt_sample;
     const double n_out_timescale;
     const double mask_fill_variance_floor;
     const double spectral_index;
-    const std::pair<double,double> freq_range;   // (lowest, highest), in MHz. Only matters if spectral_index is not 0
 
-    // Derived in the constructor.
-    const double kappa;           // rate of the running averages: 1 - exp(-32 dt_sample / n_out_timescale)
+    // Known after initialize().
+    double kappa = 0.0;           // rate of the running averages: 1 - exp(-32 dt_sample / n_out_timescale)
 
     // A counter besides those of JointFitTransform, shape (nbeams,), on the GPU: channels with 0 < V < floor * Vbar at the end of
     // the unpadded block, summed over launches.
@@ -64,7 +62,7 @@ struct CautiousDetrender : public JointFitTransform
     PipelineArray<float> pa_w2, pa_amp;     // same: see mf_launch_noise_model() in MaskFillKernels.hpp
     PipelineArray<float> pa_vbar;           // (nbeams,)
 
-    void declare_arrays(PipelineContext &ctx) override;
+    void initialize_checked(PipelineContext &ctx) override;
 
 private:
     ksgpu::Array<float> _spectral_factor;    // (nfreq,), on the GPU: (nu/nu_mid)^(2 spectral_index)

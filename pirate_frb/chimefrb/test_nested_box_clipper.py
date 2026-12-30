@@ -15,7 +15,7 @@ import numpy as np
 import yaml
 
 from ..utils import atomic_print
-from . import GpuNestedBoxClipper
+from . import GpuNestedBoxClipper, PipelineContext
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper, box_significance
 from .testutils import (assert_same_bits, default_rng as _default_rng, draw_within_budget, fill_masked_samples,
                         make_context, random_good_samples, make_params, make_transform)
@@ -208,8 +208,8 @@ def _check_against_reference(cp, rng, args, nblocks, verbose):
 
     Compares the mask after each block, and the running average in pstate."""
 
-    clipper = make_transform(GpuNestedBoxClipper, **args)
-    ctx = make_context(clipper)
+    (clipper, plan) = make_transform(GpuNestedBoxClipper, **args)
+    ctx = make_context(clipper, plan)
     (B, F, T) = (clipper.nbeams, clipper.nfreq, clipper.nt_padded)
     if args['memory'] is None:
         assert ctx.pstate_nbytes == 0
@@ -256,12 +256,12 @@ def _check_against_reference(cp, rng, args, nblocks, verbose):
 
 def _check_yaml(args):
     """The yaml round trip, through text."""
-    c = make_transform(GpuNestedBoxClipper, **args)
+    (c, plan) = make_transform(GpuNestedBoxClipper, **args)
     d = yaml.safe_load(yaml.safe_dump(c.to_yaml_dict()))
     assert d == c.to_yaml_dict()
-    c2 = GpuNestedBoxClipper.from_yaml_dict(d, make_params(*args['geometry'], dt_sample=args['dt_sample']))
+    c2 = GpuNestedBoxClipper.from_yaml_dict(d, make_params(*args['geometry'][3:]))
+    PipelineContext(c, plan)
     assert c.prelude_timescale == (0 if (args['memory'] is None) else args['memory'][0])
-    assert (c2.dt_sample == c.dt_sample) and ((c2.dt_sample is None) == (args['memory'] is None))
     for (k, v) in args.items():
         if k in ('geometry', 'dt_sample'):
             continue
@@ -272,25 +272,29 @@ def _check_yaml(args):
 
 
 def _check_refusals():
-    """Arguments that the constructor and from_yaml_dict() must refuse.
+    """Arguments that the constructor and from_yaml_dict() must refuse, and geometries that the initialization must refuse.
 
     They must be refused with a message that names the argument."""
     from .test_pipeline import _expect_raise
 
     ok = dict(geometry=(1, 64, 64, 128, 32), outer=(16, 32), inner=(4, 8), sigma=4.0, lags=None,
               memory=None, dt_sample=CHIME_DT_SAMPLE)
-    make_transform(GpuNestedBoxClipper, **ok)
+    make_context(*make_transform(GpuNestedBoxClipper, **ok))
 
     for (k, bad, match) in [('outer', (12, 32), 'outer'), ('outer', (1, 32), 'outer'), ('outer', (16, 1), 'outer'),
                             ('outer', (0, 32), 'outer'), ('outer', (-16, 32), 'outer'),
                             ('inner', (3, 8), 'inner'), ('inner', (32, 8), 'inner'), ('inner', (4, 64), 'inner'),
-                            ('inner', (0, 8), 'inner'), ('geometry', (1, 72, 72, 128, 32), 'nfreq'),
-                            ('geometry', (1, 64, 64, 128, 16), 'nt_postpadding'), ('geometry', (1, 64, 32, 128, 32), 'nfreq_coarse'),
+                            ('inner', (0, 8), 'inner'), ('geometry', (1, 64, 64, 128, 16), 'nt_postpadding'),
                             ('sigma', 0.0, 'sigma'), ('sigma', float('nan'), 'sigma'),
                             ('lags', (0, 2), 'lags'), ('lags', (2, 1), 'lags'), ('lags', (1, 4), 'lags'),
                             ('memory', (0.0, 0.1), 'memory'), ('memory', (float('inf'), 0.1), 'memory'),
                             ('memory', (60.0, -0.1), 'memory'), ('memory', (60.0, 1.0), 'memory')]:
         _expect_raise(RuntimeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, k: bad}), match=match)
+
+    # These are only known in the second stage.
+    for (geometry, match) in [((1, 72, 72, 128, 32), 'nfreq'), ((1, 64, 32, 128, 32), 'nfreq_coarse')]:
+        (c, plan) = make_transform(GpuNestedBoxClipper, **{**ok, 'geometry': geometry})
+        _expect_raise(RuntimeError, make_context, c, plan, match=match)
 
     # 160 samples are allowed, but not for outer boxes of 64.
     _expect_raise(RuntimeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, 'geometry': (1, 64, 64, 160, 32), 'outer': (16, 64)}), match='nt_unpadded')
@@ -303,10 +307,9 @@ def _check_refusals():
         _expect_raise(TypeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, k: bad}))
     _expect_raise(TypeError, lambda: make_transform(GpuNestedBoxClipper, **{k: v for (k, v) in ok.items() if k != 'lags'}))
 
-    d = make_transform(GpuNestedBoxClipper, **ok).to_yaml_dict()
-    make = lambda d, F=64, C=64: (lambda: GpuNestedBoxClipper.from_yaml_dict(d, make_params(1, F, C, 128, 32)))
+    d = make_transform(GpuNestedBoxClipper, **ok)[0].to_yaml_dict()
+    make = lambda d: (lambda: GpuNestedBoxClipper.from_yaml_dict(d, make_params(128, 32)))
     make(d)()
-    _expect_raise(RuntimeError, make(d, C=32), match='nfreq_coarse')
     _expect_raise(ValueError, make({k: v for (k, v) in d.items() if k != 'memory'}), match='memory')
     _expect_raise(ValueError, make({**d, 'overlap': 2}), match='overlap')
 

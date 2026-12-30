@@ -249,7 +249,7 @@ struct DedispersionConfig
     static DedispersionConfig make_mini_chord(ksgpu::Dtype dtype);
 
     // make_placeholder_for_rfi(): for code that runs RFI removal without a search, e.g. unit tests and timing. (A chimefrb
-    // transform gets the shape of its data from a DedispersionConfig, see GpuTransform::Params.) Nothing marks the config as a
+    // transform gets the shape of its data from a DedispersionConfig, see GpuTransform::initialize().) Nothing marks the config as a
     // placeholder, so the caller must check that no transform needs a real one (GpuTransform::uses_dedispersion_weights).
     //
     // The arguments define the data: one frequency zone, and beams_per_gpu = beams_per_batch = nbeams. Everything else is

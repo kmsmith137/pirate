@@ -44,7 +44,7 @@ from .ReferenceIntensityClipper import intensity_clip
 from .test_wrms_kernel import EPS32, MARGIN
 from ..utils import atomic_print
 from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_context,
-                        plant_degenerate_rows, random_good, random_wi_pair, make_params)
+                        plant_degenerate_rows, random_good, random_wi_pair, make_params, make_plan)
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
@@ -303,9 +303,9 @@ def _check_axis_argument():
     appear in a yaml file, in C++ (axis_to_string() in ClipperAxis.hpp) and in the 'time --cfrb'
     printout, so a caller never has to convert."""
 
-    (B, F, T) = (1, 64, 64)
+    T = 64
     for axis in ('freq', 'time', 'none'):
-        ic = GpuIntensityClipper(make_params(B, F, F, T, 0), axis, 5.0, 1, 1, 1, 3.0, True)
+        ic = GpuIntensityClipper(make_params(T, 0), axis, 5.0, 1, 1, 1, 3.0, True)
         assert ic.axis == axis, f'axis={axis!r} read back as {ic.axis!r}'
         assert ic.to_yaml_dict()['axis'] == axis
 
@@ -314,7 +314,7 @@ def _check_axis_argument():
     # folding), and an integer is not an axis.
     for bad in ('freqq', 'FREQ', 'AXIS_FREQ', '', 1, None):
         try:
-            GpuIntensityClipper(make_params(B, F, F, T, 0), bad, 5.0, 1, 1, 1, 3.0, True)
+            GpuIntensityClipper(make_params(T, 0), bad, 5.0, 1, 1, 1, 3.0, True)
         except RuntimeError as e:
             assert "'freq', 'time' or 'none'" in str(e), f'axis={bad!r}: unhelpful message {e}'
         else:
@@ -344,8 +344,8 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
     I64 = in_i.astype(np.float64)
     W64 = in_w.astype(np.float64)
 
-    ic = GpuIntensityClipper(make_params(B, F, F, T, 0), axis, sigma, Df, Dt, niter, iter_sigma, two_pass, warps)
-    ctx = make_context(ic)
+    ic = GpuIntensityClipper(make_params(T, 0), axis, sigma, Df, Dt, niter, iter_sigma, two_pass, warps)
+    ctx = make_context(ic, make_plan(B, F, F, T))
     assert (ic.nfreq_coarse == F) and (ctx.scratch_nbytes > 0)
     w_gpu = _run_gpu(cp, ic, ctx, in_i, good)
 
@@ -364,8 +364,8 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
     if niter == 1:
         (ic1, ctx1, w1, m1, v1) = (ic, ctx, w_gpu, mean, var)
     else:
-        ic1 = GpuIntensityClipper(make_params(B, F, F, T, 0), axis, sigma, Df, Dt, 1, iter_sigma, two_pass, warps)
-        ctx1 = make_context(ic1)
+        ic1 = GpuIntensityClipper(make_params(T, 0), axis, sigma, Df, Dt, 1, iter_sigma, two_pass, warps)
+        ctx1 = make_context(ic1, make_plan(B, F, F, T))
         w1 = _run_gpu(cp, ic1, ctx1, in_i, good)
         (_, m1, v1) = _run_pipeline(cp, ic1, in_i, good)
 
@@ -381,8 +381,8 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
     # copies the intensity and the mask bits through exactly, which it does. This is the cheapest strong check on the
     # transpose plumbing, and it needs no reference at all.
     if (Df == 1) and (Dt == 1) and (axis == 'freq'):
-        ic_t = GpuIntensityClipper(make_params(B, T, T, F, 0), 'time', sigma, 1, 1, niter, iter_sigma, two_pass, warps)
-        ctx_t = make_context(ic_t)
+        ic_t = GpuIntensityClipper(make_params(F, 0), 'time', sigma, 1, 1, niter, iter_sigma, two_pass, warps)
+        ctx_t = make_context(ic_t, make_plan(B, T, T, F))
         w_t = _run_gpu(cp, ic_t, ctx_t, np.ascontiguousarray(np.swapaxes(in_i, 1, 2)),
                        np.ascontiguousarray(np.swapaxes(good, 1, 2)))
         assert np.array_equal(np.swapaxes(w_t, 1, 2), w_gpu), \
@@ -405,8 +405,8 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
     for w2 in WARP_COUNTS:
         if w2 == warps:
             continue
-        ic2 = GpuIntensityClipper(make_params(B, F, F, T, 0), axis, sigma, Df, Dt, niter, iter_sigma, two_pass, w2)
-        ctx2 = make_context(ic2)
+        ic2 = GpuIntensityClipper(make_params(T, 0), axis, sigma, Df, Dt, niter, iter_sigma, two_pass, w2)
+        ctx2 = make_context(ic2, make_plan(B, F, F, T))
         assert np.array_equal(_run_gpu(cp, ic2, ctx2, in_i, good), w_gpu), \
             f'warps_per_block {warps} vs {w2}: different result'
 
@@ -426,8 +426,8 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
     # Structural check 7: B is a spectator. The only axis we added ourselves, and the
     # check is nearly free.
     if B > 1:
-        ic1b = GpuIntensityClipper(make_params(1, F, F, T, 0), axis, sigma, Df, Dt, niter, iter_sigma, two_pass, warps)
-        ctx1b = make_context(ic1b)
+        ic1b = GpuIntensityClipper(make_params(T, 0), axis, sigma, Df, Dt, niter, iter_sigma, two_pass, warps)
+        ctx1b = make_context(ic1b, make_plan(1, F, F, T))
         for b in range(B):
             w_b = _run_gpu(cp, ic1b, ctx1b, in_i[b:b+1], good[b:b+1])
             assert np.array_equal(w_b[0], w_gpu[b]), f'beam {b} depends on the other beams'

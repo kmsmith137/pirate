@@ -97,6 +97,7 @@ class ChimePipelineConfig:
         config = ChimePipelineConfig.from_files('configs/chimefrb/pipeline_fake_bonsai.yml',
                                                 dedispersion='configs/chimefrb/dedisperser_nosb.yml')
         chain = config.build_chain()
+        ctx = PipelineContext(chain, config.build_plan(chain))        # or ChimePipeline(chain, plan, ...)
 
     There are three files:
 
@@ -202,7 +203,7 @@ class ChimePipelineConfig:
         self.dedispersion_config = dd
         self.nfreq = dd.zone_nfreq[0]
         self.nfreq_coarse = dd.zone_nfreq_coarse[0]
-        self.dt_sample = 1.0e-3 * dd.time_sample_ms        # as in GpuTransformParams.get_dt_sample()
+        self.dt_sample = 1.0e-3 * dd.time_sample_ms        # as in GpuTransform.dt_sample
         # The yaml form of each transform, with the contents of the rfi file.
         self._transforms = [(rfi if _is_from_rfi_file(t) else t) for t in d['transforms']]
 
@@ -258,17 +259,14 @@ class ChimePipelineConfig:
             text = _replace_seed(text, _checked_seed(seed, 'the seed'), pipeline)
         return ChimePipelineConfig(text, texts.get('rfi'), texts['dedispersion'], filenames)
 
-    def build_chain(self, nbeams=None, classes=(), ntransforms=None):
-        """Builds a new chain, on the current CUDA device.
+    def build_chain(self, classes=(), ntransforms=None):
+        """Builds a new chain. (A chain can only be used for one stream of data, so every stream needs its own.)
 
-        (A chain can only be used for one stream of data, so every stream needs its own.) This takes at least a second, for
-        the dedispersion plan.
+        This is only the first stage of the initialization (see :class:`GpuTransform`): the dedispersion file is not used, nor the GPU. The
+        next step is to construct a :class:`PipelineContext`, or a :class:`ChimePipeline`, with the plan from :meth:`build_plan`.
 
         Parameters
         ----------
-        nbeams : int or None, optional
-            Replaces the beam counts of the dedispersion file. None means the file's, where ``beams_per_gpu`` must be
-            equal to ``beams_per_batch``. Some transforms, such as :class:`ChimeDedisperser`, only accept 1.
         classes : sequence of type, optional
             Transform classes that are not in ``pirate_frb.chimefrb``, and that the yaml files name (e.g. from
             :func:`~pirate_frb.chimefrb.utils.load_module_classes`).
@@ -287,19 +285,37 @@ class ChimePipelineConfig:
                                  f' is out of range')
             transforms = transforms[:ntransforms]
 
+        params = GpuTransformParams(nt_unpadded=self.nt_unpadded, nt_postpadding=self.nt_postpadding,
+                                    detrender_nt_node=self.detrender_nt_node, detrender_nfreq_intervals=self.detrender_nfreq_intervals,
+                                    seed=self.seed)
+        return Pipeline([transform_from_yaml_dict(t, params, classes) for t in transforms])
+
+    def build_plan(self, chain, nbeams=None):
+        """The dedispersion plan that a chain from :meth:`build_chain` is initialized with.
+
+        This takes a second if the chain has a transform that runs dedispersion kernels, such as :class:`ChimeDedisperser`, and no time
+        otherwise. A plan can be used for several chains.
+
+        Parameters
+        ----------
+        chain : GpuTransform
+            Its attribute ``uses_dedispersion_kernels`` says whether the plan must have the kernels.
+        nbeams : int or None, optional
+            Replaces the beam counts of the dedispersion file. None means the file's, where ``beams_per_gpu`` must be
+            equal to ``beams_per_batch``. Some transforms, such as :class:`ChimeDedisperser`, only accept 1.
+
+        Returns
+        -------
+        DedispersionPlan
+
+        """
         dd = self.dedispersion_config.clone()
         if nbeams is not None:
             (dd.beams_per_gpu, dd.beams_per_batch, dd.num_active_batches) = (nbeams, nbeams, 1)
 
-        # The plan has everything that ChimeDedisperser needs. This takes a second, also if the chain has no dedisperser: whether it does is only known
-        # after the transforms have been constructed (GpuTransform.uses_dedispersion_kernels), and they need the plan.
         # input_freq_descending: CHIME's data have the highest frequency first.
-        plan = DedispersionPlan(dd, input_freq_descending=True)
-        params = GpuTransformParams(dedispersion_plan=plan,
-                                    nt_unpadded=self.nt_unpadded, nt_postpadding=self.nt_postpadding,
-                                    detrender_nt_node=self.detrender_nt_node, detrender_nfreq_intervals=self.detrender_nfreq_intervals,
-                                    seed=self.seed)
-        return Pipeline([transform_from_yaml_dict(t, params, classes) for t in transforms])
+        kernels = chain.uses_dedispersion_kernels
+        return DedispersionPlan(dd, mega_ringbuf=kernels, gpu_kernels=kernels, input_freq_descending=True)
 
     def __repr__(self):
         names = [os.path.basename(f) for f in self.filenames.values() if f is not None]

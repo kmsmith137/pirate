@@ -40,7 +40,7 @@ from . import GpuPolynomialDetrender
 from .ReferencePolynomialDetrender import (ReferencePolynomialDetrender, legendre, z_grid)
 from ..utils import atomic_print
 from .testutils import (BASE_KINDS, default_rng as _default_rng, fill_masked_samples, make_context,
-                        random_good_samples, random_weight_base, make_params)
+                        random_good_samples, random_weight_base, make_params, make_plan)
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
@@ -384,8 +384,8 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     tag = (f'(polydeg={polydeg}, epsilon={epsilon:.6g}, nt_chunk={nt_chunk}, kind={kind}, W={W},'
            f' M={M}, nfreq={nfreq}, nfreq_coarse={nfreq_coarse}, nchunk={nchunk}, at_threshold={at_threshold})')
 
-    det = GpuPolynomialDetrender(make_params(M, nfreq, nfreq_coarse, T, 0), polydeg, epsilon, nt_chunk, W)
-    ctx = make_context(det)
+    det = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_chunk, W)
+    ctx = make_context(det, make_plan(M, nfreq, nfreq_coarse, T))
     assert ctx.scratch_nbytes > 0
     (gi, good_out) = _run_gpu(cp, det, ctx, intensity, good)
 
@@ -446,16 +446,16 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     (gi2, good2) = _run_gpu(cp, det, ctx, intensity, good)
     assert _same(gi2, gi).all() and np.array_equal(good2, good_out), f'not reproducible {tag}'
     W2 = WARP_COUNTS[(WARP_COUNTS.index(W) + 1 + int(rng.integers(3))) % len(WARP_COUNTS)]
-    det2 = GpuPolynomialDetrender(make_params(M, nfreq, nfreq_coarse, T, 0), polydeg, epsilon, nt_chunk, W2)
-    ctx2 = make_context(det2)
+    det2 = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_chunk, W2)
+    ctx2 = make_context(det2, make_plan(M, nfreq, nfreq_coarse, T))
     (gi2, good2) = _run_gpu(cp, det2, ctx2, intensity, good)
     assert _same(gi2, gi).all() and np.array_equal(good2, good_out), f'warps_per_block {W} vs {W2} differ {tag}'
 
     # ---- The r channels that share a mask channel are fit exactly as if each had a mask channel
     # of its own. This holds bit for bit, near the threshold of the gate too.
     if r > 1:
-        det1 = GpuPolynomialDetrender(make_params(M, nfreq, nfreq, T, 0), polydeg, epsilon, nt_chunk, W)
-        ctx1 = make_context(det1)
+        det1 = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_chunk, W)
+        ctx1 = make_context(det1, make_plan(M, nfreq, nfreq, T))
         (gi2, good2) = _run_gpu(cp, det1, ctx1, intensity, fine)
         assert _same(gi2, gi).all(), f'the intensity at r={r} differs from r=1 with the mask repeated {tag}'
         assert np.array_equal(good2, np.repeat(good_out, r, axis=1)), \
@@ -467,16 +467,16 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     fperm = (r * perm[:, None] + np.arange(r)).reshape(-1)
     flat_i = np.ascontiguousarray(intensity.reshape(M * nfreq, T)[fperm][None])
     flat_g = np.ascontiguousarray(good.reshape(M * nfreq_coarse, T)[perm][None])
-    det_flat = GpuPolynomialDetrender(make_params(1, M * nfreq, M * nfreq_coarse, T, 0), polydeg, epsilon, nt_chunk, W)
-    ctx_flat = make_context(det_flat)
+    det_flat = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_chunk, W)
+    ctx_flat = make_context(det_flat, make_plan(1, M * nfreq, M * nfreq_coarse, T))
     (gi2, good2) = _run_gpu(cp, det_flat, ctx_flat, flat_i, flat_g)
     assert _same(gi2[0], gi.reshape(M * nfreq, T)[fperm]).all() and \
         np.array_equal(good2[0], good_out.reshape(M * nfreq_coarse, T)[perm]), f'rows are not independent {tag}'
 
     # ---- Chunks are independent: the first chunk alone gives the same answer.
     if nchunk > 1:
-        det_c0 = GpuPolynomialDetrender(make_params(M, nfreq, nfreq_coarse, nt_chunk, 0), polydeg, epsilon, nt_chunk, W)
-        ctx_c0 = make_context(det_c0)
+        det_c0 = GpuPolynomialDetrender(make_params(nt_chunk, 0), polydeg, epsilon, nt_chunk, W)
+        ctx_c0 = make_context(det_c0, make_plan(M, nfreq, nfreq_coarse, nt_chunk))
         (gi2, good2) = _run_gpu(cp, det_c0, ctx_c0, np.ascontiguousarray(intensity[:, :, :nt_chunk]),
                                 np.ascontiguousarray(good[:, :, :nt_chunk]))
         assert _same(gi2, gi[:, :, :nt_chunk]).all() and np.array_equal(good2, good_out[:, :, :nt_chunk]), \

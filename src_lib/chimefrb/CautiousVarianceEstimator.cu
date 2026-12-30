@@ -90,9 +90,12 @@ __global__ void __launch_bounds__(128) cve_running_variance(const FitGeometry g,
 // Constructor
 
 
-// Checks the parameters that are not checked elsewhere. Returns dt_sample.
-static double _checked_dt_sample(const string &class_name, const GpuTransform::Params &params, double variance_timescale,
-                                 double variance_correction)
+CautiousVarianceEstimator::CautiousVarianceEstimator(
+    const Params &params_, double variance_timescale_, double variance_correction_,
+    const JointSplineFitSettings &settings_) :
+    JointFitTransform("CautiousVarianceEstimator", params_, settings_, /*num_joint_fits=*/1),
+    variance_timescale(variance_timescale_),
+    variance_correction(variance_correction_)
 {
     // Written so that NaN fails.
     auto check = [&](const char *name, double x, bool ok, const char *what) {
@@ -104,20 +107,6 @@ static double _checked_dt_sample(const string &class_name, const GpuTransform::P
     };
     check("variance_timescale", variance_timescale, variance_timescale > 0.0, "positive");
     check("variance_correction", variance_correction, variance_correction > 0.0, "positive");
-    return params.get_dt_sample();
-}
-
-
-CautiousVarianceEstimator::CautiousVarianceEstimator(
-    const Params &params_, double variance_timescale_, double variance_correction_,
-    const JointSplineFitSettings &settings_) :
-    JointFitTransform("CautiousVarianceEstimator", params_, settings_, /*num_joint_fits=*/1),
-    dt_sample(_checked_dt_sample(class_name, params_, variance_timescale_, variance_correction_)),
-    variance_timescale(variance_timescale_),
-    variance_correction(variance_correction_),
-    var_weight(BonsaiMaskFiller::checked_var_weight(class_name, dt_sample, variance_timescale_))
-{
-    prelude_timescale = 32.0 * dt_sample / var_weight;     // the time over which V averages
 }
 
 
@@ -126,9 +115,13 @@ CautiousVarianceEstimator::CautiousVarianceEstimator(
 // Arrays and launch
 
 
-void CautiousVarianceEstimator::declare_arrays(PipelineContext &ctx)
+void CautiousVarianceEstimator::initialize_checked(PipelineContext &ctx)
 {
-    JointFitTransform::declare_arrays(ctx);
+    JointFitTransform::initialize_checked(ctx);
+
+    var_weight = BonsaiMaskFiller::checked_var_weight(class_name, dt_sample, variance_timescale);
+    prelude_timescale = 32.0 * dt_sample / var_weight;     // the time over which V averages
+
     pa_state = add_pstate<float> (ctx, "state", {nbeams, 2, nfreq});
     pa_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
     pa_squares = add_scratch<float> (ctx, "squares", {nbeams, nfreq, nt_unpadded/32});

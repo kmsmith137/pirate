@@ -4,11 +4,15 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <memory>
 #include <type_traits>
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
 namespace pirate {
+
+struct DedispersionPlan;     // defined in DedispersionPlan.hpp
+
 namespace chimefrb {
 #if 0
 }}  // editor auto-indent
@@ -27,7 +31,7 @@ extern const char *kind_to_string(PipelineArrayKind kind);    // "unset", "globa
 // itself is ctx[a].
 //
 // A transform gets its PipelineArrays from GpuTransform::add_scratch(), add_pstate(), create_global()
-// and attach_global(), which it calls in declare_arrays(), and keeps them as members.
+// and attach_global(), which it calls in initialize_checked(), and keeps them as members.
 //
 // If T=void, the datatype is only known at runtime (as in ksgpu::Array).
 
@@ -79,7 +83,7 @@ struct PipelineArray
 // How to use it:
 //
 //   Pipeline chain(...);            // or any other GpuTransform
-//   PipelineContext ctx(chain);     // calls declare_arrays() of all transforms, in order
+//   PipelineContext ctx(chain, plan);     // initializes all transforms, in order: GpuTransform::initialize(plan)
 //   ctx.allocate();
 //
 //   for (...) {                     // blocks of data, in time order
@@ -95,15 +99,16 @@ struct PipelineArray
 
 struct PipelineContext
 {
-    // Calls chain.declare_arrays(). Does not allocate GPU memory. The context doesn't keep a reference to
-    // the chain. Throws an exception if a transform reads a global with previous_launch=true, and nobody creates it.
-    explicit PipelineContext(GpuTransform &chain);
+    // Calls chain.initialize(plan), which declares the arrays. The context's own memory is not allocated yet. The context doesn't keep a
+    // reference to the chain. Throws an exception if chain.initialize() does, or if a transform reads a global with
+    // previous_launch=true, and nobody creates it.
+    PipelineContext(GpuTransform &chain, const std::shared_ptr<DedispersionPlan> &plan);
 
     // Noncopyable: transforms declare their arrays in one particular context.
     PipelineContext(const PipelineContext &) = delete;
     PipelineContext &operator=(const PipelineContext &) = delete;
 
-    const int cuda_device_id;      // same as GpuTransform::cuda_device_id of the chain
+    const int cuda_device_id;      // the CUDA device that was current when the context was constructed. The chain runs there
 
     // Allocates the GPU memory, and zeroes the pstate arrays. To be called once, with 'cuda_device_id'
     // as the current device. Synchronizes, so the first launch can be on any stream.
@@ -138,12 +143,12 @@ struct PipelineContext
     bool is_prelude = false;
     long iblock = -1;              // blocks since the first one that is not prelude: 0, 1, 2, ... -1 = prelude, or unknown
 
-    // The rest is for declare_arrays() of a transform that runs other transforms, such as Pipeline and
+    // The rest is for initialize_checked() of a transform that runs other transforms, such as Pipeline and
     // RfiMaskPipeline in python.
     //
     // The next scratch array starts at 'scratch_pos' (in bytes, a multiple of 128). The elements of a
     // container run one after another, so they can use the same memory: the container saves the value
-    // before the first element is declared, and sets it again before each of the others.
+    // before the first element is initialized, and sets it again before each of the others.
     //
     // Between push_globals() and pop_globals(), transforms have globals of their own. They can't see
     // those that were created before, and what they create can't be seen afterwards (unless it is exported).
@@ -164,7 +169,7 @@ private:
     friend struct GpuTransform;    // its declaring methods call the private methods below
 
     const long _context_id;        // a different positive number for each context
-    bool _declaring = false;       // true while the constructor calls declare_arrays()
+    bool _declaring = false;       // true while the constructor calls GpuTransform::initialize()
     bool _allocated = false;
 
     long _scratch_nbytes = 0;      // the largest end of any scratch array

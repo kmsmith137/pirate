@@ -15,7 +15,7 @@ The yaml form and the arguments are tested in test_joint_fit_transform.py.
 import numpy as np
 
 from . import CautiousVarianceEstimator, JointSplineFitSettings, ReferenceCautiousVarianceEstimator
-from .joint_fit_testutils import EPS32, LARGE_EVERY, NUM_STREAMS, check_stream, geometry_params, random_stream
+from .joint_fit_testutils import EPS32, LARGE_EVERY, NUM_STREAMS, check_stream, geometry_params, geometry_plan, random_stream
 from .test_bonsai_mask_filling_kernel import TOL_VD, random_state
 from .test_mask_filling_joint_detrender import random_rates
 from .testutils import default_rng
@@ -35,9 +35,8 @@ def check_kernels(rng, large=False, measure=None):
     (B, F, C, U, P, h, nf) = s.geometry
     correction = float(rng.uniform(0.5, 2.0)) if (rng.uniform() < 0.9) else OVERFLOW_CORRECTION
     (dt, var_weight) = (1.0e-3, random_rates(rng)[0])
-    t = CautiousVarianceEstimator(geometry_params(s.geometry, dt_sample=dt), dt * (32.0 / var_weight)**1.5, correction,
+    t = CautiousVarianceEstimator(geometry_params(s.geometry), dt * (32.0 / var_weight)**1.5, correction,
                                   settings=JointSplineFitSettings(max_iterations=s.max_iterations))
-    assert np.isclose(t.var_weight, var_weight, rtol=1.0e-12)
     state = np.stack([random_state(rng, x)[:2] for x in s.sigma])
 
     def compare(c, name, got, want):
@@ -55,7 +54,9 @@ def check_kernels(rng, large=False, measure=None):
 
     make_reference = lambda joint_fit: ReferenceCautiousVarianceEstimator(F, U, P, h, nf, t.var_weight, correction, joint_fit)
     own_tolerance = OWN_TOL if (correction < OVERFLOW_CORRECTION) else None      # a tiny error of a sum can decide whether it overflows
-    check_stream(rng, s, t, make_reference, compare, state=('pa_state', 'state', state), own_tolerance=own_tolerance, measure=measure)
+    check_stream(rng, s, t, make_reference, compare, state=('pa_state', 'state', state), own_tolerance=own_tolerance, measure=measure,
+                 plan=geometry_plan(s.geometry, dt_sample=dt))
+    assert np.isclose(t.var_weight, var_weight, rtol=1.0e-12)
 
 
 def test_cautious_variance_estimator(iteration=0, rng=None):

@@ -78,10 +78,10 @@ paragraphs), the member `params` (below), and the non-virtual `launch(intensity,
 arguments and calls the virtual `launch_checked()` -- overridden in
 C++ by the C++ transforms, and in python by the others, and by anything a user writes (a pybind11
 trampoline in `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The second
-virtual method is `declare_arrays()` (see "Arrays" below). The python side
+virtual method is `initialize_checked()` (see "Two stages" below), which the non-virtual `initialize()` calls. The python side
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
 `launch(intensity, rfi_mask, ctx, stream=None)`; the `check_yaml_keys()` classmethod; and `__repr__`. A transform with a slow
-running average sets the member `prelude_timescale` in its constructor (below). A transform written in python subclasses
+running average sets the member `prelude_timescale` (below). A transform written in python subclasses
 `GpuPythonTransform` (`pirate_frb/chimefrb/GpuPythonTransform.py`), a plain python class on
 top of the base that holds the constructor, the `launch_checked()` and yaml stubs a
 subclass replaces, the hook the trampoline calls, and the docstring a python author reads.
@@ -97,7 +97,7 @@ with a legacy json form get a `from_json_dict()`. `pirate_frb cfrb json2yaml` co
 the RFI removal of an old json chain to yaml.
 
 **Common parameters.** What the transforms of a chain have in common is in one struct, `GpuTransform::Params` (python:
-`GpuTransformParams`), the first constructor argument of every transform. It has the dedispersion plan, `nt_unpadded` and `nt_postpadding`
+`GpuTransformParams`), the first constructor argument of every transform. It has `nt_unpadded` and `nt_postpadding`
 (below), and two optional parts: the splines that the joint detrenders fit (`detrender_nt_node`, `detrender_nfreq_intervals`), and the
 random `seed`. A
 parameter belongs there if it would be a bug for two transforms to disagree about it. For example, the transform that predicts the
@@ -105,9 +105,21 @@ variance of the output must know the detrender's splines, and with other ones it
 ordinary constructor argument. If the RFI removal has a joint detrender too, then it has the same splines. A transform that needs an optional part refuses to be constructed without it. A container refuses
 transforms with different params.
 
-**The dedispersion config defines the data.** (It is a member of the plan.) The number of beams, the numbers of channels, the length of a time sample and the band are
-not members of `Params`, but have getters (`get_nfreq()` etc.) that take them from the config. The config describes the data that the
-transform receives: an `RfiMaskPipeline` gives its transforms a copy with `zone_nfreq = zone_nfreq_coarse`. The constructor of `GpuTransform` checks
+**Two stages.** A transform is initialized in two stages, since a real-time server reads its yaml files when it starts, but learns the number of
+beams, the frequency channels and the length of a time sample much later.
+
+  1. The *constructor* knows the transform's own parameters and `Params`, i.e. what is in the yaml files. It checks everything that can be checked with
+     these, so that a bad file is refused immediately. It doesn't use the GPU.
+  2. `initialize(plan, ctx)` also gets a dedispersion plan. The constructor of `PipelineContext(chain, plan)` calls it for the chain, and a container calls it
+     for its elements. It checks the plan, sets the members that depend on it (`nbeams`, `nfreq`, `nfreq_coarse`, `dt_sample`, `freq_range`), and calls the
+     virtual `initialize_checked(ctx)`, where the transform computes its tables and declares its arrays. Before this stage, these members can't be used. (In
+     C++ they are zero. In python they raise an exception.)
+
+What only the second stage can find: a number of channels that a transform can't work with, a time constant that is too short for the time samples, a data file for another band, or a global
+that no transform creates.
+
+**The dedispersion config defines the data.** (It is a member of the plan.) It describes the data that the
+transform receives: an `RfiMaskPipeline` initializes its transforms with another plan, where `zone_nfreq = zone_nfreq_coarse`. `GpuTransform::initialize()` checks
 three rules. The config has one frequency zone. Its `time_samples_per_chunk` is `nt_unpadded`. And `beams_per_gpu` is `beams_per_batch`: a
 chain keeps state from block to block, for the beams of one block, so if there were several batches, then every batch would need its own chain.
 For RFI removal without a search, `DedispersionConfig::make_placeholder_for_rfi()` makes a config whose trees are made up.
@@ -115,21 +127,21 @@ For RFI removal without a search, `DedispersionConfig::make_placeholder_for_rfi(
 **What a transform needs from the plan** is in two flags, members of `GpuTransform` that its constructor sets. The transforms that compute the weights
 of the search have `uses_dedispersion_weights`: they need the real config, and not a placeholder. `ChimeDedisperser` also has `uses_dedispersion_kernels`: it
 needs a complete plan, with the ring buffer and the kernels' parameters, and with `input_freq_descending=true`. All others work with a
-minimal plan, which takes no time to construct (a complete one takes a second). A container has the logical "or" of its elements' flags, and the most complete of their plans.
-`GpuTransform::check_dedispersion_plan()` compares the flags with the plan. It is called when a transform is put into a container, and when a
-`PipelineContext` is constructed. It can't recognize a placeholder, so code that makes one, such as `reproduce_rfimask`, must check that the chain
-has neither flag. An `RfiMaskPipeline` refuses transforms with these flags, since they need the data at full resolution.
+minimal plan, which takes no time to construct (a complete one takes a second). A container has the logical "or" of its elements' flags. They are known before the
+plan is made, so `ChimePipelineConfig.build_plan(chain)` makes a complete one only if the chain needs it. `GpuTransform::initialize()` compares the flags with the plan.
+It can't recognize a placeholder, so code that makes one (`utils.make_placeholder_plan()`), such as `reproduce_rfimask`, must check that the chain
+has neither flag (`utils.check_no_search()`). An `RfiMaskPipeline` refuses transforms with these flags, since they need the data at full resolution.
 
 A whole pipeline is described by three yaml files. The *pipeline file* has the list of transforms, the block's `nt_unpadded`
 and `nt_postpadding` (below), the splines of the detrender, and the random `seed`. The *rfi file* is an `RfiMaskPipeline`, which takes the place of the
 entry `class_name: RfiMaskPipeline` (without `transforms`) in that list. The *dedispersion file* is a `DedispersionConfig`.
 `configs/chimefrb/README.md` says what the files in `configs/chimefrb/` are, and how to make and change them.
-`ChimePipelineConfig` reads the three files and builds the chain. The commands are `pirate_frb cfrb run_acq`, which searches
+`ChimePipelineConfig` reads the three files, builds the chain (`build_chain()`) and the dedispersion plan (`build_plan()`). The commands are `pirate_frb cfrb run_acq`, which searches
 saved data with a pipeline; `time_pipeline`, which times one on random data; and `reproduce_rfimask`, which runs an rfi file
 alone and compares its masks with the saved ones.
 
 The yaml form of a transform doesn't have what is in its `params`. Its factory gets them as an argument,
-`from_yaml_dict(d, params)`. In a pipeline, they come from the root of the pipeline file and from the dedispersion file. To read an rfi
+`from_yaml_dict(d, params)`. In a pipeline, they come from the root of the pipeline file. To read an rfi
 file alone, the caller makes them: `RfiMaskPipeline.read_yaml_file(path, params)`. A seed of 0 means "no seed", and is not allowed in a file.
 
 A transform runs on two arrays: the float32 intensity, of shape (nbeams, nfreq, nt_padded), and
@@ -162,7 +174,7 @@ its chunk). `RfiMaskExtractor` copies the unpadded part only.
 
 **Arrays.** All arrays of a chain, except the intensity and the RFI mask, belong to a `PipelineContext`
 (`include/pirate/chimefrb/PipelineContext.hpp`, whose class comment has the details). A
-transform declares the arrays that it needs in `declare_arrays(ctx)`, and gets a `PipelineArray` for each.
+transform declares the arrays that it needs in `initialize_checked(ctx)`, and gets a `PipelineArray` for each.
 At launch time, `ctx[...]` turns a `PipelineArray` into an array. There are three kinds:
 
   - *Scratch* (`add_scratch()`) is workspace, private to the transform. The transforms of a chain use
@@ -177,7 +189,7 @@ At launch time, `ctx[...]` turns a `PipelineArray` into an array. There are thre
     transform that comes before the creator can read the values of the previous launch, with
     `previous_launch=True`.
 
-The context is constructed from the chain: its constructor calls `declare_arrays()` of every transform, in
+The context is constructed from the chain and a dedispersion plan: its constructor initializes every transform, in
 the order of the chain, and `ctx.allocate()` then allocates the memory. So a transform belongs to one
 context, and a context to one stream of blocks, which are launched in order, by one thread at a time. To
 start again from "no history", e.g. for another beam, make a new chain and a new context. The context also
@@ -308,7 +320,7 @@ the time a driver that starts from zeroed estimates should run the chain before 
 (see `ChimeOfflineDedisperser` below; a
 real-time driver ignores it). The seed is in its `params`, and it refuses
 to be built without one. A driver asks the whole chain for the prelude, never
-the filler: `chain.prelude_timescale` is the largest of the elements'. The old
+the filler: `chain.prelude_timescale` is the largest of the elements', and known after the context was constructed. The old
 scalar code (`scalar_mask_fill_in_place()`) is not equivalent to the old AVX2 code, which is the
 one that ran in production, and the one we ported. The filler does not compute bonsai's record
 of the weighted variance (the record part of `bonsai::online_mask_filler`): it is a function of

@@ -8,7 +8,7 @@ It has four parts:
   4. DenseProjection, exact_tolerance(): for the tests of the numpy code itself, in float64.
 
 "Geometry" always means the tuple (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals). In the code, its members are
-called B, F, C, U, P, h, nf. geometry_params() makes the GpuTransformParams of a transform from it.
+called B, F, C, U, P, h, nf. geometry_params() makes the GpuTransformParams of a transform from it, and geometry_plan() the DedispersionPlan.
 
 The numbers marked MEASURED are from the records that the check functions make if they get a list ``measure``. (Then they don't assert
 their tolerances.) ``pirate_frb dev coverage --cfrb`` uses the same records.
@@ -22,7 +22,7 @@ import scipy.linalg
 from . import JointSplineFitSettings, Pipeline
 from .ReferenceJointSplineFit import RCOND, basis_matrix, gram_matrices, joint_detrend_cg, per_sample
 from .test_bonsai_mask_filling_kernel import random_stream as random_seed_beam_time
-from .testutils import ToyGlobalSource, fill_masked_samples, make_context, make_params, random_good_samples
+from .testutils import ToyGlobalSource, fill_masked_samples, make_context, make_params, make_plan, random_good_samples
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
@@ -32,8 +32,13 @@ EPS64 = float(np.finfo(np.float64).eps)
 
 def geometry_params(geometry, **kwargs):
     """The GpuTransformParams for a geometry (see the module docstring). The keyword arguments are those of make_params()."""
-    (*g, h, nf) = geometry
-    return make_params(*g, nt_node=h, nfreq_intervals=nf, **kwargs)
+    (B, F, C, U, P, h, nf) = geometry
+    return make_params(U, P, nt_node=h, nfreq_intervals=nf, **kwargs)
+
+
+def geometry_plan(geometry, **kwargs):
+    """The DedispersionPlan for a geometry. The keyword arguments are those of make_plan()."""
+    return make_plan(*geometry[:4], **kwargs)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -439,7 +444,7 @@ def _launch_block(rng, s, k, t, source, ctx, arrays):
                                  counts={name: n - before[name] for (name, n) in counters().items()})
 
 
-def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None, own_tolerance=None, measure=None):
+def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None, own_tolerance=None, measure=None, plan=None):
     """Runs a random_stream() through the transform t, and compares every block and beam with the numpy reference.
 
     See the comment above. Besides the results, it checks the counters, the RFI mask, and that nothing else is changed.
@@ -449,7 +454,7 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
     s
         From random_stream(). Its ``max_iterations`` and ``seed`` must be those of ``t``.
     make_reference : callable
-        make_reference(joint_fit) returns the reference, for one beam.
+        make_reference(joint_fit) returns the reference, for one beam. It is called after ``t`` was initialized.
     compare : callable
         compare(c, name, got, want) checks the results that are not the output of a fit. c is a BlockCheck.
     arrays : dict
@@ -461,13 +466,15 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
         The tolerance for the second reference, relative to the largest 2-norm of the beam's output in a block so far. (Not to that of the same
         block: if the mask filler's weights W fall to 0, then in float32 they are 0 up to rounding.) None if the reference has no intermediate results.
     measure : list or None
-        If given, a record per block and beam is appended, and no tolerance is asserted."""
+        If given, a record per block and beam is appended, and no tolerance is asserted.
+    plan : DedispersionPlan or None
+        Initializes ``t``. None means CHIME's sample length and band."""
     import cupy as cp
 
     (B, F, C, U, P, h, nf) = g = s.geometry
     limit = t.settings.max_iterations
     source = ToyGlobalSource(t.params, {name: (a[0].shape, 'float32') for (name, a) in arrays.items()})
-    ctx = make_context(Pipeline([source, t]))
+    ctx = make_context(Pipeline([source, t]), geometry_plan(g) if (plan is None) else plan)
     ctx.beam_ids = s.beam_ids
 
     (exact, own_exact) = (ExactFits(), ExactFits())

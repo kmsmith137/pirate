@@ -445,42 +445,51 @@ static double _checked_epsilon(double epsilon)
 }
 
 
-GpuSplineDetrender::Geometry GpuSplineDetrender::_geometry(long nfreq, long nt_unpadded, long nt_postpadding,
-                                                           long nbins)
+static long _checked_nbins(long nbins)
 {
-    // The time geometry first: everything below that depends on time uses nt_padded.
-    const long nt_padded = GpuTransform::checked_nt_padded("GpuSplineDetrender", nt_unpadded, nt_postpadding);
-
     if (nbins < 1)
         throw runtime_error("GpuSplineDetrender: expected nbins >= 1");
+    return nbins;
+}
+
+
+GpuSplineDetrender::GpuSplineDetrender(const Params &params_, long nbins_, double epsilon_) :
+    GpuTransform("GpuSplineDetrender", params_),
+    nbins(_checked_nbins(nbins_)),
+    epsilon(_checked_epsilon(epsilon_)),
+    N_phi(2*(nbins_+1))
+{ }
+
+
+void GpuSplineDetrender::_init_freq_ranges()
+{
     if (nfreq < nbins) {
         stringstream ss;
         ss << "GpuSplineDetrender: nfreq=" << nfreq << " is smaller than nbins=" << nbins
            << "; every bin must hold at least one channel";
         throw runtime_error(ss.str());
     }
-    Geometry g;
-    g.N_phi = 2*(nbins+1);
 
     // ---- Bin edges, as in rf_kernels' _spline_detrender_init(): b*nfreq/nbins rounded
     // to the nearest channel. The expression is written in the same order as the old
     // code's, so the rounding agrees even at exact half-integers.
-    g.bin_edges.resize(nbins+1);
+    _bin_edges.resize(nbins+1);
     for (long b = 0; b <= nbins; b++)
-        g.bin_edges[b] = long(double(b) / double(nbins) * double(nfreq) + 0.5);
+        _bin_edges[b] = long(double(b) / double(nbins) * double(nfreq) + 0.5);
 
-    xassert_eq(g.bin_edges[0], 0);
-    xassert_eq(g.bin_edges[nbins], nfreq);
+    xassert_eq(_bin_edges[0], 0);
+    xassert_eq(_bin_edges[nbins], nfreq);
     for (long b = 0; b < nbins; b++)
-        xassert_lt(g.bin_edges[b], g.bin_edges[b+1]);   // guaranteed by nfreq >= nbins
+        xassert_lt(_bin_edges[b], _bin_edges[b+1]);   // guaranteed by nfreq >= nbins
 
     // ---- Freq-ranges: each bin cut into pieces of about channels_per_range channels.
-    g.channels_per_range = derive_channels_per_range(nfreq, nt_padded);
+    channels_per_range = derive_channels_per_range(nfreq, nt_padded);
+    vector<int> fr;     // three numbers per freq-range, see the comment on fr_desc
 
     for (long b = 0; b < nbins; b++) {
-        const long lo0 = g.bin_edges[b];
-        const long len = g.bin_edges[b+1] - lo0;
-        long k = (len + g.channels_per_range/2) / g.channels_per_range;
+        const long lo0 = _bin_edges[b];
+        const long len = _bin_edges[b+1] - lo0;
+        long k = (len + channels_per_range/2) / channels_per_range;
         if (k < 1)
             k = 1;
         for (long i = 0; i < k; i++) {
@@ -488,36 +497,39 @@ GpuSplineDetrender::Geometry GpuSplineDetrender::_geometry(long nfreq, long nt_u
             const long hi = lo0 + (len*(i+1))/k;
             if (hi <= lo)
                 continue;
-            g.fr_lo.push_back(lo);
-            g.fr_hi.push_back(hi);
-            g.fr_j0.push_back(2*b);
+            fr.insert(fr.end(), { int(lo), int(hi), int(2*b) });
         }
     }
-    xassert_gt(g.nfrange(), 0);
 
-    return g;
+    nfrange = long(fr.size()) / 3;
+    xassert_gt(nfrange, 0);
+
+    Array<int> fr_host({nfrange, 3}, af_uhost);
+    for (long i = 0; i < 3*nfrange; i++)
+        fr_host.data[i] = fr[i];
+    fr_desc = fr_host.to_gpu();
 }
 
 
-void GpuSplineDetrender::declare_arrays(PipelineContext &ctx)
+void GpuSplineDetrender::initialize_checked(PipelineContext &ctx)
 {
+    _init_freq_ranges();
+    _init_tables();
+
+    solve_threads = choose_solve_threads(nt_padded, N_phi);
+    if (solve_threads == 0) {
+        stringstream ss;
+        ss << "GpuSplineDetrender: nbins=" << nbins << " gives " << N_phi << " coefficients,"
+           << " which need more shared memory than this GPU offers even at 8 threads per block";
+        throw runtime_error(ss.str());
+    }
+
     pa_gu = add_scratch<float> (ctx, "gu", {nbeams, nfrange, NCOMP, nt_padded});
     pa_acoef = add_scratch<float> (ctx, "acoef", {nbeams, N_phi, nt_padded});
 }
 
 
-GpuSplineDetrender::GpuSplineDetrender(const Params &params_, long nbins_, double epsilon_) :
-    GpuSplineDetrender(params_, nbins_, epsilon_,
-                       _geometry(params_.get_nfreq(), params_.nt_unpadded, params_.nt_postpadding, nbins_))
-{ }
-
-
-GpuSplineDetrender::GpuSplineDetrender(const Params &params_, long nbins_, double epsilon_,
-                                       const Geometry &g) :
-    GpuTransform("GpuSplineDetrender", params_),
-    nbins(nbins_), epsilon(_checked_epsilon(epsilon_)),
-    N_phi(g.N_phi), nfrange(g.nfrange()), channels_per_range(g.channels_per_range),
-    _bin_edges(g.bin_edges)
+void GpuSplineDetrender::_init_tables()
 {
     // ---- Basis tables, built in float64 and cast. Channel f in bin b has fractional
     // bin coordinate x = nbins*(f+1/2)/nfreq - b, in [0,1]; again the old code's
@@ -546,15 +558,6 @@ GpuSplineDetrender::GpuSplineDetrender(const Params &params_, long nbins_, doubl
     phi_tab = phi_host.to_gpu();
     prod_tab = prod_host.to_gpu();
 
-    // ---- Freq-range descriptors, from the decomposition _geometry() chose.
-    Array<int> fr_host({nfrange, 3}, af_uhost | af_zero);
-    for (long i = 0; i < nfrange; i++) {
-        fr_host.data[3*i + 0] = int(g.fr_lo[i]);
-        fr_host.data[3*i + 1] = int(g.fr_hi[i]);
-        fr_host.data[3*i + 2] = int(g.fr_j0[i]);
-    }
-    fr_desc = fr_host.to_gpu();
-
     // ---- Penalty matrix. The rows of an interior edge get contributions from both adjacent bins.
     double Q[4][4];
     hermite_slope_penalty(Q);
@@ -565,14 +568,6 @@ GpuSplineDetrender::GpuSplineDetrender(const Params &params_, long nbins_, doubl
             for (long c = a; c < 4; c++)
                 reg_host.data[(2*b + a)*(NB+1) + (c - a)] += float(Q[a][c]);
     reg_tab = reg_host.to_gpu();
-
-    solve_threads = choose_solve_threads(nt_padded, N_phi);
-    if (solve_threads == 0) {
-        stringstream ss;
-        ss << "GpuSplineDetrender: nbins=" << nbins << " gives " << N_phi << " coefficients,"
-           << " which need more shared memory than this GPU offers even at 8 threads per block";
-        throw runtime_error(ss.str());
-    }
 }
 
 
@@ -627,8 +622,8 @@ void GpuSplineDetrender::time_selected()
     const int niter = 20;
 
     for (const TimingConfig &c: configs) {
-        GpuSplineDetrender det(Params::make_for_timing(M, c.nfreq, nfreq_coarse, T, /*nt_postpadding=*/0), c.nbins, epsilon);
-        PipelineContext ctx(det);
+        GpuSplineDetrender det(Params::make_for_timing(T, /*nt_postpadding=*/0), c.nbins, epsilon);
+        PipelineContext ctx(det, make_plan_for_timing(M, c.nfreq, nfreq_coarse, T));
         ctx.allocate();
 
         // Random intensity, and a mask with every sample good. The work does not depend on the

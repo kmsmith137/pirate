@@ -38,7 +38,7 @@ class RfiMaskExtractor(GpuPythonTransform):
     Attributes (read-only):
 
     - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
-      the geometry, from the constructor.
+      the geometry, see :class:`GpuTransform`.
     - ``array_name`` (str) -- the name of the global.
     """
 
@@ -59,7 +59,7 @@ class RfiMaskExtractor(GpuPythonTransform):
             raise ValueError(f'RfiMaskExtractor: expected array_name to be a nonempty string, got {array_name!r}')
         self.array_name = array_name
 
-    def declare_arrays(self, ctx):
+    def initialize_checked(self, ctx):
         self.pa_mask = self.create_global(ctx, self.array_name, (self.nbeams, self.nfreq_coarse, self.nt_unpadded // 32),
                                           'uint32', export=True)
 
@@ -92,6 +92,4 @@ class RfiMaskExtractor(GpuPythonTransform):
         return cls(params)
 
     def __repr__(self):
-        return (f'RfiMaskExtractor(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_coarse={self.nfreq_coarse},'
-                f' nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding},'
-                f' array_name={self.array_name!r})')
+        return f'RfiMaskExtractor({self._repr_geometry()}, array_name={self.array_name!r})'
