@@ -3,16 +3,18 @@ events.
 
 Usage: python run_groupers.py DIR [-g GPU] [--rows PATTERN] [--streams A,B,...] [--taus 8,10]
 
-For each stream, row and threshold tau, writes DIR/events/NAME_tauT_STREAM.npz, an event file
-(pirate_frb.write_event_lists()): the FrbEventLists of every grouper call, in call order (one
-per chunk of data, then the flush calls). NAME is the row's name made safe for a filename (e.g.
-'fixed(16,2)' -> 'fixed_16_2'). The file's standard metadata entries are the dedispersion config
-(with the row's grouper block, at threshold tau), the cells' X-engine metadata, and
-ichunk_producer_start 0 (the injection starts at chunk 0). Its own metadata holds the row's name
-('row'), 'stream', 'cells_file', 'snr_threshold', the number of data calls
-('ndata_calls'), 'flush_nchunks', the time of each data call ('call_times_s') and of the flush
-('flush_time_s'), and for the GPU bowtie, 'events_dropped': the events that its per-chunk cap
-(max_events_per_beam) dropped (GpuBowtieGrouper.get_num_events_dropped()).
+For each stream, row and threshold tau, writes two files to DIR/events. NAME is the row's name made
+safe for a filename (e.g. 'fixed(16,2)' -> 'fixed_16_2').
+
+  - NAME_tauT_STREAM.asdf: the events of every grouper call, in call order (one call per chunk of
+    data, then the flush calls), as one FrbEventList (FrbEventList.write_asdf()).
+
+  - NAME_tauT_STREAM.yml, a few facts about the run: the row's name ('row'), 'stream', 'cells_file'
+    (which has the dedispersion config and the X-engine metadata), the 'grouper' block, the number
+    of data calls ('ndata_calls'), 'flush_nchunks', for the GPU bowtie 'events_dropped' (the events
+    that its per-chunk cap max_events_per_beam dropped, GpuBowtieGrouper.get_num_events_dropped()),
+    the code version ('provenance'), and the time of the flush ('flush_time_s') and of each data
+    call ('call_times_s').
 
 PATTERN is a comma-separated list of shell-style patterns matched against row names (e.g.
 'fixed*,two_stage'). The defaults are every row, every stream, and tau = 8 and 10.
@@ -35,6 +37,7 @@ import sys
 import time
 
 import numpy as np
+import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
@@ -47,17 +50,24 @@ def file_stem(name):
 
 
 def events_path(dirname, row_name, tau, stream):
-    return os.path.join(dirname, 'events', f'{file_stem(row_name)}_tau{tau:g}_{stream}.npz')
+    """The name of an event file. (Its yaml file has the same name, with '.yml' instead of '.asdf'.)"""
+    return os.path.join(dirname, 'events', f'{file_stem(row_name)}_tau{tau:g}_{stream}.asdf')
+
+
+def info_path(events_filename):
+    """The name of the yaml file that belongs to an event file."""
+    return os.path.splitext(events_filename)[0] + '.yml'
 
 
 def run_stream(cells_file, rows, taus, out_dir, gpu, log=print):
     """Replays one cells file through every (row, tau), on GPU 'gpu' (which must be the current
-    cupy device), and writes one event file per (row, tau) to out_dir/events/. Returns a dict
-    (row name, tau) -> (lists, metadata), as written."""
+    cupy device), and writes the two files of each (row, tau) to out_dir/events/. Returns a dict
+    (row name, tau) -> (events, info): an FrbEventList and a dict, as written."""
 
     import cupy as cp
-    from pirate_frb import FrbSnrMap, make_grouper, write_event_lists
+    from pirate_frb import FrbEventList, FrbSnrMap, make_grouper
     from pirate_frb.core import BumpAllocator, XEngineMetadata
+    from pirate_frb.provenance import file_provenance
 
     (cells, truth, meta) = common.load_cells(cells_file)
     stream = meta['name']
@@ -134,21 +144,24 @@ def run_stream(cells_file, rows, taus, out_dir, gpu, log=print):
     ret = {}
     for job in jobs:
         (row, tau, g) = (job['row'], job['tau'], job['grouper'])
-        config = plan.config.clone()
-        config.grouper = row.grouper_config(tau)
-        metadata = dict(row=row.name, stream=stream,
-                        cells_file=os.path.abspath(cells_file), snr_threshold=float(tau), ndata_calls=nchunks,
-                        flush_nchunks=int(g.flush_nchunks),
-                        call_times_s=[float(x) for x in job['times']], flush_time_s=float(job['flush_time']))
+        events = FrbEventList.concatenate(job['lists'], drop_coverage=True)
+        info = dict(row=row.name, stream=stream, cells_file=os.path.abspath(cells_file),
+                    grouper=yaml.safe_load(row.grouper_config(tau).to_yaml_string()),
+                    ndata_calls=nchunks, flush_nchunks=int(g.flush_nchunks))
         if row.type == 'bowtie':
-            metadata['events_dropped'] = int(g.get_num_events_dropped())
+            info['events_dropped'] = int(g.get_num_events_dropped())
+        info['provenance'] = file_provenance()
+        info['flush_time_s'] = round(job['flush_time'], 6)
+        info['call_times_s'] = [round(x, 6) for x in job['times']]
+
         path = events_path(out_dir, row.name, tau, stream)
-        write_event_lists(path, job['lists'], metadata, config_yaml=config.to_yaml_string(),
-                          xengine_metadata_yaml=meta['xmd_yaml'], ichunk_producer_start=0)
-        ret[(row.name, tau)] = (job['lists'], metadata)
-        nev = sum(ev.size for ev in job['lists'])
-        drops = f", {metadata['events_dropped']} dropped by the event cap" if (row.type == 'bowtie') else ''
-        log(f'[{stream}] {row.name} tau={tau:g}: {nev} events{drops}, {sum(job["times"]):.1f} s in calls -> {path}')
+        events.write_asdf(path)
+        with open(info_path(path), 'w') as f:
+            yaml.safe_dump(info, f, sort_keys=False, default_flow_style=None, width=120)
+
+        ret[(row.name, tau)] = (events, info)
+        drops = f", {info['events_dropped']} dropped by the event cap" if (row.type == 'bowtie') else ''
+        log(f'[{stream}] {row.name} tau={tau:g}: {events.size} events{drops}, {sum(job["times"]):.1f} s in calls -> {path}')
 
     return ret
 

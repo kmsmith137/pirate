@@ -3,7 +3,7 @@ DIR/tables.md.
 
 Usage: python score.py DIR [--rows PATTERN]
 
-Reads DIR/cells_STREAM.npz (for the truth) and DIR/events/*.npz, for streams A and B (the
+Reads DIR/cells_STREAM.npz (for the truth) and the files in DIR/events, for streams A and B (the
 bursts), pairs, noise1 and noise2, at tau = 8 and 10. PATTERN selects rows, as in
 run_groupers.py. The scoring definitions are in README.md ("How the tests were run").
 """
@@ -15,6 +15,7 @@ import os
 import sys
 
 import numpy as np
+import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
@@ -49,18 +50,17 @@ class Geometry:
 
 
 def load_events(path, geom):
-    """The events of one event file, flattened: a dict of per-event arrays t300 (the arrival time
-    at 300 MHz, s from the start of the stream), dm, snr, w (width, ms), flo and fhi (subband,
-    MHz), tree and e. Also returns the file's metadata."""
-    from pirate_frb import read_event_lists
+    """The events of one event file, as a dict of per-event arrays: t300 (the arrival time at 300 MHz,
+    s from the start of the stream), dm, snr, w (width, ms), flo and fhi (subband, MHz), tree and e.
+    Also returns the contents of its yaml file (see run_groupers.py)."""
+    from pirate_frb import FrbEventList
 
-    (lists, metadata) = read_event_lists(path)
-    cat = lambda k: np.concatenate([np.zeros(0)] + [getattr(ev, k) for ev in lists])
-    tree = cat('tree_indices').astype(np.int64)
-    ev = dict(t300=cat('fpga_timestamps') * geom.dt_ns_per_seq * 1.0e-9, dm=cat('dms'), snr=cat('snrs'),
-              w=cat('widths_ms'), flo=cat('subband_freqs_lo_MHz'), fhi=cat('subband_freqs_hi_MHz'),
-              tree=tree, e=geom.tg.e[tree])
-    return ev, metadata
+    x = FrbEventList.from_asdf(path)
+    ev = dict(t300=x.fpga_timestamps * geom.dt_ns_per_seq * 1.0e-9, dm=x.dms, snr=x.snrs, w=x.widths_ms,
+              flo=x.subband_freqs_lo_MHz, fhi=x.subband_freqs_hi_MHz, tree=x.tree_indices, e=geom.tg.e[x.tree_indices])
+    with open(run_groupers.info_path(path)) as f:
+        info = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+    return ev, info
 
 
 def burst_classes(tr):

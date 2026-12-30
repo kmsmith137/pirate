@@ -42,8 +42,8 @@ __all__ = ['integer_log2', 'print_separator', 'run_processes',
 
 ####################################################################################################
 #
-# The keys of a 'timing' dict, in snrmap files, event files and the offline tools: the
-# XEngineMetadata fields that convert FPGA counts to times.
+# The keys of a snrmap file's 'timing' dict: the XEngineMetadata fields that convert FPGA counts to
+# times.
 
 
 TIMING_KEYS = ('seq_per_frb_time_sample', 'dt_ns_per_seq', 'unix_ns_at_seq_0')

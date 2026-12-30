@@ -197,7 +197,7 @@ def parse_test(subparsers):
     parser.add_argument('--sifter', action='store_true', help='Runs FrbEventList tests (including coverage and ASDF files) and FrbSifterClient tests (the client against an in-process python sifter: merging of beam ranges, merge errors, configuration, and every 5th iteration ping, failed or rejected messages, and shutdown)')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() distribution test + AssembledFrame pulse-injection and pulse-invariants tests')
     parser.add_argument('--amax', action='store_true', help='Runs DedispersionPlan.decode_argmax() tests (black-box probe arrays)')
-    parser.add_argument('--snrmap', action='store_true', help="Runs the tests of the offline tools and their files: the snrmap file format (SnrMapWriter/SnrMapFile round trip, python-asdf compatibility, partial reads, interrupted writes, version checks), 'run offline_grouper' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule, with the grouper from the files or -c, and --snr-threshold, the bowtie's get_num_events_dropped(), the chunk lines and the -e event file), 'run offline_dedisperser' (a random acqdir of noise frames, dedispersed and grouped, against the replay of its snrmap files by 'run offline_grouper': the same chunk lines and event file; and -G), and event files (the write_event_lists() / read_event_lists() round trip, with the standard metadata entries, the writer's refusals, and reading version 2 files)")
+    parser.add_argument('--snrmap', action='store_true', help="Runs the tests of the offline tools and their files: the snrmap file format (SnrMapWriter/SnrMapFile round trip, python-asdf compatibility, partial reads, interrupted writes, version checks), 'run offline_grouper' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule, with the grouper from the files or -c, and --snr-threshold, the bowtie's get_num_events_dropped(), the chunk lines and the -e event file), 'run offline_dedisperser' (a random acqdir of noise frames, dedispersed and grouped, against the replay of its snrmap files by 'run offline_grouper': the same chunk lines and event file; and -G)")
     parser.add_argument('--chord', action='store_true', help='Runs the CHORD incoherent-beam file reader tests (ChordIncoherentFile: round trip, header validation, find_segments). Skipped, with a message, if the optional packages h5py and hdf5plugin are missing.')
     parser.add_argument('--sb', action='store_true', help='Runs frequency-subband tests (C++/python parity of the two FrequencySubbands implementations, and the per-tree subband-set property)')
     parser.add_argument('--aout', action='store_true', help='Runs the serialized-output test (atomic_print/AtomicPrint, C++ and python threads)')
@@ -476,12 +476,10 @@ def test(args):
             tests.test_decode_argmax()
 
         if run_all_tests or args.snrmap:
-            # The offline tools and their files: snrmap files, the offline grouper and
-            # dedisperser, and event files.
+            # Snrmap files, and the offline tools that read and write them.
             tests.test_snrmap_file(i)
             tests.test_offline_grouper(i)
             tests.test_offline_dedisperser(i)
-            tests.test_event_file()
 
         if run_all_tests or args.chord:
             tests.test_chord_incoherent_file(i)

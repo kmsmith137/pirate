@@ -18,8 +18,8 @@ This is the kept version of a December 2026 study that chose the bowtie's footpr
 - `inject.py`: simulates and dedisperses one stream on the GPU, and saves its cells (the S/N map
   cells above a save threshold, with their argmax tokens);
 - `footprint_grouper.py`: FootprintGrouper, the CPU footprint rules;
-- `run_groupers.py`: replays the cells through every row, and saves each row's events (event
-  files: `pirate_frb.write_event_lists()`);
+- `run_groupers.py`: replays the cells through every row, and saves each row's events (an ASDF
+  file, `FrbEventList.write_asdf()`), with a small yaml file of facts about the run;
 - `score.py`: scores the events against the injected bursts, and writes `tables.md`.
 
 ## The groupers
@@ -214,7 +214,7 @@ only on the cells at or above its threshold, and token 0 (Dcore 0) is never a ca
 
 **The GPU bowtie's event cap** is `max_events_per_beam: 32`, the maximum. `run_groupers.py`
 records the events that it dropped (`GpuBowtieGrouper.get_num_events_dropped()`, as
-`events_dropped` in each event file's metadata, and a table in `tables.md`): 14, all in one call
+`events_dropped` in the yaml file of each event file, and a table in `tables.md`): 14, all in one call
 (above).
 
 **two_stage** runs with `timeout_ms: 0`, so that a loaded machine can't change its events (with
@@ -224,7 +224,7 @@ a deadline, a slow clustering step discards its chunk's events).
 runs one process per stream, all on GPU 0:
 
 ```
-DIR=~/ch/scratch/grouper_injections_v2
+DIR=~/ch/scratch/grouper_injections_v3
 for s in smoke A B noise1 noise2 pairs; do python inject.py $s $DIR -g 0 & done; wait
 for s in smoke A B noise1 noise2 pairs; do python run_groupers.py $DIR --streams $s -g 0 & done; wait
 python score.py $DIR
@@ -237,12 +237,12 @@ CuPy kernels compile on first use: tens of seconds with an empty cache), Footpri
 6.5-7 ms, mostly the copy of the chunk to the host.
 
 **Versions and seeds:** pirate branch `kms`: the cells were injected at `1aa5e8e3`, and the
-groupers were last run and scored at `fef28c1c` (event file format 2; the events are
-identical to those of the `1aa5e8e3` run); ksgpu `5c81be2`, python 3.13, numpy
+groupers were run and scored at `fef28c1c`. (A rerun on 2026-12-30, when the event files
+became ASDF files, gave identical events and scores.) ksgpu `5c81be2`, python 3.13, numpy
 2.5, cupy 14.1, scipy 1.16. The burst schedules are seeded (`SCHEDULE_SEEDS` in `common.py`,
 the December 2026 study's seeds, so the bursts are the same), and so is the noise
 (`NOISE_SEEDS`, through `ksgpu.seed_default_rng()`): two runs of `inject.py` give identical
-cells. Each event file also records the code that wrote it (its `provenance` entry).
+cells. The yaml file of each event file records the code that wrote it (`provenance`).
 
 ## Caveats
 
