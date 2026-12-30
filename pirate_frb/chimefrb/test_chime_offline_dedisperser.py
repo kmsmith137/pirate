@@ -400,14 +400,19 @@ def _check_common_accessors(rng, run, want, tag, toy=None):
         ndm_wt = w.shape[1]
         it0 = np.asarray(run.plan.compute_steady_state_it0(itree))
 
-        # Without files of the weights: the weight in force is known to be nonzero in some part of the chunk (from nmsq), or
-        # is taken to be nonzero in all chunks with a steady output.
+        # Without files of the weights: a trial is live in a chunk if its nmsq is positive. (Then its weight is nonzero in some part of
+        # the chunk. The converse is not true at the start of a run: the weight can be nonzero only at times when the output is
+        # still 0.) Without nmsq, all trials are taken to be live in all chunks with a steady output.
         if toy is not None:
             tl = run.trial_live(itree)
             assert tl.shape == (run.nchunks, ndm_out, g.nspectral, g.nprofiles), t
             for row in range(ndm_out):
                 if isinstance(toy, ToyCautiousWeights):
-                    on = (w[:, (row * ndm_wt) // ndm_out] > 0).any(axis=1)
+                    cell = (row * ndm_wt) // ndm_out
+                    on = np.stack(want['nmsq'][itree])[:, cell] > 0                 # (nchunks, N, P)
+                    has_weight = (w[:, cell] > 0).any(axis=1)
+                    steady = np.arange(run.nchunks) * nt_out >= it0[row]            # the whole chunk has a steady output
+                    assert not (on & ~has_weight).any() and np.array_equal(on[steady], has_weight[steady]), f'{t}: nmsq row {row}'
                 else:
                     on = np.broadcast_to(((np.arange(run.nchunks) * nt_out + nt_out - 1) >= it0[row])[:, None, None], tl[:, row].shape)
                 assert np.array_equal(tl[:, row], ~mask[:, row, None, None] & on), f'{t}: trial_live row {row}'
