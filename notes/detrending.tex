@@ -1279,7 +1279,7 @@ distinguish from 0. So:
 \item column $j$ is kept if $c_j > \varepsilon |y|^2$;
 \item otherwise it is skipped. And if an earlier column $m$ has $|y_m| > 1$, then the one with the largest $|y_m|$ is marked: it is the
   column that the others can best replace;
-\item at the end, the marked columns are removed, and the factorization starts again. There are at most 3 sweeps. The last one only skips.
+\item at the end, the marked columns are removed, and the factorization starts again. This is repeated until no column is marked.
 \end{itemize}
 The cutoffs are $\varepsilon_a = 10^{-6}$ for $G_a$ and $\varepsilon_b = 3\times10^{-6}$ for $G_b$. They set limits for the size of the coefficients, and for the baseline that is
 left:
@@ -1323,7 +1323,11 @@ $10^8$. And if column $j$ is dropped, instead of the one that the others can bes
 {\bf What it means for the data.} Typically, a spline is dropped in a channel with 3 to 16 good samples in a node interval, next to a gap. It would mostly
 have fitted the {\em noise} of these few samples. Without it, the noise stays in the output (\S\ref{sec:bd_dropped}).
 
-{\bf Where the guarantee ends.} (c) doesn't hold if the third sweep, which is the last one, still finds a violation. This is a known problem in channels with very few good samples (\S\ref{sec:bd_sweeps}).
+{\bf How often the factorization is repeated.} Usually it isn't. In channels with only 8 good samples in the window, we have seen up to 8 sweeps. The number must not be limited to a few. With a limit of 3, the last
+sweep skips columns that the others can't replace, and then (c) doesn't hold. In a test with 2400 mask channels that had only 8 or 16 good samples, 12 of them kept more than 0.05 noise rms of their baseline,
+up to 3. Without a limit, the largest value is 0.04.
+
+{\bf Where the guarantee ends.} (c) assumes that the other columns in $y$ are kept. If one of them is dropped later, then a little more can be left.
 
 \subsection{Precision}
 \label{sec:jd_numerics}
@@ -1732,7 +1736,6 @@ worse.
 \ref{sec:bd_early} & the solver stops before it has converged & 0.3 at single samples, 0.06 in sums & yes & open \\
 \ref{sec:bd_converged} & it has converged, but not well enough & 0.04 of a baseline is left & no & open \\
 \ref{sec:bd_dropped} & splines are dropped & 3 at single samples (noise) & no & by design \\
-\ref{sec:bd_sweeps} & three sweeps are not enough for this & 4 of a baseline is left & not always & open \\
 \ref{sec:bd_rounding} & rounding errors near convergence & harmless & yes & handled \\
 \bottomrule
 \end{tabular}
@@ -1764,7 +1767,7 @@ case & samples & iterations & stopped by & leak & sample / sum & sample / sum & 
 {\tt few\_good\_samples\_6} & 38\% & 13--20 & guard & 1.8 & 0.07 / 0.003 & 1.8 / 0.007 & $>$ 130 \\
 {\tt linked\_blocks} & 50\% & 2 & converged & 0.04 & 0.001 / 0.0001 & 1.1 / 0 & 5 \\
 {\tt interval\_edges} & 20\% & 6 & converged & 0.04 & 0.001 / 0.0001 & 1.7 / 0.33 & 17 \\
-{\tt sparse\_channels} & 72\% & 3 & guard & 3.8 & \multicolumn{2}{l}{2.6 / 0.004 (together)} & 7 \\
+{\tt sparse\_channels} & 72\% & 3 & converged & 0.002 & 0.001 / 0 & 1.2 / 0.0005 & 7 \\
 {\tt large\_offsets} & 63\% & 2--3 & guard & 0.006 & 0.001 / 0.001 & 0 & 5 \\
 \bottomrule
 \end{tabular}
@@ -1846,28 +1849,11 @@ $M\hat N^{-1}$ would drop different ones. In five other difficult real blocks, t
 
 {\bf What protects us.} Proposition~F limits what is left of the baseline. Nothing prevents that two fits drop different splines, but this only affects the time samples where it happens.
 
-{\bf How to reproduce it.} {\tt interval\_edges} with the option {\tt --exact}, column ``subb''. This column contains both kinds of error.
+{\bf How to reproduce it.} {\tt interval\_edges} with the option {\tt --exact}, column ``subb''. This column contains both kinds of error. In {\tt sparse\_channels}, most of the dropped splines are time splines, in channels
+with 8 good samples each.
 
 {\bf Ideas for a cure.} None is needed. If we wanted to be closer to the exact fit, the cutoff for the time splines could be $10^{-7}$: the 0.33 in {\tt interval\_edges} is then 0.0003, and the leaks grow by a factor of 1.5 at most. (Tried in 7 cases.)
 \S\ref{sec:jd_dropped} explains why it can't be much smaller.
-
-\subsection{Three sweeps are not always enough}
-\label{sec:bd_sweeps}
-
-{\bf What happens.} The rule for dropping splines goes through the matrix up to three times (\S\ref{sec:jd_dropped}). If the third sweep still finds a violation, then it skips the present column, even if the
-others can't replace it (some $|y_m|$ are much larger than 1). Then Proposition~F(c) doesn't hold, and a large part of the baseline can be left.
-
-{\bf How large it is.} Up to 4 noise rms, in single channels.
-
-{\bf On which data.} Channels with about 8 to 24 good samples in the whole window. In a test, 2400 mask channels had only 8 or 16 good samples, and 12 of them kept more than 0.05 noise rms of their baseline. A copy of
-the rule in numpy finds the same 12 channels. In real data we haven't seen it: in 27 blocks, 23 mask channels had less than 25 good samples, and none of them would keep more than 0.002.
-
-{\bf What protects us.} Nothing. Some of these fits are flagged, others are not.
-
-{\bf How to reproduce it.} {\tt sparse\_channels}, column ``leak''.
-
-{\bf Ideas for a cure.} More sweeps. We tried it once, with up to 20 in a copy of the kernels: the leak of {\tt sparse\_channels} fell from 3.8 to 0.002, and the fit converged. The other cases didn't change.
-Real blocks took the same time, and {\tt sparse\_channels} 0.1 ms more.
 
 \subsection{Rounding errors near convergence}
 \label{sec:bd_rounding}

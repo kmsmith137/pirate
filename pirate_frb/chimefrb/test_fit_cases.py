@@ -25,7 +25,7 @@ LEAK_LIMITS = {
     'coarse_staircase': (0.8, 1.0),
     'diagonal_band': (0.5, 0.5),
     'linked_blocks': (0.15, 0.4),
-    'sparse_channels': (11.0, 11.0),
+    'sparse_channels': (0.17, 0.17),
     'interval_edges': (0.6, 1.8),
     'few_good_samples_1': (0.3, 0.6),
     'few_good_samples_2': (0.12, 0.4),
@@ -38,7 +38,7 @@ LEAK_LIMITS = {
 
 # Cases where the fit in float64 converges fast, and the largest 'subband_error' that is allowed there: about 3 times the largest
 # one that was MEASURED (130 simulations).
-EXACT_LIMITS = {'easy': 1.5e-4, 'linked_blocks': 8.0e-4, 'sparse_channels': 5.0e-3, 'few_good_samples_5': 1.2e-2}
+EXACT_LIMITS = {'easy': 1.5e-4, 'linked_blocks': 8.0e-4, 'sparse_channels': 2.5e-3, 'few_good_samples_5': 1.2e-2}
 
 
 def random_case(rng, names):

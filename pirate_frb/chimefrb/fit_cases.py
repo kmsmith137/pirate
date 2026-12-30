@@ -99,7 +99,8 @@ def _interval_edges(C, rng):
 
 
 # name -> (function, seed, offset). The masks don't depend on anything else, so they are always the same.
-# The leak of 'sparse_channels' comes from a single mask channel. About one seed in six gives such a channel.
+# In a quarter of the channels with few good samples in 'sparse_channels', the rule for dropping splines goes through the matrix more than 3
+# times (up to 8). If it stopped after 3, there would be a leak of 4 in one of them. (About one seed in six gives such a channel.)
 _SYNTHETIC = {
     'easy': (_easy, 0, OFFSET),
     'staircase': (_staircase, 0, OFFSET),

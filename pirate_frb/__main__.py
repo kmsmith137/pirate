@@ -2425,8 +2425,8 @@ The cases:
                        splines in time and in frequency are hard to tell apart: the solver converges slowly
   linked_blocks, interval_edges
                        the solver converges, but a small part of the baseline is left
-  sparse_channels      channels with 8 good samples. In one of them, a spline that they hardly constrain is
-                       left out of the fit, and a large part of its baseline is left
+  sparse_channels      channels with 8 good samples. Many splines, which they hardly constrain, are left out
+                       of the fit
   few_good_samples_1 to _6
                        the final RFI masks of six real blocks with strong RFI: the solver would diverge in
                        float32 before it has converged

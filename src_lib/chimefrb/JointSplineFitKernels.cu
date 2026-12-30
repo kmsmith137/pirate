@@ -58,7 +58,6 @@ static constexpr int ADJ_NW = 2;                 // warps per block in the RF = 
 static constexpr int ADJ_TCH = 8;                // weight samples per block there
 static constexpr int F1B = 256;                  // channels per block in jd_pass1() and jd_output()
 static constexpr int RCH1 = 64;                  // rows per block in the RF = 1 per-sample kernels
-static constexpr int MAX_SWEEPS = 3;             // of the mode-dropping factorization
 
 
 // -------------------------------------------------------------------------------------------------
@@ -128,7 +127,8 @@ __device__ __forceinline__ void scale_(double d, double &s, double &si)
 // form. For the matrix scaled to unit diagonal, 'row' is row j of L^-1 before normalization and
 // col[0] the pivot. If !(col[0] > eps |row|^2), column j is skipped, and if an earlier column m has
 // |row[m]| > 1 (the largest), m is marked. After the sweep the marked columns are removed and the
-// factorization repeated, at most MAX_SWEEPS sweeps; the last one only skips. A skipped or removed
+// factorization is repeated, until a sweep marks nothing. (Only columns that are kept can be marked. So
+// every sweep but the last removes one or more, and there are at most P+1.) A skipped or removed
 // column gives coefficient 0 in the solve. In: B[j][m] = G_{j+m,j}. Out: L[j] = {1/L_jj, L_j+1,j,
 // L_j+2,j, L_j+3,j} of the UNSCALED matrix G = L L^T; 1/L_jj = 0 for a dropped mode.
 template<int P, class T> __device__ __forceinline__
@@ -142,7 +142,7 @@ void band_factor(T (&B)[P][4], const T eps, T (&L)[P][4])
         #pragma unroll
         for (int m = 0; m < 4; m++) B[j][m] = (j + m < P) ? B[j][m] * s[j+m] * s[j] : T(0.0);
 
-    for (int sweep = 1; sweep <= MAX_SWEEPS; sweep++) {
+    for (int sweep = 0; sweep <= P; sweep++) {
         T R[P][P];                                      // rows of L^-1; only the last three are alive
         uint mark = 0;
         #pragma unroll
@@ -166,7 +166,7 @@ void band_factor(T (&B)[P][4], const T eps, T (&L)[P][4])
             for (int c = 0; c <= j; c++) rr += row[c] * row[c];
             const bool live = B[j][0] > T(0.0);
             const bool viol = live && !(col[0] > eps * rr);
-            if (viol && sweep < MAX_SWEEPS) {
+            if (viol) {
                 T mx = T(1.0);
                 uint bit = 0;
                 #pragma unroll
@@ -818,7 +818,7 @@ __global__ void __launch_bounds__(64) jd_factor_a(const JdArgs a)
 
     uint removed = 0;     // columns removed by marks of earlier sweeps
 
-    for (int sweep = 1; sweep <= MAX_SWEEPS; sweep++) {
+    for (int sweep = 0; sweep <= P; sweep++) {
         double s[4], si[4];                                // scaling of columns j .. j+3
         #pragma unroll
         for (int m = 0; m < 4; m++)
@@ -848,7 +848,7 @@ __global__ void __launch_bounds__(64) jd_factor_a(const JdArgs a)
             const double rr = 1.0 + c1*v1 + c2*v2 + c3*v3;                // |row j|^2
 
             const bool viol = live && !(col[0] > eps * rr);
-            if (viol && (sweep < MAX_SWEEPS)) {
+            if (viol) {
                 const int m = jd_argmax_row(L, cs, g, sI, nit, removed, j);
                 if (m >= 0)
                     mark |= 1u << m;
