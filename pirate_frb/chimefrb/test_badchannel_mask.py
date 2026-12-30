@@ -19,8 +19,8 @@ kernel is still tested on masks of every shape. Half of them draw the pattern at
 resolution of the intensity, so that a range can cover a mask channel only in part (which masks
 it).
 
-WHAT THIS FILE CANNOT ESTABLISH: that badchannel_keep() matches the old code. Both it and
-keep_by_rule() come from one reading of rf_pipelines' _bind_transform(), so a misreading
+WHAT THIS FILE CANNOT ESTABLISH: that badchannel_keep() matches the old code (where it should, see
+its docstring). Both it and keep_by_rule() come from one reading of rf_pipelines' _bind_transform(), so a misreading
 would pass here. That is what misc/chimefrb/spot_checks/rfi_badchannel_mask/ is for.
 """
 
@@ -60,7 +60,10 @@ WARP_COUNTS = [4, 8, 16, 32]
 
 # See random_range().
 RANGE_KINDS = ('inside', 'aligned', 'straddle_bottom', 'straddle_top',
-               'touch_bottom', 'touch_top', 'edge_inside', 'grid')
+               'touch_bottom', 'touch_top', 'edge_inside', 'grid', 'outside', 'covering')
+
+# How often each kind is drawn. 'covering' is rare, since it masks everything, so that the other ranges don't matter.
+RANGE_PROBS = (0.12, 0.12, 0.1, 0.1, 0.1, 0.1, 0.12, 0.12, 0.1, 0.02)
 
 
 # -------------------------------------------------------------------------------------------------
@@ -123,7 +126,7 @@ def ranges_for_keep(keep, freq_range):
     One range per masked run [a, b), spanning channel edges b and a, where edge i sits at
     fhi - i*(fhi-flo)/F. The conversion's 1e-3-channel fudge absorbs the roundoff in the edge
     positions, so the round trip is exact (asserted by every caller). An all-masked array
-    becomes the band itself, the one spelling of "everything" the old code accepts; an
+    becomes the band itself; an
     all-kept one becomes no ranges at all.
     """
 
@@ -181,7 +184,7 @@ def _check_kernel(cp, rng, verbose):
     (B, F, nfreq_coarse, T) = (c['B'], c['F'], c['nfreq_coarse'], c['T'])
     r = F // nfreq_coarse
 
-    g = GpuBadChannelMask(make_params(B, F, nfreq_coarse, T, 0), c['ranges'], c['band'], c['warps'])
+    g = GpuBadChannelMask(make_params(B, F, nfreq_coarse, T, 0, freq_range=c['band']), c['ranges'], c['warps'])
     assert (g.nbeams, g.nfreq, g.nfreq_coarse, g.nt_unpadded, g.nt_postpadding, g.nt_padded) \
         == (B, F, nfreq_coarse, T, 0, T)
     assert g.nmasked == int((~c['keep']).sum())
@@ -238,16 +241,16 @@ def random_band(rng):
 def random_range(rng, kind, nfreq, freq_lo_MHz, freq_hi_MHz):
     """One (lo, hi) MHz pair of the given kind.
 
-    Every kind is one that badchannel_keep() accepts; the refused ones are tested separately.
-
       'inside'           in the band, anywhere from 1/100 of a channel to 1/4 of the band wide
       'aligned'          both ends on channel edges (up to roundoff), which is what FUDGE is for
       'straddle_bottom'  crosses the bottom of the band, and is clipped to it
       'straddle_top'     crosses the top of the band
-      'touch_bottom'     ends exactly at the bottom: clips to zero width, masks channel nfreq-1
-      'touch_top'        starts exactly at the top: clips to zero width, masks nothing
+      'touch_bottom'     ends exactly at the bottom: masks nothing
+      'touch_top'        starts exactly at the top: masks nothing
       'edge_inside'      inside, with one end exactly on a band edge
       'grid'             both ends on 16K channel edges, where the production ranges sit
+      'outside'          entirely below or above the band: masks nothing
+      'covering'         reaches beyond both ends of the band: masks everything
     """
 
     (flo, fhi) = (freq_lo_MHz, freq_hi_MHz)
@@ -277,34 +280,38 @@ def random_range(rng, kind, nfreq, freq_lo_MHz, freq_hi_MHz):
         (k1, k2) = sorted(int(k) for k in rng.choice(16385, size=2, replace=False))
         return (flo + k1*g, flo + k2*g)
 
+    if kind == 'outside':
+        (gap, w) = (float(x)*bw for x in rng.uniform(0.001, 0.3, size=2))
+        return (flo - gap - w, flo - gap) if (rng.uniform() < 0.5) else (fhi + gap, fhi + gap + w)
+    if kind == 'covering':
+        return (flo - float(rng.uniform(0.001, 0.3))*bw, fhi + float(rng.uniform(0.001, 0.3))*bw)
+
     raise ValueError(f'random_range: unknown kind {kind!r}')
 
 
-def random_range_case(rng, nmax=10):
-    """Draw (mask_ranges, kinds, nfreq, freq_lo_MHz, freq_hi_MHz), with 0 to nmax ranges."""
+def random_range_case(rng, nmax=10, without=()):
+    """Draw (mask_ranges, kinds, nfreq, freq_lo_MHz, freq_hi_MHz), with 0 to nmax ranges.
+
+    'without' lists kinds that are not drawn (the spot check leaves out those in which the old code differs)."""
 
     nfreq = random_nfreq(rng)
     (flo, fhi) = random_band(rng)
-    kinds = [RANGE_KINDS[int(rng.integers(len(RANGE_KINDS)))]
-             for _ in range(int(rng.integers(0, nmax + 1)))]
+    p = np.array([0.0 if (k in without) else x for (k, x) in zip(RANGE_KINDS, RANGE_PROBS)])
+    kinds = [str(k) for k in rng.choice(RANGE_KINDS, size=int(rng.integers(0, nmax + 1)), p=p/p.sum())]
     ranges = [random_range(rng, k, nfreq, flo, fhi) for k in kinds]
     return (ranges, kinds, nfreq, flo, fhi)
 
 
-def keep_by_rule(mask_ranges, nfreq, freq_lo_MHz, freq_hi_MHz, bottom_clamp=True):
+def keep_by_rule(mask_ranges, nfreq, freq_lo_MHz, freq_hi_MHz):
     """badchannel_keep(), restated per channel: channel i is masked by a range iff
 
-        u(lo) > i + FUDGE   and   (u(hi) + FUDGE < i + 1   or   i == nfreq - 1)
+        u(lo) > i + FUDGE   and   u(hi) + FUDGE < i + 1
 
-    with the range clipped to the band by max/min, and u(x) the channel coordinate of
-    frequency x. A second formulation of the same rule -- per channel rather than per range,
-    comparisons rather than floor() and ceil(), max/min rather than three branches -- so that
+    with u(x) the channel coordinate of frequency x. A second formulation of the same rule -- per channel rather than per
+    range, comparisons rather than floor() and ceil(), and no clipping, which is not needed here -- so that
     a slip in either is caught.
 
-    Valid only for ranges that badchannel_keep() accepts (random_range_case() draws no others),
-    and only away from the roundoff boundaries that near_fudge_boundary() flags.
-    'bottom_clamp=False' drops the 'i == nfreq - 1' clause, which lets coverage measure how
-    often that quirk decides the answer.
+    Valid only away from the roundoff boundaries that near_fudge_boundary() flags.
     """
 
     (flo, fhi) = (float(freq_lo_MHz), float(freq_hi_MHz))
@@ -312,13 +319,11 @@ def keep_by_rule(mask_ranges, nfreq, freq_lo_MHz, freq_hi_MHz, bottom_clamp=True
     factor = scale * fhi
 
     i = np.arange(nfreq, dtype=np.float64)
-    last = (i == nfreq - 1) if bottom_clamp else np.zeros(nfreq, dtype=bool)
     masked = np.zeros(nfreq, dtype=bool)
 
     for (lo, hi) in mask_ranges:
-        (lo, hi) = (max(lo, flo), min(hi, fhi))
         (u_lo, u_hi) = (factor - lo*scale, factor - hi*scale)
-        masked |= (u_lo > i + FUDGE) & ((u_hi + FUDGE < i + 1) | last)
+        masked |= (u_lo > i + FUDGE) & (u_hi + FUDGE < i + 1)
 
     return (~masked).astype(np.uint8)
 
@@ -372,7 +377,7 @@ def _check_keep(cp, rng, verbose):
     # The C++ port of the same arithmetic, read back through the 'keep' member. Exact: the
     # C++ forces the same two roundings the python does (see BadChannelMask.cu). The keep array
     # is at the resolution of the mask, which is all that matters here.
-    cxx = cp.asnumpy(GpuBadChannelMask(make_params(1, nfreq, nfreq, 32, 0), ranges, (flo, fhi)).keep)
+    cxx = cp.asnumpy(GpuBadChannelMask(make_params(1, nfreq, nfreq, 32, 0, freq_range=(flo, fhi)), ranges).keep)
     if not np.array_equal(cxx, got):
         f = int(np.flatnonzero(cxx != got)[0])
         raise AssertionError(
@@ -405,7 +410,7 @@ def _expect_raise(exc, f, *args, match=None, **kwargs):
 
 
 def _check_production(cp):
-    """The production mask, pinned, and the documented quirks, as named cases."""
+    """The production mask, pinned; the edges of the band, as named cases; and the production ranges with another band."""
 
     expected = np.ones(1024, dtype=np.uint8)
     for (a, b) in PRODUCTION_MASKED_RUNS_1024:
@@ -415,7 +420,7 @@ def _check_production(cp):
     assert np.array_equal(keep, expected), 'the production mask at 1024 channels has changed'
     assert int((keep == 0).sum()) == 129
 
-    g = GpuBadChannelMask(make_params(1, 16384, 1024, 64, 0), PRODUCTION_MASK_RANGES, (400.0, 800.0))
+    g = GpuBadChannelMask(make_params(1, 16384, 1024, 64, 0), PRODUCTION_MASK_RANGES)
     assert (g.nfreq, g.nfreq_coarse, g.nmasked) == (16384, 1024, 129)
     assert np.array_equal(cp.asnumpy(g.keep), expected), 'the C++ conversion of the production mask differs'
     assert g.mask_ranges == [tuple(r) for r in PRODUCTION_MASK_RANGES]
@@ -432,29 +437,29 @@ def _check_production(cp):
     def masked(ranges):
         return list(np.flatnonzero(badchannel_keep(ranges, 1024, 400.0, 800.0) == 0))
 
-    assert masked([(390.0, 400.0)]) == [1023], 'a range ending at the bottom of the band'
+    assert masked([(390.0, 400.0)]) == [], 'a range ending at the bottom of the band'
     assert masked([(800.0, 810.0)]) == [], 'a range starting at the top of the band'
-    assert masked([(400.0, 800.0)]) == list(range(1024)), 'the whole band, written as "inside"'
+    assert masked([(400.0, 800.0)]) == masked([(390.0, 810.0)]) == list(range(1024)), 'the whole band'
+    assert masked([(300.0, 350.0), (850.0, 900.0)]) == [], 'ranges outside the band'
     assert masked([(800.0 - 7*400.0/1024, 800.0)]) == list(range(7)), 'a channel-aligned range'
+
+    # The lower half of the band alone, with the same channels: they are masked as in the whole band.
+    g = GpuBadChannelMask(make_params(1, 8192, 512, 64, 0, freq_range=(400.0, 600.0)), PRODUCTION_MASK_RANGES)
+    assert np.array_equal(cp.asnumpy(g.keep), expected[512:]), 'the production ranges at 400-600 MHz'
 
 
 def _check_raises():
-    """The inputs the old code refuses, plus the two it does not check."""
+    """The inputs that both conversions refuse. A malformed range is caught by the python __init__ of GpuBadChannelMask."""
 
-    for ranges in ([(500.0, 500.0)], [(501.0, 500.0)], [(300.0, 350.0)], [(850.0, 900.0)],
-                   [(390.0, 810.0)], [(410.0, 420.0), (300.0, 350.0)], [(410.0,)]):
+    params = make_params(1, 1024, 1024, 64, 0)
+    for ranges in ([(500.0, 500.0)], [(501.0, 500.0)], [(410.0, 420.0), (350.0, 300.0)], [(410.0, float('nan'))]):
         _expect_raise(ValueError, badchannel_keep, ranges, 1024, 400.0, 800.0)
+        _expect_raise(RuntimeError, GpuBadChannelMask, params, ranges, match='lo < hi')
+    _expect_raise(ValueError, badchannel_keep, [(410.0,)], 1024, 400.0, 800.0)
+    _expect_raise(ValueError, GpuBadChannelMask, params, [(410.0,)], match='pair')
 
     _expect_raise(ValueError, badchannel_keep, [], 0, 400.0, 800.0)
     _expect_raise(ValueError, badchannel_keep, [], 1024, 800.0, 400.0)
-
-    # The C++ conversion refuses the same inputs (a C++ exception arrives as RuntimeError);
-    # a malformed range is caught by the python __init__ first.
-    for ranges in ([(500.0, 500.0)], [(501.0, 500.0)], [(300.0, 350.0)], [(850.0, 900.0)],
-                   [(390.0, 810.0)], [(410.0, 420.0), (300.0, 350.0)]):
-        _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 1024, 1024, 64, 0), ranges, (400.0, 800.0))
-    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 1024, 1024, 64, 0), [], (800.0, 400.0))
-    _expect_raise(ValueError, GpuBadChannelMask, make_params(1, 1024, 1024, 64, 0), [(410.0,)], (400.0, 800.0))
 
 
 def _check_arguments(cp):
@@ -463,11 +468,9 @@ def _check_arguments(cp):
     At 8 mask channels over 400-800 MHz, (500, 510) masks channel 5 and nothing else."""
 
     ranges = [(500.0, 510.0)]
-    band = (400.0, 800.0)
+    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 16, 8, 32, 0), ranges, 5)   # warps_per_block
 
-    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 16, 8, 32, 0), ranges, band, 5)   # warps_per_block
-
-    g = GpuBadChannelMask(make_params(2, 16, 8, 64, 0), ranges, band)
+    g = GpuBadChannelMask(make_params(2, 16, 8, 64, 0), ranges)
     assert g.nmasked == 1 and np.array_equal(cp.asnumpy(g.keep), [1, 1, 1, 1, 1, 0, 1, 1])
 
     i = cp.zeros((2, 16, 64), dtype=cp.float32)

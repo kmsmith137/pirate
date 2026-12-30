@@ -80,7 +80,7 @@ def _random_leaves(rng, B, C, T):
     (nb_Fo, nb_Fi, nb_Ti) = (int(rng.choice([8, 16, 32])), int(rng.choice([1, 4, 8])), int(rng.choice([1, 8, 32])))
 
     return [
-        ('GpuBadChannelMask', lambda U, P: GpuBadChannelMask(make_params(B, C, C, U, P), ranges, (400.0, 800.0))),
+        ('GpuBadChannelMask', lambda U, P: GpuBadChannelMask(make_params(B, C, C, U, P), ranges)),
         ('GpuIntensityClipper', lambda U, P: GpuIntensityClipper(make_params(B, C, C, U, P), ic_axis, 3.0, ic_Df, ic_Dt, 2, 3.0, True)),
         ('GpuStdDevClipper', lambda U, P: GpuStdDevClipper(make_params(B, C, C, U, P), sd_axis, 2.0, 1, 1, True)),
         ('GpuNestedBoxClipper', lambda U, P: GpuNestedBoxClipper(make_params(B, C, C, U, P), (nb_Fo, 32), (nb_Fi, nb_Ti), 1.0, None, None)),
@@ -137,7 +137,7 @@ def _check_padded_against_unpadded(cp, rng, verbose):
     # detrender: the containers' plumbing of the two numbers.
     def chain(U, P):
         inner = [make(U, P) for (_, make) in _random_leaves(np.random.default_rng(seed), B, C, T)]
-        return Pipeline([GpuBadChannelMask(make_params(B, F, C, U, P), [(600.0, 610.0)], (400.0, 800.0)),
+        return Pipeline([GpuBadChannelMask(make_params(B, F, C, U, P), [(600.0, 610.0)]),
                          RfiMaskPipeline(inner, F),
                          GpuSplineDetrender(make_params(B, F, C, U, P), 2, 3.0e-4)])
 
@@ -183,7 +183,7 @@ def _check_keyword_construction(rng):
     made = [
         GpuTransform(class_name='Bare', **common),
         GpuPythonTransform(**common),
-        GpuBadChannelMask(mask_ranges=[(500.0, 520.0)], freq_range=(400.0, 800.0), **common),
+        GpuBadChannelMask(mask_ranges=[(500.0, 520.0)], **common),
         GpuIntensityClipper(axis='time', sigma=3.0, Df=1, Dt=1, niter=2, iter_sigma=3.0, two_pass=True, **common),
         GpuStdDevClipper(axis='freq', sigma=3.0, Df=1, Dt=1, two_pass=True, **common),
         GpuPolynomialDetrender(polydeg=2, epsilon=0.01, nt_chunk=64, **common),
@@ -207,7 +207,7 @@ def _check_constructor_args():
     makers = {
         'GpuTransform': lambda p: GpuTransform('GpuTransform', p),
         'GpuPythonTransform': lambda p: GpuPythonTransform(p),
-        'GpuBadChannelMask': lambda p: GpuBadChannelMask(p, ranges, (400.0, 800.0)),
+        'GpuBadChannelMask': lambda p: GpuBadChannelMask(p, ranges),
         'GpuIntensityClipper': lambda p: GpuIntensityClipper(p, 'time', 3.0, 1, 1, 2, 3.0, True),
         'GpuStdDevClipper': lambda p: GpuStdDevClipper(p, 'time', 3.0, 1, 1, True),
         'GpuNestedBoxClipper': lambda p: GpuNestedBoxClipper(p, (8, 32), (4, 8), 4.0, None, None),

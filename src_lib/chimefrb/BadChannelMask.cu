@@ -43,10 +43,10 @@ badchannel_mask_kernel(uint *rfi_mask, const uint8_t *keep, long nfreq_coarse, l
 
 // -------------------------------------------------------------------------------------------------
 //
-// The MHz -> channel conversion, a port of rf_pipelines::badchannel_mask::_bind_transform()
-// (extern/rf_pipelines/badchannel_mask.cpp), written line for line from its python
-// transcription badchannel_keep() in pirate_frb/chimefrb/ReferenceBadChannelMask.py. That
-// docstring states the rule and the old code's quirks; the unit test asserts that the two
+// The MHz -> channel conversion. The arithmetic is that of rf_pipelines::badchannel_mask::_bind_transform()
+// (extern/rf_pipelines/badchannel_mask.cpp). It is written line for line like its python version
+// badchannel_keep() in pirate_frb/chimefrb/ReferenceBadChannelMask.py. That
+// docstring states the rule, and where it differs from the old code; the unit test asserts that the two
 // implementations agree exactly, which the two must-match details below are about.
 
 
@@ -56,49 +56,24 @@ static constexpr double BADCHANNEL_FUDGE = 1.0e-3;
 
 
 // Returns the host 'keep' array, shape (nfreq,), 1 = keep, 0 = mask. Here, 'nfreq' is the number of
-// channels of the RFI mask. Throws where the old code throws (see the constructor comment in the
-// header).
+// channels of the RFI mask.
 static Array<uint8_t> _host_keep(const vector<pair<double,double>> &mask_ranges, long nfreq,
                                  pair<double,double> freq_range)
 {
     const double flo = freq_range.first;
     const double fhi = freq_range.second;
 
-    if (nfreq < 1)
-        throw runtime_error("GpuBadChannelMask: expected nfreq_coarse >= 1");
-    if (!(flo < fhi)) {
-        stringstream ss;
-        ss << "GpuBadChannelMask: expected freq_range=(lo, hi) with lo < hi, got (" << flo << ", " << fhi << ")";
-        throw runtime_error(ss.str());
-    }
-
-    // Step 0, from the old constructor: every range must be nonempty.
+    // Step 1: clip each range to the band. Ranges outside the band are dropped.
+    vector<pair<double,double>> clipped;
     for (const auto &r: mask_ranges) {
         if (!(r.first < r.second)) {
             stringstream ss;
             ss << "GpuBadChannelMask: expected lo < hi in every mask range, got (" << r.first << ", " << r.second << ")";
             throw runtime_error(ss.str());
         }
-    }
-
-    // Step 1, from _bind_transform(): clip each range to the band. The three branches, and
-    // the throw when none of them matches, are the old code's. Note that a range strictly
-    // covering the whole band matches none of them.
-    vector<pair<double,double>> clipped;
-    for (const auto &r: mask_ranges) {
-        const double lo = r.first, hi = r.second;
-        if ((lo >= flo) && (hi <= fhi))
+        const double lo = max(r.first, flo), hi = min(r.second, fhi);
+        if (lo < hi)
             clipped.push_back({lo, hi});
-        else if ((lo < flo) && (hi >= flo) && (hi <= fhi))
-            clipped.push_back({flo, hi});
-        else if ((hi > fhi) && (lo <= fhi) && (lo >= flo))
-            clipped.push_back({lo, fhi});
-        else {
-            stringstream ss;
-            ss << "GpuBadChannelMask: the range (" << lo << ", " << hi << ") MHz lies entirely outside"
-               << " the band [" << flo << ", " << fhi << "], or covers all of it; rf_pipelines rejects both";
-            throw runtime_error(ss.str());
-        }
     }
 
     // Step 2: to channel indices, in double precision, with the old code's expressions.
@@ -120,11 +95,8 @@ static Array<uint8_t> _host_keep(const vector<pair<double,double>> &mask_ranges,
         long start = long(floor((factor - t_hi) + BADCHANNEL_FUDGE));
         long end = long(ceil((factor - t_lo) - BADCHANNEL_FUDGE));
 
-        // The two ends are clamped differently, as in the old code: start into [0, nfreq-1]
-        // and end into [0, nfreq]. start's upper clamp is what makes a range ending at the
-        // bottom of the band mask the bottom channel even at zero width.
-        start = min(max(start, 0L), nfreq - 1);
-        end = min(max(end, 0L), nfreq);
+        start = max(start, 0L);
+        end = min(end, nfreq);
 
         for (long f = start; f < end; f++)     // empty when end <= start
             keep.data[f] = 0;
@@ -159,24 +131,14 @@ static long _count_masked(const Array<uint8_t> &keep)
 }
 
 
-GpuBadChannelMask::GpuBadChannelMask(const Params &params_,
-                                     const vector<pair<double,double>> &mask_ranges_,
-                                     pair<double,double> freq_range_, long warps_per_block_) :
-    GpuBadChannelMask(params_, mask_ranges_,
-                      freq_range_, warps_per_block_, _host_keep(mask_ranges_, params_.get_nfreq_coarse(), freq_range_))
-{ }
-
-
-GpuBadChannelMask::GpuBadChannelMask(const Params &params_,
-                                     const vector<pair<double,double>> &mask_ranges_,
-                                     pair<double,double> freq_range_, long warps_per_block_,
-                                     const Array<uint8_t> &host_keep) :
+// The conversion runs twice, for 'nmasked' and for 'keep'. This costs nothing, since there are few channels.
+GpuBadChannelMask::GpuBadChannelMask(const Params &params_, const vector<pair<double,double>> &mask_ranges_, long warps_per_block_) :
     GpuTransform("GpuBadChannelMask", params_),
     mask_ranges(mask_ranges_),
-    freq_range(freq_range_),
+    freq_range(params_.get_freq_range()),
     warps_per_block(_checked_warps(warps_per_block_)),
-    nmasked(_count_masked(host_keep)),
-    keep(host_keep.to_gpu())
+    nmasked(_count_masked(_host_keep(mask_ranges_, nfreq_coarse, freq_range))),
+    keep(_host_keep(mask_ranges_, nfreq_coarse, freq_range).to_gpu())
 { }
 
 
@@ -241,10 +203,10 @@ void GpuBadChannelMask::time_selected()
     // them, which is a plain memset and is timed against one. The whole mask is only 4 MB, so
     // these times are mostly the fixed cost.
     const long B = 8, F = 1024, T = 4096;
-    const pair<double,double> band = { 400.0, 800.0 };
     const vector<long> warp_counts = { 4, 8, 16, 32 };
     const int niter_timing = 20;
     const Params params = Params::make_for_timing(B, F, F, T, /*nt_postpadding=*/0);
+    const pair<double,double> band = params.get_freq_range();
 
     // The kernel never reads the mask, so one array serves every launch, and its contents do not
     // matter. The intensity is checked and never read.
@@ -254,7 +216,7 @@ void GpuBadChannelMask::time_selected()
 
     for (int which = 0; which < 4; which++) {
         vector<pair<double,double>> ranges = _timing_ranges(F, which, band);
-        GpuBadChannelMask probe(params, ranges, band);
+        GpuBadChannelMask probe(params, ranges);
 
         // Predicted traffic: the masked channels, written once. Nothing is read but 'keep'.
         const double nbytes = 4.0 * B * (T/32) * probe.nmasked;
@@ -266,7 +228,7 @@ void GpuBadChannelMask::time_selected()
              << (nbytes / full) << " passes over the mask" << endl;
 
         for (long W: warp_counts) {
-            GpuBadChannelMask bcm(params, ranges, band, W);
+            GpuBadChannelMask bcm(params, ranges, W);
             PipelineContext ctx(bcm);
             ctx.allocate();
 

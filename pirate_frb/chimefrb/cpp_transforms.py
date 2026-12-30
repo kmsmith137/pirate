@@ -28,10 +28,7 @@ from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, 
                                GpuTransform, GpuTransformParams, GpuWiDownsamplingKernel, GpuWrmsKernel, JointDetrender,
                                JointFitTransform, MaskFillingJointDetrender, PipelineArray, PipelineContext)
 
-# Note the two different 'utils': '..utils' is pirate_frb/utils.py (the package-level one),
-# and '.utils' is pirate_frb/chimefrb/utils.py (this subpackage's).
-from ..utils import atomic_print
-from .utils import CHIME_FREQ_RANGE, axis_from_json, check_json_keys
+from .utils import axis_from_json, check_json_keys
 
 
 # -------------------------------------------------------------------------------------------------
@@ -413,7 +410,7 @@ def _clipper_nt_chunk_from_json(cls, d, nt_unpadded):
 
 # The yaml keys of GpuBadChannelMask, which are also its constructor's argument names after
 # 'params'.
-BADCHANNEL_MASK_YAML_KEYS = ('mask_ranges', 'freq_range')
+BADCHANNEL_MASK_YAML_KEYS = ('mask_ranges',)
 
 
 def _as_range_list(mask_ranges):
@@ -439,7 +436,7 @@ class GpuBadChannelMaskInjections:
     # Save references to C++ methods
     _cpp_init = GpuBadChannelMask.__init__
 
-    def __init__(self, params, mask_ranges, freq_range, warps_per_block=4):
+    def __init__(self, params, mask_ranges, warps_per_block=4):
         """Create a GpuBadChannelMask.
 
         Parameters
@@ -447,49 +444,39 @@ class GpuBadChannelMaskInjections:
         params : GpuTransformParams
             The channels that are masked are those of the RFI mask, over all ``nt_padded`` samples.
         mask_ranges : sequence of (lo, hi) pairs
-            Frequency ranges to mask, in MHz, each with lo < hi, in any order. A numpy array
-            of shape (n, 2) is fine.
-        freq_range : (lo, hi)
-            The band in MHz, channel 0 at the top; (400, 800) for CHIME.
+            Frequency ranges to mask, in MHz, each with lo < hi, in any order. Parts outside the
+            band of the dedispersion config are ignored. A numpy array of shape (n, 2) is fine.
         warps_per_block : int, optional
             Performance knob, 4, 8, 16 or 32, which must not change the result. See
             :meth:`time_selected`.
         """
-        band = _as_range_list([freq_range])[0]
-        self._cpp_init(params, _as_range_list(mask_ranges), band, int(warps_per_block))
+        self._cpp_init(params, _as_range_list(mask_ranges), int(warps_per_block))
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``).
 
-        It has the class name, ``freq_range`` and ``mask_ranges``, in MHz as given to the
-        constructor."""
+        It has the class name and ``mask_ranges``, in MHz as given to the constructor."""
         return {'class_name': 'GpuBadChannelMask',
-                'freq_range': [float(self.freq_range[0]), float(self.freq_range[1])],
                 'mask_ranges': [[float(lo), float(hi)] for (lo, hi) in self.mask_ranges]}
 
     @classmethod
     def from_yaml_dict(cls, d, params):
         """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`GpuTransformParams`)."""
         cls.check_yaml_keys(d, BADCHANNEL_MASK_YAML_KEYS)
-        return cls(params, d['mask_ranges'], d['freq_range'])
+        return cls(params, d['mask_ranges'])
 
     @classmethod
     def from_json_dict(cls, d, params):
         """From the legacy rf_pipelines json element (``class_name: badchannel_mask``).
 
-        The legacy json carries the MHz ranges but NOT the band, which rf_pipelines read
-        from the stream at bind time; the CHIME band (400, 800) is assumed, and a line saying
-        so is printed to stderr. A nonempty ``mask_path`` (a file of extra ranges) is not
-        supported.
+        A nonempty ``mask_path`` (a file of extra ranges) is not supported. (The legacy json doesn't
+        have the band. See :func:`~pirate_frb.chimefrb.utils.legacy_chain_from_json`.)
         """
         check_json_keys(d, 'badchannel_mask', ['mask_ranges', 'mask_path'])
         if d['mask_path']:
             raise NotImplementedError(f"GpuBadChannelMask.from_json_dict: mask_path={d['mask_path']!r}"
                                       f" (a file of extra ranges) is not supported; only 'mask_ranges' is")
-        atomic_print(f'GpuBadChannelMask.from_json_dict: assuming freq_range = {CHIME_FREQ_RANGE} MHz'
-                     f' (the legacy json does not record the band; rf_pipelines took it from the stream)',
-                     fd=2)   # stderr, so that a converter writing yaml to stdout stays clean
-        return cls(params, d['mask_ranges'], CHIME_FREQ_RANGE)
+        return cls(params, d['mask_ranges'])
 
 
 # The yaml keys of GpuIntensityClipper, which are also its constructor's argument names after

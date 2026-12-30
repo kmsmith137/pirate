@@ -105,8 +105,7 @@ import yaml
 from ..utils import atomic_print
 
 
-# The CHIME band, which the legacy json never recorded: rf_pipelines' badchannel_mask read
-# it from the stream at bind time. GpuBadChannelMask.from_json_dict() assumes it.
+# The CHIME band, in MHz.
 CHIME_FREQ_RANGE = (400.0, 800.0)
 
 
@@ -489,7 +488,8 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_coarse, nt_unpadded=None, nt_
     ``nt_postpadding=None`` means 0: the old code had no postpadding.
 
     THE BAND and the length of a time sample are not in a legacy file either. They are CHIME's (:data:`CHIME_FREQ_RANGE`,
-    :data:`CHIME_TIME_SAMPLE_MS`).
+    :data:`CHIME_TIME_SAMPLE_MS`). The band matters for a ``badchannel_mask``, so if there is one, a note on stderr says so. (The old
+    code took it from the stream.)
 
     THE LAST ``mask_counter`` IS THE EXTRACTION POINT. The old CHIME L1 server saved the RFI
     mask at the last ``mask_counter`` of its chain, in document order, and used the others
@@ -526,6 +526,10 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_coarse, nt_unpadded=None, nt_
                          f" mask_counter ({clippers_after}). The old L1 server refused such a"
                          f" chain; pirate takes the mask at the RfiMaskExtractor, before them",
                          fd=2)
+
+    if any(e.get('class_name') == 'badchannel_mask' for e in leaves):
+        atomic_print(f'legacy_chain_from_json: assuming the band {CHIME_FREQ_RANGE} MHz for the badchannel_mask (it is not in the'
+                     f' legacy json)', fd=2)   # stderr, so that a converter writing yaml to stdout stays clean
 
     common = legacy_clipper_nt_chunk(d)
     if nt_unpadded is None:

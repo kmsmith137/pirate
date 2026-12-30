@@ -1966,10 +1966,11 @@ void register_chimefrb_bindings(pybind11::module &m)
         "advance to be bad.\n"
         "\n"
         "As in the old transform, the channels are given as a list of (lo, hi) frequency ranges\n"
-        "in MHz, together with the band ``freq_range`` that the channels span, channel 0 at the\n"
-        "top. The constructor converts them to a per-channel ``keep`` array with the old code's\n"
-        "arithmetic, including its quirks; ``badchannel_keep()`` is the python transcription of\n"
-        "that arithmetic, and its docstring states the rule.\n"
+        "in MHz. The band is that of the dedispersion config, with channel 0 at the top. Ranges are\n"
+        "clipped to it, and a range outside the band does nothing. So one list of ranges can be used\n"
+        "with different bands. The constructor converts the ranges to a per-channel ``keep`` array.\n"
+        "``badchannel_keep()`` is the python version of this conversion, and its docstring states the\n"
+        "rule, and where it differs from the old code.\n"
         "\n"
         "The channels are those of the RFI mask (``nfreq_coarse`` of them), not of the intensity.\n"
         "If the mask is coarser, then a mask channel that is only partly inside a range is\n"
@@ -1982,13 +1983,13 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
         "  :class:`GpuTransform`.\n"
-        "- ``mask_ranges``, ``freq_range``, ``warps_per_block`` -- the constructor arguments.\n"
+        "- ``mask_ranges``, ``warps_per_block`` -- the constructor arguments.\n"
+        "- ``freq_range`` -- the band (lowest, highest) in MHz, from ``params``.\n"
         "- ``nmasked`` (int) -- number of masked channels of the RFI mask.\n"
         "- ``keep`` (cupy uint8 array, shape (nfreq_coarse,)) -- 1 = keep, 0 = mask.\n")
 
-        .def(py::init<const GpuTransform::Params &, const std::vector<std::pair<double,double>> &, std::pair<double,double>, long>(),
-            py::arg("params"), py::arg("mask_ranges"), py::arg("freq_range"),
-            py::arg("warps_per_block") = 4,
+        .def(py::init<const GpuTransform::Params &, const std::vector<std::pair<double,double>> &, long>(),
+            py::arg("params"), py::arg("mask_ranges"), py::arg("warps_per_block") = 4,
             py::call_guard<py::gil_scoped_release>(),   // copies 'keep' to the GPU; pure C++
             "Create a GpuBadChannelMask.\n"
             "\n"
@@ -1996,14 +1997,11 @@ void register_chimefrb_bindings(pybind11::module &m)
             "    params: a :class:`GpuTransformParams`. The channels are masked over all nt_padded samples.\n"
             "    mask_ranges: sequence of (lo, hi) pairs in MHz, each with lo < hi, in any\n"
             "        order; overlaps are fine.\n"
-            "    freq_range: (lo, hi) of the band in MHz; (400, 800) for CHIME.\n"
             "    warps_per_block: performance knob, 4, 8, 16 or 32; must not change the\n"
             "        result. See time_selected().\n"
             "\n"
             "Raises:\n"
-            "    RuntimeError: on a geometry that GpuTransform refuses; a range with lo >= hi, or\n"
-            "        one lying entirely outside the band or strictly covering it (to mask every\n"
-            "        channel, pass the band itself); freq_range with lo >= hi; or an\n"
+            "    RuntimeError: on params that GpuTransform refuses, a range with lo >= hi, or an\n"
             "        unsupported warps_per_block.")
 
         .def_readonly("mask_ranges", &GpuBadChannelMask::mask_ranges)

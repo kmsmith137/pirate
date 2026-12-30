@@ -10,7 +10,6 @@
 class_name: RfiMaskPipeline
 transforms:
 -   class_name: GpuBadChannelMask
-    freq_range: [400.0, 800.0]
     mask_ranges:
     - [440.2099609375, 440.4052734375]
     - [417.1630859375, 417.626953125]

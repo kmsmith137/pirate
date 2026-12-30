@@ -13,10 +13,9 @@ nothing else. The routine unit test compares it with a second statement of the s
 which catches a slip in either but not a misreading shared by both. This test reads the old
 code by running it.
 
-It also pins the quirks that badchannel_keep() reproduces deliberately (see its docstring):
-a range ending at the bottom of the band masks the bottom channel, while one starting at the
-top masks nothing; a range covering the whole band is refused; a range narrower than 1e-3 of
-a channel can mask nothing.
+Pirate's rule differs from the old one on purpose in two cases (see the docstring of badchannel_keep()). The old code
+refuses ranges that lie outside the band or cover it. And in the old code, a range ending at the bottom of the band masks
+the bottom channel. The random draws leave these cases out, and the named cases show both answers.
 
 TOLERANCE: none. The output is a set of channel indices, and both codes compute it from the
 same double-precision expressions. The one way they could legitimately differ is roundoff at
@@ -133,11 +132,10 @@ def check_production(t):
 
 
 def check_quirks(t):
-    """The documented corners, as named cases: the old code's answer, stated outright."""
+    """The documented corners, as named cases: the old code's answer, stated outright, and pirate's if it is different."""
 
     scale = 1024 / 400.0
     cases = [
-        ("bottom-edge touch", [(390.0, 400.0)], [1023]),
         ("top-edge touch", [(800.0, 810.0)], []),
         ("whole band as inside", [(400.0, 800.0)], list(range(1024))),
         ("channel-aligned", [(800.0 - 7/scale, 800.0)], list(range(7))),
@@ -155,16 +153,22 @@ def check_quirks(t):
         t.check_allclose(label + " (old)", old, expected, rtol=0.0, why="the documented behaviour")
         t.check_allclose(label + " (new)", new, old, rtol=0.0, why=WHY_EXACT)
 
+    # The case in which the two differ.
+    old = run_old([(390.0, 400.0)], 1024, 400.0, 800.0)
+    new = badchannel_keep([(390.0, 400.0)], 1024, 400.0, 800.0)
+    t.check_allclose("bottom-edge touch (old)", np.flatnonzero(old == 0), np.array([1023]), rtol=0.0, why="the old code masks the bottom channel")
+    t.check_allclose("bottom-edge touch (new)", new, np.ones(1024), rtol=0.0, why="pirate masks nothing, on purpose")
+
 
 def check_refusals(t):
-    """Inputs both codes must refuse. (lo >= hi fails in the old constructor; the others in bind.)"""
+    """Inputs that the old code refuses. (lo >= hi fails in its constructor; the others in bind.) Pirate only refuses the first two."""
 
     cases = [
+        ("lo == hi", [(500.0, 500.0)]),
+        ("lo > hi", [(501.0, 500.0)]),
         ("whole band", [(390.0, 810.0)]),
         ("below the band", [(300.0, 350.0)]),
         ("above the band", [(850.0, 900.0)]),
-        ("lo == hi", [(500.0, 500.0)]),
-        ("lo > hi", [(501.0, 500.0)]),
         ("one bad among good", [(410.0, 420.0), (850.0, 900.0)]),
     ]
 
@@ -173,8 +177,8 @@ def check_refusals(t):
     t.note("refusal cases: " + ", ".join(label for (label, _) in cases))
     t.check_allclose("old code refuses", np.array(refused_old), np.ones(len(cases)), rtol=0.0,
                      why="rf_pipelines::badchannel_mask throws on each of these")
-    t.check_allclose("pirate refuses", np.array(refused_new), np.ones(len(cases)), rtol=0.0,
-                     why="badchannel_keep() raises ValueError on each of these")
+    t.check_allclose("pirate refuses", np.array(refused_new), np.arange(len(cases)) < 2, rtol=0.0,
+                     why="badchannel_keep() raises ValueError on lo >= hi only")
 
 
 def check_random(t, rng, ndraw, nmax, label):
@@ -182,7 +186,7 @@ def check_random(t, rng, ndraw, nmax, label):
     nskip, first_bad = 0, None
 
     for _ in range(ndraw):
-        (ranges, kinds, nfreq, flo, fhi) = random_range_case(rng, nmax=nmax)
+        (ranges, kinds, nfreq, flo, fhi) = random_range_case(rng, nmax=nmax, without=('touch_bottom', 'outside', 'covering'))
         if near_fudge_boundary(ranges, nfreq, flo, fhi):
             nskip += 1
             continue

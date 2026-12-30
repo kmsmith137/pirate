@@ -21,11 +21,12 @@ namespace chimefrb {
 // advance to be bad.
 //
 // As in the old transform, the channels are given as a list of (lo, hi) frequency ranges in
-// MHz, together with the band (freq_lo, freq_hi) that the channels span, channel 0 at the top.
+// MHz. The band is that of the dedispersion config, with channel 0 at the top. Ranges are clipped to it, and a range
+// outside the band does nothing. So one list of ranges can be used with different bands.
 // The constructor converts the ranges to a per-channel 'keep' array with the old code's
-// arithmetic -- including its quirks, which are stated in the docstring of the python
-// transcription of that arithmetic, badchannel_keep() in
-// pirate_frb/chimefrb/ReferenceBadChannelMask.py. The unit test checks the two agree.
+// arithmetic. The docstring of badchannel_keep(), its python version in
+// pirate_frb/chimefrb/ReferenceBadChannelMask.py, states the rule, and where it differs from the old
+// code. The unit test checks that the two agree.
 //
 // The channels are those of the RFI MASK (rfi_mask.hpp), not of the intensity. If the mask is
 // coarser (nfreq_coarse < nfreq), then a mask channel that is only partly inside a range is masked
@@ -42,11 +43,9 @@ struct GpuBadChannelMask : public GpuTransform
     // The masked channels are cleared over all nt_padded samples. No optional member of 'params' is used.
     //
     // 'mask_ranges' are (lo, hi) pairs in MHz, each with lo < hi, in any order; overlaps are
-    // fine. 'freq_range' is (lo, hi) of the band, 400 and 800 for CHIME.
+    // fine.
     //
-    // Throws on whatever GpuTransform throws on; on a range with lo >= hi, or one that lies
-    // entirely outside the band or strictly covers it (the old code refuses both; to mask
-    // every channel, pass the band itself); on freq_range with lo >= hi; and on an
+    // Throws on whatever GpuTransform throws on; on a range with lo >= hi; and on an
     // unsupported warps_per_block.
     //
     // 'warps_per_block' is a performance knob, not a semantic one: it must not change the
@@ -60,11 +59,10 @@ struct GpuBadChannelMask : public GpuTransform
     // holds.
     GpuBadChannelMask(const Params &params,
                       const std::vector<std::pair<double,double>> &mask_ranges,
-                      std::pair<double,double> freq_range,
                       long warps_per_block = 4);
 
     const std::vector<std::pair<double,double>> mask_ranges;   // MHz, as given
-    const std::pair<double,double> freq_range;                 // (lo, hi) MHz of the band
+    const std::pair<double,double> freq_range;                 // (lo, hi) MHz of the band, from 'params'
     const long warps_per_block;                                // 4, 8, 16 or 32
     const long nmasked;                                        // number of mask channels with keep == 0
     const ksgpu::Array<uint8_t> keep;                          // shape (nfreq_coarse,), IN GPU MEMORY, 0 or 1
@@ -86,15 +84,6 @@ struct GpuBadChannelMask : public GpuTransform
     // Times the kernel at the production array size, for masks from one channel to all of
     // them, at every supported warps_per_block.
     static void time_selected();
-
-private:
-    // The public constructor validates its arguments, converts the ranges to a host 'keep'
-    // array, and delegates here, so that 'nmasked' and 'keep' can both be initialized from
-    // one conversion.
-    GpuBadChannelMask(const Params &params,
-                      const std::vector<std::pair<double,double>> &mask_ranges,
-                      std::pair<double,double> freq_range, long warps_per_block,
-                      const ksgpu::Array<uint8_t> &host_keep);
 };
 
 

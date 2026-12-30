@@ -759,7 +759,7 @@ def _check_base_class(cp):
     _expect_raise(ValueError, _ToyAdd.check_yaml_keys, {'class_name': '_ToyAdd', 'c': 1.0, 'd': 2}, ['c'])
     _expect_raise(ValueError, _ToyAdd.check_yaml_keys, 'not a dict', ['c'])
 
-    bcm = GpuBadChannelMask(make_params(B, F, C, U, P), [(500.0, 520.0)], (400.0, 800.0))
+    bcm = GpuBadChannelMask(make_params(B, F, C, U, P), [(500.0, 520.0)])
     for t in (bcm, spy, Pipeline([spy]), RfiMaskPipeline([_ToyAdd(make_params(B, 32, 32, U, P), 1.0)], 64)):
         assert isinstance(t, GpuTransform), f'{type(t).__name__} is not a GpuTransform'
     assert isinstance(spy, GpuPythonTransform) and isinstance(Pipeline([spy]), GpuPythonTransform)
@@ -985,7 +985,7 @@ def _check_container_base(cp):
     assert isinstance(p, GpuContainerBase) and isinstance(back.transforms[0], GpuContainerBase)
     assert isinstance(RfiMaskPipeline([_ToyAdd(make_params(B, C, C, U, P), 1.0)], F), GpuContainerBase)
     assert not isinstance(_ToyAdd(make_params(*G), 1.0), GpuContainerBase)
-    assert not isinstance(GpuBadChannelMask(make_params(*G), [(500.0, 520.0)], (400.0, 800.0)), GpuContainerBase)
+    assert not isinstance(GpuBadChannelMask(make_params(*G), [(500.0, 520.0)]), GpuContainerBase)
 
     # check_transforms(), called by name: it reports the class it was called on.
     (ts, params) = _ToyContainer.check_transforms([_ToyAdd(make_params(*G), 1.0)])
@@ -1098,7 +1098,7 @@ def _check_real_transforms(cp, rng):
              GpuPolynomialDetrender(make_params(*g), 2, 0.01, 64),
              GpuSplineDetrender(make_params(*g), 3, 3.0e-4),
              ExamplePythonTransform(make_params(*g), 3.0)]
-    p = Pipeline([GpuBadChannelMask(make_params(B, F, C, U, P), [(500.0, 520.0)], (400.0, 800.0)),
+    p = Pipeline([GpuBadChannelMask(make_params(B, F, C, U, P), [(500.0, 520.0)]),
                   RfiMaskPipeline(inner, F),
                   GpuPolynomialDetrender(make_params(B, F, C, U, P), 2, 0.01, T)])
 

@@ -1158,7 +1158,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('ranges drawn at the channels of the intensity', fine_ranges, ndraw, (20, 55),
              'a range can cover a mask channel in part, which masks the whole mask channel')
 
-    kinds, nranges, empty, clamp_decides, near = {}, 0, 0, 0, 0
+    kinds, nranges, empty, everything, near = {}, 0, 0, 0, 0
 
     for _ in range(ndraw):
         (ranges, rkinds, nfreq, flo, fhi) = bct.random_range_case(rng)
@@ -1171,18 +1171,13 @@ def _sec_chimefrb(rep, ndraw):
             near += 1
             continue
 
-        with_clamp = bct.keep_by_rule(ranges, nfreq, flo, fhi)
-        without_clamp = bct.keep_by_rule(ranges, nfreq, flo, fhi, bottom_clamp=False)
-        clamp_decides += not np.array_equal(with_clamp, without_clamp)
+        everything += (nfreq > 8) and not bct.keep_by_rule(ranges, nfreq, flo, fhi).any()
 
     for k in bct.RANGE_KINDS:
-        rep.rate(f'range kind: {k}', kinds.get(k, 0), max(nranges, 1), (8, 18),
-                 'badchannel_keep(): each clipping branch, and the corners in its docstring')
+        rep.rate(f'range kind: {k}', kinds.get(k, 0), max(nranges, 1), (1, 5) if (k == 'covering') else (6, 17),
+                 'badchannel_keep(): the clipping, and the corners in its docstring')
     rep.rate('no ranges at all', empty, ndraw, (4, 15), 'an empty mask')
-    # About 15% by construction: it takes a 'touch_bottom' range, and no other range that
-    # masks the bottom channel anyway ('straddle_bottom', or 'edge_inside' at the bottom).
-    rep.rate('the bottom-channel clamp decides the answer', clamp_decides, ndraw, (8, 30),
-             'the first quirk in badchannel_keep()\'s docstring')
+    rep.rate('all channels masked', everything, ndraw, (2, 25), "a 'covering' range hides all others, so this should not happen often")
     rep.rate('skipped, near a fudge boundary', near, ndraw, (0, 1),
              'must essentially never happen: such draws are not compared')
 
