@@ -1,3 +1,17 @@
+import os
+import sys
+
+# The command 'pirate_frb test' runs with 4 BLAS threads. Some unit tests do many small linear-algebra
+# calls, where many threads spend more time synchronizing than computing: on a 64-core host, one pass
+# over the --cfrb test functions takes 25 s with 4 threads and 60 s with 64. All other commands get all
+# threads (for example, VarianceMap.factorize() needs them), and so does 'OMP_NUM_THREADS=64 pirate_frb test'.
+#
+# This must come before the first import of numpy, which reads these variables once. So it can't be in
+# __main__.py, which python imports after this file. (With 'python -m pirate_frb', sys.argv[0] is '-m' here.)
+if (sys.argv[1:2] == ['test']) and (os.path.basename(sys.argv[0]) in ('-m', 'pirate_frb')):
+    for _var in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
+        os.environ.setdefault(_var, '4')
+
 # Note: 'import ksgpu' must precede 'import pirate_pybind11'.
 # (This is because 'import ksgpu' pulls in the libraries ksgpu.so and ksgpu_pybind11...so,
 # using the "ctypes trick" to make their symbols globally visible.)

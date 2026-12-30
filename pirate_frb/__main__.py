@@ -10,18 +10,6 @@ import argparse
 import threading
 import traceback
 
-# BLAS THREAD COUNT, for 'pirate_frb test' only, and set HERE because OpenBLAS reads these
-# once, when numpy is first imported -- which the next line does, transitively. Some unit tests
-# (mainly the numpy references of the joint detrenders) do many SMALL linear-algebra calls, where
-# many threads spend more time synchronizing than computing: on a 64-core host, one pass over the
-# --cfrb test functions takes 25 s with 4 threads and 60 s with 64. The PRODUCTION paths want the
-# full pool -- e.g. VarianceMap.factorize() at CHIME scale factors matrices of a billion entries --
-# so this is scoped to the 'test' command, and it is a setdefault, so 'OMP_NUM_THREADS=64
-# pirate_frb test ...' still gets the full pool.
-if (len(sys.argv) > 1) and (sys.argv[1] == 'test'):
-    for _blas_var in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
-        os.environ.setdefault(_blas_var, '4')
-
 import argcomplete
 import ksgpu
 
