@@ -36,7 +36,7 @@ def lag_function(r, f, delta):
 def _orthonormal_splines(n, nintervals):
     """An orthonormal basis of the detrender's splines on n samples, shape (n, 2*(nintervals+1))."""
 
-    from ..chimefrb.ReferenceJointDetrender import basis_matrix    # lazy: chimefrb imports this package
+    from ..chimefrb.ReferenceJointSplineFit import basis_matrix    # lazy: chimefrb imports this package
 
     (q, r) = np.linalg.qr(basis_matrix(n, nintervals))
     d = np.abs(np.diag(r))

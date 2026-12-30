@@ -235,7 +235,7 @@ def _exact_response(t, itree, dc, n, p, t_out, nseg):
     import cupy as cp
     from ..varmap.DetrendedResponse import lag_function
     from ..varmap.PfVarianceConvolver import PfVarianceConvolver
-    from .ReferenceJointDetrender import basis_matrix
+    from .ReferenceJointSplineFit import basis_matrix
 
     r = t.map.response
     tree = r.plan.trees[itree]

@@ -16,7 +16,7 @@ import zlib
 import numpy as np
 
 from .JointSplineFit import joint_spline_fit
-from .ReferenceJointDetrender import basis_matrix, joint_detrend_cg
+from .ReferenceJointSplineFit import basis_matrix, joint_detrend_cg
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 

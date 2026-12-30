@@ -24,9 +24,8 @@ namespace chimefrb {
 // every frequency spline, for any W (up to the accuracy of the fit). In particular, its sum over channels is 0.
 //
 // JointFitTransform.hpp has what is not specific to this class: the window, persistent state, failed fits, geometry rules,
-// counters. The docstring for users is in the pybind11 binding, and the python side in pirate_frb/chimefrb/cpp_transforms.py. Two
-// numpy references in pirate_frb.chimefrb define the operation: ReferenceJointDetrender without weights, and
-// ReferenceWeightedJointDetrender. Theory: notes/detrending.tex.
+// counters. The docstring for users is in the pybind11 binding, and the python side in pirate_frb/chimefrb/cpp_transforms.py. The
+// numpy reference pirate_frb.chimefrb.ReferenceJointDetrender defines the operation. Theory: notes/detrending.tex.
 //
 // THE WEIGHTS are a global, which an earlier transform has created (for example AspirationalVarianceEstimator). They are finite and
 // >= 0, and can be anything: this class knows nothing about noise variances. The global has shape (nbeams, nfreq, nt_window/32), and

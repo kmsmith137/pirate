@@ -1,23 +1,38 @@
-"""Randomized unit test of the joint spline fit, through the function joint_spline_fit().
+"""Randomized unit tests of the joint spline fit: the exact fits in numpy, and the CUDA kernels through the function joint_spline_fit().
 
 Dispatched from ``python -m pirate_frb test --cfrb``. The transforms that are built on this fit have tests of
-their own, which check what they do with it. Here, one array at a time is fitted, without a stream of blocks:
+their own, which check what they do with it. Here, one array at a time is fitted, without a stream of blocks.
 
-  - against the exact fit in float64, with and without weights, jointly and sequentially, with one mask channel per
-    channel or per 16 channels, and windows of 3 to 15 node intervals (check_against_exact_fit());
-  - what the function says about a fit, and that it returns the residual of a fit that has failed: against the
-    same solver in float64, stopped after the same number of iterations (check_solver_info());
-  - that every number in JointSplineFitSettings reaches the kernels, and has the documented default
-    (check_settings(), check_cutoffs(), _check_defaults());
-  - the arguments that are refused (_check_refusals()).
+The numpy code (ReferenceJointSplineFit.py), in float64:
+
+  - check_basis(): the splines;
+  - check_exact_fits(): joint_detrend() against an independent projection, and joint_detrend_cg(), which is what the kernels are compared
+    with, against joint_detrend().
+
+The kernels:
+
+  - check_against_exact_fit(): with and without weights, jointly and sequentially, with one mask channel per
+    channel or per 16 channels, and windows of 3 to 15 node intervals;
+  - check_hard_masks(): masks for which the kernels leave out some splines, so that there is no exact fit to compare with. The test checks
+    what holds whatever splines are left out: a baseline is removed, the variance of noise doesn't grow, a second fit changes little;
+  - check_solver_info(): what the function says about a fit, and that it returns the residual of a fit that has failed: against the
+    same solver in float64, stopped after the same number of iterations;
+  - check_settings(), check_cutoffs(), _check_defaults(): that every number in JointSplineFitSettings reaches the kernels, and has the
+    documented default;
+  - _check_refusals(): the arguments that are refused.
+
+test_fit_window() tests the C++ class FitWindow, which all transforms with a joint fit use: the forms in which it can
+write its result, and what follows from a failed fit. It is written in C++ (FitWindow::test() in JointSplineFit.cu).
 """
 
 import numpy as np
 
+from ..pirate_pybind11 import test_fit_window as cpp_test_fit_window
 from . import JointSplineFitSettings, joint_spline_fit
-from .ReferenceJointDetrender import basis_matrix, joint_detrend_cg, one_pass_detrend
-from .test_joint_detrender import (FAILED_MARGIN, KernelWindow, LargeKernelWindow, float32_tolerance, kernel_must_converge,
-                                   kernel_tolerance, random_fit_weights, random_gpu_geometry, random_kernel_problem)
+from .joint_fit_testutils import (DOCUMENTED_RCOND, EPS64, WELL_SPECTRUM_MIN, DenseProjection, ExactFit, random_baseline, random_geometry,
+                                  random_mask, random_weights, unit_diagonal, variance_bound)
+from .ReferenceJointSplineFit import (basis, basis_matrix, gram_matrices, gram_pinv, hermite, joint_detrend, joint_detrend_cg, one_pass_detrend,
+                                      per_sample)
 from .test_pipeline import _expect_raise
 from .testutils import default_rng, fill_masked_samples
 from .utils import pack_rfi_mask
@@ -29,37 +44,116 @@ DOCUMENTED_SETTINGS = dict(max_iterations=0, tolerance=3.0e-5, guard=3.0e-2, fai
                            drop_time=1.0e-6, drop_freq=3.0e-6, nothing_to_solve=1.0e-4)
 
 
-def _long_shapes():
-    """Shapes, in the format of KERNEL_SHAPES (test_joint_detrender.py), with windows of 7 to 15 node intervals.
-
-    They are too long for KernelWindow's dense linear algebra, but not for LargeKernelWindow."""
-    return [(rf, 32, (n - 2) * 32, 32, 16*m, nf, 1) for rf in (16, 1) for n in range(7, 16) for m in (2, 3, 4)
-            for nf in range(1, m + 1)]
+# ------------------------------------------------------------------------------------------------
+#
+# The numpy code
 
 
-LONG_SHAPES = _long_shapes()
-LONG_FRACTION = 0.25       # how often random_windows() draws one of them
+def check_basis(rng):
+    """The spline basis (basis_matrix()) on its own.
+
+    A random global cubic is reproduced exactly from its values and (node spacing) x slopes at the
+    nodes; a random spline is C^1 at the interior nodes; and every sample is assigned the interval it
+    lies in."""
+    n = int(rng.integers(1, 200))
+    nint = int(rng.integers(1, 9))
+    A = basis_matrix(n, nint)
+    assert A.shape == (n, 2 * (nint + 1))
+
+    hnode = n / nint
+    nodes = np.arange(nint + 1) * hnode
+    x = np.arange(n) + 0.5
+    p = np.polynomial.Polynomial(rng.normal(size=4), domain=[0, n], window=[-1, 1])
+    c = np.empty(2 * (nint + 1))
+    (c[0::2], c[1::2]) = (p(nodes), hnode * p.deriv()(nodes))
+    assert np.abs(A @ c - p(x)).max() < 1e-12 * max(1.0, np.abs(p(x)).max()), 'basis_matrix: a cubic is not reproduced'
+
+    # Continuity of value and slope at interior nodes, from the Hermite functions themselves.
+    c = rng.normal(size=c.size)
+    e = 1.0e-7
+    (H_left, H_right) = (hermite(np.array([1.0 - e, 1.0])), hermite(np.array([0.0, e])))
+    for i in range(nint - 1):
+        left = c[2*i:2*i+4] @ H_left
+        right = c[2*i+2:2*i+6] @ H_right
+        assert abs(left[1] - right[0]) < 1e-12 and abs((left[1] - left[0]) - (right[1] - right[0])) / e < 1e-5, \
+            'hermite: a spline is not C^1 at a node'
+
+    (iv, _) = basis(n, nint)
+    assert ((iv >= 0) & (iv < nint)).all() and (np.diff(iv) >= 0).all()
+    assert ((iv * hnode <= x) & (x <= (iv + 1) * hnode)).all(), 'basis: a sample outside its interval'
 
 
-def random_windows(rng, weighted):
+# The largest number of unknowns in check_exact_fits(), which works with dense matrices of this size.
+EXACT_MAX_UNKNOWNS = 1500
+
+# joint_detrend_cg() against joint_detrend(), relative to the largest |d|, on well-constrained windows. MEASURED (500 windows): at most 5e-11.
+CG_TOL = 1.0e-9
+
+
+def check_exact_fits(rng, measure=None):
+    """joint_detrend() against a projection that is computed with an SVD of the design matrix, and joint_detrend_cg() against joint_detrend().
+
+    One small window, with weights for every sample in half of the draws, and junk (NaN, infinity) at bad samples. (An orthogonal
+    projection has all the properties one could test: it removes what the splines can describe, and applying it twice changes nothing.)
+
+    With ``measure`` (a dict), record each check's (error, tolerance) under its name instead of asserting it."""
+    while True:
+        (F, h, nf) = (int(rng.integers(1, 65)), int(rng.choice([8, 16, 32])), int(rng.integers(1, 7)))
+        nt = h * int(rng.integers(1, 8))
+        if F * 2 * (nt // h + 1) + nt * 2 * (nf + 1) <= EXACT_MAX_UNKNOWNS:
+            break
+    d = rng.normal(size=(F, nt)) + rng.uniform(-10, 10, size=(F, 1)) + sum(random_baseline(rng, 1, F, nt, h, nf))[0]
+    x = random_mask(rng, str(rng.choice(['well', 'random', 'few', 'gap'])), F, nt).astype(np.float64)
+    if rng.uniform() < 0.5:
+        x *= rng.uniform(0, 2, size=(F, nt)) * (rng.uniform(size=(F, nt)) >= 0.1)
+    d = np.where(x > 0, d, fill_masked_samples(rng, d.astype(np.float32), x > 0))
+    where = f'(nfreq, nt, nt_node, nfreq_intervals) = {(F, nt, h, nf)}'
+
+    def check(name, err, tol):
+        if measure is not None:
+            measure.setdefault(name, []).append((err, tol))
+        else:
+            assert err <= tol, f'{name}: error {err:.3g} > {tol:.3g}, {where}'
+
+    (out, lam) = joint_detrend(d, x, h, nf)
+    assert (out[x == 0] == 0).all(), f'joint_detrend: not 0 at a bad sample, {where}'
+    if lam.size == 0:
+        return
+    size = np.abs(d[x > 0]).max()
+    if not (np.abs(np.log(np.maximum(lam, 1.0e-300) / DOCUMENTED_RCOND)) < 0.01).any():        # no eigenvalue at the cutoff itself
+        tol = max(1.0e-10, 10 * EPS64 / lam[lam > DOCUMENTED_RCOND].min())
+        check('joint_detrend', float(np.abs(out - DenseProjection(x, h, nf).residual(d)).max()) / size, tol)
+    fit = ExactFit(d, x, h, nf)
+    if fit.well:
+        check('joint_detrend_cg', float(np.abs(out - fit.residual).max()) / size, CG_TOL)
+
+
+# ------------------------------------------------------------------------------------------------
+#
+# The kernels
+
+
+def random_window(rng, weighted):
     """Random data for joint_spline_fit(), as a dict.
 
-    ``geom`` = (nbeams, nfreq, nfreq_rfi, nt, nt_node, nfreq_intervals). ``windows`` is a list of (d, good, w): the
-    data, float32 (nbeams, nfreq, nt), with junk at masked samples; the mask, bool (nbeams, nfreq_rfi, nt); and the
-    weights, float32 (nbeams, nfreq, nt/32), or None if not ``weighted``.
+    ``geometry`` = (nbeams, nfreq, nfreq_rfi, nt, nt_node, nfreq_intervals); ``d``, the data, float32 (nbeams, nfreq, nt), with junk at masked
+    samples; ``good``, the mask, bool (nbeams, nfreq_rfi, nt); and ``w``, the weights, float32 (nbeams, nfreq, nt/32), or None if not ``weighted``.
 
-    The data are the blocks of a random_kernel_problem(). Every window is a block, and before it the last samples of
-    another one, so that its mask, offsets and baseline have a jump. (A transform sees the same after a gap.)"""
-    is_long = (rng.uniform() < LONG_FRACTION)
-    prob = random_kernel_problem(rng, LONG_SHAPES[int(rng.integers(len(LONG_SHAPES)))] if is_long else None)
-    (B, F, C, h) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_node'])
-    nt = h + prob['nt_unpadded'] + prob['nt_postpadding']
-    windows = []
-    for ((d0, g0), (d1, g1)) in zip(prob['blocks'][:-1], prob['blocks'][1:]):
-        d = np.concatenate([d0[:, :, -h:], d1], axis=2)
-        good = np.concatenate([g0[:, :, -h:], g1], axis=2)
-        windows.append((d, good, random_fit_weights(rng, B, F, nt // 32) if weighted else None))
-    return dict(geom=(B, F, C, nt, h, prob['nfreq_intervals']), kinds=prob['kinds'], windows=windows, is_long=is_long)
+    After the first nt_node samples, the mask and the offsets of the channels have a jump. (A transform sees the same after a gap in the data.) A quarter
+    of the windows are long, with 7 to 15 node intervals."""
+    (B, F, C, U, P, h, nf) = random_geometry(rng)
+    nt = h + U + P
+    is_long = (rng.uniform() < 0.25)
+    if is_long:
+        nt = h * int(rng.integers(7, 16))
+    kinds = [str(x) for x in rng.choice(['well', 'random', 'dead', 'gap', 'stair', 'few'], size=B, p=[0.5, 0.2, 0.075, 0.075, 0.075, 0.075])]
+    good = np.stack([np.concatenate([random_mask(rng, kind, C, nt)[:, :h], random_mask(rng, kind, C, nt - h)], axis=1) for kind in kinds])
+    a = 10.0**rng.uniform(0, 2)
+    d = rng.normal(size=(B, F, nt)) + np.where(np.arange(nt) < h, *rng.uniform(-a, a, size=(2, B, F, 1)))
+    if rng.uniform() < 0.75:
+        d += rng.uniform(0, 3) * sum(random_baseline(rng, B, F, nt, h, nf))
+    d = fill_masked_samples(rng, d.astype(np.float32), np.repeat(good, F // C, axis=1))
+    return dict(geometry=(B, F, C, nt, h, nf), kinds=kinds, is_long=is_long, d=d, good=good, w=random_weights(rng, B, F, nt // 32) if weighted else None)
 
 
 def _fit(d, good, w, *args, **kwargs):
@@ -71,50 +165,153 @@ def _fit(d, good, w, *args, **kwargs):
     return (cp.asnumpy(r).astype(np.float64), info)
 
 
+# The largest result of _not_orthogonal() for a fit that has converged. The solver stops at 3e-5, or, if the time fit alone leaves
+# less than 1e-4 (JointSplineFitSettings::nothing_to_solve), at once. The rest is rounding. MEASURED (1000 windows): at most 1e-4.
+ORTHOGONAL_TOL = 1.0e-3
+
+
+def _not_orthogonal(r, d, x, nfreq_intervals):
+    """How well a residual r is orthogonal to the frequency splines at every sample: sum_f x r phi = 0.
+
+    The return value is the norm of the part of r that the frequency fit would still remove, relative to the norm of the data d, both
+    with weights x. Only over samples where the good channels constrain all frequency splines: at others, the
+    kernels leave out some of the splines."""
+    A = basis_matrix(x.shape[0], nfreq_intervals)
+    G = gram_matrices(x.T, A)
+    use = (np.linalg.eigvalsh(unit_diagonal(G))[:, 0] >= WELL_SPECTRUM_MIN) & (x > 0).any(axis=0)
+    if not use.any():
+        return 0.0
+    v = ((x * r).T @ A)[use]
+    return float(np.sqrt(max(np.einsum('ti,tij,tj->', v, gram_pinv(G[use]), v), 0.0) / max((x * d**2).sum(), 1.0e-300)))
+
+
 def check_against_exact_fit(rng, weighted, measure=None):
-    """The joint and the sequential fit of the same random windows, against joint_detrend() and one_pass_detrend().
+    """The joint and the sequential fit of the same random window, against joint_detrend_cg() and one_pass_detrend().
 
-    The tolerances are those of the transforms' tests (kernel_tolerance()), and the same windows are left out: those
-    where the good samples hardly constrain a spline. With ``measure`` (a list), append a record per window and
-    beam, instead of asserting the tolerance."""
-    prob = random_windows(rng, weighted)
-    (B, F, C, nt, h, nf) = prob['geom']
-    for (iw, (d, good, w)) in enumerate(prob['windows']):
-        x = np.repeat(good, F // C, axis=1).astype(np.float64)
-        if weighted:
-            x *= np.repeat(w.astype(np.float64), 32, axis=2)
-        (joint, info) = _fit(d, good, w, h, nf)
-        (seq, seq_info) = _fit(d, good, w, h, nf, sequential=True)
-        assert (seq_info['reason'] == ['sequential'] * B) and not seq_info['failed'].any() and not seq_info['iterations'].any()
+    Windows where the good samples hardly constrain a spline can't be compared (ExactFit.well). There, a joint fit that has converged must at
+    least be orthogonal to the frequency splines. With ``measure`` (a list), append a record per beam, instead of asserting the tolerance."""
+    s = random_window(rng, weighted)
+    (B, F, C, nt, h, nf) = s['geometry']
+    (d, good, w) = (s['d'], s['good'], s['w'])
+    x = np.repeat(good, F // C, axis=1).astype(np.float64)
+    if weighted:
+        x *= per_sample(w.astype(np.float64))
+    (joint, info) = _fit(d, good, w, h, nf)
+    (seq, seq_info) = _fit(d, good, w, h, nf, sequential=True)
+    assert (seq_info['reason'] == ['sequential'] * B) and not seq_info['failed'].any() and not seq_info['iterations'].any()
 
-        for b in range(B):
-            where = (f"window {iw}, beam {b} ({prob['kinds'][b]}), weighted={weighted}, (nbeams, nfreq, nfreq_rfi, nt, nt_node,"
-                     f" nfreq_intervals) = {prob['geom']}")
-            for (what, r) in (('joint', joint), ('sequential', seq)):
-                assert np.isfinite(r[b]).all(), f'{what} fit: residual is not finite, {where}'
-                assert (r[b][x[b] == 0] == 0).all(), f'{what} fit: residual is not 0 at a bad sample, {where}'
+    for b in range(B):
+        where = f"beam {b} (mask {s['kinds'][b]}), {weighted=}, (nbeams, nfreq, nfreq_rfi, nt, nt_node, nfreq_intervals) = {s['geometry']}"
+        for (what, r) in (('joint', joint), ('sequential', seq)):
+            assert np.isfinite(r[b]).all(), f'{what} fit: residual is not finite, {where}'
+            assert (r[b][x[b] == 0] == 0).all(), f'{what} fit: residual is not 0 at a bad sample, {where}'
 
-            (reason, relres) = (info['reason'][b], info['relative_residual'][b])
-            flagged = reason not in ('converged', 'nothing_to_solve')
-            assert (reason != 'converged') or (relres <= 1.0001 * DOCUMENTED_SETTINGS['tolerance']), f'{reason} at {relres}, {where}'
-            assert info['failed'][b] == (flagged and not (relres <= DOCUMENTED_SETTINGS['failed_residual'])), f'{reason}, {relres}, {where}'
+        (reason, relres, niter) = (info['reason'][b], info['relative_residual'][b], int(info['iterations'][b]))
+        flagged = reason not in ('converged', 'nothing_to_solve')
+        assert (reason != 'converged') or (relres <= 1.0001 * DOCUMENTED_SETTINGS['tolerance']), f'{reason} at {relres}, {where}'
+        assert info['failed'][b] == (flagged and not (relres <= DOCUMENTED_SETTINGS['failed_residual'])), f'{reason}, {relres}, {where}'
 
-            d64 = np.where(x[b] > 0, d[b], 0.0).astype(np.float64)
-            win = (LargeKernelWindow if prob['is_long'] else KernelWindow)(d64, x[b], h, nf)
-            if win.well:
-                seq_exact = one_pass_detrend(d64, x[b], h, nf)
-                norm = lambda a: float(np.sqrt((x[b] * a**2).sum()))
-                (err, tol) = (norm(joint[b] - win.out), kernel_tolerance(win, flagged, int(info['iterations'][b])))
-                (seq_err, seq_tol) = (norm(seq[b] - seq_exact), float32_tolerance(win))
-            if measure is not None:
-                rec = dict(well=win.well, is_long=prob['is_long'], rf=F//C, flagged=flagged, reason=reason)
-                if win.well:
-                    rec.update(err=err, tol=tol, seq_err=seq_err, seq_tol=seq_tol, difference=norm(win.out - seq_exact))
-                measure.append(rec)
-            elif win.well:
-                assert not (flagged and kernel_must_converge(win)), f'joint fit: {reason}, but it should converge, {where}'
-                assert err <= tol, f'joint fit: differs from the exact fit by {err:.3g} > {tol:.3g} ({reason}), {where}'
+        d64 = np.where(x[b] > 0, d[b], 0.0).astype(np.float64)
+        fit = ExactFit(d64, x[b], h, nf)
+        rec = dict(well=fit.well, is_long=s['is_long'], flagged=flagged, reason=reason)
+        if measure is not None:
+            measure.append(rec)
+        if fit.well:
+            seq_exact = one_pass_detrend(d64, x[b], h, nf)
+            norm = lambda a: float(np.sqrt((x[b] * a**2).sum()))
+            (err, tol) = (norm(joint[b] - fit.residual), fit.tolerance(flagged, niter))
+            (seq_err, seq_tol) = (norm(seq[b] - seq_exact), fit.float32_tolerance())
+            rec.update(err=err, tol=tol, seq_err=seq_err, seq_tol=seq_tol, difference=norm(fit.residual - seq_exact))
+            if measure is None:
+                assert not (flagged and fit.must_converge(64)), f'joint fit: {reason} after {niter} iterations, but it should converge, {where}'
+                assert not (info['failed'][b] and fit.must_not_fail(64)), f'joint fit: failed without a reason: {reason}, {relres}, {where}'
+                assert err <= tol, f'joint fit: differs from the exact fit by {err:.3g} > {tol:.3g} ({reason}, {niter} iterations), {where}'
                 assert seq_err <= seq_tol, f'sequential fit: differs from the exact one by {seq_err:.3g} > {seq_tol:.3g}, {where}'
+        elif not flagged:
+            rec['orthogonal'] = _not_orthogonal(joint[b], d64, x[b], nf)
+            assert (measure is not None) or (rec['orthogonal'] <= ORTHOGONAL_TOL), \
+                f"joint fit: {reason}, but the residual is not orthogonal to the frequency splines: {rec['orthogonal']:.3g}, {where}"
+
+
+# check_hard_masks(): the masks, and the numbers of beams with a baseline and no noise, and with white noise.
+HARD_MASK_KINDS = ('dead', 'gap', 'stair', 'few', 'random', 'band', 'linked')
+HARD_NBASE = 32
+HARD_NNOISE = 256
+
+# The largest rest of a baseline, relative to its largest |value| at a good sample, if the fit has converged. A spline that is left out
+# leaves at most about sqrt(p eps) ~ 0.7% of its scaled coefficient, and the stopping tolerance adds what CG leaves. MEASURED (3000 windows): at most
+# 0.008.
+LEAK_TOL = 0.05
+
+# The change of noise by a second fit, relative to the 2-norm of the input, if the first one has converged and the second one hasn't
+# failed. That is what the two solves left of their stopping tolerance. (The second one works near the float32 floor: its right-hand side is the
+# first one's residual.) If the fit weren't a projection, it would be of order 1. MEASURED (3000 windows): at most 8e-3.
+IDEMPOTENCE_TOL = 2.0e-2
+
+
+def random_hard_mask(rng, kind, nfreq_rfi, nt):
+    """A mask of one of the HARD_MASK_KINDS. These are the hard ones of random_mask(), and two more:
+
+    'band' (good samples only in a narrow diagonal band) and 'linked' (two halves of the channels have good samples in the two halves of the
+    window, linked by two short runs: the mask for which the precision of the matrices per channel matters most)."""
+    (c, t) = (np.arange(nfreq_rfi)[:, None], np.arange(nt)[None, :])
+    if kind == 'band':
+        return np.abs(t - nt * (c + 0.5) / nfreq_rfi) < rng.uniform(0.05, 0.15) * nt
+    if kind == 'linked':
+        half = nfreq_rfi // 2
+        good = ((c < half) & (t < nt // 2)) | ((c >= half) & (t >= nt // 2))
+        n = max(4, nt // 16)
+        good[int(rng.integers(0, max(1, half))), nt//2:nt//2 + n] = True
+        good[int(rng.integers(half, nfreq_rfi)), nt//2 - n:nt//2] = True
+        return good
+    return random_mask(rng, kind, nfreq_rfi, nt)
+
+
+def check_hard_masks(rng, measure=None):
+    """What holds for the kernels' fit whatever splines they leave out, on one window with a hard mask that all beams share:
+
+      - a baseline that consists of splines is removed, if the fit has converged;
+      - the 2-norm of the residual is at most that of the data, if the fit hasn't failed. In exact arithmetic every CG iterate has this
+        property. (A failed fit can amplify, on extreme masks.) MEASURED (3000 windows): at most a factor 0.96;
+      - the fit changes its own residual very little;
+      - the variance of the residual, over beams of white noise of variance 1, is at most 1 at every sample.
+
+    With ``measure`` (a list), append a record instead of asserting the bounds."""
+    (h, nf) = (int(rng.choice([32, 64])), int(rng.integers(1, 5)))
+    (F, nt) = (16 * int(rng.integers(nf, 5)), h * int(rng.integers(3, 7)))
+    C = F // int(rng.choice([1, 16]))
+    kind = str(rng.choice(HARD_MASK_KINDS))
+    good = random_hard_mask(rng, kind, C, nt)
+    fine = np.repeat(good, F // C, axis=0)
+    if not fine.any():
+        return
+    base = rng.uniform(-1, 1, size=(HARD_NBASE, F, 1)) * 10.0**rng.uniform(0, 2, size=(HARD_NBASE, 1, 1))
+    base = base + rng.uniform(0, 3, size=(HARD_NBASE, 1, 1)) * sum(random_baseline(rng, HARD_NBASE, F, nt, h, nf))
+    d = np.concatenate([base, rng.normal(size=(HARD_NNOISE, F, nt))]).astype(np.float32)
+    where = f'mask {kind}, (nfreq, nfreq_rfi, nt, nt_node, nfreq_intervals) = {(F, C, nt, h, nf)}'
+
+    (r, info) = _fit(fill_masked_samples(rng, d, np.broadcast_to(fine, d.shape)), np.broadcast_to(good, (len(d), C, nt)), None, h, nf)
+    (r2, info2) = _fit(r[HARD_NBASE:].astype(np.float32), np.broadcast_to(good, (HARD_NNOISE, C, nt)), None, h, nf)
+    assert np.isfinite(r).all() and np.isfinite(r2).all(), f'joint fit: residual is not finite, {where}'
+    assert (r[:, ~fine] == 0).all(), f'joint fit: residual is not 0 at a bad sample, {where}'
+
+    norm = lambda a: np.sqrt((a[:, fine].astype(np.float64)**2).sum(axis=1))
+    converged = np.isin(info['reason'], ('converged', 'nothing_to_solve'))
+    leak = np.where(converged[:HARD_NBASE], np.abs(r[:HARD_NBASE, fine]).max(axis=1) / np.abs(base[:, fine]).max(axis=1), 0.0).max()
+    growth = np.where(info['failed'], 0.0, norm(r) / norm(d)).max()
+    noise_ok = converged[HARD_NBASE:]
+    change = np.where(noise_ok & ~info2['failed'], norm(r2 - r[HARD_NBASE:]) / norm(d[HARD_NBASE:]), 0.0).max()
+    (n, variance, bound) = (int(noise_ok.sum()), 0.0, 1.0)
+    if n >= 64:
+        (variance, bound) = ((r[HARD_NBASE:][noise_ok][:, fine]**2).mean(axis=0).max(), variance_bound(n, int(fine.sum())))
+    if measure is not None:
+        measure.append(dict(kind=kind, leak=leak, growth=growth, change=change, nconverged=n, variance=variance, bound=bound,
+                            flagged=not converged.all(), failed=info['failed'].any()))
+        return
+    assert leak <= LEAK_TOL, f'joint fit: a fraction {leak:.3g} of a baseline is left, although the fit has converged, {where}'
+    assert growth <= 1.0, f"joint fit: the residual has {growth:.3g} times the data's 2-norm, although the fit has not failed, {where}"
+    assert change <= IDEMPOTENCE_TOL, f'joint fit: a second fit changes the residual of noise by {change:.3g} of its norm, {where}'
+    assert variance <= bound, f'joint fit: variance {variance:.3g} > {bound:.3g} at a sample, over {n} beams of white noise, {where}'
 
 
 # The difference between the kernels and the same solver in float64, after the same 1 or 2 iterations, relative to the
@@ -123,24 +320,35 @@ def check_against_exact_fit(rng, weighted, measure=None):
 SAME_ITERATIONS_TOL = 1.0e-4
 
 
+# The relative residual after 1 or 2 iterations, relative to that of the same solver in float64.
+RELATIVE_RESIDUAL_TOL = 0.01
+
+
+def _small_geometry(rng):
+    """A random (nfreq, nfreq_rfi, nt, nt_node, nfreq_intervals) with 32 or 64 mask channels.
+
+    With so many, a fit with a random mask needs more than two iterations."""
+    C = int(rng.choice([32, 64]))
+    h = 32 * int(rng.integers(1, 3))
+    return (C * int(rng.choice([1, 16])), C, h * int(rng.integers(3, 7)), h, int(rng.integers(1, C // 16 + 1)))
+
+
 def _info_problem(rng):
     """One beam for every reason why the solver can stop early. Returns (geom, d, good, reasons)."""
-    (_, F, C, U, P, h, nf) = random_gpu_geometry(rng)
-    nt = h + U + P
+    (F, C, nt, h, nf) = g = _small_geometry(rng)
     reasons = ['limit', 'converged', 'nothing_to_solve', 'nothing_to_solve', 'nothing_to_solve', 'nan']
     B = len(reasons)
     d = rng.normal(size=(B, F, nt)) + rng.uniform(-10, 10, size=(B, F, 1))
     good = rng.uniform(size=(B, C, nt)) >= rng.uniform(0.2, 0.5, size=(B, 1, 1))
     good[1] = True                                         # one iteration is enough for this mask
     d[2] = 0.0
-    At = basis_matrix(nt, nt // h)
-    d[3] = rng.normal(size=(F, At.shape[1])) @ At.T        # the time splines alone explain these data
+    d[3] = random_baseline(rng, 1, F, nt, h, nf)[0]        # the time splines alone explain these data
     good[4] = False
     fine = np.repeat(good, F // C, axis=1)
     d = fill_masked_samples(rng, d.astype(np.float32), fine)
     (f, t) = rng.choice(np.argwhere(fine[5]))
     d[5, f, t] = rng.choice([np.nan, np.inf, -np.inf])     # at a good sample
-    return ((F, C, nt, h, nf), d, good, reasons)
+    return (g, d, good, reasons)
 
 
 def check_solver_info(rng, measure=None):
@@ -166,7 +374,7 @@ def check_solver_info(rng, measure=None):
     if measure is not None:
         measure.append(dict(n=n, rel=rel64, rel_err=abs(rel/rel64 - 1), err=err, failed=bool(info['failed'][0])))
         return
-    assert abs(rel / rel64 - 1.0) <= FAILED_MARGIN, f'relative residual {rel}, expected {rel64}, {where}'
+    assert abs(rel / rel64 - 1.0) <= RELATIVE_RESIDUAL_TOL, f'relative residual {rel}, expected {rel64}, {where}'
     assert info['failed'][0] == (rel > DOCUMENTED_SETTINGS['failed_residual']), where
     assert err <= SAME_ITERATIONS_TOL, f'residual after {n} iterations differs by {err:.3g} (relative), {where}'
     check_settings(d[:1], good[:1], h, nf, n, rel, where)
@@ -194,10 +402,8 @@ def check_cutoffs(rng):
     All samples are good. With the default cutoffs, nothing is left. With a cutoff of 0.5, many splines of one
     family are left out of the fit, so data made of the other family are still removed, but not of this one.
     (In a mask that is the same in all channels, the time fit turns splines in frequency into such splines.)"""
-    (_, F, C, U, P, h, nf) = random_gpu_geometry(rng)
-    nt = h + U + P
-    (At, Af) = (basis_matrix(nt, nt // h), basis_matrix(F, nf))
-    d = np.stack([rng.normal(size=(F, At.shape[1])) @ At.T, Af @ rng.normal(size=(Af.shape[1], nt))]).astype(np.float32)
+    (F, C, nt, h, nf) = _small_geometry(rng)
+    d = np.concatenate(random_baseline(rng, 1, F, nt, h, nf)).astype(np.float32)               # splines in time, splines in frequency
     good = np.ones((2, C, nt), dtype=bool)
     for (kwargs, removed) in ((dict(), (True, True)), (dict(drop_time=0.5), (False, True)), (dict(drop_freq=0.5), (True, False))):
         (r, _) = _fit(d, good, None, h, nf, sequential=True, settings=JointSplineFitSettings(**kwargs))
@@ -260,7 +466,16 @@ def test_joint_spline_fit(iteration=0, rng=None):
     if iteration == 0:
         _check_defaults(rng)
         _check_refusals()
+    check_basis(rng)
+    check_exact_fits(rng)
     for weighted in (False, True):
         check_against_exact_fit(rng, weighted)
+    check_hard_masks(rng)
     check_solver_info(rng)
     check_cutoffs(rng)
+
+
+def test_fit_window(iteration=0):
+    """Three random draws of the C++ test (see the module docstring)."""
+    for _ in range(3):
+        cpp_test_fit_window()

@@ -71,7 +71,7 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 * - &emsp;&#8627;&nbsp;[`JointFitTransform`](JointFitTransform.md)
   - *Subclass.* Base class of the next four transforms, which all fit cubic splines in time and in frequency together. It has what they share: the splines, the data before the block, what happens after a failed fit, and the counters. None of them is part of the old code.
 * - &emsp;&emsp;&#8627;&nbsp;[`JointDetrender`](JointDetrender.md)
-  - *Subclass.* Subtracts the fit. Masked samples become 0. It can use weights, for example the global `W` of `AspirationalVarianceEstimator`: then every good sample counts with weight `W` in the fit, and the result is multiplied by `W`. Its numpy references are `ReferenceJointDetrender` and `ReferenceWeightedJointDetrender`.
+  - *Subclass.* Subtracts the fit. Masked samples become 0. It can use weights, for example the global `W` of `AspirationalVarianceEstimator`: then every good sample counts with weight `W` in the fit, and the result is multiplied by `W`. Its numpy reference is `ReferenceJointDetrender`.
 * - &emsp;&emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](MaskFillingJointDetrender.md)
   - *Subclass.* The other mask filler, in place of a detrender and a `BonsaiMaskFiller`: detrends and fills the mask together (three spline fits, with `BonsaiMaskFiller`'s running variance and weight), so that the variance of the output, also after dedispersion, does not depend on the mask. Its numpy reference is `ReferenceMaskFillingJointDetrender`.
 * - &emsp;&emsp;&#8627;&nbsp;[`CautiousVarianceEstimator`](CautiousVarianceEstimator.md)

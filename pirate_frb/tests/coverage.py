@@ -1584,124 +1584,78 @@ def _sec_chimefrb(rep, ndraw):
              'the driver must launch the chain with the block\'s own beam_id and t0')
     rep.rate('random_chain_layout: no RfiMaskExtractor', no_ext, ndraw, (8, 35), 'nobody takes masks, and put_chunk() must not wait for that')
 
-    # ---- ReferenceJointDetrender's problems
+    # ---- The joint spline fit, and the transforms that use it. Many rows need the kernels on the GPU, and a fit in float64: the tests'
+    # own check functions make a record of every comparison.
 
+    from ..chimefrb import joint_fit_testutils as jft
+    from ..chimefrb import test_cautious_detrender as cdt
+    from ..chimefrb import test_cautious_variance_estimator as cvt
     from ..chimefrb import test_joint_detrender as jdt
-    from ..chimefrb.ReferenceJointDetrender import RCOND, ReferenceJointDetrender, joint_detrend
-
-    # The conditioning rows need the reference's eigendecomposition, so they use a quarter of
-    # the draws (about 5 s at the default count).
-    nspec = max(1, ndraw // 4)
-    rep.section('chimefrb.test_joint_detrender: random_reference_problem()',
-                subtitle=f'{ndraw} draws; the conditioning of the last window in {nspec} of them',
-                consumer='test --cfrb: test_reference_joint_detrender')
-
-    (coarse, chain, p0, weighted, empty, wellcond, dropped) = (0, 0, 0, 0, 0, 0, 0)
-    for i in range(ndraw):
-        prob = jdt.random_reference_problem(rng)
-        (F, h, U, P, nf) = (prob['nfreq'], prob['nt_node'], prob['nt_unpadded'], prob['nt_postpadding'],
-                            prob['nfreq_intervals'])
-        blocks = prob['blocks']
-        coarse += (prob['nfreq_rfi'] < F)
-        chain += (len(blocks) >= 2)
-        p0 += (P == 0)
-        weighted += (blocks[-1][2] is not None)
-        empty += any((not g.any()) for (_, g, _) in blocks)
-        if i < nspec:
-            ref = ReferenceJointDetrender(F, U, P, h, nf)
-            pstate = ref.initial_pstate()
-            for (d, g, w) in blocks[:-1]:
-                (_, pstate) = ref.apply(d, g, pstate, w)
-            (_, lam) = joint_detrend(*ref.window(*blocks[-1][:2], pstate, blocks[-1][2]), h, nf)
-            wellcond += (lam.size > 0) and (lam[lam > RCOND].min() >= 1.0e-6)
-            dropped += ((lam <= RCOND) & (lam > jdt.ROUNDOFF_NULL)).any()
-
-    rep.rate('nfreq_rfi < nfreq', coarse, ndraw, (40, 80), 'a mask channel covers several channels')
-    rep.rate('a chain of 2 or more blocks', chain, ndraw, (40, 90), 'the lookback carried in pstate')
-    rep.rate('nt_postpadding = 0', p0, ndraw, (20, 50), 'the window ends at the block')
-    rep.rate('weights W given (last block)', weighted, ndraw, (35, 65), 'the weighted fit, X = M W')
-    rep.rate('a block with no good sample', empty, ndraw, (3, 30), 'nothing to fit; the output is 0')
-    rep.rate('well conditioned: smallest kept eigenvalue >= 1e-6', wellcond, nspec, (40, 90),
-             'the comparisons are held to 1e-10')
-    rep.rate('an eigenvalue dropped above the roundoff level', dropped, nspec, (0, 30),
-             'the cutoff of the pseudo-inverse acts on a real direction')
-
-    # ---- JointDetrender's forced flag (test_joint_detrender)
-
-    rep.section('chimefrb.test_joint_detrender: _check_forced_flag()', subtitle=f'{ndraw} draws',
-                consumer='test --cfrb: test_joint_detrender')
-    (nfail, nflag) = (0, 0)
-    for _ in range(ndraw):
-        geom = jdt.random_gpu_geometry(rng)
-        (B, F, C, U, P, h, nf) = geom
-        limit = jdt.random_forced_limit(rng)
-        good = rng.uniform(size=(C, U + P)) >= rng.uniform(0.2, 0.5)      # as _random_block()'s masked beams
-        x = np.repeat(good, F // C, axis=0).astype(np.float64)
-        rel = jdt.solver_relative_residual(rng.normal(size=(F, U + P)), x, h, nf, limit)
-        nflag += (rel > jdt.KERNEL_CG_TOL)
-        nfail += (rel > jdt.KERNEL_FAILED_RELRES)
-    rep.rate('flagged', nflag, ndraw, (99, 100), 'the forced flag (1 or 2 iterations)')
-    rep.rate('failed', nfail, ndraw, (55, 90), 'above the failure threshold; the others are flagged only')
-
-    # ---- The CUDA kernels' problems (test_joint_detrender_kernels)
-
-    # The window rows run the test's own comparison (the kernels on the GPU and the reference's
-    # eigendecomposition, about 0.7 s per draw), so they use a tenth of the draws.
-    nwin = max(1, ndraw // 10)
-    rep.section('chimefrb.test_joint_detrender: random_kernel_problem(), check_kernel_properties()',
-                subtitle=f'{ndraw} draws; the windows of {nwin} chains through the kernels; {nwin} property windows',
-                consumer='test --cfrb: test_joint_detrender_kernels')
-
-    (rf1, h64, h128, multi, nf2, nf5) = (0, 0, 0, 0, 0, 0)
-    kinds = {k: 0 for k in jdt.KERNEL_MASK_KINDS}
-    for _ in range(ndraw):
-        prob = jdt.random_kernel_problem(rng)
-        rf1 += (prob['nfreq_rfi'] == prob['nfreq'])
-        h64 += (prob['nt_node'] == 64)
-        h128 += (prob['nt_node'] == 128)
-        multi += (prob['nbeams'] >= 2)
-        nf2 += (prob['nfreq_intervals'] >= 2)
-        nf5 += (prob['nfreq_intervals'] >= 5)
-        kinds[prob['kinds'][0]] += 1
-
-    rep.rate('nfreq_rfi = nfreq (the RF = 1 tile)', rf1, ndraw, (20, 60), 'the position in rfi_21_03_07_nested_box.yml, 1024 channels')
-    rep.rate('nt_node = 64', h64, ndraw, (20, 50), 'a second node spacing below 128 (runtime nt_node)')
-    rep.rate('nt_node = 128', h128, ndraw, (4, 20), 'the kernels\' path for production\'s spacings (128 k)')
-    rep.rate('2 or more beams', multi, ndraw, (12, 40), 'beams with different masks in one launch')
-    rep.rate('nfreq_intervals >= 2', nf2, ndraw, (50, 85), 'interior frequency nodes (rows straddling a node)')
-    rep.rate('nfreq_intervals >= 5', nf5, ndraw, (4, 20), 'up to the kernels\' 7 (production: 6)')
-    for (k, band) in zip(jdt.KERNEL_MASK_KINDS, ((35, 65), (10, 30), (3, 15), (3, 15), (3, 15), (3, 15))):
-        rep.rate(f'beam 0 mask: {k}', kinds[k], ndraw, band, 'a mask family of the comparison')
-
-    recs = []
-    for _ in range(nwin):
-        jdt.check_kernels_against_reference(jdt.random_kernel_problem(rng), measure=recs)
-    well = [r for r in recs if r['well']]
-    rep.rate('windows compared with the reference', sum(not r['failed'] for r in well), len(recs), (45, 90),
-             'well constrained, and the fit has not failed: held to the stopping rule\'s bound')
-    rep.rate('well constrained, with a lookback (block 2 or 3)', sum(r['k'] > 0 for r in well), len(recs), (25, 70),
-             'the kernels\' lookback in pstate against the explicit one')
-    rep.rate('well constrained and flagged', sum(r['flag'] > 0 for r in well), len(recs), (1, 15),
-             'a slow window (CG did not converge in 16): CG\'s bound after 16 iterations')
-    rep.rate('well constrained, must not be flagged', sum(r['must_converge'] for r in well), len(recs), (20, 70),
-             'kernel_must_converge(): a flag there is a failure')
-
-    props = []
-    for _ in range(nwin):
-        jdt.check_kernel_properties(rng, measure=props)
-    rep.rate('property window: variance checked (64 or more unflagged noise beams)',
-             sum(p['nconv'] >= 64 for p in props), len(props), (40, 90), 'the Monte Carlo variance bound')
-    rep.rate('property window: some beams flagged', sum(any(p['flags']) for p in props), len(props),
-             (15, 95), 'flagged beams: only finiteness, the mask rule and the output norm are checked')
-    rep.rate('property window: some beams failed', sum(any(p['failed']) for p in props), len(props),
-             (3, 60), 'the failure rule beyond a flag; failed beams: only finiteness and the mask rule')
-
-    # ---- The fit alone (test_joint_spline_fit)
-
     from ..chimefrb import test_joint_spline_fit as jsft
+    from ..chimefrb import test_mask_filling_joint_detrender as mft2
 
-    rep.section('chimefrb.test_joint_spline_fit: check_against_exact_fit(), check_solver_info()',
-                subtitle=f'{nwin} draws with weights and {nwin} without; {nwin} fits that stop after 1 or 2 iterations',
+    rep.section('chimefrb.joint_fit_testutils: random_geometry(), random_stream()', subtitle=f'{ndraw} draws',
+                consumer='test --cfrb: check_stream(), for JointDetrender, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender')
+    streams = [jft.random_stream(rng, nfits=2, noise=(i % 2 == 0)) for i in range(ndraw)]
+    geometries = [s.geometry for s in streams]
+    rep.rate('nfreq_rfi = nfreq', sum(C == F for (B, F, C, U, P, h, nf) in geometries), ndraw, (30, 70), 'the kernels for one channel per mask channel, as in the RFI removal')
+    rep.rate('nt_node = 64', sum(g[5] == 64 for g in geometries), ndraw, (20, 50), 'a second node spacing below 128')
+    rep.rate('nt_node = 128', sum(g[5] == 128 for g in geometries), ndraw, (7, 25), 'the kernels\' path for the node spacings in production')
+    rep.rate('2 or more beams', sum(g[0] > 1 for g in geometries), ndraw, (35, 65), 'beams with different masks in one launch')
+    rep.rate('nfreq_intervals >= 5', sum(g[6] >= 5 for g in geometries), ndraw, (15, 45), 'up to the kernels\' 7 (production: 6)')
+    for (kind, band) in zip(jft.MASK_KINDS, ((30, 60), (10, 30), (3, 15), (3, 15), (3, 15), (3, 15), (1, 12))):
+        rep.rate(f'mask of beam 0: {kind}', sum(s.kinds[0] == kind for s in streams), ndraw, band, '')
+    rep.rate('a fit made to fail', sum(s.fail.any() for s in streams), ndraw, (12, 40), 'what follows a failure')
+    rep.rate('a limit of 1 or 2 iterations', sum(s.max_iterations > 0 for s in streams), ndraw, (10, 32), 'fits really fail, or are only flagged')
+    rep.rate('t0 = 0', sum(s.t0 == 0 for s in streams), ndraw, (7, 25), 'a lookback before the time origin')
+    in_two = [any(not np.isfinite(s.data[b, :, k*s.geometry[3]:k*s.geometry[3] + s.geometry[4]]).all() for b in range(s.geometry[0]) for k in (1, 2)) for s in streams]
+    rep.rate('NaN or infinity in the postpadding of one block and in the next one', sum(in_two), ndraw, (3, 25), 'both blocks fail, if the masks keep it')
+
+    big = [jft.random_geometry(rng, large=True) for _ in range(ndraw)]
+    rep.rate('large: window > 1024 samples, nfreq > 256, nt_node > 128', sum((h + U + P > 1024) and (F > 256) and (h > 128) for (B, F, C, U, P, h, nf) in big), ndraw, (100, 100),
+             'the second block of every kernel in time and frequency; more than 32 mask words, segments')
+    rep.rate('large: nfreq not a multiple of 256', sum((g[1] % 256) > 0 for g in big), ndraw, (100, 100), 'a last block that is not full')
+    rep.rate('large: nfreq > 1000', sum(g[1] > 1000 for g in big), ndraw, (10, 35), '')
+
+    nwin = max(1, ndraw // 5)
+    nlarge = max(1, ndraw // 50)
+    for (mod, name) in ((jdt, 'JointDetrender'), (mft2, 'MaskFillingJointDetrender'), (cvt, 'CautiousVarianceEstimator'), (cdt, 'CautiousDetrender')):
+        rep.section(f'chimefrb.{mod.__name__.split(".")[-1]}: check_kernels()', subtitle=f'the windows of {nwin} streams through the kernels, and of {nlarge} large ones',
+                    consumer=f'test --cfrb: {name} against its numpy reference')
+        streams = []
+        for _ in range(nwin):
+            streams.append([])
+            mod.check_kernels(rng, measure=streams[-1])
+        recs = sum(streams, [])
+        (n, nfits) = (len(recs), len(recs[0]['well']))
+        rate = lambda label, f, band, why: rep.rate(label, sum(bool(f(r)) for r in recs), n, band, why)
+        for i in range(nfits):
+            rate(f'fit {i+1} is compared', lambda r: r['well'][i] and not r['fail'][:i+1].any(), ((25 if (mod is cdt) else 40, 85), (25, 80))[i],
+                 'the window is well constrained, and the fit has not failed')
+        rate('the same for fit 1, with a lookback', lambda r: r['well'][0] and r['lookback'] and not r['fail'][0], (12, 60), 'the persistent state')
+        rate('well constrained, after a failure in the block before', lambda r: r['well'][0] and (r['k'] > 0) and not r['lookback'], (0.5, 15), 'fitted without a lookback')
+        rate('NaN or infinity at a good sample', lambda r: not r['finite'], (3, 25), 'the fit must fail')
+        rate('a fit really fails, on finite data', lambda r: r['finite'] and r['failed'].any(), (2, 30), '')
+        rate('well constrained and flagged', lambda r: any(w and f for (w, f) in zip(r['well'], r['flags'])), (3, 35), 'a slow fit: the tolerance depends on the number of iterations')
+        rate('must converge', lambda r: all(r['must_converge']), (5, 60), 'a flag is then an error')
+        mixed = sum(any(len({r['fail'].any() for r in stream if r['k'] == k}) == 2 for k in range(jft.STREAM_NBLOCKS)) for stream in streams)
+        rep.rate('streams in which only some beams fail in a launch', mixed, nwin, (3, 40), 'a failure must not touch the other beams')
+        if mod is jdt:
+            rate('more than 16 iterations', lambda r: r['iterations'].max() > 16, (0.5, 12), 'above the limit without weights')
+        if mod is mft2:
+            rate('fit 2 alone really fails', lambda r: (r['failed'][0] == 0) and (r['failed'][1] > 0), (0.3, 10), 'after a good fit 1')
+        if mod in (mft2, cdt):
+            rate('a channel at the variance floor', lambda r: r['floored'] > 0, (60, 98) if (mod is cdt) else (35, 75), 'the variances V and Nhat differ')
+        if mod is cvt:
+            rate('a sum of squares that overflows', lambda r: r['overflow'], (1, 20), 'the segment counts as masked')
+        recs = []
+        for _ in range(nlarge):
+            mod.check_kernels(rng, large=True, measure=recs)
+        for i in range(nfits):
+            rep.rate(f'large windows: fit {i+1} is compared', sum(r['well'][i] and not r['fail'][:i+1].any() for r in recs), len(recs), (30, 100), '')
+
+    rep.section('chimefrb.test_joint_spline_fit: check_against_exact_fit(), check_hard_masks(), check_solver_info()',
+                subtitle=f'{nwin} draws with weights and {nwin} without; {nwin} hard masks; {nwin} fits that stop after 1 or 2 iterations',
                 consumer='test --cfrb: test_joint_spline_fit')
     for (weighted, what) in ((False, 'no weights'), (True, 'weights')):
         recs = []
@@ -1709,103 +1663,35 @@ def _sec_chimefrb(rep, ndraw):
             jsft.check_against_exact_fit(rng, weighted, measure=recs)
         well = [r for r in recs if r['well']]
         rep.rate(f'{what}: windows well constrained', len(well), len(recs), (45, 95), 'compared with the exact fits')
-        rep.rate(f'{what}: 7 to 15 node intervals, and well constrained', sum(r['is_long'] for r in well), len(recs), (3, 30),
-                 'the longest windows')
+        rep.rate(f'{what}: 7 to 15 node intervals, and well constrained', sum(r['is_long'] for r in well), len(recs), (5, 35), 'the longest windows')
+        rep.rate(f'{what}: not well constrained, but converged', sum('orthogonal' in r for r in recs), len(recs), (3, 40), 'only orthogonality to the frequency splines is checked')
         rep.rate(f'{what}: the joint and the sequential fit differ by more than the tolerance',
                  sum(r['difference'] > r['tol'] for r in well), len(recs), (20, 85), 'masks and weights that tell the two apart')
     recs = []
     for _ in range(nwin):
+        jsft.check_hard_masks(rng, measure=recs)
+    rep.rate('hard mask: variance checked (64 or more beams of noise have converged)', sum(r['nconverged'] >= 64 for r in recs), len(recs), (40, 100), '')
+    rep.rate('hard mask: some beams have not converged', sum(r['flagged'] for r in recs), len(recs), (15, 95), '')
+    recs = []
+    for _ in range(nwin):
         jsft.check_solver_info(rng, measure=recs)
-    rep.rate('the fit has failed', sum(r['failed'] for r in recs), len(recs), (50, 95), 'its residual is returned all the same')
+    rep.rate('1 or 2 iterations: the fit has failed', sum(r['failed'] for r in recs), len(recs), (50, 95), 'its residual is returned all the same')
 
-    # ---- The mask-filling joint detrender's recipe (test_mask_filling_recipe)
-
-    from ..chimefrb import test_mask_filling_joint_detrender as mft2
-
-    rep.section('chimefrb.test_mask_filling_joint_detrender: random_recipe_problem()', subtitle=f'{ndraw} draws',
-                consumer='test --cfrb: test_mask_filling_recipe')
-    (binds, noest, masked, dead) = (0, 0, 0, 0)
+    rep.section('chimefrb.test_mask_filling_joint_detrender: random_recipe(), check_invisibility()', subtitle=f'{ndraw} draws; {nlarge} Monte Carlo runs',
+                consumer='test --cfrb: test_mask_filling_joint_detrender')
+    recs = []
     for _ in range(ndraw):
-        (ref, m, V, W) = mft2.random_recipe_problem(rng)
-        (vbar, w2, _) = ref.noise_model(V, np.stack([V[:, -1]] * 3))
-        binds += ((V > 0) & (V < ref.variance_floor * vbar)).any()
-        noest += (V == 0).any()
-        masked += (m.mean() < 0.98)
-        dead += (W == 0).any()
-    rep.rate('the variance floor binds somewhere', binds, ndraw, (40, 90),
-             'the variance of n\'\' differs from V and from Nhat only then')
-    rep.rate('a channel without an estimate (V = 0)', noest, ndraw, (12, 40), 'gets the median, not the floor')
-    rep.rate('more than 2% masked', masked, ndraw, (70, 100), 'a mask that could be visible')
-    rep.rate('a dead channel (W = 0)', dead, ndraw, (30, 70), 'left out of the outer fit')
-
-    # ---- The mask-filling joint detrender's kernels (test_mask_filling_kernels, test_mask_filling_properties)
-
-    rep.section('chimefrb.test_mask_filling_joint_detrender: random_filling_problem(), check_filling_chain()',
-                subtitle=f'{ndraw} draws; the windows of {nwin} chains through the kernels',
-                consumer='test --cfrb: test_mask_filling_kernels, test_mask_filling_properties')
-    probs = [mft2.random_filling_problem(rng) for _ in range(ndraw)]
-    rep.rate('nt_node = 32', sum(p['geom'][5] == 32 for p in probs), ndraw, (25, 75), 'a warp of pass 1 holds lookback and block')
-    rep.rate('nt_node = 64', sum(p['geom'][5] == 64 for p in probs), ndraw, (15, 55), '')
-    rep.rate('nt_node = 128', sum(p['geom'][5] == 128 for p in probs), ndraw, (3, 35), 'the kernels\' path for production\'s spacings')
-    rep.rate('2 or more beams', sum(p['geom'][0] > 1 for p in probs), ndraw, (15, 45), 'failed and good beams in one launch')
-    rep.rate('fast rates (w_clamp >= 0.05)', sum(p['rates'][1] >= 0.05 for p in probs), ndraw, (35, 65), 'V and W vary within a window')
-    rep.rate('a fit made to fail', sum(p['fail'].any() for p in probs), ndraw, (20, 60), 'what follows a failure')
-    rep.rate('a beam with nothing to solve', sum(any(k != 'noise' for k in p['kinds']) for p in probs), ndraw, (10, 40), 'must not be flagged')
-    rep.rate('t0 = 0', sum(p['t0'] == 0 for p in probs), ndraw, (7, 25), 'a lookback before the time origin')
-    (recs, nmixed) = ([], 0)
-    for p in probs[:nwin]:
-        r = []
-        mft2.check_filling_chain(p, measure=r)
-        nmixed += any(len({x['fail1'] or x['fail2'] for x in r if x['k'] == k}) == 2 for k in range(mft2.FILLING_NBLOCKS))
-        recs += r
-    for (i, band) in ((1, (45, 90)), (2, (30, 80)), (3, (65, 100))):
-        rep.rate(f'windows where fit {i} is well constrained', sum(r[f'well{i}'] for r in recs), len(recs), band, 'compared with the reference')
-    rep.rate('windows with a channel at the variance floor', sum(r['floored'] > 0 for r in recs), len(recs), (20, 65),
-             'Nhat and V differ')
-    rep.rate('chains with a launch in which only some beams fail', nmixed, nwin, (2, 40), 'a failure must not touch the other beams')
-    rep.rate('windows without a median variance', sum(r['vbar'] == 0 for r in recs), len(recs), (4, 35), 'no channel has an estimate: output 0')
+        (ref, m, V, W) = mft2.random_recipe(rng)
+        end = np.sort(V[V[:, -1] > 0, -1])
+        recs.append((((V > 0) & (V < ref.variance_floor * end[(len(end) - 1) // 2])).any(), (V == 0).any(), m.mean() < 0.98, (W == 0).any()))
+    for (label, k, band, why) in zip(('the variance floor binds somewhere', 'a channel without an estimate (V = 0)', 'more than 2% masked', 'a dead channel (W = 0)'),
+                                     np.sum(recs, axis=0), ((40, 90), (12, 40), (70, 100), (30, 70)),
+                                     ("the variance of n'' differs from V and from Nhat only then", 'gets the median, not the floor', 'a mask that could be visible', 'left out of the last fit')):
+        rep.rate(label, int(k), ndraw, band, why)
     recs = []
-    for _ in range(nwin):
-        mft2.check_failures(rng, measure=recs)
-    rep.rate('check_failures(): fit 2 alone fails', sum(r['jump'] == [0, 1] for r in recs if r['block'] == 0), nwin, (15, 65),
-             'a real failure of fit 2 after a good fit 1')
-    recs = []
-    for _ in range(nwin):
+    for _ in range(2 * nlarge):
         mft2.check_invisibility(rng, measure=recs)
-    rep.rate('invisibility: boxcars compared', round(100 * sum(r['safe'] for r in recs)), 100 * len(recs), (60, 100),
-             'the others touch a sample whose frequency fit may drop a mode')
-
-    # ---- The variance estimator with a spline fit (test_cautious_variance_estimator)
-
-    from ..chimefrb import test_cautious_variance_estimator as cvt
-
-    rep.section('chimefrb.test_cautious_variance_estimator: random_estimator_problem(), check_estimator_chain()',
-                subtitle=f'the windows of {nwin} chains through the kernels', consumer='test --cfrb: test_cautious_variance_estimator')
-    recs = []
-    for _ in range(nwin):
-        cvt.check_estimator_chain(cvt.random_estimator_problem(rng), measure=recs)
-    rep.rate('windows well constrained', sum(r['well'] for r in recs), len(recs), (45, 90), 'and the fit has not failed: the sums of squares are compared with the reference')
-    rep.rate('NaN or infinity at a good sample', sum(r['bad'] for r in recs), len(recs), (2, 20), 'the fit fails, V is held')
-    rep.rate('the solver failed, on finite data', sum((r['failed'] > 0) and not r['bad'] for r in recs), len(recs), (1, 20), 'the same')
-    rep.rate('a well-constrained window whose lookback was dropped', sum(r['well'] and r['look_dropped'] for r in recs), len(recs), (3, 30),
-             'the block after a failure')
-    rep.rate('a sum of squares that overflows', sum(r['overflow'] for r in recs), len(recs), (3, 20), 'the segment counts as masked')
-
-    # ---- The cautious pipeline's detrender (test_cautious_detrender)
-
-    from ..chimefrb import test_cautious_detrender as cdt
-
-    rep.section('chimefrb.test_cautious_detrender: random_cautious_problem(), check_cautious_chain()',
-                subtitle=f'the windows of {nwin} chains through the kernels', consumer='test --cfrb: test_cautious_detrender_kernels')
-    recs = []
-    for _ in range(nwin):
-        cdt.check_cautious_chain(cdt.random_cautious_problem(rng), measure=recs)
-    rep.rate('windows well constrained', sum(r['well'] for r in recs), len(recs), (30, 80), 'the fit is compared with the reference')
-    rep.rate('NaN or infinity at a good sample', sum(r['bad'] for r in recs), len(recs), (1, 25), 'the fit fails')
-    rep.rate('the solver failed, on finite data', sum((r['failed'] > 0) and not r['bad'] for r in recs), len(recs), (0.5, 45), 'the same')
-    rep.rate('a dead channel', sum(r['dead'] for r in recs), len(recs), (15, 65), 'it must be part of the final detrend')
-    rep.rate('a channel below the floor in the next lookback', sum(r['floor on the lookback'] for r in recs), len(recs), (35, 90),
-             'the factor must be kept, not computed again')
+    rep.rate('invisibility: boxcars compared', round(100 * sum(r['safe'] for r in recs)), 100 * len(recs), (60, 100), 'the others touch a sample whose frequency fit may drop a mode')
 
     # ---- The aspirational pipeline's variance estimator (test_aspirational_variance_estimator)
 
@@ -1824,48 +1710,6 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('a vbin below the limit of the band only', sum(r['band_rule'] for r in recs), len(recs), (8, 45), 'the same')
     rep.rate('more than 1% of the times skipped', sum(r['skipped'] > 0.01 for r in recs), len(recs), (0, 20),
              'sigma is at the threshold, so nothing is compared')
-
-    # ---- The detrender with weights (test_weighted_joint_detrender, test_weighted_joint_detrender_noise)
-
-    from ..chimefrb import test_weighted_joint_detrender as wjt
-
-    rep.section('chimefrb.test_weighted_joint_detrender: random_weighted_problem(), check_weighted_stream()',
-                subtitle=f'the windows of {nwin} streams through the kernels; {nwin} noise tests', consumer='test --cfrb: test_weighted_joint_detrender')
-    recs = []
-    for _ in range(nwin):
-        wjt.check_weighted_stream(wjt.random_weighted_problem(rng), measure=recs)
-    used = [r for r in recs if not (r['failed'] or r['forced'])]
-    rep.rate('compared with the reference', sum(r['well'] for r in used), len(recs), (40, 80), 'the window is well constrained, and the fit has not failed')
-    rep.rate('the same, with a lookback (block 2 or 3)', sum(r['well'] and r['k'] > 0 for r in used), len(recs), (25, 60), 'the state, and the weights before the block')
-    rep.rate('not well constrained, but converged', sum((not r['well']) and (not r['flag']) for r in used), len(recs), (4, 35),
-             'only orthogonality to the frequency splines is checked')
-    rep.rate('a fit that the test makes fail', sum(r['forced'] for r in recs), len(recs), (2, 20), 'output 0, RFI mask cleared, and no lookback for the next block')
-    rep.rate('more than 16 iterations', sum(r['iterations'] > 16 for r in recs), len(recs), (0.5, 12), 'above the limit of the other transforms')
-    noise = []
-    for i in range(nwin):
-        wjt.test_weighted_joint_detrender_noise(i, rng, measure=noise)
-    rep.rate('noise test: variance checked', len(noise), nwin, (75, 100), 'the window is well constrained, and enough beams have converged')
-
-    # ---- Large windows (test_joint_detrender_large, test_mask_filling_large)
-
-    nlarge = max(1, nwin // 4)
-    rep.section('chimefrb.test_joint_detrender: random_large_shape()',
-                subtitle=f'{ndraw} draws; the windows of {nlarge} chains of each kind through the kernels',
-                consumer=f'test --cfrb: test_joint_detrender_large, test_mask_filling_large (1 iteration in {jdt.LARGE_EVERY})')
-    shapes = [jdt.random_large_shape(rng) for _ in range(ndraw)]
-    big = [(rf, h, h + U + Pp, F) for (rf, h, U, Pp, F, nf, B) in shapes]
-    rep.rate('window > 1024 samples, nfreq > 256, nt_node > 128', sum((T > 1024) and (F > 256) and (h > 128) for (rf, h, T, F) in big),
-             ndraw, (100, 100), 'the second block of every kernel in time and frequency; more than 32 mask words, segments')
-    rep.rate('nfreq not a multiple of 256', sum((F % 256) > 0 for (rf, h, T, F) in big), ndraw, (100, 100), 'a last block that is not full')
-    rep.rate('nfreq > 1000', sum(F > 1000 for (rf, h, T, F) in big), ndraw, (10, 35), '')
-    rep.rate('nfreq_rfi = nfreq (the RF = 1 tile)', sum(rf == 1 for (rf, h, T, F) in big), ndraw, (25, 55), '')
-    (recs, recs2) = ([], [])
-    for _ in range(nlarge):
-        jdt.check_kernels_against_reference(jdt.random_kernel_problem(rng, jdt.random_large_shape(rng)), measure=recs, window=jdt.LargeKernelWindow)
-        mft2.check_filling_chain(mft2.random_filling_problem(rng, jdt.random_large_shape(rng)), measure=recs2, window=jdt.LargeKernelWindow)
-    rep.rate('JointDetrender: windows compared with the reference', sum(r['well'] for r in recs), len(recs), (50, 100), 'LargeKernelWindow.well')
-    for i in (1, 2, 3):
-        rep.rate(f'MaskFillingJointDetrender: windows where fit {i} is compared', sum(r[f'well{i}'] for r in recs2), len(recs2), (35, 100), '')
 
 
 def report_coverage(select=(), scale=1.0):

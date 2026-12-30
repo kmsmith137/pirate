@@ -10,8 +10,8 @@ import tempfile
 import numpy as np
 
 from .fit_cases import CASE_NAMES, EXACT_RELRES, _table_row, make_case, read_window, run_case
-from .ReferenceJointDetrender import joint_detrend_cg
-from .test_joint_detrender import _kernel_mask, random_fit_weights
+from .joint_fit_testutils import random_mask, random_weights
+from .ReferenceJointSplineFit import joint_detrend_cg
 from .test_pipeline import _expect_raise
 from .testutils import default_rng
 from .utils import unpack_rfi_mask
@@ -89,8 +89,8 @@ def check_cg_on_gpu(rng, measure=None):
     """joint_detrend_cg() of cupy arrays against the same of numpy arrays, on a small random window."""
     import cupy as cp
     (nfreq, nt, nt_node, nfreq_intervals) = (16 * int(rng.integers(2, 6)), 32 * int(rng.integers(3, 9)), 32, 2)
-    good = np.repeat(_kernel_mask(rng, 'well', nfreq // 16, nt), 16, axis=0)
-    x = good * np.repeat(random_fit_weights(rng, 1, nfreq, nt // 32)[0].astype(np.float64), 32, axis=1)
+    good = np.repeat(random_mask(rng, 'well', nfreq // 16, nt), 16, axis=0)
+    x = good * np.repeat(random_weights(rng, 1, nfreq, nt // 32)[0].astype(np.float64), 32, axis=1)
     d = rng.normal(size=(nfreq, nt)) + rng.uniform(-10, 10, size=(nfreq, 1))
     (want, info) = joint_detrend_cg(d, x, nt_node, nfreq_intervals)
     (out, info_gpu) = joint_detrend_cg(cp.asarray(d), cp.asarray(x), nt_node, nfreq_intervals)

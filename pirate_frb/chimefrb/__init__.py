@@ -87,27 +87,25 @@ from .ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper
 
-# The numpy reference of the joint time + frequency detrender, JointDetrender without weights: the oracle its
-# implementations are tested against. Its basis functions (basis_matrix() and friends) are not
-# re-exported either.
+# The numpy references of the transforms with a joint spline fit. What they share (the splines, the exact fits, and one block of
+# a transform) is in ReferenceJointSplineFit.py, and is not re-exported either.
+#
+# The detrender, with or without weights.
 from .ReferenceJointDetrender import ReferenceJointDetrender
 
-# The numpy reference of the detrender that also fills the mask: the joint detrender's fits, bonsai's
-# variance estimator and simulated noise, combined so that the output does not depend on the mask.
+# The detrender that also fills the mask: joint fits, bonsai's variance estimator and simulated noise, combined so that
+# the output does not depend on the mask.
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 
-# The numpy reference of the running variance per channel: the joint detrender's fit, and bonsai's variance estimator.
+# The running variance per channel: a joint fit, and bonsai's variance estimator.
 from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
 
-# The numpy reference of the detrender that uses these variances: a mask fill, every channel scaled to a slowly varying
+# The detrender that uses these variances: a mask fill, every channel scaled to a slowly varying
 # variance, and a second detrender with equal weights.
 from .ReferenceCautiousDetrender import ReferenceCautiousDetrender
 
-# The numpy reference of the other variance estimator, which follows fast changes of the noise, and computes weights.
+# The numpy reference of the other variance estimator, which follows fast changes of the noise, and computes weights. It has no fit.
 from .ReferenceAspirationalVarianceEstimator import ReferenceAspirationalVarianceEstimator
-
-# The numpy reference of the detrender that uses these weights, both in the fit and in its output.
-from .ReferenceWeightedJointDetrender import ReferenceWeightedJointDetrender
 
 # The transform that marks where a chain's RFI mask is taken, and copies it out (python, on
 # GpuPythonTransform).

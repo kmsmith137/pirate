@@ -1,1367 +1,248 @@
-"""Randomized unit tests for the joint time + frequency spline detrender.
+"""Randomized unit tests for JointDetrender, with and without weights, and for its numpy reference.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
-``test_reference_joint_detrender()`` checks ReferenceJointDetrender, the numpy oracle, on small
-random problems: a chain of blocks of one beam, with random masks (nfreq == nfreq_rfi and
-nfreq/nfreq_rfi > 1), weights W (often None, i.e. 1), and intensity. It checks
+- check_reference(): ReferenceJointDetrender on a stream of blocks, against exact fits to windows that the test cuts out of the whole stream.
+  So the lookback, and what follows from a failed fit, are tested here for all references, since they have the same base class.
+- check_kernels(): the CUDA kernels against the reference, on a random stream (check_stream() in joint_fit_testutils.py).
+- check_iteration_limit(): with weights, the solver goes on after 16 iterations.
+- check_noise(): the variance of the output for noise and weights 1/variance (Monte Carlo).
+- check_in_rfi_removal(): inside an RfiMaskPipeline, a failed fit clears the RFI mask of the whole chain.
+- check_with_variance_estimator(): the chain with AspirationalVarianceEstimator, which makes the weights.
 
-  - each block's output against the same projection on the EXPLICIT window (the previous
-    block's last unpadded node interval, then the block): the lookback carried in pstate is
-    the right data. The first block starts from the zero pstate, and its explicit window is
-    the block alone, so this also checks that a zero pstate means "no lookback";
-    The explicit windows are built by the test, not by the reference;
-  - one window against an INDEPENDENT dense solve: an SVD of the explicit weighted design
-    matrix (rows: the valid samples; columns: every spline), with the documented cutoff;
-  - the normal equations A^T X out = 0, idempotence, and that an in-model baseline is removed,
-    the first and last in the span the cutoff retains (DenseProjection says why);
-  - that the intensity at masked samples (NaN, infinities, 1e30) changes nothing;
-  - joint_detrend_cg(), the reference for windows too large for a dense solve, against it;
-  - the spline basis on its own (cubics reproduced exactly, C^1 at the nodes), which the dense
-    solve shares with the reference.
-
-All comparisons are float64 roundoff, relative to the largest |intensity| at a valid sample,
-with a tolerance that grows with the conditioning of the fit (see _tolerance()): 1e-10 when the
-valid samples constrain every retained spline well, larger where the random mask leaves a
-direction nearly unconstrained, as dense linear algebra must.
-
-``test_joint_detrender()`` checks what JointDetrender promises whatever computes it: the
-yaml round trip and the keys it refuses, a forced convergence flag (a small iteration limit), which flagged
-solves have failed (against the solver run in float64) and what follows
-from a failure, a NaN at a good sample (check_nan_in_good_data()), and running inside a Pipeline and an
-RfiMaskPipeline. (test_joint_fit_transform.py has the constructor's checks.) JointDetrender is
-never put in the random chains of the container and driver tests (test_pipeline,
-test_chime_pipeline), whose comparisons are bitwise.
-
-``test_joint_detrender_kernels()`` checks JointDetrender's CUDA kernels against the
-reference: random chains of blocks with the kernels' pstate carried, compared block by block
-with the projection on the explicit window, within a tolerance derived from the kernels'
-stopping rule and float32 rounding (kernel_tolerance()); and, on hard masks where the kernels drop
-modes and the reference is no oracle, the properties that still hold (an in-model baseline
-removed, output variance not above 1, idempotence). The section comment
-above check_kernels_against_reference() has the details.
-
-``test_joint_detrender_large()`` repeats the comparison with the reference on windows of thousands of
-samples and up to about 1000 channels (LARGE_SHAPES). The kernels split their work into blocks of 512
-samples or 256 channels, and have loops over 32 mask words or segments, which the small windows never leave.
-
-``test_fit_window()`` tests the C++ class FitWindow, which all transforms with a joint fit use: the forms in which it can
-write its result, and what follows from a failed fit. It is written in C++ (FitWindow::test() in JointSplineFit.cu).
-
-The same fit with weights, and the sequential fit, are tested in test_joint_spline_fit.py.
+The fit is tested in test_joint_spline_fit.py, and the yaml form and the arguments in test_joint_fit_transform.py.
 """
 
 import numpy as np
-import scipy.linalg
-import yaml
 
-from . import JointDetrender, JointSplineFitSettings, Pipeline, PipelineContext, RfiMaskPipeline
-from .ReferenceJointDetrender import (RCOND, ReferenceJointDetrender, basis, basis_matrix, gram_matrices, hermite,
-                                      joint_detrend, joint_detrend_cg)
+from ..pirate_pybind11 import DedispersionConfig
+from . import AspirationalVarianceEstimator, JointDetrender, JointSplineFitSettings, Pipeline, PipelineContext, ReferenceJointDetrender, RfiMaskPipeline
+from .joint_fit_testutils import (LARGE_EVERY, NUM_STREAMS, STREAM_NBLOCKS, ExactFit, check_stream, exact_tolerance, random_mask, random_stream,
+                                  random_weights, variance_bound)
+from .ReferenceJointSplineFit import RCOND, joint_detrend, per_sample
 from .test_pipeline import _expect_raise
-from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples, make_context,
-                        random_good_samples)
-from .utils import pack_rfi_mask, transform_from_yaml_dict, unpack_rfi_mask, yaml_string
+from .testutils import ToyGlobalSource, default_rng, fill_masked_samples, make_context
+from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, pack_rfi_mask
 
 
-# Tolerances of the reference's tests (_tolerance()). A comparison of two float64 projections
-# of the same data agrees to about eps/lam_min, where lam_min is the smallest eigenvalue the
-# pseudo-inverse keeps (relative to the largest, of the Gram matrix scaled to unit diagonal).
-# And where an eigenvalue was dropped that is above the roundoff level of an exact null
-# direction (ROUNDOFF_NULL), the normal equations and the removal of an in-model baseline only
-# hold to about sqrt(lam) in that direction: the cutoff left it out of the fit.
-#
-# MEASURED over 4500 draws (about 11000 block windows): the errors of the comparisons are at most
-# about eps/lam_min where that exceeds 1e-10. With the constants below, the largest error is 0.22
-# of its tolerance (a block against its explicit window), and 0.12 among the two thirds of checks
-# held to TOL itself; a wrong window, basis or Gram matrix errs by 1e-3 or more. (The normal
-# equations and the in-model baseline are checked in the span the cutoff retains, so a direction
-# dropped below ROUNDOFF_NULL does not reach them: see DenseProjection.)
-TOL = 1.0e-10
-C_KAPPA = 10.0
-C_DROP = 10.0
-ROUNDOFF_NULL = 1.0e-14
-EPS = float(np.finfo(np.float64).eps)
+def check_reference(rng):
+    """ReferenceJointDetrender on a random stream, with and without weights, and with failed fits.
 
+    The window of block k consists of samples k*U - h to (k+1)*U + P of the stream (U = nt_unpadded, P = nt_postpadding, h = nt_node). In its first
+    h samples, the mask is that of block k-1, or 0 if the fit has failed there."""
+    (h, F, nf) = (32, int(rng.integers(1, 13)), int(rng.integers(1, 3)))
+    (U, P, nblocks) = (h * int(rng.integers(1, 3)), h * int(rng.integers(0, 3)), 3)
+    C = F // int(rng.choice([r for r in (1, 2, 3) if F % r == 0]))
+    T = nblocks * U + P
+    d = rng.normal(size=(F, h + T)) + rng.uniform(-10, 10, size=(F, 1))                                   # starts h samples before the stream
+    masks = [random_mask(rng, str(rng.choice(['well', 'random'])), C, U + P) for _ in range(nblocks)]
+    weights = random_weights(rng, nblocks, F, (h + U + P) // 32).astype(np.float64) if (rng.uniform() < 0.7) else [None] * nblocks
+    failed = rng.uniform(size=nblocks) < 0.2
 
-def _tolerance(lam):
-    """The tolerance of a comparison on one window: TOL, or more on a poorly constrained window.
-
-    It is computed from the reference's spectrum ``lam`` (see joint_detrend()). See also the constants
-    above."""
-    if lam.size == 0:
-        return TOL
-    tol = max(TOL, C_KAPPA * EPS / lam[lam > RCOND].min())
-    dropped = lam[(lam <= RCOND) & (lam > ROUNDOFF_NULL)]
-    if dropped.size > 0:
-        tol = max(tol, C_DROP * np.sqrt(dropped.max()))
-    return tol
-
-
-# ------------------------------------------------------------------------------------------------
-#
-# Random problems for the reference.
-
-
-def _reference_shapes():
-    """Every shape that the reference test draws from.
-
-    A shape is (nfreq, nt_node, nt_unpadded, nt_postpadding, nfreq_intervals, nblocks). They are small
-    windows, with the real shapes' structure (several time intervals, up to the production's 6
-    frequency intervals, postpadding of 0, 1 or 2 intervals)."""
-    shapes = []
-    for nfreq in (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64):
-        for h in (8, 16, 32):
-            for ku in (1, 2, 3):
-                for kp in (0, 1, 2):
-                    for nf in range(1, 7):
-                        for nblocks in (1, 2, 3, 4):
-                            shapes.append((nfreq, h, ku*h, kp*h, nf, nblocks))
-    return shapes
-
-
-REFERENCE_SHAPES = _reference_shapes()
-
-
-def _unknowns(nfreq, nt_node, nt_window, nfreq_intervals):
-    """Rows of the reference's Gram matrix on a window of nt_window samples."""
-    return nfreq * 2 * (nt_window // nt_node + 1) + nt_window * 2 * (nfreq_intervals + 1)
-
-
-def _reference_cost(shape):
-    """Time of one draw, in arbitrary units.
-
-    Counts an eigendecomposition per block and a few more for the checks (n^3 each), plus the dense SVD
-    of the explicit design matrix (rows * n^2)."""
-    (nfreq, h, U, P, nf, nblocks) = shape
-    n = _unknowns(nfreq, h, h + U + P, nf)
-    return (2 * nblocks + 3) * n**3 + nfreq * (h + U + P) * n**2
-
-
-# MEASURED: about 0.2 s per draw on average (16 BLAS threads, cf06), the most expensive allowed
-# shape about 1 s.
-REFERENCE_COST_BUDGET = 2.0e10
-
-
-def random_reference_problem(rng):
-    """A random chain of blocks for ReferenceJointDetrender, as a dict.
-
-    The dict has the geometry (``nfreq``, ``nfreq_rfi``, ``nt_node``, ``nt_unpadded``,
-    ``nt_postpadding``, ``nfreq_intervals``) and ``blocks``, a list of (intensity, good, weights) per
-    block, independent of each other (so that a block's lookback must come from the previous block,
-    not from its own postpadding).
-
-    Intensity: white noise of rms 1, plus an offset per channel of up to 10, plus an in-model
-    baseline half of the time. Mask: in half of the draws scattered at a rate of up to 50%, in
-    the other half testutils.random_good_samples() (runs, dead rows and columns, all masked,
-    all good). Weights: None (W = 1) half of the time, else uniform in [0, 2] with exact zeros.
-    """
-    shape = draw_within_budget(rng, REFERENCE_SHAPES, _reference_cost, REFERENCE_COST_BUDGET)
-    (nfreq, h, U, P, nf, nblocks) = shape
-    T = U + P
-    r = int(rng.choice([d for d in (1, 1, 2, 3, 4, 16) if nfreq % d == 0]))
-    nfreq_rfi = nfreq // r
-
-    At = basis_matrix(T, T // h)
-    Af = basis_matrix(nfreq, nf)
-    blocks = []
-    for _ in range(nblocks):
-        d = rng.normal(size=(nfreq, T)) + rng.uniform(-10, 10, size=(nfreq, 1))
-        if rng.uniform() < 0.5:
-            d += rng.normal(size=(nfreq, At.shape[1])) @ At.T + Af @ rng.normal(size=(Af.shape[1], T))
-
-        if rng.uniform() < 0.5:
-            good = rng.uniform(size=(nfreq_rfi, T)) >= rng.uniform(0, 0.5)
-        else:
-            good = random_good_samples(rng, 1, nfreq_rfi, T)[0]
-
-        weights = None
-        if rng.uniform() < 0.5:
-            weights = rng.uniform(0, 2, size=(nfreq, T)) * (rng.uniform(size=(nfreq, T)) >= 0.1)
-
-        blocks.append((d, good, weights))
-
-    return dict(nfreq=nfreq, nfreq_rfi=nfreq_rfi, nt_node=h, nt_unpadded=U, nt_postpadding=P,
-                nfreq_intervals=nf, blocks=blocks)
-
-
-# ------------------------------------------------------------------------------------------------
-#
-# Independent checks.
-
-
-# joint_detrend_cg() must agree with joint_detrend() on a window whose spectrum_min (KernelWindow) is at
-# least WELL_SPECTRUM_MIN, below, and whose joint spectrum has no eigenvalue between ROUNDOFF_NULL and
-# CG_JOINT_MIN. On others, rounding can stop it early (LargeKernelWindow then does not use the result), and
-# which directions the two drop is arbitrary. CG_RELRES: the relative residual that it must reach (3e-5
-# is the kernels'). CG_TOL: the largest difference of the outputs, relative to _window_scale().
-# MEASURED (263 windows of 2000 draws): at most 1.2e-11 and 2.3e-11.
-CG_JOINT_MIN = 1.0e-5
-CG_RELRES = 1.0e-8
-CG_TOL = 1.0e-9
-
-
-# The cutoff of the pseudo-inverse that ReferenceJointDetrender documents (its RCOND), restated
-# here, so that the dense solve checks the documented operator rather than whatever RCOND is.
-DOCUMENTED_RCOND = 1.0e-12
-
-
-class DenseProjection:
-    """The joint detrender's projection on one window, computed independently of the reference.
-
-    Uses an SVD of the explicit design matrix, weighted by sqrt(x) and restricted to the valid samples,
-    with each column scaled to unit norm and the singular directions with s^2 <= rcond * max(s^2)
-    dropped (the cutoff of ReferenceJointDetrender, by its definition). Shares only basis_matrix() with
-    ReferenceJointDetrender.
-
-    ``Uk`` is an orthonormal basis of the RETAINED span, sqrt(x) times the splines at the valid
-    samples (``valid``, flat). The projection is exact in that span only: a direction the cutoff
-    drops is left in the output, and some are dropped below the roundoff level of the Gram
-    matrix's exact null directions, where no spectrum can tell them apart."""
-
-    def __init__(self, x, nt_node, nfreq_intervals, rcond=DOCUMENTED_RCOND):
-        (F, T) = x.shape
-        At = basis_matrix(T, T // nt_node)
-        Af = basis_matrix(F, nfreq_intervals)
-
-        # Rows are samples (f, t), f major; columns the time splines of every channel, then the
-        # frequency splines of every sample.
-        A = np.concatenate([np.kron(np.eye(F), At), np.kron(Af, np.eye(T))], axis=1)
-        self.shape = (F, T)
-        self.valid = (x.ravel() > 0)
-        self.sw = np.sqrt(x.ravel()[self.valid])
-        B = self.sw[:, None] * A[self.valid]
-        norms = np.sqrt((B * B).sum(axis=0))
-        B = B[:, norms > 0] / norms[norms > 0]
-
-        self.Uk = np.zeros((B.shape[0], 0))
-        if B.shape[1] > 0:
-            try:
-                (U, s, _) = np.linalg.svd(B, full_matrices=False)
-            except np.linalg.LinAlgError:
-                # numpy's driver (gesdd) fails for a rare matrix ("SVD did not converge"). This one is slower, and does not.
-                (U, s, _) = scipy.linalg.svd(B, full_matrices=False, lapack_driver='gesvd')
-            self.Uk = U[:, s**2 > rcond * s[0]**2]
-
-    def apply(self, d):
-        """The output for intensity d: d minus its fit at valid samples, 0 elsewhere."""
-        y = self.sw * d.ravel()[self.valid]
-        out = np.zeros(self.valid.size)
-        out[self.valid] = (y - self.Uk @ (self.Uk.T @ y)) / self.sw
-        return out.reshape(self.shape)
-
-    def retained(self, d):
-        """The part of d in the retained span (at valid samples; 0 elsewhere): d minus apply(d)."""
-        return np.where(self.valid.reshape(self.shape), d, 0.0) - self.apply(d)
-
-    def normal_residual(self, out, d):
-        """The normal equations in the retained span, Uk^T sqrt(x) out = 0.
-
-        The residual is relative to the norm of sqrt(x) d."""
-        y = self.sw * d.ravel()[self.valid]
-        r = self.Uk.T @ (self.sw * out.ravel()[self.valid])
-        return float(np.abs(r).max() / max(np.linalg.norm(y), 1.0e-300)) if r.size else 0.0
-
-
-def _window_scale(d, x):
-    """The largest |d| at a valid sample of a window (1 if none): what errors are relative to."""
-    a = np.abs(np.where(x > 0, d, 0.0))
-    return max(float(a.max()), 1.0e-300) if (x > 0).any() else 1.0
-
-
-# ------------------------------------------------------------------------------------------------
-#
-# The test.
-
-
-def check_basis(rng):
-    """Check the spline basis (basis_matrix()) on its own.
-
-    A random global cubic is reproduced exactly from its values and (node spacing) x slopes at the
-    nodes; a random spline is C^1 at the interior nodes; and every sample is assigned the interval it
-    lies in."""
-    n = int(rng.integers(1, 200))
-    nint = int(rng.integers(1, 9))
-    A = basis_matrix(n, nint)
-    assert A.shape == (n, 2 * (nint + 1))
-
-    hnode = n / nint
-    nodes = np.arange(nint + 1) * hnode
-    x = np.arange(n) + 0.5
-    p = np.polynomial.Polynomial(rng.normal(size=4), domain=[0, n], window=[-1, 1])
-    c = np.empty(2 * (nint + 1))
-    (c[0::2], c[1::2]) = (p(nodes), hnode * p.deriv()(nodes))
-    assert np.abs(A @ c - p(x)).max() < 1e-12 * max(1.0, np.abs(p(x)).max()), 'basis_matrix: a cubic is not reproduced'
-
-    # Continuity of value and slope at interior nodes, from the Hermite functions themselves.
-    c = rng.normal(size=c.size)
-    e = 1.0e-7
-    (H_left, H_right) = (hermite(np.array([1.0 - e, 1.0])), hermite(np.array([0.0, e])))
-    for i in range(nint - 1):
-        left = c[2*i:2*i+4] @ H_left
-        right = c[2*i+2:2*i+6] @ H_right
-        assert abs(left[1] - right[0]) < 1e-12 and abs((left[1] - left[0]) - (right[1] - right[0])) / e < 1e-5, \
-            'hermite: a spline is not C^1 at a node'
-
-    (iv, _) = basis(n, nint)
-    assert ((iv >= 0) & (iv < nint)).all() and (np.diff(iv) >= 0).all()
-    assert ((iv * hnode <= x) & (x <= (iv + 1) * hnode)).all(), 'basis: a sample outside its interval'
-
-
-def check_reference_joint_detrender(prob, rng, measure=None):
-    """Run every check of the reference on one problem from random_reference_problem().
-
-    The junk and the in-model baseline are drawn from ``rng``. With ``measure`` (a dict), record each
-    check's (error, tolerance, smallest kept eigenvalue, largest eigenvalue dropped above
-    ROUNDOFF_NULL) under its name instead of asserting it: how the constants above were
-    calibrated."""
-    (F, h, U, P, nf) = (prob['nfreq'], prob['nt_node'], prob['nt_unpadded'], prob['nt_postpadding'],
-                        prob['nfreq_intervals'])
-    blocks = prob['blocks']
-    tag = (f"(nfreq={F}, nfreq_rfi={prob['nfreq_rfi']}, nt_node={h}, nt_unpadded={U}, nt_postpadding={P},"
-           f" nfreq_intervals={nf}, nblocks={len(blocks)})")
     ref = ReferenceJointDetrender(F, U, P, h, nf)
-
-    def check(name, err, lam):
-        tol = _tolerance(lam)
-        if measure is not None:
-            kept = lam[lam > RCOND]
-            drop = lam[(lam <= RCOND) & (lam > ROUNDOFF_NULL)]
-            measure.setdefault(name, []).append((err, tol, float(kept.min()) if kept.size else 1.0,
-                                                 float(drop.max()) if drop.size else 0.0))
-            return
-        assert err <= tol, f'ReferenceJointDetrender {name}: error {err:.3g} > tolerance {tol:.3g} {tag}'
-
-    def explicit(block, lo, hi):
-        """Samples [lo, hi) of a block as (d, x), built here rather than by the reference.
-
-        x = M W, with the mask repeated over each mask channel's channels, and d = 0 where x is."""
-        (d, good, weights) = block
-        x = np.repeat(good, F // good.shape[0], axis=0)[:, lo:hi].astype(np.float64)
-        if weights is not None:
-            x = np.where(x > 0, weights[:, lo:hi], 0.0)
-        return (np.where(x > 0, d[:, lo:hi], 0.0), x)
-
     pstate = ref.initial_pstate()
-    for (k, (d, good, weights)) in enumerate(blocks):
-        (out, new_pstate) = ref.apply(d, good, pstate, weights)
-        assert out.shape == (F, U + P) and new_pstate.shape == (2, F, h)
+    m = np.zeros((F, h + T), dtype=bool)                  # the mask of the stream, as far as the blocks are processed
+    for k in range(nblocks):
+        where = f'ReferenceJointDetrender: block {k}, (nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nfreq_intervals) = {(F, C, U, P, nf)}, failed={failed}'
+        (good, W) = (np.repeat(masks[k], F // C, axis=0), weights[k])
+        (window, block) = (slice(k*U, k*U + h + U + P), slice(k*U + h, k*U + h + U + P))
+        m[:, block] = good
+        x = m[:, window] * (1.0 if (W is None) else per_sample(W))
+        (want, lam) = joint_detrend(d[:, window], x, h, nf)
+        want = (want * x if (W is not None) else want)[:, h:] * (not failed[k])
 
-        # The explicit window: the previous block's last unpadded interval, then this block. For
-        # the first block there is no lookback (a zero pstate), and the window is the block alone.
-        (dw, xw) = explicit(blocks[k], 0, U + P)
-        if k > 0:
-            (dl, xl) = explicit(blocks[k-1], U - h, U)
-            (dw, xw) = (np.concatenate([dl, dw], axis=1), np.concatenate([xl, xw], axis=1))
-
-        (out_w, lam) = joint_detrend(dw, xw, h, nf)
-        scale = _window_scale(dw, xw)
-        out_w_blk = out_w[:, -(U+P):]
-        check('pstate window', float(np.abs(out - out_w_blk).max()) / scale, lam)
-        assert np.isfinite(out).all(), f'ReferenceJointDetrender: non-finite output {tag}'
-
-        # Junk under the mask (NaN, infinities, 1e30) changes nothing. The mask here is the
-        # beam's, at nfreq_rfi channels, repeated over each mask channel's channels.
-        fine = np.repeat(good, F // good.shape[0], axis=0)
-        junk = fill_masked_samples(rng, d.astype(np.float32), fine).astype(np.float64)
-        junk = np.where(fine, d, junk)
-        (out_j, _) = ref.apply(junk, good, pstate, weights)
-        check('junk under the mask', float(np.abs(out_j - out).max()) / scale, lam)
-
-        # Exactly 0 at invalid samples.
-        valid = xw[:, -(U+P):] > 0
-        assert (out[~valid] == 0).all(), f'ReferenceJointDetrender: nonzero output at an invalid sample {tag}'
-
-        pstate = new_pstate
-
-    # The last window: the independent dense solve, the normal equations, idempotence, and an
-    # in-model baseline.
-    dense = DenseProjection(xw, h, nf)
-    if not (np.abs(np.log(lam[lam > 0] / DOCUMENTED_RCOND)) < 0.01).any():   # no eigenvalue at the cutoff itself
-        check('dense solve', float(np.abs(out_w - dense.apply(dw)).max()) / scale, lam)
-    check('normal equations', dense.normal_residual(out_w, dw), lam)
-
-    if KernelWindow(dw, xw, h, nf, joint=False).well and not ((lam > ROUNDOFF_NULL) & (lam < CG_JOINT_MIN)).any():
-        (out_cg, info) = joint_detrend_cg(dw, xw, h, nf)
-        err = float(np.abs(out_cg - out_w).max()) / scale
-        if measure is not None:
-            measure.setdefault('conjugate gradients', []).append((err, CG_TOL, info['relres'], len(info['history'])))
-        else:
-            assert (info['relres'] <= CG_RELRES) and (err <= CG_TOL), \
-                f"joint_detrend_cg: error {err:.3g} > {CG_TOL:.3g}, relative residual {info['relres']:.3g} {tag}"
-
-    (out2, _) = joint_detrend(out_w, xw, h, nf)
-    check('idempotence', float(np.abs(out2 - out_w).max()) / scale, lam)
-
-    # Junk under the mask, handed to joint_detrend() directly (apply() zeroes it first).
-    junk = fill_masked_samples(rng, dw.astype(np.float32), xw > 0).astype(np.float64)
-    (out4, _) = joint_detrend(np.where(xw > 0, dw, junk), xw, h, nf)
-    check('junk in the window', float(np.abs(out4 - out_w).max()) / scale, lam)
-
-    # A random in-model baseline, in the retained span (see DenseProjection), is removed.
-    At = basis_matrix(dw.shape[1], dw.shape[1] // h)
-    Af = basis_matrix(F, nf)
-    base = rng.normal(size=(F, At.shape[1])) @ At.T + Af @ rng.normal(size=(Af.shape[1], dw.shape[1]))
-    base = dense.retained(base)
-    (out3, _) = joint_detrend(base, xw, h, nf)
-    check('in-model baseline', float(np.abs(out3).max()) / _window_scale(base, xw), lam)
+        intensity = fill_masked_samples(rng, d[:, block].astype(np.float32), good).astype(np.float64)     # junk at the bad samples
+        out = ref.apply(np.where(good, d[:, block], intensity), masks[k], pstate, W=W, fail=[failed[k]])
+        pstate = out['pstate']
+        if failed[k]:
+            m[:, block] = False
+        assert np.array_equal(out['good'], masks[k] & (not failed[k])), f'{where}: RFI mask'
+        assert (out['x'][x[:, h:] == 0] == 0).all(), f'{where}: not 0 at a bad sample'
+        tol = exact_tolerance(lam)
+        if tol is not None:
+            err = np.abs(out['x'] - want).max() / max(np.abs(x * d[:, window]).max(), 1.0e-300)
+            assert err <= tol, f'{where}: error {err:.3g} > {tol:.3g}'
 
 
-def test_reference_joint_detrender(iteration=0, rng=None):
-    """One random chain of blocks through ReferenceJointDetrender (see the module docstring)."""
-    rng = _default_rng(rng)
-    check_basis(rng)
-    check_reference_joint_detrender(random_reference_problem(rng), rng)
+def check_kernels(rng, large=False, measure=None):
+    """A random stream, in half of the cases with weights. Its data have an arbitrary unit.
+
+    Where two blocks overlap, their weights are different, but 0 at the same places. Before the start of the stream, W isn't 0."""
+    s = random_stream(rng, large=large)
+    (B, F, C, U, P, h, nf) = s.geometry
+    s.data *= 10.0**rng.uniform(-3, 3)
+
+    arrays = {}
+    if rng.uniform() < 0.5:
+        W = random_weights(rng, B, F, (h + STREAM_NBLOCKS*U + P) // 32)
+        arrays['W'] = []
+        for k in range(STREAM_NBLOCKS):
+            w = W[:, :, (k*U // 32):((h + (k+1)*U + P) // 32)]
+            arrays['W'].append((w * np.where(rng.uniform(size=w.shape) < 0.1, rng.uniform(0.5, 2.0), 1.0)).astype(np.float32))
+
+    t = JointDetrender(*s.geometry, weights=('W' if arrays else None), settings=JointSplineFitSettings(max_iterations=s.max_iterations))
+    check_stream(rng, s, t, lambda joint_fit: ReferenceJointDetrender(F, U, P, h, nf, joint_fit), arrays=arrays, measure=measure)
 
 
-# ------------------------------------------------------------------------------------------------
-#
-# JointDetrender: checks that do not depend on how it computes (they hold for any
-# implementation behind the class). The CUDA kernels' output against ReferenceJointDetrender is
-# checked by test_joint_detrender_kernels() below.
+def _launch_with_weights(x, good, W, geometry, **kwargs):
+    """One launch of a JointDetrender with the weights W (.., nfreq, nt_window/32), or without weights if W is None. Returns (output, transform).
 
-
-def random_gpu_geometry(rng):
-    """A random small, valid geometry for the JointDetrender tests.
-
-    Returns (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals), with at
-    least 2 beams and 32 mask channels (so that a beam with a random mask needs several solver
-    iterations). Within the sizes the kernels are compiled for (nfreq/nfreq_rfi 16 or 1), and with
-    nfreq_rfi >= 16 nfreq_intervals, so that the class also runs at nfreq_rfi channels (inside an
-    RfiMaskPipeline)."""
-    nbeams = int(rng.integers(2, 4))
-    nfreq_rfi = int(rng.choice([32, 64]))
-    nfreq = nfreq_rfi * int(rng.choice([1, 16]))
-    nt_node = 32 * int(rng.integers(1, 3))
-    nt_unpadded = nt_node * int(rng.integers(1, 4))
-    nt_postpadding = nt_node * int(rng.integers(1, 3))
-    nfreq_intervals = int(rng.integers(1, nfreq_rfi // 16 + 1))
-    return (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)
-
-
-def _check_yaml(geom):
-    """The yaml round trip, and the yaml keys refused."""
-    (B, F, C, U, P, h, nf) = geom
-    t = JointDetrender(B, F, C, U, P, h, nf)
-    d = t.to_yaml_dict()
-    assert d == {'class_name': 'JointDetrender', 'nt_node': h, 'nfreq_intervals': nf, 'weights': None}, d
-
-    # Through yaml text and back.
-    d2 = yaml.safe_load(yaml_string(d))
-    t2 = transform_from_yaml_dict(d2, B, F, C, U, P)
-    assert isinstance(t2, JointDetrender) and (t2.to_yaml_dict() == d)
-    assert PipelineContext(t2).pstate_nbytes == PipelineContext(t).pstate_nbytes
-
-    # Every key is required, and nothing else is allowed (the iteration limit is not a yaml key).
-    for k in ('nt_node', 'nfreq_intervals', 'weights'):
-        _expect_raise(ValueError, transform_from_yaml_dict, {x: v for (x, v) in d.items() if x != k}, B, F, C, U, P, match=k)
-    _expect_raise(ValueError, transform_from_yaml_dict, dict(d, max_iterations=1), B, F, C, U, P, match='max_iterations')
-
-    # Older files are refused with a message that says what to do.
-    _expect_raise(ValueError, transform_from_yaml_dict, dict(d, mask_if_unconverged=False), B, F, C, U, P, match='please delete this line')
-    for (name, match) in (('GpuJointDetrender', "Write 'class_name: JointDetrender', and add the key 'weights: null'"),
-                          ('WeightedJointDetrender', "Write 'class_name: JointDetrender', and add the key 'weights: W'")):
-        _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': name, 'nt_node': h, 'nfreq_intervals': nf}, B, F, C, U, P, match=match)
-
-
-def _random_block(cp, rng, geom, good_beam0=True):
-    """A random (intensity, rfi_mask, good) block of 'geom': noise plus offsets, and a random mask.
-
-    Beam 0 is all good (if 'good_beam0'), the other beams are masked at random at a rate of 20-50%,
-    which no single solver iteration can fit."""
-    (B, F, C, U, P, h, nf) = geom
-    T = U + P
-    intensity = (rng.normal(size=(B, F, T)) + rng.uniform(-10, 10, size=(B, F, 1))).astype(np.float32)
-    good = rng.uniform(size=(B, C, T)) >= rng.uniform(0.2, 0.5, size=(B, 1, 1))
-    if good_beam0:
-        good[0] = True
-    intensity = fill_masked_samples(rng, intensity, np.repeat(good, F // C, axis=1))
-    return (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)), good)
-
-
-def _close(cp, a, b, what):
-    """Equal to float32 rounding (a different implementation may round differently)."""
-    (a, b) = (cp.asnumpy(a), cp.asnumpy(b))
-    scale = max(float(np.abs(b).max()), 1.0)
-    err = float(np.abs(a - b).max())
-    assert err <= 1.0e-5 * scale, f'JointDetrender {what}: max difference {err:.3g}, scale {scale:.3g}'
-
-
-def solver_relative_residual(d, x, nt_node, nfreq_intervals, niter):
-    """The relative residual that JointDetrender's solver reaches after 'niter' iterations.
-
-    This is sqrt(r.z / r0.z0) on the window (d, x), from the same conjugate gradients in float64: on
-    the frequency coefficients, with the time coefficients eliminated, and the per-sample Gram
-    matrices as preconditioner (KernelWindow has the notation)."""
-    return float(joint_detrend_cg(d, x, nt_node, nfreq_intervals, tol=0.0, maxiter=niter)[1]['history'][-1])
-
-
-# A flagged solve has failed if its final relative residual is above this. The kernels compute the residual in
-# float32: a solve within FAILED_MARGIN of the threshold (relative) may go either way. MEASURED
-# (3400 beams, the closest 4e-4 from the threshold): no disagreement at all.
-KERNEL_FAILED_RELRES = JointSplineFitSettings().failed_residual
-FAILED_MARGIN = 0.01
-
-
-def random_forced_limit(rng):
-    """The iteration limit of _check_forced_flag(), 1 or 2.
-
-    MEASURED (450 beams with a random mask): after 1 iteration the relative residual is 0.02 to 0.12,
-    so every beam fails; after 2 it is 1e-3 to 0.06, and about half fail; every one is flagged (above
-    3e-5) either way."""
-    return int(rng.integers(1, 3))
-
-
-def _check_forced_flag(cp, rng, geom):
-    """A small iteration limit flags every beam with a random mask, and not the all-good beam 0.
-
-    (One iteration solves a mask that is a product of a channel and a time pattern.) The flagged beams
-    that have FAILED are the ones whose residual is still above the threshold, as the same solver in
-    float64 says. The output of a failed beam is 0, its mask is cleared, and so is the
-    lookback that it saves: the next block then sees no history. The other beams keep their mask, and
-    beam 0's lookback does change the next block's output."""
-    (B, F, C, U, P, h, nf) = geom
-    limit = random_forced_limit(rng)
-    t1 = JointDetrender(B, F, C, U, P, h, nf, settings=JointSplineFitSettings(max_iterations=limit))
-    ctx1 = make_context(t1)
-
-    (intensity, rfi_mask, good) = _random_block(cp, rng, geom)
-    (mask_in, d_in) = (rfi_mask.copy(), cp.asnumpy(intensity).astype(np.float64))
-    t1.launch(intensity, rfi_mask, ctx1)
-    (flags, failed) = (cp.asnumpy(c)[:, 0] for c in (t1.flag_counts, t1.failed_counts))
-    assert list(flags) == [0] + [1] * (B - 1), f'JointDetrender forced flag: flag_counts {flags} (iteration limit {limit})'
-    assert (cp.asnumpy(t1.iteration_counts) <= limit).all() and np.array_equal(cp.asnumpy(t1.limit_counts), cp.asnumpy(t1.flag_counts))
-    assert failed[0] == 0, 'JointDetrender forced flag: an unflagged beam failed'
-    for b in range(1, B):
-        x = np.repeat(good[b], F // C, axis=0).astype(np.float64)       # the lookback is empty
-        rel = solver_relative_residual(d_in[b], x, h, nf, limit)
-        if abs(rel / KERNEL_FAILED_RELRES - 1.0) > FAILED_MARGIN:
-            assert failed[b] == (rel > KERNEL_FAILED_RELRES), \
-                f'JointDetrender: failed_counts {failed[b]} at relative residual {rel:.3g} (iteration limit {limit})'
-    failed = failed.astype(bool)
-
-    want = cp.asnumpy(mask_in)
-    want[failed] = 0
-    assert np.array_equal(cp.asnumpy(rfi_mask), want), f'JointDetrender forced flag: mask (failed {failed})'
-    assert list(cp.asnumpy((intensity != 0).any(axis=(1, 2)))) == list(~failed), f'JointDetrender forced flag: output (failed {failed})'
-
-    # The next block, at the default iteration cap: from t1's pstate, and from a zero pstate.
-    # With the failed beams' lookback saved with a cleared mask, the two agree there.
-    (t2, t3) = (JointDetrender(B, F, C, U, P, h, nf) for _ in range(2))
-    (ctx2, ctx3) = (make_context(t2), make_context(t3))
-    ctx2[t2.pa_saved_look][...] = ctx1[t1.pa_saved_look]
-    ctx2[t2.pa_saved_mask][...] = ctx1[t1.pa_saved_mask]
-    (intensity, rfi_mask, good) = _random_block(cp, rng, geom)
-    (i_zero, m_zero) = (intensity.copy(), rfi_mask.copy())
-    t2.launch(intensity, rfi_mask, ctx2)
-    t3.launch(i_zero, m_zero, ctx3)
-    if failed.any():
-        _close(cp, intensity[failed], i_zero[failed], 'after a cleared mask, against a zero pstate')
-
-    # Beam 0 was not flagged, so its lookback (all good data) is in the fit: the state persists.
-    diff = float(cp.abs(intensity[0] - i_zero[0]).max())
-    assert diff > 1.0e-3 * max(float(cp.abs(i_zero[0]).max()), 1.0), \
-        f'JointDetrender: the lookback in pstate made no difference ({diff:.3g})'
-
-
-def _check_containers(cp, rng, geom):
-    """JointDetrender inside the two containers, Pipeline and RfiMaskPipeline.
-
-    Inside a Pipeline, block after block, it gives what it gives alone (its pstate persists); inside an
-    RfiMaskPipeline, at the mask's resolution, a failed solve clears the caller's mask and leaves
-    the full-resolution intensity alone."""
-    (B, F, C, U, P, h, nf) = geom
-
-    t = JointDetrender(B, F, C, U, P, h, nf)
-    chain = Pipeline([JointDetrender(B, F, C, U, P, h, nf)])
-    (ctx, ctx_chain) = (make_context(t), make_context(chain))
-    assert ctx_chain.pstate_nbytes == ctx.pstate_nbytes
-    for k in range(2):
-        (intensity, rfi_mask, _) = _random_block(cp, rng, geom, good_beam0=False)
-        (i2, m2) = (intensity.copy(), rfi_mask.copy())
-        t.launch(intensity, rfi_mask, ctx)
-        chain.launch(i2, m2, ctx_chain)
-        _close(cp, i2, intensity, f'in a Pipeline, block {k}')
-        assert np.array_equal(cp.asnumpy(m2), cp.asnumpy(rfi_mask)), f'JointDetrender in a Pipeline, block {k}: mask'
-
-    # An RfiMaskPipeline downsamples by at least 2.
-    Ff = 2 * F if (F == C) else F
-    inner = JointDetrender(B, C, C, U, P, h, nf, settings=JointSplineFitSettings(max_iterations=1))
-    sub = RfiMaskPipeline([inner], Ff)
-    (intensity, rfi_mask, _) = _random_block(cp, rng, (B, Ff, C, U, P, h, nf))
-    (i_in, m_in) = (intensity.copy(), cp.asnumpy(rfi_mask))
-    sub.launch(intensity, rfi_mask, make_context(sub))
-    assert list(cp.asnumpy(inner.flag_counts)[:, 0]) == [0] + [1] * (B - 1)
-    m_in[cp.asnumpy(inner.failed_counts)[:, 0] > 0] = 0
-    assert np.array_equal(cp.asnumpy(rfi_mask), m_in), 'JointDetrender in an RfiMaskPipeline: mask'
-    assert np.array_equal(cp.asnumpy(intensity), cp.asnumpy(i_in), equal_nan=True), \
-        'RfiMaskPipeline changed the full-resolution intensity'
-
-
-def check_nan_in_good_data(rng, name, make_chain):
-    """A NaN or infinity at one good sample, in a stream of three blocks.
-
-    ``make_chain(geometry)`` returns (chain, detrender), for geometry = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-    nt_node, nfreq_intervals): the chain to launch, and the transform in it with the joint fit, whose class is ``name``. Every
-    sample must have a positive weight.
-
-    The bad sample is in the unpadded part of the second block, in one beam. If it is among the first nt_postpadding samples,
-    then it is also in the first block, as postpadding. In each block that contains it, the fit of this beam fails: the output is 0,
-    and the RFI mask is cleared. The block after such a block is fitted without a lookback, as at the start of a stream, even if the
-    NaN is in what would be its lookback. The other beam, and the blocks before, are as if nothing had happened."""
+    The global with the weights can have any name."""
     import cupy as cp
 
-    (B, F, C, U, P, h, nf) = g = (2, 64, int(rng.choice([4, 64])), 128, 64, 32, 2)
-    (d, good) = (rng.normal(size=(B, F, 3*U + P)).astype(np.float32), rng.uniform(size=(B, C, 3*U + P)) < 0.9)
-    (bad, f, s) = (int(rng.integers(0, B)), int(rng.integers(0, F)), int(rng.integers(U, 2*U)))
-    if rng.uniform() < 0.5:
-        s = int(rng.choice([rng.integers(U, U + P), rng.integers(2*U - h, 2*U)]))      # the postpadding of block 0, or the lookback of block 2
-    good[bad, f // (F//C), s] = True
-    d_bad = d.copy()
-    d_bad[bad, f, s] = rng.choice([np.nan, np.inf, -np.inf])
-    where = f'{name}: NaN or infinity at a good sample, (beam, channel, sample) = {(bad, f, s)}, geometry={g}'
-
-    def run(data, blocks):
-        """The outputs, masks and failures (per beam) of the given blocks, from a zero state."""
-        (chain, t) = make_chain(g)
-        (ctx, ret) = (make_context(chain), [])
-        for k in blocks:
-            (x, m) = (cp.asarray(data[:, :, k*U:(k+1)*U + P]), cp.asarray(pack_rfi_mask(good[:, :, k*U:(k+1)*U + P])))
-            before = cp.asnumpy(t.failed_counts)[:, 0]
-            chain.launch(x, m, ctx)
-            ret.append((cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m)), cp.asnumpy(t.failed_counts)[:, 0] - before))
-        return ret
-
-    def same(a, b):
-        return np.abs(a - b).max() < 1.0e-3                   # (the noise has rms 1)
-
-    (ref, out) = (run(d, range(3)), run(d_bad, range(3)))
-    contains = [k*U <= s < (k+1)*U + P for k in range(3)]
-    for k in range(3):
-        ((x, m, failed), (x_ref, m_ref, failed_ref)) = (out[k], ref[k])
-        assert not failed_ref.any() and list(failed) == [int(contains[k] and (b == bad)) for b in range(B)], f'{where}: block {k}: failed_counts {failed}'
-        assert np.array_equal(m[1-bad], m_ref[1-bad]) and same(x[1-bad], x_ref[1-bad]), f'{where}: the other beam has changed, block {k}'
-        if contains[k]:
-            assert (x[bad] == 0).all() and not m[bad].any(), f'{where}: output or RFI mask after the failure, block {k}'
-        else:
-            expected = run(d, [2])[0][0] if (k == 2) else x_ref
-            assert np.array_equal(m[bad], m_ref[bad]), f'{where}: the RFI mask of block {k} has changed'
-            assert same(x[bad], expected[bad]), f'{where}: block {k} is off by {np.abs(x[bad] - expected[bad]).max():.3g}'
+    (B, F, C, U, P, h, nf) = geometry
+    source = ToyGlobalSource(B, F, C, U, P, {'my_weights': ((B, F, (h + U + P) // 32), 'float32')})
+    source.values['my_weights'] = np.float32(1.0) if (W is None) else W
+    t = JointDetrender(*geometry, weights=(None if (W is None) else 'my_weights'), **kwargs)
+    chain = Pipeline([source, t])
+    x = cp.array(x, dtype=cp.float32)
+    chain.launch(x, cp.asarray(pack_rfi_mask(good)), make_context(chain))
+    return (cp.asnumpy(x), t)
 
 
-def _make_joint_detrender_chain(geometry):
-    t = JointDetrender(*geometry)
-    return (Pipeline([t]), t)
+def check_iteration_limit(rng):
+    """With few good samples in some mask channels, many fits need more than 16 iterations.
+
+    With weights, the solver goes on, and many converge. Without weights, it stops. Many beams with different masks."""
+    import cupy as cp
+
+    (B, h, nf) = (256, int(rng.choice([32, 64])), int(rng.integers(1, 5)))
+    (F, U, P) = (16 * int(rng.integers(4, 9)), h * int(rng.integers(2, 6)), h * int(rng.integers(1, 3)))
+    g = (B, F, F // 16, U, P, h, nf)
+    good = np.stack([random_mask(rng, 'few', F // 16, U + P) for _ in range(B)])
+    x = rng.normal(size=(B, F, U + P))
+    W = random_weights(rng, B, F, (h + U + P) // 32)
+    (_, t16) = _launch_with_weights(x, good, W, g, settings=JointSplineFitSettings(max_iterations=16))
+    (_, t) = _launch_with_weights(x, good, W, g)
+    (_, t_unweighted) = _launch_with_weights(x, good, None, g)
+    assert int(t16.iteration_counts.max()) <= 16 and int(t_unweighted.iteration_counts.max()) <= 16, f'JointDetrender: more than 16 iterations, {g}'
+    slow = cp.asnumpy(t16.limit_counts) > 0
+    if slow.sum() >= 8:                         # (150 draws: 6 to 256 beams, on average 58, and at least one of them goes on to iteration 18)
+        assert (cp.asnumpy(t.iteration_counts)[slow] > 16).any(), f'JointDetrender: at most {t.iteration_counts.max()} iterations with weights, {g}'
+
+
+NOISE_NBEAMS = 192        # beams with the same V, W and mask, and different noise
+
+
+def check_noise(rng, measure=None):
+    """The variance of the output, if the input is noise of variance V, and W = 1/V.
+
+    At a good sample, it is (W^2 V) (1 - P), where P, the leverage, is the part of the noise in this sample that the fit removes.
+    It is between 0 and 1, and its sum over all good samples is the number of free parameters of the fit. So
+
+      - the sum of x^2 / (W^2 V) over the good samples of one beam has the chi^2 distribution, with (number of good samples) -
+        (number of free parameters) degrees of freedom;
+      - the variance of x is at most W^2 V, at every sample.
+
+    The number of free parameters is from the spectrum of the exact fit, whose cost limits the size of the window. One block at the start of a stream,
+    so the window is just the block."""
+    (h, nf, B) = (32, int(rng.integers(1, 3)), NOISE_NBEAMS)
+    (F, U, P) = (16 * int(rng.integers(nf, 4)), h * int(rng.integers(1, 4)), h)
+    (T, C) = (U + P, F // int(rng.choice([1, 16])))
+    g = (B, F, C, U, P, h, nf)
+    good = rng.uniform(size=(C, T)) < rng.uniform(0.7, 1.0)
+    W = random_weights(rng, 1, F, (h + T) // 32)[0]
+    x = np.repeat(good, F // C, axis=0) * per_sample(W[:, h//32:].astype(np.float64))
+    if not ExactFit(np.zeros((F, T)), x, h, nf, joint=False).well:
+        return
+    valid = x > 0
+    sigma = np.where(valid, 1 / np.sqrt(np.where(valid, x, 1.0)), 0.0)        # sqrt(V)
+
+    (out, t) = _launch_with_weights(sigma * rng.normal(size=(B, F, T)), np.broadcast_to(good, (B, C, T)), W, g)
+    use = (t.flag_counts[:, 0] == 0).get()
+    n = int(use.sum())
+    if n < 64:
+        return
+    ratio = (out[use].astype(np.float64)[:, valid] * sigma[valid])**2                     # x^2 / (W^2 V), since W = 1/V
+
+    (_, lam) = joint_detrend(np.zeros((F, T)), x, h, nf)
+    (mean, want) = (float(ratio.sum(axis=1).mean()), int(valid.sum()) - int((lam > RCOND).sum()))
+    z = (mean - want) / np.sqrt(2 * max(want, 1) / n)
+    (largest, bound) = (float(ratio.mean(axis=0).max()), variance_bound(n, int(valid.sum())))
+    if measure is not None:
+        measure.append(dict(z=float(z), want=want, largest=largest, bound=bound))
+        return
+    assert abs(z) < 6.5, f'JointDetrender: noise: {mean:.1f} instead of {want} degrees of freedom ({z:.1f} sigma), {g}'
+    assert largest < bound, f'JointDetrender: noise: variance {largest:.3g} times W^2 V at a sample, bound {bound:.3g}, {g}'
+
+
+def check_in_rfi_removal(rng):
+    """Inside an RfiMaskPipeline, as in the RFI removal, JointDetrender works on a downsampled copy of the intensity.
+
+    A failed fit then clears the RFI mask of the surrounding chain, and the intensity there is unchanged."""
+    import cupy as cp
+
+    (B, C, h) = (3, int(rng.choice([32, 64])), 32)
+    (F, U, P) = (C * int(rng.choice([2, 16])), h * int(rng.integers(1, 4)), h)
+    t = JointDetrender(B, C, C, U, P, h, int(rng.integers(1, 3)), settings=JointSplineFitSettings(max_iterations=1))
+    chain = RfiMaskPipeline([t], F)
+    good = rng.uniform(size=(B, C, U + P)) >= rng.uniform(0.2, 0.5, size=(B, 1, 1))
+    good[0] = True                                         # for this mask, one iteration is enough. For the others it isn't
+    d = rng.normal(size=(B, F, U + P)) + rng.uniform(-10, 10, size=(B, F, 1))
+    x0 = cp.asarray(fill_masked_samples(rng, d.astype(np.float32), np.repeat(good, F // C, axis=1)))
+    (x, m) = (x0.copy(), cp.asarray(pack_rfi_mask(good)))
+    chain.launch(x, m, make_context(chain))
+    failed = (t.failed_counts[:, 0] > 0).get()
+    where = f'JointDetrender in an RfiMaskPipeline, {(B, F, C, U, P)}'
+    assert not failed[0] and failed[1:].any(), f'{where}: failed={failed}'
+    assert np.array_equal(m.get(), pack_rfi_mask(good & ~failed[:, None, None])), f'{where}: RFI mask'
+    assert (x.view(cp.uint32) == x0.view(cp.uint32)).all(), f'{where}: the intensity has changed'
+
+
+def check_with_variance_estimator(rng):
+    """The chain of AspirationalVarianceEstimator and JointDetrender, on two blocks of noise.
+
+    It is refused if the weights are missing, or start at another time than the detrender's window. The noise has a different rms and offset in every
+    channel. Some channels are dead, and there is a NaN: there, the estimator gives W = 0."""
+    import cupy as cp
+
+    (h, F) = (int(rng.choice([128, 256])), 64 * int(rng.integers(2, 5)))
+    (B, F, C, U, P) = g = (int(rng.integers(1, 3)), F, F // int(rng.choice([1, 16])), 1280, 256)
+    nf = int(rng.integers(1, 7))
+    config = DedispersionConfig()
+    (config.zone_nfreq, config.zone_freq_edges) = ([F], list(CHIME_FREQ_RANGE))
+    estimator = lambda nt_lookback: AspirationalVarianceEstimator.from_yaml_dict(
+        dict(class_name='AspirationalVarianceEstimator', nt_lookback=nt_lookback, max_drift=1.0, max_sigma=0.2, min_V_local=0.1, min_V_band=0.0003,
+             alpha=-1.0, prelude_timescale=0.0), *g, dt_sample=CHIME_DT_SAMPLE, dedispersion_config=config)
+    detrender = lambda: JointDetrender(*g, h, nf, weights='W')
+    _expect_raise(RuntimeError, PipelineContext, detrender(), match="global 'W'")
+    for nt_lookback in (h + 32, 0):
+        _expect_raise(RuntimeError, PipelineContext, Pipeline([estimator(nt_lookback), detrender()]), match="global 'W'")
+
+    t = detrender()
+    chain = Pipeline([estimator(h), t])
+    ctx = make_context(chain)
+    (rms, offset) = (10.0**rng.uniform(-1, 1, size=(B, F, 1)), rng.uniform(-20, 20, size=(B, F, 1)))
+    rms[rng.uniform(size=rms.shape) < 0.1] = 0.0
+    where = f'JointDetrender after AspirationalVarianceEstimator, {g}, nt_node={h}, nfreq_intervals={nf}'
+    for _ in range(2):
+        x = (rms * rng.normal(size=(B, F, U + P)) + offset).astype(np.float32)
+        x[0, int(rng.integers(0, F)), int(rng.integers(0, U))] = np.nan
+        good = rng.uniform(size=(B, C, U + P)) < 0.8
+        (x, flagged) = (cp.asarray(x), t.flag_counts.copy())
+        chain.launch(x, cp.asarray(pack_rfi_mask(good)), ctx)
+        flagged = cp.asnumpy(t.flag_counts > flagged)                       # (nbeams, 1): fits that have not converged in this block
+        (x, V, W) = (cp.asnumpy(a).astype(np.float64) for a in (x, ctx.get_global('V'), ctx.get_global('W')))
+        (V, W) = (per_sample(a[:, :, h//32:]) for a in (V, W))
+        X = W * np.repeat(good, F // C, axis=1)
+        assert (x[X == 0] == 0).all() and (np.mean(x[X > 0] != 0) > 0.999), where          # (a residual can be exactly 0 by chance)
+        assert (t.failed_counts == 0).all(), f'{where}: a fit has failed'
+        n = np.sqrt((X**2 * V).sum(axis=1))                  # the noise of the sum over channels, if there were no fit
+        # MEASURED (9000 blocks): at most 8e-4 sigma, and 0.04 in the 0.3% of the blocks where the fit has not converged.
+        assert (np.abs(x.sum(axis=1)) <= 3.0e-3 * n)[~flagged[:, 0]].all(), f'{where}: sum over channels {np.abs(x.sum(axis=1)).max(axis=1)} (per beam)'
+        r = (x**2).sum() / (X**2 * V).sum()                  # less than 1: with few channels, the fit removes a good part of the noise
+        assert 0.1 < r < 1.1, f'{where}: the variance of the output is {r:.3g} times W^2 V'
 
 
 def test_joint_detrender(iteration=0, rng=None):
-    """One random geometry through the implementation-independent JointDetrender checks.
-
-    See the comment above random_gpu_geometry()."""
-    import cupy as cp
-
-    rng = _default_rng(rng)
-    geom = random_gpu_geometry(rng)
-    _check_yaml(geom)
-    _check_forced_flag(cp, rng, geom)
-    _check_containers(cp, rng, geom)
-    check_nan_in_good_data(rng, 'JointDetrender', _make_joint_detrender_chain)
-
-
-# ------------------------------------------------------------------------------------------------
-#
-# JointDetrender's CUDA kernels against the reference, and their properties where the
-# reference is not the oracle.
-#
-# check_kernels_against_reference() runs a random chain of blocks (random_kernel_problem())
-# through the kernels, carrying their pstate (the lookback), and checks every block and beam:
-#
-#   - always: the output is finite and exactly 0 at masked samples; only a flagged solve can have
-#     failed; the output of a failed beam is 0, and its mask is cleared; the mask of the others is unchanged;
-#   - on a WELL-CONSTRAINED window (KernelWindow), against joint_detrend() on the explicit window
-#     that the test builds (the previous block's input at its last unpadded node interval, then
-#     the block; no lookback at the start of the chain, or after a failure): the 2-norm of
-#     the difference within kernel_tolerance(), a bound derived from the kernels' stopping rule
-#     plus a float32 rounding term. A beam the kernels did NOT flag must meet the stopping
-#     tolerance's bound, so a slow window (the 'stair' masks) that is not flagged fails here:
-#     this is how the flag is checked on the families that do not converge in 16 iterations.
-#     Conversely, a window where CG converges fast and float32 rounding is no obstacle must not
-#     be flagged (kernel_must_converge());
-#   - two runs (two instances; the kernels' sums use atomics) agree within twice that.
-#
-# check_kernel_properties() takes one window with a hard mask (dead channels, long gaps,
-# staircases, diagonal bands, few valid samples, two halves linked by short runs), where the
-# kernels drop modes and the reference is no oracle, shared by many beams, and checks what holds
-# whatever modes are dropped, for the beams the kernels did not flag: an in-model baseline is
-# removed (the leak bound below); the output's 2-norm is not above the input's (this for every beam
-# that has not failed); the output variance per sample, over beams of white noise, is not above 1 (Monte Carlo, with a bound for
-# the number of beams); the detrender applied twice changes little (idempotence). For every
-# beam: finite output, 0 at masked samples, and what follows from a failure, as above.
-
-
-# The solver's settings that the tolerances below derive from. (test_joint_spline_fit.py checks their values.)
-KERNEL_CG_TOL = JointSplineFitSettings().tolerance               # CG stops once sqrt(r.G_b^- r) <= this * sqrt(rz0)
-KERNEL_NOTHING_REL = JointSplineFitSettings().nothing_to_solve   # no iteration if sqrt(rz0) <= this * sqrt(v.G_b^- v)
-EPS32 = float(np.finfo(np.float32).eps)
-
-# A window is WELL CONSTRAINED (KernelWindow.well) if
-#   - every channel's time Gram matrix and every sample's frequency Gram matrix, scaled to unit
-#     diagonal and restricted to the splines with a valid sample, has smallest eigenvalue >=
-#     WELL_SPECTRUM_MIN. The kernels drop a mode only below 1e-6 (time) and 3e-6 (frequency) of
-#     that scale, so they drop none, and compute the reference's projection up to the stopping
-#     tolerance and float32 rounding;
-#   - and the reference's spectrum has no eigenvalue between ROUNDOFF_NULL and WELL_JOINT_MIN
-#     (relative): its exact null directions are told apart from the rest with a wide margin, and
-#     the reference keeps every direction the kernels' CG works on.
-WELL_SPECTRUM_MIN = 1.0e-5
-WELL_JOINT_MIN = 1.0e-8
-
-# KernelWindow's computation of mu: a squared singular value of K within MU_NULL of 1 is a null
-# direction (see KernelWindow).
-MU_NULL = 1.0e-6
-
-# The tolerance's two constants (kernel_tolerance()). K_CG is a margin on a bound that holds in
-# exact arithmetic (the kernels evaluate the stopping test in float32); C_32 scales the rounding
-# term, which is a model. MEASURED on 1800 draws (6400 well-constrained windows), with the
-# kernels' algorithm also run in float64 to split the error: the stopping part reaches 0.96 of
-# its exact-arithmetic bound, never more; the float32 part at most 0.15 of the rounding term
-# (0.33 where the float32 iterations wander as far as the stopping tolerance allows); the whole
-# error at most 0.30 of the tolerance (p99 0.21) unflagged, 0.05 flagged.
-K_CG = 2.0
-C_32 = 1.0
-
-# A well-constrained window that the kernels must NOT flag (kernel_must_converge()): exact CG
-# reaches KERNEL_CG_TOL/10 within 16 iterations by CG's bound, and the float32 rounding term is
-# at most MUST_CONVERGE_F32 times the stopping tolerance's term (the kernels' float32 residual
-# then reaches the tolerance). MEASURED (6400 windows): no window that meets this was flagged
-# (half of them do); every flagged window whose CG converges fast had the rounding term above 460
-# times the other, the float32 floor.
-MUST_CONVERGE_F32 = 10.0
-
-
-def _kernel_shapes():
-    """Every shape that the JointDetrender tests draw from.
-
-    A shape is (rf, nt_node, nt_unpadded, nt_postpadding, nfreq, nfreq_intervals, nbeams). They have
-    both compiled mask tiles (rf = nfreq/nfreq_rfi, 16 or 1), nt_node 32 or 64 with windows of 3 to 6
-    time intervals, up to 128 channels (64 with rf = 1), up to 7 frequency intervals (and nfreq >=
-    16 nfreq_intervals), 1 to 3 beams; and nt_node 128, the kernels' path for production's node
-    spacings (multiples of 128), in the smallest windows (3 intervals, 384 samples) with up to 32
-    channels and 2 frequency intervals, one beam."""
-    shapes = []
-    for rf in (16, 1):
-        for h in (32, 64):
-            for ku in (1, 2, 3):
-                for kp in (1, 2):
-                    for m in (range(1, 9) if (rf == 16) else range(1, 5)):
-                        for nf in range(1, min(7, m) + 1):
-                            for nbeams in (1, 2, 3):
-                                shapes.append((rf, h, ku*h, kp*h, 16*m, nf, nbeams))
-        for m in (1, 2):
-            for nf in range(1, m + 1):
-                shapes.append((rf, 128, 128, 128, 16*m, nf, 1))
-    return shapes
-
-
-KERNEL_SHAPES = _kernel_shapes()
-KERNEL_NBLOCKS = 3
-
-
-def _kernel_cost(shape):
-    """Time of one draw, in arbitrary units.
-
-    Counts, per window of each beam, the reference's eigendecomposition (n^3 for n unknowns)."""
-    (rf, h, U, P, F, nf, B) = shape
-    return B * KERNEL_NBLOCKS * _unknowns(F, h, h + U + P, nf)**3
-
-
-# MEASURED: test_joint_detrender_kernels() takes about 0.7 s per iteration on average (16 BLAS
-# threads, cf06), its most expensive shapes (nfreq_intervals 7, or nt_node 64 with 3 beams)
-# about 3 s.
-KERNEL_COST_BUDGET = 8.0e9
-
-# How the factors of a shape are drawn (random_kernel_shape()): nt_node 128 with probability
-# KERNEL_P128 (in its few small shapes); otherwise nt_node 64 with probability KERNEL_P64, else
-# 32; nfreq_intervals from KERNEL_NF_PROBS (1 .. 7, the kernels' maximum; production has 6),
-# at most 4 with nt_node 64; nbeams from KERNEL_NBEAMS_PROBS. The reference's cost grows fast
-# with nfreq_intervals and the window, so the rarer factors come at the cheapest shapes that
-# have them.
-KERNEL_P128 = 0.1
-KERNEL_P64 = 0.35
-KERNEL_NF_PROBS = (0.2125, 0.2125, 0.2125, 0.2125, 0.05, 0.05, 0.05)
-KERNEL_NBEAMS_PROBS = (0.5, 0.25, 0.25)
-
-
-def random_kernel_shape(rng):
-    """A random shape from KERNEL_SHAPES, within a budget for the test's time.
-
-    The shape is (rf, nt_node, nt_unpadded, nt_postpadding, nfreq, nfreq_intervals, nbeams). Its
-    factors are drawn as the comment above says, then the rest within KERNEL_COST_BUDGET (or 1.5 times
-    the cheapest candidate, if that is more; and one beam if even the cheapest with the drawn nbeams
-    costs more than twice the budget)."""
-    if rng.uniform() < KERNEL_P128:
-        cands = [x for x in KERNEL_SHAPES if x[1] == 128]
-    else:
-        h = 64 if (rng.uniform() < KERNEL_P64) else 32
-        p = np.array(KERNEL_NF_PROBS[:4] if (h == 64) else KERNEL_NF_PROBS)
-        nf = 1 + int(rng.choice(len(p), p=p/p.sum()))
-        nbeams = 1 + int(rng.choice(3, p=KERNEL_NBEAMS_PROBS))
-        cands = [x for x in KERNEL_SHAPES if (x[1], x[5], x[6]) == (h, nf, nbeams)]
-        if min(_kernel_cost(x) for x in cands) > 2 * KERNEL_COST_BUDGET:
-            cands = [x for x in KERNEL_SHAPES if (x[1], x[5], x[6]) == (h, nf, 1)]
-    budget = max(KERNEL_COST_BUDGET, 1.5 * min(_kernel_cost(x) for x in cands))
-    return draw_within_budget(rng, cands, _kernel_cost, budget)
-
-# The mask families of random_kernel_problem(), per beam, and how often each is drawn. 'well'
-# masks are almost always well constrained; 'random' (testutils.random_good_samples()) covers
-# dead rows, runs, all good and all masked; the others are the hard families of the edge test.
-KERNEL_MASK_KINDS = ('well', 'random', 'dead', 'gap', 'stair', 'few')
-KERNEL_MASK_PROBS = (0.5, 0.2, 0.075, 0.075, 0.075, 0.075)
-# The same for LARGE_SHAPES, where a 'random' or 'stair' mask is never well constrained.
-LARGE_MASK_PROBS = (0.6, 0.05, 0.1, 0.1, 0.05, 0.1)
-
-
-def kernel_mask_probs(shape):
-    """The probabilities of KERNEL_MASK_KINDS for a problem of this shape (None: a small one)."""
-    return LARGE_MASK_PROBS if (shape in LARGE_SHAPES) else KERNEL_MASK_PROBS
-
-
-def _kernel_mask(rng, kind, nfreq_rfi, nt):
-    """A random mask (nfreq_rfi, nt), True = good, of one of KERNEL_MASK_KINDS."""
-    if kind == 'well':
-        return rng.uniform(size=(nfreq_rfi, nt)) < rng.uniform(0.8, 1.0)
-    if kind == 'random':
-        return random_good_samples(rng, 1, nfreq_rfi, nt)[0]
-
-    good = rng.uniform(size=(nfreq_rfi, nt)) < 0.9
-    if kind == 'dead':
-        good[rng.uniform(size=nfreq_rfi) < 0.3] = False
-    elif kind == 'gap':
-        t0 = int(rng.integers(0, nt))
-        good[:, t0:t0 + int(rng.integers(nt // 4, nt // 2))] = False
-    elif kind == 'stair':
-        # A diagonal band masked, a third of the block wide: CG's slowest family.
-        for c in range(nfreq_rfi):
-            t = int(nt * (c + 0.5) / nfreq_rfi)
-            good[c, max(0, t - nt // 6):t + nt // 6] = False
-    elif kind == 'few':
-        rows = rng.uniform(size=nfreq_rfi) < 0.3
-        good[rows] = rng.uniform(size=(int(rows.sum()), nt)) < 0.03
-    return good
-
-
-# Shapes far beyond the smallest code paths, in the format of KERNEL_SHAPES, for the tests that use
-# LargeKernelWindow (here and in test_mask_filling_joint_detrender.py): windows of 1536 to 2560 samples (the
-# kernels' blocks have 512, a warp's 32 mask words or segments cover 1024), 272 to 1040 channels (blocks of
-# 256, not always filled), nt_node 256 to 512 as in production, both mask tiles, nt_unpadded a multiple of 128.
-LARGE_SHAPES = [(rf, h, U, P, F, nf, B)
-                for (rf, F) in ((16, 272), (16, 528), (16, 1040), (1, 272), (1, 528))
-                for (h, U, P) in ((256, 1024, 256), (256, 1280, 512), (384, 1152, 384), (384, 1536, 384), (512, 1536, 512))
-                for nf in (2, 3, 4, 6) for B in (1, 2)]
-
-# The tests at LARGE_SHAPES run on one iteration in this many, since they are slow. MEASURED (8 BLAS threads,
-# cf00): test_joint_detrender_large() takes 0.6 s per draw, test_mask_filling_large() 1.8 s.
-LARGE_EVERY = 5
-
-
-def random_large_shape(rng):
-    return LARGE_SHAPES[int(rng.integers(0, len(LARGE_SHAPES)))]
-
-
-def random_kernel_problem(rng, shape=None):
-    """A random chain of KERNEL_NBLOCKS blocks for JointDetrender, as a dict.
-
-    The chain has the given shape (as in KERNEL_SHAPES) or a random_kernel_shape(). The dict has the
-    geometry (``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_node``, ``nt_unpadded``, ``nt_postpadding``,
-    ``nfreq_intervals``), ``kinds`` (each beam's mask family, from KERNEL_MASK_KINDS), and
-    ``blocks``, a list of (intensity, good) per block: float32
-    (nbeams, nfreq, nt_padded) with junk (NaN, infinities, 1e30) at masked samples, and bool
-    (nbeams, nfreq_rfi, nt_padded). The blocks are independent draws, so that a block's lookback
-    must come from the previous block.
-
-    Intensity: white noise of rms 1; plus an offset per channel, uniform in [-A, A] with A
-    log-uniform in [1, 100] (the float32 rounding scales with it); plus, in 3/4 of the blocks, a
-    baseline in the splines (time splines per channel and frequency splines per sample, random
-    coefficients of rms up to 3).
-    """
-    (rf, h, U, P, F, nf, B) = random_kernel_shape(rng) if (shape is None) else shape
-    (C, T) = (F // rf, U + P)
-    kinds = [str(rng.choice(KERNEL_MASK_KINDS, p=kernel_mask_probs(shape))) for _ in range(B)]
-
-    At = basis_matrix(T, T // h)
-    Af = basis_matrix(F, nf)
-    blocks = []
-    for _ in range(KERNEL_NBLOCKS):
-        a = 10.0 ** rng.uniform(0, 2)
-        d = rng.normal(size=(B, F, T)) + rng.uniform(-a, a, size=(B, F, 1))
-        if rng.uniform() < 0.75:
-            amp = rng.uniform(0, 3)
-            d += amp * (rng.normal(size=(B, F, At.shape[1])) @ At.T)
-            d += amp * np.einsum('fk,bkt->bft', Af, rng.normal(size=(B, Af.shape[1], T)))
-        good = np.stack([_kernel_mask(rng, k, C, T) for k in kinds])
-        intensity = fill_masked_samples(rng, d.astype(np.float32), np.repeat(good, rf, axis=1))
-        blocks.append((intensity, good))
-
-    return dict(nbeams=B, nfreq=F, nfreq_rfi=C, nt_node=h, nt_unpadded=U, nt_postpadding=P, nfreq_intervals=nf,
-                kinds=kinds, blocks=blocks)
-
-
-def _launch_counted(t, x, m, ctx):
-    """t.launch() on cupy arrays; returns the launch's flags, iterations and failures per beam.
-
-    They are numpy arrays, from the differences of the cumulative counters."""
-    import cupy as cp
-    counts = lambda: [cp.asnumpy(c)[:, 0] for c in (t.flag_counts, t.iteration_counts, t.failed_counts)]
-    c0 = counts()
-    t.launch(x, m, ctx)
-    return tuple(c1 - c for (c1, c) in zip(counts(), c0))
-
-
-def run_kernel_chain(prob):
-    """Launch a fresh JointDetrender on the problem's blocks in order.
-
-    Returns a list per block of (intensity out, mask out (unpacked, bool), flags, iterations, failures),
-    numpy arrays, the last three per beam."""
-    import cupy as cp
-
-    (B, F, C, U, P, h, nf) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_unpadded'],
-                              prob['nt_postpadding'], prob['nt_node'], prob['nfreq_intervals'])
-    t = JointDetrender(B, F, C, U, P, h, nf)
-    ctx = make_context(t)
-    res = []
-    for (intensity, good) in prob['blocks']:
-        (x, m) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
-        counts = _launch_counted(t, x, m, ctx)
-        res.append((cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m))) + counts)
-    return res
-
-
-def _unit_diagonal(G):
-    """The matrices G (n, p, p), scaled to unit diagonal.
-
-    Rows and columns with a zero diagonal (a spline with no valid sample, which every solver drops
-    exactly) are replaced by those of the identity."""
-    p = G.shape[-1]
-    g = np.einsum('nii->ni', G)
-    s = np.where(g > 0, 1.0 / np.sqrt(np.where(g > 0, g, 1.0)), 0.0)
-    Gs = G * s[:, :, None] * s[:, None, :]
-    Gs[:, np.arange(p), np.arange(p)] += (g <= 0)
-    return Gs
-
-
-def _pinv_sqrt(G):
-    """G^(-1/2) of each symmetric (p, p) matrix in G (n, p, p).
-
-    It is 0 on the null space (the splines with no valid sample)."""
-    (lam, V) = np.linalg.eigh(G)
-    big = lam > 1.0e-14 * np.maximum(lam[..., -1:], 1.0e-300)
-    inv = np.where(big, 1.0 / np.sqrt(np.where(big, lam, 1.0)), 0.0)
-    return np.einsum('nij,nj,nkj->nik', V, inv, V)
-
-
-class KernelWindow:
-    """One beam's window, with what check_kernels_against_reference() needs to know about it.
-
-    The window is (d, x), float64 (nfreq, nt_window), built by the test.
-
-    ``well``: whether it is well constrained (see WELL_SPECTRUM_MIN); ``spectrum_min``, the
-    smallest eigenvalue of its per-channel and per-sample Gram matrices (unit diagonal);
-    ``dmax``, the largest sqrt(x) |d|; ``nvalid``, the number of valid samples. (x is 1 at the valid
-    samples of JointDetrender's windows. With other weights, every norm here and in
-    kernel_tolerance() is the weighted one.)
-
-    For a well-constrained window, also ``out`` and ``lam``, joint_detrend()'s output (on the
-    window) and spectrum, and the quantities of the kernels' CG, in float64. With u = A_t^T X d
-    per channel and v = A_f^T X d per sample, the kernels first fit the time splines alone,
-    a0 = G_a^- u, then run CG on the Schur complement S = G_b - C^T G_a^- C (C = A_t^T X A_f,
-    the coupling) for the frequency coefficients, from the residual r0 = v - C^T a0, with the
-    per-sample G_b^- as preconditioner:
-
-    - ``rz0`` = r0.G_b^- r0, and ``vv`` = v.G_b^- v, which the "nothing to solve" rule compares
-      it with;
-    - ``mu``: a lower bound for the smallest nonzero eigenvalue of S relative to G_b (of
-      G_b^-1/2 S G_b^-1/2), which sets how slowly CG converges. With K = G_a^-1/2 C G_b^-1/2,
-      that eigenvalue is 1 - s^2 for s the largest singular value of K below 1 (s = 1 in the null
-      directions: products of a time and a frequency spline, which both families contain). It is
-      at least ``lam_min``, the smallest eigenvalue the reference keeps (kernel_tolerance() says
-      why).
-    """
-
-    # The reference's joint fit, for windows of the size that this class is meant for.
-    joint_fit = staticmethod(joint_detrend)
-
-    def __init__(self, d, x, nt_node, nfreq_intervals, joint=True):
-        """With joint=False, stop before the joint fit's quantities, which are slow.
-
-        What is computed is then enough for float32_tolerance()."""
-        (F, T) = x.shape
-        At = basis_matrix(T, T // nt_node)
-        Af = basis_matrix(F, nfreq_intervals)
-        Ga = gram_matrices(x, At)
-        Gb = gram_matrices(x.T, Af)
-        self.spectrum_min = min(float(np.linalg.eigvalsh(_unit_diagonal(Ga))[:, 0].min()),
-                                float(np.linalg.eigvalsh(_unit_diagonal(Gb))[:, 0].min()))
-        self.dmax = max(float((np.sqrt(x) * np.abs(np.where(x > 0, d, 0.0))).max()), 1.0e-300)
-        self.nvalid = int((x > 0).sum())
-        self.well = (self.nvalid > 0) and (self.spectrum_min >= WELL_SPECTRUM_MIN)
-        if self.well and joint:
-            self._solve(d, x, nt_node, nfreq_intervals, At, Af, Ga, Gb)
-
-    def _solve(self, d, x, nt_node, nfreq_intervals, At, Af, Ga, Gb):
-        """The reference's output, and what kernel_tolerance() needs; may clear ``well``."""
-        (F, T) = x.shape
-        (self.out, self.lam) = joint_detrend(d, x, nt_node, nfreq_intervals)
-        self.lam_min = float(self.lam[self.lam > RCOND].min())
-        self.well = not ((self.lam > ROUNDOFF_NULL) & (self.lam < WELL_JOINT_MIN)).any()
-        if not self.well:
-            return
-
-        xd = np.where(x > 0, x * d, 0.0)
-        Gbi = np.linalg.pinv(Gb)
-        a0 = np.einsum('fij,fj->fi', np.linalg.pinv(Ga), xd @ At)
-        r0 = (x * np.where(x > 0, d - a0 @ At.T, 0.0)).T @ Af
-        v = xd.T @ Af
-        self.rz0 = float(np.einsum('ti,tij,tj->', r0, Gbi, r0))
-        self.vv = float(np.einsum('ti,tij,tj->', v, Gbi, v))
-
-        # K = G_a^-1/2 C G_b^-1/2, rows (f, j) and columns (t, k); its squared singular values are
-        # the eigenvalues of K K^T or K^T K, whichever is smaller. The null directions come out at
-        # 1 - s^2 of up to about 1e-7 (rounding, amplified by the conditioning of G_a and G_b), so
-        # they are told apart from the rest only where lam_min, a lower bound for mu, is above
-        # MU_NULL; elsewhere mu is taken as lam_min itself. Either way mu is not overestimated:
-        # a null direction mistaken for a genuine one can only make it smaller.
-        (pt, pf) = (At.shape[1], Af.shape[1])
-        self.mu = self.lam_min
-        if self.lam_min >= MU_NULL:
-            K = np.einsum('ft,ti,fk->fitk', x, At, Af)
-            K = np.einsum('fji,fitk->fjtk', _pinv_sqrt(Ga), K)
-            K = np.einsum('fjtk,tkl->fjtl', K, _pinv_sqrt(Gb)).reshape(F * pt, T * pf)
-            s2 = np.linalg.eigvalsh(K @ K.T if (F * pt <= T * pf) else K.T @ K)
-            s2 = s2[s2 < 1.0 - MU_NULL]
-            self.mu = max(self.lam_min, float(1.0 - s2.max()) if s2.size else 1.0)
-
-
-class LargeKernelWindow(KernelWindow):
-    """KernelWindow for windows that are too large for its dense linear algebra (LARGE_SHAPES).
-
-    The reference is joint_detrend_cg(), and ``mu`` is the smallest eigenvalue that its iterations saw.
-    That is an upper bound for the mu of KernelWindow, but close to it (or to the part of the spectrum
-    that the data excite, which is what the kernels' error depends on). ``well`` also requires that the
-    reference converged."""
-
-    joint_fit = staticmethod(joint_detrend_cg)
-
-    def _solve(self, d, x, nt_node, nfreq_intervals, At, Af, Ga, Gb):
-        (self.out, info) = joint_detrend_cg(d, x, nt_node, nfreq_intervals)
-        (self.rz0, self.vv, self.mu) = (info['rz0'], info['vv'], info['mu'])
-        self.well = (info['relres'] <= CG_RELRES)
-
-
-def kernel_tolerance(w, flagged, niter):
-    """The largest 2-norm of the kernels' output minus the reference's, on a KernelWindow w.
-
-    The norm is over the block's valid samples, weighted by x. The window must be well constrained, and
-    the kernels' flag and iteration count are given. Two terms:
-
-    - CG'S STOPPING ERROR, a bound that holds in exact arithmetic. The time coefficients are
-      eliminated exactly, so the error is a baseline whose 2-norm squared is db.S db = r.S^- r,
-      for db the error of the frequency coefficients and r the final residual. And r.S^- r <=
-      r.G_b^- r / mu. Unflagged, the kernels stopped at sqrt(r.G_b^- r) <= KERNEL_CG_TOL
-      sqrt(rz0), so the error is at most KERNEL_CG_TOL sqrt(rz0 / mu); if they skipped CG
-      ("nothing to solve"), at most sqrt(rz0 / mu), the whole frequency fit. Flagged, after
-      'niter' iterations, CG's bound 2 rho^niter sqrt(rz0 / mu), rho = (1 - sqrt(mu)) /
-      (1 + sqrt(mu)), since the preconditioned S has eigenvalues in [mu, 1].
-      (Why mu >= lam_min: mu is the smallest nonzero eigenvalue of the reference's Gram matrix
-      relative to its block diagonal (blocks G_a, G_b); scaled to unit diagonal, those blocks
-      are principal submatrices of the reference's scaled matrix, so their largest eigenvalue is
-      at most its largest one, and lam_min is relative to that.)
-    - FLOAT32 ROUNDING: EPS32 dmax sqrt(nvalid) / spectrum_min. The kernels store the factors of
-      the per-channel and per-sample Gram matrices in float32, a relative error of EPS32 times
-      their condition number (at most 7/spectrum_min: unit diagonal, 7 entries of at most 1 per
-      row), and the coefficients they act on are of the size of the data (dmax).
-
-    times the constants K_CG and C_32 (see above)."""
-    scale = np.sqrt(w.rz0 / w.mu)
-    if flagged:
-        rho = (1.0 - np.sqrt(w.mu)) / (1.0 + np.sqrt(w.mu))
-        cg = 2.0 * rho**niter
-    elif w.rz0 <= 4 * KERNEL_NOTHING_REL**2 * w.vv:      # near or below the threshold: CG may be skipped
-        cg = 1.0
-    else:
-        cg = KERNEL_CG_TOL
-    return (K_CG * cg * scale) + float32_tolerance(w)
-
-
-def float32_tolerance(w):
-    """The second term of kernel_tolerance(), the only one for a fit without iteration."""
-    return C_32 * EPS32 * w.dmax * np.sqrt(w.nvalid) / w.spectrum_min
-
-
-def kernel_must_converge(w):
-    """Whether the kernels must converge (not flag) on a well-constrained KernelWindow w.
-
-    See MUST_CONVERGE_F32. CG's bound for the relative residual after k iterations, in the norm the
-    kernels test, is 2 rho^k / sqrt(mu) (rho as in kernel_tolerance())."""
-    rho = (1.0 - np.sqrt(w.mu)) / (1.0 + np.sqrt(w.mu))
-    cg16 = 2.0 * rho**16 / np.sqrt(w.mu)
-    f32 = float32_tolerance(w) / C_32
-    return (cg16 <= 0.1 * KERNEL_CG_TOL) and (f32 <= MUST_CONVERGE_F32 * KERNEL_CG_TOL * np.sqrt(w.rz0 / w.mu))
-
-
-def check_kernels_against_reference(prob, measure=None, window=KernelWindow):
-    """Run one random_kernel_problem() through JointDetrender, and check every block and beam.
-
-    It is run twice (two instances); see the section comment for the checks. ``window``: KernelWindow,
-    or LargeKernelWindow for a problem of one of LARGE_SHAPES. With ``measure`` (a list), append a record
-    per (block, beam) instead of asserting the tolerances: how the constants were calibrated."""
-    (B, F, C, U, P, h, nf) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_unpadded'],
-                              prob['nt_postpadding'], prob['nt_node'], prob['nfreq_intervals'])
-    rf = F // C
-    tag = (f"(nbeams={B}, nfreq={F}, nfreq_rfi={C}, nt_node={h}, nt_unpadded={U}, nt_postpadding={P},"
-           f" nfreq_intervals={nf}, kinds={prob['kinds']})")
-
-    runs = [run_kernel_chain(prob), run_kernel_chain(prob)]
-
-    # Each beam's lookback for the next block, as (d, x): the input at the last unpadded node
-    # interval; none (x = 0) at the start, and after a failure (the kernels then keep the lookback with a
-    # cleared mask).
-    look = [(np.zeros((F, h)), np.zeros((F, h))) for _ in range(B)]
-    same_flags = np.ones(B, dtype=bool)     # the two runs flagged (and failed) the same blocks so far
-
-    for (k, (intensity, good)) in enumerate(prob['blocks']):
-        (out, mask, flags, iters, failed) = runs[0][k]
-        (out2, _, flags2, _, failed2) = runs[1][k]
-        fine = np.repeat(good, rf, axis=1)
-
-        for b in range(B):
-            where = f'block {k}, beam {b} ({prob["kinds"][b]}) {tag}'
-            assert np.isfinite(out[b]).all(), f'JointDetrender: non-finite output, {where}'
-            assert (out[b][~fine[b]] == 0).all(), f'JointDetrender: nonzero output at a masked sample, {where}'
-            assert failed[b] <= flags[b], f'JointDetrender: an unflagged solve failed, {where}'
-            assert np.array_equal(mask[b], good[b] & (not failed[b])), f'JointDetrender: mask (failed {failed[b]}), {where}'
-            assert not (failed[b] and out[b].any()), f'JointDetrender: nonzero output after a failed fit, {where}'
-
-            # The explicit window: the lookback, then the block.
-            dw = np.concatenate([look[b][0], np.where(fine[b], intensity[b], 0.0)], axis=1)
-            xw = np.concatenate([look[b][1], fine[b].astype(np.float64)], axis=1)
-            look[b] = (dw[:, U:U+h].copy(), (0.0 if failed[b] else 1.0) * xw[:, U:U+h])
-
-            w = window(dw, xw, h, nf)
-            same_flags[b] &= (flags[b] == flags2[b]) and (failed[b] == failed2[b])
-            rec = dict(k=k, beam=b, kind=prob['kinds'][b], rf=rf, nfreq=F, nt_node=h, nt_unpadded=U,
-                       nt_postpadding=P, nfreq_intervals=nf, nbeams=B, well=w.well, spectrum_min=w.spectrum_min,
-                       flag=int(flags[b]), flag2=int(flags2[b]), failed=int(failed[b]), iterations=int(iters[b]),
-                       dmax=w.dmax, nvalid=w.nvalid)
-            if w.well:
-                err = out[b].astype(np.float64) - w.out[:, h:]
-                e = float(np.sqrt((err**2).sum()))
-                e2 = float(np.sqrt(((out2[b].astype(np.float64) - out[b])**2).sum()))
-                tol = kernel_tolerance(w, bool(flags[b]), int(iters[b]))
-                must = kernel_must_converge(w)
-                rec.update(err=e, err_max=float(np.abs(err).max()), run2=e2, tol=tol, rz0=w.rz0, vv=w.vv, mu=w.mu,
-                           must_converge=bool(must))
-                if measure is None:
-                    assert not (must and flags[b]), (f'JointDetrender: flagged a window that converges in a few'
-                                                     f' iterations ({iters[b]} done), {where}')
-                    assert failed[b] or (e <= tol), (f'JointDetrender: output differs from the reference by {e:.3g} (2-norm;'
-                                      f' max {rec["err_max"]:.3g}) > tolerance {tol:.3g} (flag {flags[b]},'
-                                      f' {iters[b]} iterations), {where}')
-                    assert (e2 <= 2 * tol) or not same_flags[b], \
-                        f'JointDetrender: two runs differ by {e2:.3g} (2-norm) > {2*tol:.3g}, {where}'
-            if measure is not None:
-                measure.append(rec)
-
-
-def random_fit_weights(rng, nbeams, nfreq, nseg):
-    """Random weights, one per 32-sample segment of the window, different in every beam.
-
-    They are float32, of shape (nbeams, nfreq, nseg): a level per channel, log-uniform over a factor of
-    up to 100 (the range of fit 2's weights at mask_fill_variance_floor = 0.01); times a random walk in
-    time with steps of up to 30%; 0 in some channels, and in runs of segments of others."""
-    level = np.exp(rng.uniform(0, rng.uniform(0, np.log(100)), size=(nbeams, nfreq, 1)))
-    step = rng.uniform(0, 0.3)
-    w = level * np.exp(np.cumsum(rng.uniform(-step, step, size=(nbeams, nfreq, nseg)), axis=2))
-    w[rng.uniform(size=(nbeams, nfreq)) < 0.05] = 0.0
-    for b in range(nbeams):
-        for f in np.nonzero(rng.uniform(size=nfreq) < 0.1)[0]:
-            s = int(rng.integers(0, nseg))
-            w[b, f, s:s + int(rng.integers(1, nseg + 1))] = 0.0
-    return w.astype(np.float32)
-
-
-def test_fit_window(iteration=0):
-    """Three random draws of the C++ test (see the module docstring)."""
-    from ..pirate_pybind11 import test_fit_window as cpp_test
-
-    for _ in range(3):
-        cpp_test()
-
-
-# ------------------------------------------------------------------------------------------------
-#
-# The edge test (check_kernel_properties()).
-EDGE_MASK_KINDS = ('dead', 'gap', 'stair', 'few', 'random', 'band', 'linked')
-EDGE_NBASE = 32      # beams with an in-model baseline and no noise: the leak
-EDGE_NNOISE = 256    # beams of white noise: the variance (Monte Carlo over beams), idempotence
-
-# The leak bound of an unflagged beam, relative to the baseline's largest |value| at a valid
-# sample. A dropped mode leaks at most about sqrt(p eps) ~ 0.7% of its scaled coefficient (the
-# factorization's rule), and the stopping tolerance adds what CG leaves; the proof of concept's
-# hardest unflagged masks at full size leaked 2-3% of the baseline (solver study, 2026-12-19).
-# MEASURED here (4000 windows): at most 0.008.
-LEAK_CONVERGED = 0.05
-
-# An unflagged beam's output has a 2-norm at most its input's: in exact arithmetic every CG
-# iterate does (the error decreases in the energy norm, which here is the 2-norm of the output's
-# error, starting from the time fit alone, whose output is a projection of the input), whatever
-# modes are dropped. MEASURED (2000 windows, 357000 unflagged beams): at most 0.94. The same holds
-# for a flagged beam that has not failed (175000 beams: at most 1). A FAILED beam has no such
-# bound: on extreme masks (a narrow diagonal band, 7 frequency intervals over 7 mask channels) the
-# float32 iterations can amplify before they stop (measured: 97 of 64000 failed beams above 1, up
-# to 7.5).
-NONEXPANSIVE_TOL = 1.0
-
-# Idempotence: the change of a noise beam's output when it goes through the detrender again,
-# relative to the input's 2-norm, for beams the first launch did not flag. That is what the two
-# solves left of their stopping tolerance (the second one works near the float32 floor: its
-# right-hand side is the first one's residual, and it may flag). Beams whose second fit fails are left
-# out, since their output is 0. A detrender that is not a projection changes it by order 1. MEASURED (4000 windows): at most 2.4e-3.
-IDEMPOTENCE_TOL = 2.0e-2
-
-
-def _variance_bound(n, nsamples, pfail=1.0e-9):
-    """A bound B for the per-sample output variance over n beams of white noise.
-
-    For a sample whose true variance is at most 1, the estimate (a mean of n squares) exceeds B with
-    probability below pfail/nsamples (Chernoff: P(chi2_n/n > 1+x) <= exp(-n (x - log(1+x)) / 2))."""
-    if n < 1:
-        return np.inf
-    target = np.log(nsamples / pfail) * 2.0 / n
-    (lo, hi) = (0.0, 100.0)
-    for _ in range(100):
-        x = 0.5 * (lo + hi)
-        (lo, hi) = (lo, x) if (x - np.log1p(x) >= target) else (x, hi)
-    return 1.0 + hi
-
-
-def _edge_mask(rng, kind, nfreq_rfi, nt):
-    """A hard mask for the edge test, of one of EDGE_MASK_KINDS.
-
-    The kinds are KERNEL_MASK_KINDS' hard families, plus 'band' (valid only in a narrow diagonal band)
-    and 'linked' (two halves of the channels valid in disjoint halves of the block, linked by two short
-    runs: the mask that the per-channel factorization's precision matters most for)."""
-    if kind in KERNEL_MASK_KINDS:
-        return _kernel_mask(rng, kind, nfreq_rfi, nt)
-    (c, t) = (np.arange(nfreq_rfi)[:, None], np.arange(nt)[None, :])
-    if kind == 'band':
-        return np.abs(t - nt * (c + 0.5) / nfreq_rfi) < rng.uniform(0.05, 0.15) * nt
-    good = ((c < nfreq_rfi // 2) & (t < nt // 2)) | ((c >= nfreq_rfi // 2) & (t >= nt // 2))
-    n = max(4, nt // 16)
-    good[int(rng.integers(0, max(1, nfreq_rfi // 2))), nt//2:nt//2 + n] = True
-    good[int(rng.integers(nfreq_rfi // 2, nfreq_rfi)), nt//2 - n:nt//2] = True
-    return good
-
-
-def check_kernel_properties(rng, measure=None):
-    """Check the properties that hold where the reference is not the oracle, on one random window.
-
-    The window has zero pstate, and its mask, one of EDGE_MASK_KINDS, is shared by every beam (see the
-    section comment). With ``measure`` (a list), append a record instead of asserting the bounds."""
-    import cupy as cp
-
-    shape = random_kernel_shape(rng)
-    (rf, h, U, P, F, nf, _) = shape
-    (C, T) = (F // rf, U + P)
-    (NB, NN) = (EDGE_NBASE, EDGE_NNOISE)
-    B = NB + NN
-    kind = str(rng.choice(EDGE_MASK_KINDS))
-    good = _edge_mask(rng, kind, C, T)
-    fine = np.repeat(good, rf, axis=0)
-    tag = (f'(nfreq={F}, nfreq_rfi={C}, nt_node={h}, nt_unpadded={U}, nt_postpadding={P}, nfreq_intervals={nf},'
-           f' mask {kind})')
-
-    # The window is the block (the lookback is empty): the baseline is drawn on the block's nodes.
-    At = basis_matrix(T, T // h)
-    Af = basis_matrix(F, nf)
-    amp = rng.uniform(0, 3, size=(NB, 1, 1))
-    base = rng.uniform(-1, 1, size=(NB, F, 1)) * 10.0 ** rng.uniform(0, 2, size=(NB, 1, 1))
-    base = base + amp * (rng.normal(size=(NB, F, At.shape[1])) @ At.T)
-    base = base + amp * np.einsum('fk,bkt->bft', Af, rng.normal(size=(NB, Af.shape[1], T)))
-    d = np.concatenate([base, rng.normal(size=(NN, F, T))]).astype(np.float32)
-    d_in = d.astype(np.float64)
-
-    (t, t2) = (JointDetrender(B, F, C, U, P, h, nf) for _ in range(2))
-    mbits = pack_rfi_mask(np.broadcast_to(good, (B, C, T)))
-    (x, m) = (cp.asarray(fill_masked_samples(rng, d, np.broadcast_to(fine, d.shape))), cp.asarray(mbits))
-    (flags, iters, failed) = _launch_counted(t, x, m, make_context(t))
-    out = cp.asnumpy(x).astype(np.float64)
-    mask = unpack_rfi_mask(cp.asnumpy(m))
-
-    # Idempotence: the output through a second detrender, with the input mask. (Not through 't' again, whose
-    # pstate now has a lookback.)
-    (flags2, _, failed2) = _launch_counted(t2, x, cp.asarray(mbits), make_context(t2))
-    out2 = cp.asnumpy(x).astype(np.float64)
-
-    assert np.isfinite(out).all() and np.isfinite(out2).all(), f'JointDetrender: non-finite output {tag}'
-    assert (out[:, ~fine] == 0).all(), f'JointDetrender: nonzero output at a masked sample {tag}'
-    assert (failed <= flags).all(), f'JointDetrender: an unflagged solve failed {tag}'
-    for b in range(B):
-        assert np.array_equal(mask[b], good & (not failed[b])), f'JointDetrender: mask of beam {b} (failed {failed[b]}) {tag}'
-        assert not (failed[b] and out[b].any()), f'JointDetrender: nonzero output of beam {b} after a failed fit {tag}'
-
-    def norm(a):
-        return np.sqrt((a[..., fine]**2).sum(axis=-1)) if fine.any() else np.zeros(a.shape[:-2])
-
-    leak = np.abs(out[:NB, fine]).max(axis=-1) / np.maximum(np.abs(base[:, fine]).max(axis=-1), 1e-30) \
-        if fine.any() else np.zeros(NB)
-    expand = norm(out) / np.maximum(norm(d_in), 1e-30)
-    idem = norm(out2[NB:] - out[NB:]) / np.maximum(norm(d_in[NB:]), 1e-30)
-    # The variance is checked over the unflagged noise beams, if there are enough of them.
-    conv = (flags[NB:] == 0)
-    var = (out[NB:][conv][:, fine]**2).mean(axis=0) if (fine.any() and (conv.sum() >= 64)) else np.zeros(0)
-    var_bound = _variance_bound(int(conv.sum()), max(int(fine.sum()), 1))
-
-    if measure is not None:
-        measure.append(dict(kind=kind, rf=rf, nfreq=F, nt_node=h, nt_unpadded=U, nt_postpadding=P,
-                            nfreq_intervals=nf, valid=float(good.mean()), flags=flags.tolist(),
-                            failed=failed.tolist(), flags2=flags2.tolist(), failed2=failed2.tolist(), iterations=iters.tolist(), leak=leak.tolist(),
-                            expand=expand.tolist(), idem=idem.tolist(), nconv=int(conv.sum()),
-                            var_max=(float(var.max()) if var.size else 0.0), var_bound=var_bound))
-        return
-
-    unflagged = (flags[:NB] == 0)
-    if unflagged.any():
-        i = int(np.argmax(np.where(unflagged, leak, 0.0)))
-        assert leak[i] <= LEAK_CONVERGED, \
-            f'JointDetrender: beam {i} leaks {leak[i]:.3g} of an in-model baseline {tag}'
-    i = int(np.argmax(np.where(failed == 0, expand, 0.0)))
-    assert (failed[i] > 0) or (expand[i] <= NONEXPANSIVE_TOL), \
-        f'JointDetrender: beam {i} (not failed)\'s output has {expand[i]:.3g} times its input\'s 2-norm {tag}'
-    twice = conv & (failed2[NB:] == 0)
-    if twice.any():
-        i = int(np.argmax(np.where(twice, idem, 0.0)))
-        assert idem[i] <= IDEMPOTENCE_TOL, \
-            f'JointDetrender: applied twice, a noise beam changes by {idem[i]:.3g} of its norm {tag}'
-    if var.size:
-        assert var.max() <= var_bound, (f'JointDetrender: output variance {var.max():.3g} > {var_bound:.3g}'
-                                        f' at a sample, over {conv.sum()} beams of white noise {tag}')
-
-
-def test_joint_detrender_kernels(iteration=0, rng=None):
-    """JointDetrender on random blocks: against the reference, and property checks.
-
-    One random chain of blocks is compared with the reference, and one random window with a hard mask
-    goes through the property checks (see the section comment)."""
-    rng = _default_rng(rng)
-    check_kernels_against_reference(random_kernel_problem(rng))
-    check_kernel_properties(rng)
-
-
-def test_joint_detrender_large(iteration=0, rng=None):
-    """JointDetrender against the reference on a large shape, on one iteration in LARGE_EVERY.
-
-    Runs one random chain of blocks of one of LARGE_SHAPES (see the module docstring)."""
-    if iteration % LARGE_EVERY:
-        return
-    rng = _default_rng(rng)
-    check_kernels_against_reference(random_kernel_problem(rng, random_large_shape(rng)), window=LargeKernelWindow)
+    """One random draw of every check (see the module docstring)."""
+    rng = default_rng(rng)
+    check_reference(rng)
+    for _ in range(NUM_STREAMS):
+        check_kernels(rng)
+    if iteration % LARGE_EVERY == 0:
+        check_kernels(rng, large=True)
+    check_iteration_limit(rng)
+    check_noise(rng)
+    check_in_rfi_removal(rng)
+    check_with_variance_estimator(rng)

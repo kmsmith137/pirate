@@ -452,6 +452,7 @@ PYFILES = \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
   pirate_frb/chimefrb/JointSplineFit.py \
   pirate_frb/chimefrb/fit_cases.py \
+  pirate_frb/chimefrb/joint_fit_testutils.py \
   pirate_frb/chimefrb/ReferenceAspirationalSnrmapWeights.py \
   pirate_frb/chimefrb/ReferenceAspirationalVarianceEstimator.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
@@ -460,12 +461,12 @@ PYFILES = \
   pirate_frb/chimefrb/ReferenceCautiousVarianceEstimator.py \
   pirate_frb/chimefrb/ReferenceIntensityClipper.py \
   pirate_frb/chimefrb/ReferenceJointDetrender.py \
+  pirate_frb/chimefrb/ReferenceJointSplineFit.py \
   pirate_frb/chimefrb/ReferenceMaskFillingJointDetrender.py \
   pirate_frb/chimefrb/ReferenceNestedBoxClipper.py \
   pirate_frb/chimefrb/ReferencePolynomialDetrender.py \
   pirate_frb/chimefrb/ReferenceSplineDetrender.py \
   pirate_frb/chimefrb/ReferenceStdDevClipper.py \
-  pirate_frb/chimefrb/ReferenceWeightedJointDetrender.py \
   pirate_frb/chimefrb/ReferenceWiDownsamplingKernel.py \
   pirate_frb/chimefrb/ReferenceWrmsKernel.py \
   pirate_frb/chimefrb/GpuContainerBase.py \
@@ -536,7 +537,6 @@ PYFILES = \
   pirate_frb/chimefrb/test_spline_detrender.py \
   pirate_frb/chimefrb/test_std_dev_clipper.py \
   pirate_frb/chimefrb/test_transform_geometry.py \
-  pirate_frb/chimefrb/test_weighted_joint_detrender.py \
   pirate_frb/chimefrb/test_wi_downsampling_kernel.py \
   pirate_frb/chimefrb/test_wrms_kernel.py \
   pirate_frb/chimefrb/testutils.py \

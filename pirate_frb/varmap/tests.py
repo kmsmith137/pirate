@@ -639,7 +639,7 @@ def _explicit_detrended_row(config, detrender, gamma, flo, fhi, delta, h, W=None
     and the detrender is one_pass_detrend(), applied to the response in one window after another.
     """
 
-    from ..chimefrb.ReferenceJointDetrender import one_pass_detrend
+    from ..chimefrb.ReferenceJointSplineFit import one_pass_detrend
     from .SparseTile import SparseTile
 
     (Nh, Nu, Np) = (detrender['nt_node'], detrender['nt_unpadded'], detrender['nt_postpadding'])

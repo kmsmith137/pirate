@@ -27,7 +27,7 @@ namespace chimefrb {
 // array layouts. This file checks the geometry, builds the tables the kernels read, lays out the
 // per-launch workspace, and runs the launch sequence.
 //
-// The spline basis is ReferenceJointDetrender's (pirate_frb/chimefrb/ReferenceJointDetrender.py):
+// The spline basis is the one of the numpy reference (pirate_frb/chimefrb/ReferenceJointSplineFit.py):
 // on an interval between two nodes, at position u in [0,1] in units of the node spacing, the four
 // cubic Hermite functions H0 = 2u^3 - 3u^2 + 1, H1 = u^3 - 2u^2 + u, H2 = -2u^3 + 3u^2, H3 = u^3 - u^2,
 // belonging to (value, slope) at the left node and (value, slope) at the right node. In time the
@@ -109,7 +109,7 @@ static void hermite(double u, double h[4])
 }
 
 // The frequency interval of channel f, and the position u of the channel within it (in units of the
-// interval), exactly as ReferenceJointDetrender's basis(): 2*n*x/h as exact integers.
+// interval), exactly as basis() in ReferenceJointSplineFit.py: 2*n*x/h as exact integers.
 static long freq_interval(long f, long nfreq, long nif, double *u = nullptr)
 {
     const long x2 = (2*f + 1) * nif;
