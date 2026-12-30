@@ -47,11 +47,8 @@ namespace chimefrb {
 // from the old code's own reference implementation; misc/chimefrb/spot_checks/rfi_spline_detrender/ is
 // the spot check against the old code itself.
 //
-// IMPLEMENTATION. The three cuda kernels are those of GpuDetrenderLps2d, shared through
-// include/pirate/detrender_kernels.hpp and instantiated here with the Hermite basis in
-// the per-channel tables, a bit-packed mask, and the slope penalty as the regulator
-// table. The time window of that detrender is not used: this class runs the kernels at
-// (n, W) = (0, 0), one independent fit per time sample. See the .cu file.
+// The implementation (three cuda kernels, and the tables that they read) is described at the top
+// of the .cu file.
 //
 // STATELESS: nothing is kept from one block to the next.
 //
@@ -71,8 +68,6 @@ struct GpuSplineDetrender : public GpuTransform
     // convenience and is not carried over.
     GpuSplineDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
                        long nbins, double epsilon);
-
-    ~GpuSplineDetrender();
 
     // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
     // nt_padded (the array geometry), and launch().
@@ -138,7 +133,7 @@ private:
 
     // Persistent device arrays, built once in the constructor: the per-channel basis
     // tables, the regulator table and the constant function's coefficients, and the
-    // freq-range / zone descriptors. See the .cu file and detrender_kernels.hpp.
+    // freq-range / zone descriptors. See the .cu file.
     ksgpu::Array<float> phi_tab;      // (nfreq, 4)
     ksgpu::Array<float> prod_tab;     // (nfreq, 12)
     ksgpu::Array<float> reg_tab;      // (N_phi, 4)
@@ -151,11 +146,6 @@ private:
     const long ncomp;
 
     const std::vector<long> _bin_edges;
-
-    // The time-basis stencils (trivial at (n,W) = (0,0), but the kernel takes them by
-    // value), held as an opaque blob so that this header does not need the device-code
-    // header. Freed in the destructor.
-    void *tb_blob = nullptr;
 };
 
 

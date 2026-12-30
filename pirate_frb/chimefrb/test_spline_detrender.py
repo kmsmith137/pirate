@@ -55,12 +55,11 @@ BINARY_KINDS = ['ones', 'binary', 'dead_run', 'single', 'zero']
 #     at every channel:        |gpu - reference|  <=  TOL_ALL      * eps_mach * scale / l_min
 #
 # Two bounds because the kernel's float32 error has two regimes. At a weighted channel
-# it is the accumulation over a freq-range (~10 eps_mach, see detrender_kernels.hpp) plus
-# an equilibrated solve whose error is of order eps_mach / r_min; the 1/r_min form is the
-# one pirate_frb.detrending.lps2d.tests.test_gpu_kernel() uses for these kernels. At a
-# channel WITHOUT weight the fitted value is set by the penalty alone, in the near-null
-# directions of the normal equations that the pivots do not see, and there the error is of
-# order eps_mach / l_min -- which at epsilon ~ 1e-6 can be a hundred times worse. These
+# it is the accumulation over a freq-range (~10 eps_mach, see SplineDetrender.cu) plus
+# an equilibrated solve whose error is of order eps_mach / r_min. At a channel WITHOUT
+# weight the fitted value is set by the penalty alone, in the near-null directions of the
+# normal equations that the pivots do not see, and there the error is of order
+# eps_mach / l_min -- which at epsilon ~ 1e-6 can be a hundred times worse. These
 # values are unused downstream (their weight is zero) and the old code's own float32
 # solve is inaccurate there too, but they are the same estimator and are checked as such.
 #
