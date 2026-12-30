@@ -185,7 +185,7 @@ def random_nfreq(rng, hi, lo=32):
 
     Use this wherever the SIZE of the frequency axis is the thing being varied. A
     uniform draw over a range like (600, 2500) puts essentially no weight on the
-    small-nfreq regime -- zones a few channels wide, one partial block in a strided
+    small-nfreq regime -- bins a few channels wide, one partial block in a strided
     loop -- and that is where loop bounds and clamping are degenerate. Log-uniform
     over the same span reaches it on an order-one fraction of calls, and costs less
     rather than more.

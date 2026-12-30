@@ -657,10 +657,9 @@ M - P$; and $(M - P)N = MN - PN$ is symmetric. $\square$
 {\bf Which detrenders are projections.} CHIME's time detrender (a degree-4 polynomial per 1024-sample chunk;
 its gate, which drops a whole (channel, chunk) row, is a mask enlargement and is absorbed into $M$), the cubic
 B-spline regression BS of the study, the joint fit JP and {\tt GpuJointDetrender} (\S\ref{sec:jd}) are
-projections. Not projections: Kf1d (a penalized fit, $B_X = (X + \rho\,\Delta_2^T\Delta_2)^{-1} X$ with
-$\Delta_2$ the second-difference matrix), CHIME's frequency spline (its {\tt epsilon} is a slope penalty), Lps2d
-with $\eta > 0$, Lps1d (a moving local fit), and any composition of two detrenders with general weights, such as
-CHIME's sequential pair $D_M^{(f)} D_M^{(t)}$ (time, then frequency).
+projections. Not projections: a fit with a penalty, such as CHIME's frequency spline (its {\tt epsilon} is a slope
+penalty), a moving local fit, and any composition of two detrenders with general weights, such as CHIME's sequential
+pair $D_M^{(f)} D_M^{(t)}$ (time, then frequency).
 
 \subsection{Spline modes}
 \label{sec:proj_splines}

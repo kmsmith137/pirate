@@ -405,9 +405,9 @@ expand_fine_vectors(const DedispersionPlan &plan,
 // row-restrictions of one another".
 //
 // THE NO-DETRENDER HYPOTHESIS IS LOAD-BEARING. The step from the base tree to the other PRIMARY
-// trees is Proposition 2, which is FALSE with a GpuDetrenderLps2d in front (measured against the
-// brute-force sweep: 4.9e-7 without one, 2.1 with). A future detrender path must not be routed
-// through this function.
+// trees is Proposition 2, which is FALSE with a detrender in front: the variances can then be wrong
+// by 10% or more (notes/variance_map.tex, section "Every tree, at either granularity, as rows of the
+// base tree's map"). So don't use this function if there is a detrender.
 extern std::vector<ksgpu::Array<double>>
 compute_detrender_free_varfine(const DedispersionPlan &plan,
                                const ksgpu::Array<double> &freq_variances);

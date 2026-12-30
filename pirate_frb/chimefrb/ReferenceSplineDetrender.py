@@ -146,8 +146,7 @@ class ReferenceSplineDetrender:
         diagonal (equilibration, as the GPU kernel does before factoring), both in
         (0, 1], and both exactly 0 for a sample with no weight:
 
-        - ``rmin``, the smallest relative Cholesky pivot: the statistic the pirate
-          detrenders threshold on (notes/detrending_old.tex). It governs the float32 accuracy
+        - ``rmin``, the smallest relative Cholesky pivot. It governs the float32 accuracy
           of the kernel's solve AT WEIGHTED CHANNELS, where the coefficient error is of
           order eps_mach / rmin.
         - ``lmin``, the smallest eigenvalue, lmin <= rmin. It governs the accuracy at

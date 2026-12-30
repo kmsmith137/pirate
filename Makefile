@@ -320,8 +320,6 @@ LIB_SRCFILES = \
   src_lib/DedispersionConfig.cpp \
   src_lib/DedispersionKernel.cu \
   src_lib/DedispersionPlan.cpp \
-  src_lib/DetrenderLps1d.cu \
-  src_lib/DetrenderLps2d.cu \
   src_lib/Hwtest.cpp \
   src_lib/FakeXEngine.cpp \
   src_lib/FileWriter.cpp \
@@ -546,36 +544,6 @@ PYFILES = \
   pirate_frb/core/CudaStreamPool.py \
   pirate_frb/core/FrbSnrMap.py \
   pirate_frb/core/SlabAllocator.py \
-  pirate_frb/detrending/__init__.py \
-  pirate_frb/detrending/testutils.py \
-  pirate_frb/detrending/time_masks.py \
-  pirate_frb/detrending/lps1d/__init__.py \
-  pirate_frb/detrending/lps1d/MomentSet.py \
-  pirate_frb/detrending/lps1d/scan.py \
-  pirate_frb/detrending/lps1d/LocalPolyFit.py \
-  pirate_frb/detrending/lps1d/ReferenceDetrenderLps1d.py \
-  pirate_frb/detrending/lps1d/brute_force.py \
-  pirate_frb/detrending/lps1d/tests.py \
-  pirate_frb/detrending/kf1d/__init__.py \
-  pirate_frb/detrending/kf1d/model.py \
-  pirate_frb/detrending/kf1d/InfoFilter.py \
-  pirate_frb/detrending/kf1d/ReferenceDetrenderKf1d.py \
-  pirate_frb/detrending/kf1d/brute_force.py \
-  pirate_frb/detrending/kf1d/tests.py \
-  pirate_frb/detrending/lps2d/__init__.py \
-  pirate_frb/detrending/lps2d/ReferenceDetrenderLps2d.py \
-  pirate_frb/detrending/lps2d/assemble.py \
-  pirate_frb/detrending/lps2d/basis.py \
-  pirate_frb/detrending/lps2d/expand.py \
-  pirate_frb/detrending/lps2d/knots.py \
-  pirate_frb/detrending/lps2d/masks.py \
-  pirate_frb/detrending/lps2d/moments.py \
-  pirate_frb/detrending/lps2d/reduce.py \
-  pirate_frb/detrending/lps2d/regulator.py \
-  pirate_frb/detrending/lps2d/solve.py \
-  pirate_frb/detrending/lps2d/timebasis.py \
-  pirate_frb/detrending/lps2d/brute_force.py \
-  pirate_frb/detrending/lps2d/tests.py \
   pirate_frb/varmap/__init__.py \
   pirate_frb/varmap/DetrendedResponse.py \
   pirate_frb/varmap/DetrendedVarianceMap.py \
@@ -597,8 +565,6 @@ PYFILES = \
   pirate_frb/kernels/__init__.py \
   pirate_frb/kernels/GpuGrouperBase.py \
   pirate_frb/kernels/PythonGrouper.py \
-  pirate_frb/kernels/GpuDetrenderLps1d.py \
-  pirate_frb/kernels/GpuDetrenderLps2d.py \
   pirate_frb/kernels/GpuDequantizationKernel.py \
   pirate_frb/loose_ends/__init__.py \
   pirate_frb/tests/__init__.py \
@@ -675,8 +641,6 @@ HFILES = \
   include/pirate/DedispersionKernel.hpp \
   include/pirate/DedispersionPlan.hpp \
   include/pirate/DedispersionTree.hpp \
-  include/pirate/Detrender.hpp \
-  include/pirate/detrender_kernels.hpp \
   include/pirate/Hwtest.hpp \
   include/pirate/FakeXEngine.hpp \
   include/pirate/file_utils.hpp \

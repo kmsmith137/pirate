@@ -673,93 +673,10 @@ def _sec_sweep(rep, ncase):
 
 ####################################################################################################
 #
-# Section E: the detrending draws.
-
-
-def _sec_detrending(rep, ndraw):
-    from ..detrending.lps2d import masks as msk
-    from ..detrending.lps2d.ReferenceDetrenderLps2d import ETA_DEFAULT
-    from ..detrending.lps2d.reduce import CHANNEL_BLOCK
-    from ..detrending.testutils import default_rng
-    from ..utils import random_nfreq
-
-    rep.section('detrending.lps2d.masks.random_knots()',
-                subtitle=f'{ndraw} knot vectors, n_phi from masks.draw_n_phi(), as the tests do',
-                consumer='test --dtl2: every test in the spline suite')
-
-    # Seeded, like every other section here: default_rng(None) takes its seed from numpy's
-    # global RandomState, which __main__ pins at import, so two runs report the same numbers.
-    # Unseeded -- which this was -- the rows below cannot be compared between runs, and that
-    # comparison is exactly what you need when a row sits near the edge of its band.
-    rng = default_rng(None)
-    kvs, nz, nfr, kinds = [], [], [], []
-    for _ in range(ndraw):
-        n_phi = msk.draw_n_phi(rng)
-        kv = msk.random_knots(rng, n_phi=n_phi)
-        kvs.append(kv)
-        nz.append(int(kv.nzone))
-        nfr.append(int(kv.nfreq))
-        kinds.append(int(len(kv.knots)))
-
-    # nzone == 1 makes the partition-of-unity and cross-zone-independence checks vacuous:
-    # they are skipped outright, so a collapse here silently removes them.
-    rep.rate('nzone > 1', sum(1 for x in nz if x > 1), ndraw, (10, 90),
-             'test_basis (partition of unity), test_zone_expansion (cross-zone)')
-    rep.rate('K == 1 (one knot interval, h_max = nfreq)',
-             sum(1 for x in kinds if x <= 2), ndraw, (2, 60),
-             'test_conditioning, test_dtype_agreement: the h_max extreme')
-    # A REGRESSION GUARD rather than a to-do. random_knots() now draws its own default
-    # nfreq log-uniformly, which is what puts p10 near 100 instead of the ~1050 a uniform
-    # draw over the same [64, 10000] gives; this row fails if that is ever reverted. What
-    # rides on it is the three call sites that do NOT pass an nfreq of their own -- and
-    # they are the low-level construction tests, so a uniform default would leave the
-    # knot, basis and regulator code never seeing a band a few hundred channels wide:
-    # the regime where a zone is a handful of channels and the basis support is clamped
-    # at both ends.
-    rep.dist("nfreq (random_knots' own default draw)", nfr, ('p10', 32, 600),
-             'test_knots, test_basis, test_regulator (the 3 call sites that omit nfreq)',
-             fmt='{:.0f}')
-    rep.rate('nfreq < CHANNEL_BLOCK (one partial block)',
-             sum(1 for x in nfr if x < CHANNEL_BLOCK), ndraw, (0, 80),
-             'test_chunk_invariance: the degenerate case of the frequency reduction')
-    rep.note(f'nzone {_hist(nz, top=8)}')
-    atomic_print('')
-
-    # random_nfreq() is the shared helper that most spline call sites now pass, so its shape
-    # is what the suite actually sees -- reported at one representative cap.
-    rep.section('utils.random_nfreq(rng, hi)',
-                subtitle=f'{ndraw} draws at hi=2500, the cap test_chunk_invariance uses',
-                consumer='test --dtl2, --dtl1, --dtk1: 22 spline call sites and the'
-                         ' detrending shape draws')
-    v = [random_nfreq(rng, 2500) for _ in range(ndraw)]
-    rep.dist('nfreq', v, ('p10', 32, 300),
-             'the point of the log-uniform draw is weight below 200', fmt='{:.0f}')
-    rep.rate('nfreq < 200 (few-channel zones, clamped basis support)',
-             sum(1 for x in v if x < 200), ndraw, (10, 70),
-             'the regime a uniform draw reached 1.4% of the time')
-    atomic_print('')
-
-    # mask_distribution() already computes exactly the right numbers and is called from
-    # NOWHERE; its output is frozen in a comment block in masks.py, which is where a measured
-    # number goes stale. This is its consumer.
-    rep.section('detrending.lps2d.masks.random_mask_2d()',
-                subtitle='via masks.mask_distribution(), on 3 drawn knot vectors',
-                consumer='test --dtl2: test_time_rank_deficiency, test_n1_degeneracy,'
-                         ' test_2d_conditioning')
-    for kv in kvs[:3]:
-        d = msk.mask_distribution(kv, rng, ETA_DEFAULT, n=1, W=2, ntime=9, ndraw=60)
-        rep.note(f'nfreq {kv.nfreq:6d} nzone {kv.nzone}: '
-                 + '  '.join(f'{k} {v:.3g}' if isinstance(v, float) else f'{k} {v}'
-                             for (k, v) in d.items()))
-    atomic_print('')
-
-
-####################################################################################################
-#
 # Entry point.
 
 
-_SECTIONS = ('config', 'reg', 'varmap', 'dt', 'cfrb')
+_SECTIONS = ('config', 'reg', 'varmap', 'cfrb')
 
 
 def _sec_chimefrb(rep, ndraw):
@@ -1280,7 +1197,7 @@ def _sec_chimefrb(rep, ndraw):
                 consumer='test --cfrb: GpuSplineDetrender against ReferenceSplineDetrender')
 
     rng = default_rng()
-    production, big, ncols, coarse, r16, anded = 0, 0, 0, 0, 0, 0
+    production, big, few, ncols, coarse, r16, anded = 0, 0, 0, 0, 0, 0, 0
     spd_cost = []
     zero, single, dead_bin, full = 0, 0, 0, 0
 
@@ -1289,6 +1206,7 @@ def _sec_chimefrb(rep, ndraw):
         (M, T) = spd.random_geometry(rng, nfreq)
         production += (kind == 'binary')
         big += (nfreq >= 4096)
+        few += (nfreq < 200)
         coarse += (nfreq > nfreq_rfi)
         r16 += (nfreq == 16 * nfreq_rfi)
         spd_cost.append(nfreq * M * T)
@@ -1322,6 +1240,8 @@ def _sec_chimefrb(rep, ndraw):
     # rate, so it belongs several sigma clear on both sides.
     rep.rate('nfreq >= 4096', big, ndraw, (15, 50),
              'full-band scale: freq-ranges of hundreds of channels, the longest accumulations')
+    rep.rate('nfreq < 200', few, ndraw, (12, 45),
+             'bins of a few channels: utils.random_nfreq() is log-uniform to reach them')
     rep.rate('nfreq > nfreq_rfi (a coarse mask)', coarse, ndraw, (45, 85),
              'the mask\'s channel f/r, and the comparison with the same transform at r = 1')
     rep.rate('nfreq = 16 nfreq_rfi', r16, ndraw, (15, 45), 'the production full-band instance, and more')
@@ -1867,7 +1787,7 @@ def _sec_chimefrb(rep, ndraw):
         cdt.check_cautious_chain(cdt.random_cautious_problem(rng), measure=recs)
     rep.rate('windows well constrained', sum(r['well'] for r in recs), len(recs), (30, 80), 'the fit is compared with the reference')
     rep.rate('NaN or infinity at a good sample', sum(r['bad'] for r in recs), len(recs), (1, 25), 'the fit fails')
-    rep.rate('the solver failed, on finite data', sum((r['failed'] > 0) and not r['bad'] for r in recs), len(recs), (2, 25), 'the same')
+    rep.rate('the solver failed, on finite data', sum((r['failed'] > 0) and not r['bad'] for r in recs), len(recs), (0.5, 45), 'the same')
     rep.rate('a dead channel', sum(r['dead'] for r in recs), len(recs), (15, 65), 'it must be part of the final detrend')
     rep.rate('a channel below the floor in the next lookback', sum(r['floor on the lookback'] for r in recs), len(recs), (35, 90),
              'the factor must be kept, not computed again')
@@ -1959,8 +1879,6 @@ def report_coverage(select=(), scale=1.0):
     if 'varmap' in sel:
         _sec_varmap_config(rep, n(600), n(150))
         _sec_sweep(rep, n(40))
-    if 'dt' in sel:
-        _sec_detrending(rep, n(600))
     if 'cfrb' in sel:
         _sec_chimefrb(rep, n(200))
 

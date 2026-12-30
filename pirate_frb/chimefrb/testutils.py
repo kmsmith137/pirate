@@ -19,7 +19,7 @@ def default_rng(rng=None):
     replayed, and 'pirate_frb test' prints a seed that does not cover it. Seeded instead from
     numpy's global RandomState, which seed_rngs() pins -- so successive calls still differ (a
     long run explores different data) while the whole run replays from one integer. This is
-    the same rule as varmap/tests.py's _rng() and detrending.testutils.default_rng().
+    the same rule as varmap/tests.py's _rng().
 
     Passing a Generator in is how one draw is replayed on its own, without re-running the
     tests before it: e.g. test_std_dev_clipper(1, rng=np.random.default_rng(235)).

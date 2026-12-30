@@ -11,13 +11,13 @@ import threading
 import traceback
 
 # BLAS THREAD COUNT, for 'pirate_frb test' only, and set HERE because OpenBLAS reads these
-# once, when numpy is first imported -- which the next line does, transitively. Several unit
-# tests do many SMALL linear-algebra calls, and an unbounded thread pool spends more time
-# synchronizing than computing: measured on this 64-core host, 'test --dtl2 -n 3' takes 28.0 s
-# at the default and 23.4 s at 4 threads. The PRODUCTION paths want the full pool -- e.g.
-# VarianceMap.factorize() at CHIME scale factors matrices of a billion entries -- so this is
-# scoped to the 'test' command, and it is a setdefault, so 'OMP_NUM_THREADS=64 pirate_frb test
-# ...' still gets the full pool.
+# once, when numpy is first imported -- which the next line does, transitively. Some unit tests
+# (mainly the numpy references of the joint detrenders) do many SMALL linear-algebra calls, where
+# many threads spend more time synchronizing than computing: on a 64-core host, one pass over the
+# --cfrb test functions takes 25 s with 4 threads and 60 s with 64. The PRODUCTION paths want the
+# full pool -- e.g. VarianceMap.factorize() at CHIME scale factors matrices of a billion entries --
+# so this is scoped to the 'test' command, and it is a setdefault, so 'OMP_NUM_THREADS=64
+# pirate_frb test ...' still gets the full pool.
 if (len(sys.argv) > 1) and (sys.argv[1] == 'test'):
     for _blas_var in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
         os.environ.setdefault(_blas_var, '4')
@@ -114,11 +114,10 @@ def seed_rngs(seed):
 
     NOTHING DRAWS FROM A FOURTH, UNSEEDED STREAM, and that is a rule rather than an accident.
     A numpy Generator (np.random.default_rng) built with no argument seeds itself from OS
-    entropy and is therefore outside all of this; the suites that want one -- varmap, the
-    three detrending packages and the chimefrb port -- derive its seed from the global
-    RandomState above, so successive calls still differ while the run as a whole replays.
-    See varmap/tests.py's _rng(), detrending.testutils.default_rng() (shared by the three
-    detrending suites) and chimefrb.testutils.default_rng().
+    entropy and is therefore outside all of this; the suites that want one -- varmap and the
+    chimefrb port -- derive its seed from the global RandomState above, so successive calls
+    still differ while the run as a whole replays. See varmap/tests.py's _rng() and
+    chimefrb.testutils.default_rng().
 
     SEEDED ONCE PER PROCESS, NOT PER TEST, and that is the point: iteration i of the 'test
     -n' loop draws different values from iteration j (so a long run explores the parameter
@@ -202,9 +201,6 @@ def parse_test(subparsers):
     parser.add_argument('--sb', action='store_true', help='Runs frequency-subband tests (C++/python parity of the two FrequencySubbands implementations, and the per-tree subband-set property)')
     parser.add_argument('--aout', action='store_true', help='Runs the serialized-output test (atomic_print/AtomicPrint, C++ and python threads)')
     parser.add_argument('--util', action='store_true', help='Runs test_utils() (integer/bit helpers in inlines.hpp, plus bit_reverse_slow())')
-    parser.add_argument('--dtl1', action='store_true', help='Runs pirate_frb.detrending.lps1d tests (1-d local-polynomial detrender: the numpy reference, plus GpuDetrenderLps1d against it)')
-    parser.add_argument('--dtk1', action='store_true', help='Runs pirate_frb.detrending.kf1d tests (fixed-lag Kalman detrender; numpy only, there is no GPU kernel yet)')
-    parser.add_argument('--dtl2', action='store_true', help='Runs pirate_frb.detrending.lps2d tests (2-d spline detrender: the numpy reference, plus GpuDetrenderLps2d against it)')
 
 
 def rrange(registry_class):
@@ -225,7 +221,7 @@ def rrange(registry_class):
 
 
 def test(args):
-    test_flags = [ 'rt', 'pfwr', 'pfom', 'pfsq', 'gldk', 'gddk', 'gpfk', 'grck', 'gbg', 'pyg', 'tsg', 'gtgk', 'gdqk', 'cdd2', 'sbdd', 'casm', 'chime', 'cfrb', 'zomb', 'dd', 'varmap', 'net', 'serv', 'sifter', 'sim', 'amax', 'snrmap', 'chord', 'sb', 'aout', 'util', 'dtl1', 'dtk1', 'dtl2' ]
+    test_flags = [ 'rt', 'pfwr', 'pfom', 'pfsq', 'gldk', 'gddk', 'gpfk', 'grck', 'gbg', 'pyg', 'tsg', 'gtgk', 'gdqk', 'cdd2', 'sbdd', 'casm', 'chime', 'cfrb', 'zomb', 'dd', 'varmap', 'net', 'serv', 'sifter', 'sim', 'amax', 'snrmap', 'chord', 'sb', 'aout', 'util' ]
     run_all_tests = not any(getattr(args,x) for x in test_flags)
 
     seed = draw_random_seed() if args.randomize_seed else args.seed
@@ -271,18 +267,6 @@ def test(args):
         else:
             atomic_print(f'\nIteration {i+1}/{args.niter}\n\n')
         
-        if run_all_tests or args.dtl1:
-            from .detrending.lps1d import tests as lps1d_tests
-            lps1d_tests.run_all()
-
-        if run_all_tests or args.dtk1:
-            from .detrending.kf1d import tests as kf1d_tests
-            kf1d_tests.run_all(iteration=i)
-
-        if run_all_tests or args.dtl2:
-            from .detrending.lps2d import tests as lps2d_tests
-            lps2d_tests.run_all(iteration=i)
-
         if run_all_tests or args.rt:
             kernels.ReferenceLagbuf.test_random()
             kernels.ReferenceTree.test_basics()
@@ -872,12 +856,10 @@ def parse_time(subparsers):
     parser.add_argument('--gtgk', action='store_true', help='Runs GpuTreeGriddingKernel.time_selected()')
     parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.time_selected() (the bowtie grouper on a CHORD config, for several kinds of input)')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() timing')
-    parser.add_argument('--dtl1', action='store_true', help='Runs GpuDetrenderLps1d.time_selected() (1-d local-polynomial detrender kernel)')
-    parser.add_argument('--dtl2', action='store_true', help='Runs GpuDetrenderLps2d.time_selected() (2-d spline detrender kernel)')
     parser.add_argument('--cfrb', action='store_true', help='Runs time_selected() for the chimefrb port\'s kernels (GpuWiDownsamplingKernel, GpuWrmsKernel, GpuIntensityClipper, GpuStdDevClipper, GpuNestedBoxClipper, GpuBadChannelMask, GpuSplineDetrender, GpuPolynomialDetrender, ChimeDequantizationKernel, BonsaiMaskFillingKernel, GpuJointDetrender, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender, AspirationalVarianceEstimator, WeightedJointDetrender)')
 
 def time_command(args):
-    timing_flags = [ 'gldk', 'gddk', 'casm', 'chime', 'cfrb', 'zomb', 'cdd2', 'gdqk', 'gtgk', 'gbg', 'sim', 'dtl1', 'dtl2' ]
+    timing_flags = [ 'gldk', 'gddk', 'casm', 'chime', 'cfrb', 'zomb', 'cdd2', 'gdqk', 'gtgk', 'gbg', 'sim' ]
     run_all_timings = not any(getattr(args,x) for x in timing_flags)
 
     if args.ncu:
@@ -928,10 +910,6 @@ def time_command(args):
         chimefrb_caud_tests.time_selected()     # CautiousVarianceEstimator and CautiousDetrender
         AspirationalVarianceEstimator.time_selected()
         chimefrb_wjd_tests.time_selected()      # WeightedJointDetrender
-    if run_all_timings or args.dtl1:
-        kernels.GpuDetrenderLps1d.time_selected()
-    if run_all_timings or args.dtl2:
-        kernels.GpuDetrenderLps2d.time_selected()
     if run_all_timings or args.sim:
         utils.time_avx2_simulate_4bit_noise(nthreads)
 
@@ -1549,8 +1527,6 @@ def parse_coverage(subparsers):
                         help='Kernel registry marginals (what this build compiled, not a draw)')
     parser.add_argument('--varmap', action='store_true',
                         help='varmap draws: _random_config(), the sweep loops')
-    parser.add_argument('--dt', action='store_true',
-                        help='Detrending draws: random_knots(), random_nfreq(), the 2-d masks')
     parser.add_argument('--cfrb', action='store_true',
                         help='chimefrb draws: the configs, geometries and arrays of the randomized chimefrb tests')
     parser.add_argument('-s', '--scale', type=float, default=1.0, metavar='X',
@@ -1559,7 +1535,7 @@ def parse_coverage(subparsers):
 
 
 def coverage(args):
-    flags = [f for f in ('config', 'reg', 'varmap', 'dt', 'cfrb') if getattr(args, f)]
+    flags = [f for f in ('config', 'reg', 'varmap', 'cfrb') if getattr(args, f)]
     tests.report_coverage(select=flags, scale=args.scale)
 
 
