@@ -97,7 +97,7 @@ with a legacy json form get a `from_json_dict()`. `pirate_frb cfrb json2yaml` co
 the RFI removal of an old json chain to yaml.
 
 **Common parameters.** What the transforms of a chain have in common is in one struct, `GpuTransform::Params` (python:
-`GpuTransformParams`), the first constructor argument of every transform. It has the dedispersion config, `nt_unpadded` and `nt_postpadding`
+`GpuTransformParams`), the first constructor argument of every transform. It has the dedispersion plan, `nt_unpadded` and `nt_postpadding`
 (below), and two optional parts: the splines that the joint detrenders fit (`detrender_nt_node`, `detrender_nfreq_intervals`), and the
 random `seed`. A
 parameter belongs there if it would be a bug for two transforms to disagree about it. For example, the transform that predicts the
@@ -105,12 +105,20 @@ variance of the output must know the detrender's splines, and with other ones it
 ordinary constructor argument. If the RFI removal has a joint detrender too, then it has the same splines. A transform that needs an optional part refuses to be constructed without it. A container refuses
 transforms with different params.
 
-**The dedispersion config defines the data.** The number of beams, the numbers of channels, the length of a time sample and the band are
+**The dedispersion config defines the data.** (It is a member of the plan.) The number of beams, the numbers of channels, the length of a time sample and the band are
 not members of `Params`, but have getters (`get_nfreq()` etc.) that take them from the config. The config describes the data that the
 transform receives: an `RfiMaskPipeline` gives its transforms a copy with `zone_nfreq = zone_nfreq_coarse`. The constructor of `GpuTransform` checks
 three rules. The config has one frequency zone. Its `time_samples_per_chunk` is `nt_unpadded`. And `beams_per_gpu` is `beams_per_batch`: a
 chain keeps state from block to block, for the beams of one block, so if there were several batches, then every batch would need its own chain.
 For RFI removal without a search, `DedispersionConfig::make_placeholder_for_rfi()` makes a config whose trees are made up.
+
+**What a transform needs from the plan** is in two flags, members of `GpuTransform` that its constructor sets. The transforms that compute the weights
+of the search have `uses_dedispersion_weights`: they need the real config, and not a placeholder. `ChimeDedisperser` also has `uses_dedispersion_kernels`: it
+needs a complete plan, with the ring buffer and the kernels' parameters, and with `input_freq_descending=true`. All others work with a
+minimal plan, which takes no time to construct (a complete one takes a second). A container has the logical "or" of its elements' flags, and the most complete of their plans.
+`GpuTransform::check_dedispersion_plan()` compares the flags with the plan. It is called when a transform is put into a container, and when a
+`PipelineContext` is constructed. It can't recognize a placeholder, so code that makes one, such as `reproduce_rfimask`, must check that the chain
+has neither flag. An `RfiMaskPipeline` refuses transforms with these flags, since they need the data at full resolution.
 
 A whole pipeline is described by three yaml files. The *pipeline file* has the list of transforms, the block's `nt_unpadded`
 and `nt_postpadding` (below), the splines of the detrender, and the random `seed`. The *rfi file* is an `RfiMaskPipeline`, which takes the place of the

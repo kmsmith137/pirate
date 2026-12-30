@@ -74,13 +74,11 @@ class ChimeRunWriter:
             the absolute chunk index of the run's chunk 0, where the dedisperser starts (the
             file's ``ichunk_producer_start``).
         """
-        from ..pirate_pybind11 import DedispersionPlan
-
         self.rundir = rundir
         self.nchunks = int(nchunks)
         dd_config = config.dedispersion_config
         self._nt_chunk = chain.nt_unpadded
-        self.trees = DedispersionPlan(dd_config, mega_ringbuf=False, gpu_kernels=False).trees      # the minimal plan (no GPU)
+        self.trees = chain.params.dedispersion_plan.trees
         bonsai = [t for t in chain.transforms if isinstance(t, BonsaiSnrmapWeights)]
         self.bonsai = bonsai[0] if bonsai else None             # (two would create the same globals, which is an error)
         self.cautious = self._find_cautious(chain)
@@ -137,17 +135,15 @@ class ChimeRunWriter:
         return found[0] if found else None
 
     @staticmethod
-    def check_globals(config, chain, ctx):
+    def check_globals(chain, ctx):
         """Raises ValueError unless a run directory can be written from the globals of 'chain'.
 
-        'config' is the chain's ChimePipelineConfig, and 'ctx' its PipelineContext. The globals must include
+        'ctx' is the chain's PipelineContext. The globals must include
         ``coarse_snr_{i}`` and ``argmax_token_{i}`` for every tree of the dedispersion config, as
         :class:`ChimeDedisperser` creates them. For every tree or for none: ``trigger_mask_{i}``, as
         :class:`BonsaiSnrmapWeights` creates it, and ``normalized_mean_square_{i}``
         (ChimeDedisperser). And ``V`` and ``N_out``, if a transform has a method
         ``group_sums()``."""
-        from ..pirate_pybind11 import DedispersionPlan
-
         def check(want):
             for (name, (shape, dtype)) in want.items():
                 if not ctx.has_global(name):
@@ -160,7 +156,7 @@ class ChimeRunWriter:
         if ChimeRunWriter._find_cautious(chain) is not None:
             check({name: ((1, chain.nfreq, chain.nt_padded // 32), np.dtype(np.float32)) for name in ('V', 'N_out')})
 
-        plan = DedispersionPlan(config.dedispersion_config, mega_ringbuf=False, gpu_kernels=False)
+        plan = chain.params.dedispersion_plan
         for (itree, tree) in enumerate(plan.trees):
             (ndm_out, nt_out) = (int(tree.ndm_out), int(tree.nt_out))
             want = {f'coarse_snr_{itree}': ((1, ndm_out, nt_out), np.dtype(plan.dtype)),

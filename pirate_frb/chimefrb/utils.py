@@ -19,6 +19,8 @@ transform has::
       nt_postpadding         that the chain also sees ("postpadding"; may be 0) (from params)
     nt_padded                int: nt_unpadded + nt_postpadding, the arrays' time length
     nfreq_coarse             int: the channels of its RFI mask, a divisor of nfreq (from params)
+    uses_dedispersion_weights,  bools: whether the transform needs the dedispersion config
+      uses_dedispersion_kernels  of the search, and a complete dedispersion plan; False for most
     prelude_timescale        float: seconds until the transform has settled, if its pstate arrays
                              start from zero; 0.0 for most
 
@@ -133,8 +135,17 @@ def channel_frequencies(dedispersion_config):
     return np.interp(np.arange(first[-1]) + 0.5, first, edges)[::-1].copy()
 
 
+def check_no_search(chain, where):
+    """Raises ValueError if a chain needs the dedispersion config of a search. For code that builds the chain with a placeholder.
+
+    ``where`` is for the message, e.g. the name of the chain's file."""
+    if chain.uses_dedispersion_weights or chain.uses_dedispersion_kernels:
+        raise ValueError(f'{where}: the chain has a transform that is a part of the search, but is used without a dedispersion config. Expected RFI'
+                         f' removal only')
+
+
 def get_search_config(params, class_name):
-    """The dedispersion config in ``params``, for the constructor of the dedisperser or of a transform that works on its output.
+    """The dedispersion config in ``params``, for the constructor of the dedisperser or of a transform that computes its weights.
 
     These transforms take one beam only. Raises an exception if there are more. ``class_name`` is the transform, for the message."""
     if params.get_nbeams() != 1:
@@ -544,12 +555,15 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_coarse, nt_unpadded=None, nt_
     if nt_postpadding is None:
         nt_postpadding = 0
 
-    from ..pirate_pybind11 import DedispersionConfig
+    from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
     from .cpp_transforms import GpuTransformParams      # here, not at module level: import cycle
     config = DedispersionConfig.make_placeholder_for_rfi(
         nfreq=nfreq, nfreq_coarse=nfreq_coarse, freq_min_MHz=CHIME_FREQ_RANGE[0], freq_max_MHz=CHIME_FREQ_RANGE[1],
         time_sample_ms=CHIME_TIME_SAMPLE_MS, time_samples_per_chunk=nt_unpadded, nbeams=nbeams)
-    return transform_from_json_dict(d, GpuTransformParams(dedispersion_config=config, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding))
+    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+    chain = transform_from_json_dict(d, GpuTransformParams(dedispersion_plan=plan, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding))
+    check_no_search(chain, 'legacy_chain_from_json')
+    return chain
 
 
 # CHIME's sample length: 384 FPGA counts of 2.56 us (bonsai's dt_sample). In milliseconds, as in a DedispersionConfig, and in seconds, as

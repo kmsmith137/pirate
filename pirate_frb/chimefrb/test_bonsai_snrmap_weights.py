@@ -398,7 +398,7 @@ def _draw_noise_case(rng):
 
         G = (1, int(config.get_total_nfreq()), 1, int(config.time_samples_per_chunk), 0)
         try:
-            cd = ChimeDedisperser(make_params(*G, config=config))
+            cd = ChimeDedisperser(make_params(*G, config=config, complete=True))
             bsw = BonsaiSnrmapWeights(make_params(*G, config=config), **kw)
         except (RuntimeError, ValueError):
             continue

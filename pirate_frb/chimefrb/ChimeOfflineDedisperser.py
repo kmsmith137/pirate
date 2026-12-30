@@ -395,7 +395,7 @@ class ChimeOfflineDedisperser:
 
         pipe = ChimePipeline(chain, self.prescale)
         ctx = pipe.ctx
-        ChimeRunWriter.check_globals(self.config, chain, ctx)
+        ChimeRunWriter.check_globals(chain, ctx)
 
         # Not before the chain is known to be usable: a refused chain leaves no empty directory.
         os.makedirs(rundir, exist_ok=True)

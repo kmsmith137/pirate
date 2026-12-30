@@ -260,7 +260,7 @@ class ChimeDedisperser(GpuPythonTransform):
 
     - ``config`` -- the DedispersionConfig.
     - ``output_variance``, ``normalized_mean_square`` (bool) -- the constructor's arguments.
-    - ``plan`` -- the config's DedispersionPlan, built with ``input_freq_descending=True``.
+    - ``plan`` -- the DedispersionPlan in ``params``.
     - ``ntrees`` (int), ``trees`` (list of DedispersionTree) -- as in ``plan``.
     - ``wt_shapes`` (list of tuple) -- the shapes of the globals ``snrmap_weights_{i}``.
     - ``nblocks`` (int) -- blocks dedispersed so far.
@@ -279,14 +279,13 @@ class ChimeDedisperser(GpuPythonTransform):
     """
 
     def __init__(self, params, output_variance=True, normalized_mean_square=False):
-        """Build the plan and every kernel, and check that the config is usable.
-
-        Takes one or two seconds at CHIME's size.
+        """Build every kernel, and check that the config is usable.
 
         Parameters
         ----------
         params : GpuTransformParams
-            For one beam. See the class docstring for the other requirements on the dedispersion config
+            For one beam. The dedispersion plan must have the kernels, for data with the highest frequency
+            first: ``DedispersionPlan(config, input_freq_descending=True)``. See the class docstring for the other requirements on the dedispersion config
             (e.g. ``configs/chimefrb/dedisperser_nosb.yml``).
         output_variance : bool, optional
             Whether to compute and create the globals ``output_variance_{i}``.
@@ -298,12 +297,11 @@ class ChimeDedisperser(GpuPythonTransform):
         ValueError
             If there is more than one beam.
         RuntimeError
-            If the config is not usable (the message lists every problem), or if a kernel is not compiled (the
-            kernel registry's message).
+            If the plan has no kernels, if the config is not usable (the message lists every problem), or if a kernel is
+            not compiled (the kernel registry's message).
 
         """
 
-        from ..pirate_pybind11 import DedispersionPlan
         from ..kernels import (GpuDedispersionKernel, GpuLaggedDownsamplingKernel,
                                GpuPeakFindingKernel, GpuPfSquare, GpuSbDedispersionKernel,
                                GpuTreeGriddingKernel)
@@ -311,11 +309,13 @@ class ChimeDedisperser(GpuPythonTransform):
         super().__init__(params)
 
         config = get_search_config(params, 'ChimeDedisperser')
+        params.require_dedispersion_kernels('ChimeDedisperser')
+        self.uses_dedispersion_weights = self.uses_dedispersion_kernels = True
 
         self.config = config
         self.output_variance = bool(output_variance)
         self.normalized_mean_square = bool(normalized_mean_square)
-        self.plan = plan = DedispersionPlan(config, input_freq_descending=True)
+        self.plan = plan = params.dedispersion_plan
         self.ntrees = int(plan.ntrees)
         self.trees = plan.trees     # plan.trees builds a new list on each access
 

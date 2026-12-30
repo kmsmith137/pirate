@@ -17,6 +17,7 @@
 namespace pirate {
 
 struct DedispersionConfig;   // defined in DedispersionConfig.hpp
+struct DedispersionPlan;     // defined in DedispersionPlan.hpp
 
 namespace chimefrb {
 #if 0
@@ -99,7 +100,8 @@ struct GpuTransform
     // The python name is pirate_frb.chimefrb.GpuTransformParams.
     struct Params
     {
-        // The data, and the search. Required. The shape of a block and the frequencies are not members of Params, since they are here:
+        // The data, and the search. Required. The shape of a block and the frequencies are not members of Params, since they are in the
+        // plan's config:
         //
         //    number of beams                    beams_per_batch      get_nbeams()
         //    channels of the intensity          zone_nfreq           get_nfreq()
@@ -118,8 +120,11 @@ struct GpuTransform
         // The config describes the data that the transform receives. (That's why zone_nfreq is different inside an RfiMaskPipeline.)
         // It doesn't say how the channels are ordered: in a chain, channel 0 has the highest frequency.
         //
-        // If there is no search: DedispersionConfig::make_placeholder_for_rfi().
-        std::shared_ptr<const DedispersionConfig> dedispersion_config;
+        // If there is no search: a plan for DedispersionConfig::make_placeholder_for_rfi().
+        //
+        // A "minimal" plan (DedispersionPlan::Params::minimal()) is enough, and much faster to construct, unless there is a transform
+        // that needs more, see require_dedispersion_kernels().
+        std::shared_ptr<DedispersionPlan> dedispersion_plan;
 
         // The time samples of a block. Both must be set.
         long nt_unpadded = 0;                  // time samples of the block proper, a positive multiple of 32
@@ -136,7 +141,10 @@ struct GpuTransform
         // Selects the random numbers that replace masked samples.
         uint64_t seed = 0;
 
-        // From the dedispersion config, see above. They throw std::runtime_error if there is no config, or if it has more than one
+        // The plan's config. Throws std::runtime_error if there is no plan.
+        const DedispersionConfig &get_dedispersion_config() const;
+
+        // From the dedispersion config, see above. They throw std::runtime_error if there is no plan, or if the config has more than one
         // frequency zone.
         long get_nbeams() const;
         long get_nfreq() const;
@@ -148,6 +156,11 @@ struct GpuTransform
         // missing. The transform's 'class_name' is for the message.
         uint64_t get_seed(const std::string &class_name) const;
         void require_detrender(const std::string &class_name) const;
+
+        // For the constructor of a transform that runs dedispersion kernels: throws std::runtime_error unless the plan has the
+        // ring buffer and the parameters of the kernels (DedispersionPlan::Params::mega_ringbuf, gpu_kernels), for data with
+        // the highest frequency first (input_freq_descending).
+        void require_dedispersion_kernels(const std::string &class_name) const;
 
         // For the constructor of a transform whose mask must have the resolution of the intensity: throws
         // std::runtime_error if nfreq != nfreq_coarse.
@@ -161,7 +174,7 @@ struct GpuTransform
     // throws ("GpuStdDevClipper: ...", "MyTransform.launch(): ..."). A C++ subclass passes
     // its own name; the python side passes type(self).__name__.
     //
-    // Throws std::runtime_error if the dedispersion config is missing, is not valid, or breaks one of the rules above; if
+    // Throws std::runtime_error if the dedispersion plan is missing, or if its config breaks one of the rules above; if
     // only one of the two detrender parameters is given (or if one is negative); and on whatever checked_nt_padded() below
     // throws on.
     GpuTransform(const std::string &class_name, const Params &params);
@@ -177,6 +190,22 @@ struct GpuTransform
     const long nt_unpadded;      // time samples of the block proper, a positive multiple of 32
     const long nt_postpadding;   // time samples after them, a multiple of 32 (may be 0)
     const long nt_padded;        // nt_unpadded + nt_postpadding: the arrays' time length
+
+    // What the transform needs from Params::dedispersion_plan. Set by the subclass, after the constructor of the base class. A container
+    // has the logical "or" of its elements.
+    //
+    //   uses_dedispersion_weights   it computes or uses the weights of the search. So the dedispersion config must be the one of the
+    //                               search, not a placeholder.
+    //   uses_dedispersion_kernels   it runs dedispersion kernels, see Params::require_dedispersion_kernels(). Implies
+    //                               uses_dedispersion_weights.
+    //
+    // A placeholder can't be recognized. So code that makes one must check that the chain doesn't have these flags.
+    bool uses_dedispersion_weights = false;
+    bool uses_dedispersion_kernels = false;
+
+    // Throws std::runtime_error if the plan doesn't have what the flags say, or if the flags contradict each other. Called when a transform is put
+    // into a container, and by the constructor of PipelineContext.
+    void check_dedispersion_plan() const;
 
     // How long the transform needs to settle, in seconds, if it starts with all pstate arrays zero. For example, the time constant
     // of its slowest running average. 0 if it settles within a block. A driver of saved data runs the chain for twice this time

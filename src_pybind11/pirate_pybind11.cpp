@@ -509,8 +509,14 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "        indexed by frequency channel is ordered from lowest to highest, whether or\n"
                "        not the flag is set (e.g. the ``freq_variances`` argument to\n"
                "        ``GpuDedisperser.fill_analytic_weights()``).")
-          .def_readonly("config", &DedispersionPlan::config,
-               "The DedispersionConfig used to create this plan")
+          // A copy, since python could modify a reference.
+          .def_property_readonly("config", [](const DedispersionPlan &self) { return DedispersionConfig(self.config); },
+               "A copy of the DedispersionConfig used to create this plan")
+          .def_property_readonly("gpu_kernels", [](const DedispersionPlan &self) { return self.params.gpu_kernels; },
+               "The constructor argument: whether the plan has the parameters of the gpu kernels")
+          .def_property_readonly("input_freq_descending", [](const DedispersionPlan &self) { return self.params.input_freq_descending; },
+               "The constructor argument: whether channel 0 of the dedisperser's input has the highest frequency.\n"
+               "Ignored if ``gpu_kernels`` is False")
           .def_readonly("dtype", &DedispersionPlan::dtype,
                "Data type for dedispersion (same as config.dtype)")
           .def_readonly("nfreq", &DedispersionPlan::nfreq,

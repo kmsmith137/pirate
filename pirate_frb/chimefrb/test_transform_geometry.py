@@ -221,8 +221,8 @@ def _check_constructor_args():
             t = make(make_params(B, C, C, U, P))
             assert (t.nt_unpadded, t.nt_postpadding, t.nt_padded) == (U, P, U + P), name
         for (U, P) in ((0, 64), (-64, 128), (48, 16), (96, -32), (64, -64), (64, 16)):
-            # (make_params() would refuse a bad U on its own.)
-            p = make_params(B, C, C, 64, 0).replace(nt_unpadded=U, nt_postpadding=P).replace_config(time_samples_per_chunk=U)
+            # (There is no dedispersion config with a bad U.)
+            p = make_params(B, C, C, (96 if (U == 96) else 64), 0).replace(nt_unpadded=U, nt_postpadding=P)
             try:
                 make(p)
             except RuntimeError as e:
@@ -237,10 +237,11 @@ def _check_constructor_args():
         else:
             make(make_params(B, C, C // 2, 64, 0))
 
-    config = make_params(B, C, C, 64, 0).dedispersion_config
-    _expect_raise(TypeError, GpuTransformParams, dedispersion_config=config, nt_unpadded=64)            # no default for nt_postpadding
-    _expect_raise(TypeError, GpuTransformParams, nt_unpadded=64, nt_postpadding=0)                      # nor for the config
-    _expect_raise(TypeError, GpuTransformParams, config, 64, 0)                                         # keywords only
+    plan = make_params(B, C, C, 64, 0).dedispersion_plan
+    _expect_raise(TypeError, GpuTransformParams, dedispersion_plan=plan, nt_unpadded=64)                # no default for nt_postpadding
+    _expect_raise(TypeError, GpuTransformParams, nt_unpadded=64, nt_postpadding=0)                      # nor for the plan
+    _expect_raise(TypeError, GpuTransformParams, plan, 64, 0)                                           # keywords only
+    _expect_raise(TypeError, GpuTransformParams, dedispersion_plan=plan.config, nt_unpadded=64, nt_postpadding=0)
     # The polynomial detrender's nt_chunk must divide the padded block.
     _expect_raise(RuntimeError, GpuPolynomialDetrender, make_params(B, C, C, 128, 64), 2, 0.01, 128)
 

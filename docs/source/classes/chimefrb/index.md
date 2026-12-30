@@ -61,7 +61,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 * - [`GpuTransform`](GpuTransform.md)
   - Base class of every transform: the methods that declare arrays, a checked `launch()`, and reading/writing its yaml form.
 * - &emsp;&#8627;&nbsp;[`GpuTransformParams`](GpuTransformParams.md)
-  - *Helper.* The parameters that the transforms of a chain have in common: the dedispersion config, which defines the data (beams, channels, length of a time sample, band), the length of a block, the splines of the detrender, and the random seed. The first constructor argument of every transform.
+  - *Helper.* The parameters that the transforms of a chain have in common: the dedispersion plan, whose config defines the data (beams, channels, length of a time sample, band), the length of a block, the splines of the detrender, and the random seed. The first constructor argument of every transform.
 * - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](GpuBadChannelMask.md)
   - *Subclass.* Masks a fixed list of bad frequency ranges, in whole channels of the mask. Ranges outside the band are ignored. Port of `rf_pipelines::badchannel_mask`.
 * - &emsp;&#8627;&nbsp;[`GpuPolynomialDetrender`](GpuPolynomialDetrender.md)
@@ -323,14 +323,18 @@ Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 `pirate_frb.chimefrb` is handed to the yaml readers as `classes=[ChannelNormalizer]`.
 
 The first constructor argument of every transform, `params`, is a `GpuTransformParams`: what the transforms of a chain have in
-common. The reader makes it from the keys at the root of the pipeline file and from the dedispersion file. It has the dedispersion config,
-which defines the data: `params.get_dt_sample()` is the length of a time sample in seconds, and `params.get_freq_range()` the band. (The
+common. The reader makes it from the keys at the root of the pipeline file and from the dedispersion file. It has the dedispersion plan,
+whose config defines the data: `params.get_dt_sample()` is the length of a time sample in seconds, and `params.get_freq_range()` the band. (The
 numbers of beams and channels are attributes of the transform.) It also has the splines of the detrenders and the random seed.
 These two are optional, so a transform that needs them must check: `params.require_detrender('ChannelNormalizer')`
 and `params.get_seed('ChannelNormalizer')` raise an exception with a clear message.
 
 If a transform has a slow running average, then its constructor sets `self.prelude_timescale` to the time that the average needs to settle,
 in seconds. Before it searches the data, `run_acq` runs the chain for twice the longest of these times.
+
+If a transform computes the weights of the search (the globals `snrmap_weights_{i}`), then its constructor sets
+`self.uses_dedispersion_weights = True`. A dedisperser of your own also sets `self.uses_dedispersion_kernels = True`, if it runs pirate's
+dedispersion kernels. These flags protect the transform from being used with a dedispersion plan that is only good for RFI removal.
 
 A transform that RUNS other transforms subclasses `GpuContainerBase` instead, one level
 further down. That is how the yaml reader knows to pass `classes` on

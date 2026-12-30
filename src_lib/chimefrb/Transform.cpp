@@ -1,5 +1,6 @@
 #include "../../include/pirate/chimefrb/Transform.hpp"
 #include "../../include/pirate/DedispersionConfig.hpp"
+#include "../../include/pirate/DedispersionPlan.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -23,14 +24,19 @@ namespace chimefrb {
 // Params
 
 
+static const DedispersionPlan &_checked_plan(const string &class_name, const GpuTransform::Params &params)
+{
+    if (!params.dedispersion_plan)
+        throw runtime_error(class_name + ": the parameter 'dedispersion_plan' is missing. If there is no search, use a plan for"
+                            " DedispersionConfig::make_placeholder_for_rfi()");
+    return *params.dedispersion_plan;
+}
+
+
 // The dedispersion config, after checking that there is one, with one frequency zone. 'class_name' is for the message.
 static const DedispersionConfig &_single_zone_config(const string &class_name, const GpuTransform::Params &params)
 {
-    if (!params.dedispersion_config)
-        throw runtime_error(class_name + ": the parameter 'dedispersion_config' is missing. If there is no search, use"
-                            " DedispersionConfig::make_placeholder_for_rfi()");
-
-    const DedispersionConfig &config = *params.dedispersion_config;
+    const DedispersionConfig &config = _checked_plan(class_name, params).config;
 
     if ((config.zone_nfreq.size() != 1) || (config.zone_nfreq_coarse.size() != 1) || (config.zone_freq_edges.size() != 2)) {
         stringstream ss;
@@ -41,6 +47,11 @@ static const DedispersionConfig &_single_zone_config(const string &class_name, c
     return config;
 }
 
+
+const DedispersionConfig &GpuTransform::Params::get_dedispersion_config() const
+{
+    return _checked_plan("GpuTransform::Params", *this).config;
+}
 
 long GpuTransform::Params::get_nbeams() const
 {
@@ -86,6 +97,20 @@ void GpuTransform::Params::require_detrender(const string &class_name) const
 }
 
 
+void GpuTransform::Params::require_dedispersion_kernels(const string &class_name) const
+{
+    const DedispersionPlan::Params &p = _checked_plan(class_name, *this).params;
+
+    if (!p.mega_ringbuf || !p.gpu_kernels || !p.input_freq_descending) {
+        stringstream ss;
+        ss << class_name << ": expected a dedispersion plan with mega_ringbuf=true, gpu_kernels=true and input_freq_descending=true, since the"
+           << " transform runs dedispersion kernels, got mega_ringbuf=" << (p.mega_ringbuf ? "true" : "false") << ", gpu_kernels="
+           << (p.gpu_kernels ? "true" : "false") << " and input_freq_descending=" << (p.input_freq_descending ? "true" : "false");
+        throw runtime_error(ss.str());
+    }
+}
+
+
 void GpuTransform::Params::require_full_resolution_mask(const string &class_name) const
 {
     const long nfreq = get_nfreq(), nfreq_coarse = get_nfreq_coarse();
@@ -102,8 +127,9 @@ void GpuTransform::Params::require_full_resolution_mask(const string &class_name
 GpuTransform::Params GpuTransform::Params::make_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded, long nt_postpadding)
 {
     Params ret;
-    ret.dedispersion_config = make_shared<const DedispersionConfig> (
-        DedispersionConfig::make_placeholder_for_rfi(nfreq, nfreq_coarse, 400.0, 800.0, 0.98304, nt_unpadded, nbeams));
+    ret.dedispersion_plan = make_shared<DedispersionPlan> (
+        DedispersionConfig::make_placeholder_for_rfi(nfreq, nfreq_coarse, 400.0, 800.0, 0.98304, nt_unpadded, nbeams),
+        DedispersionPlan::Params::minimal());
     ret.nt_unpadded = nt_unpadded;
     ret.nt_postpadding = nt_postpadding;
     ret.detrender_nt_node = 512;
@@ -148,18 +174,12 @@ static const GpuTransform::Params &_checked_params(const string &class_name, con
            << config.beams_per_gpu << " and beams_per_batch=" << config.beams_per_batch;
         throw runtime_error(ss.str());
     }
+    GpuTransform::checked_nt_padded(class_name, params.nt_unpadded, params.nt_postpadding);
+
     if (config.time_samples_per_chunk != params.nt_unpadded) {
         ss << "expected nt_unpadded to be time_samples_per_chunk of the dedispersion config, got nt_unpadded=" << params.nt_unpadded
            << " and time_samples_per_chunk=" << config.time_samples_per_chunk;
         throw runtime_error(ss.str());
-    }
-
-    GpuTransform::checked_nt_padded(class_name, params.nt_unpadded, params.nt_postpadding);
-
-    try {
-        config.validate();
-    } catch (const exception &e) {
-        throw runtime_error(class_name + ": the dedispersion config is not valid: " + e.what());
     }
 
     const long nt_node = params.detrender_nt_node, nfreq_intervals = params.detrender_nfreq_intervals;
@@ -192,6 +212,17 @@ GpuTransform::GpuTransform(const string &class_name_, const Params &params_) :
     nt_padded(params_.nt_unpadded + params_.nt_postpadding),
     cuda_device_id(_current_device())
 { }
+
+
+void GpuTransform::check_dedispersion_plan() const
+{
+    if (!uses_dedispersion_kernels)
+        return;
+    if (!uses_dedispersion_weights)
+        throw runtime_error(class_name + ": the transform has uses_dedispersion_kernels=true, but uses_dedispersion_weights=false. The first one"
+                            " implies the second one, so the constructor must set both");
+    params.require_dedispersion_kernels(class_name);
+}
 
 
 // -------------------------------------------------------------------------------------------------

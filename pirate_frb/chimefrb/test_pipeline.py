@@ -1011,7 +1011,7 @@ def _check_params(rng):
     band = dict(dt_sample=dt, freq_range=(lo, 2*lo))
     given = dict(nt_node=int(rng.choice([32, 64, 128])), nfreq_intervals=int(rng.integers(1, 4)), seed=int(rng.integers(1, 1 << 63)))
     p = make_params(*G, **band, **given)
-    values = lambda p: {k: (v.to_yaml_string() if (k == 'dedispersion_config') else v) for k in p.names for v in [getattr(p, k)]}
+    values = lambda p: {k: (v.config.to_yaml_string() if (k == 'dedispersion_plan') else v) for k in p.names for v in [getattr(p, k)]}
 
     # The getters.
     assert (p.get_nbeams(), p.get_nfreq(), p.get_nfreq_coarse(), p.get_freq_range()) == (B, F, C, (lo, 2*lo))
@@ -1020,18 +1020,20 @@ def _check_params(rng):
     assert (t.nbeams, t.nfreq, t.nfreq_coarse, t.nt_unpadded, t.nt_postpadding, t.nt_padded) == (*G, 384)
     assert values(t.params) == values(p)
 
-    # replace() and replace_config() change one value, and nothing else. The config is a copy, on the way in and out.
+    # replace() and replace_config() change one value, and nothing else. The plan is shared, and its config can't be modified.
     q = p.replace_config(zone_nfreq=[C])
     assert (q.get_nfreq(), p.get_nfreq()) == (C, F)
     assert values(q.replace_config(zone_nfreq=[F])) == values(p)
     assert values(p.replace(seed=5)) == {**values(p), 'seed': 5}
-    c = p.dedispersion_config
-    r = p.replace(dedispersion_config=c)
-    c.zone_nfreq = [1]
+    r = p.replace(dedispersion_plan=p.dedispersion_plan)
+    assert r.dedispersion_plan is p.dedispersion_plan is t.params.dedispersion_plan
+    for c in (p.dedispersion_config, p.dedispersion_plan.config):
+        assert c.to_yaml_string() == p.dedispersion_plan.config.to_yaml_string()
+        c.zone_nfreq = [1]
     assert p.get_nfreq() == r.get_nfreq() == F
     _expect_raise(AttributeError, setattr, p, 'seed', 5)
     _expect_raise(AttributeError, p.replace_config, no_such_member=1, match='no_such_member')
-    _expect_raise(TypeError, p.replace, dedispersion_config=None)
+    _expect_raise(TypeError, p.replace, dedispersion_plan=None)
 
     # The rules for the dedispersion config. With more than one frequency zone, the getters raise an exception too.
     bad = p.replace_config(beams_per_gpu=2*B)
@@ -1041,7 +1043,7 @@ def _check_params(rng):
     for f in (lambda: _ToyAdd(bad, 1.0), bad.get_nbeams, bad.get_nfreq, bad.get_nfreq_coarse, bad.get_dt_sample, bad.get_freq_range):
         _expect_raise(RuntimeError, f, match='single frequency zone')
     for member in (dict(zone_nfreq_coarse=[C - 1]), dict(zone_freq_edges=[2*lo, lo]), dict(time_sample_ms=0.0), dict(toplevel_tree_rank=0)):
-        _expect_raise(RuntimeError, _ToyAdd, p.replace_config(**member), 1.0, match='_ToyAdd: the dedispersion config is not valid')
+        _expect_raise(RuntimeError, p.replace_config, **member)           # there is no plan for a config that isn't valid
 
     # The splines must be given together.
     for bad in (dict(detrender_nt_node=0), dict(detrender_nfreq_intervals=0), dict(detrender_nt_node=-32)):
@@ -1080,6 +1082,70 @@ def _check_params(rng):
     t_ms = p.dedispersion_config.time_sample_ms
     for (k, v) in (('time_sample_ms', float(np.nextafter(t_ms, 1.0e9))), ('zone_freq_edges', [lo, 3*lo]), ('future_write_max_samples', 32)):
         _expect_raise(ValueError, Pipeline, [_ToyAdd(p, 1.0), _ToyAdd(p.replace_config(**{k: v}), 1.0)], match=f'another dedispersion config than an earlier transform: "{k}')
+
+
+class _ToyFlags(GpuPythonTransform):
+    """Does nothing, but has the given flags."""
+
+    def __init__(self, params, weights, kernels):
+        super().__init__(params)
+        (self.uses_dedispersion_weights, self.uses_dedispersion_kernels) = (weights, kernels)
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        pass
+
+
+def _flags(t):
+    return (t.uses_dedispersion_weights, t.uses_dedispersion_kernels)
+
+
+def _check_dedispersion_plan(rng):
+    """The flags uses_dedispersion_{weights,kernels}, in containers and against the dedispersion plan.
+
+    (The flags of the transforms that are not toys: _check_config_files().)"""
+    from ..pirate_pybind11 import DedispersionPlan
+    from . import ChimeDedisperser, ChimePipeline
+    from .utils import check_no_search
+
+    (F, C) = (128, 64)
+    minimal = make_params(1, F, C, 256, 0)
+    complete = make_params(1, F, C, 256, 0, complete=True)
+    ascending = complete.replace(dedispersion_plan=DedispersionPlan(complete.dedispersion_config))
+    no_kernels = complete.replace(dedispersion_plan=DedispersionPlan(complete.dedispersion_config, gpu_kernels=False, input_freq_descending=True))
+    coarse = make_params(1, C, C, 256, 0)
+
+    plans = [(p.dedispersion_plan.mega_ringbuf is not None, p.dedispersion_plan.gpu_kernels, p.dedispersion_plan.input_freq_descending)
+             for p in (minimal, complete, ascending, no_kernels)]
+    assert plans == [(False, False, False), (True, True, True), (True, True, False), (True, False, True)]
+
+    # The default, and the "or" of a container, at two depths. It takes the most complete plan, whichever comes first.
+    assert _flags(_ToyAdd(minimal, 1.0)) == (False, False)
+    for (weights, kernels) in ((False, False), (True, False), (True, True)):
+        for swap in (False, True):
+            elements = [Pipeline([_ToyAdd(minimal, 1.0), _ToyFlags(complete, weights, kernels)]), RfiMaskPipeline([_ToyAdd(coarse, 1.0)], F),
+                        _ToyFlags(minimal, bool(rng.integers(2)) and weights, False)]
+            chain = Pipeline(elements[::-1] if swap else elements)
+            assert _flags(elements[0]) == _flags(chain) == (weights, kernels)
+            assert elements[0].params.dedispersion_plan is chain.params.dedispersion_plan is complete.dedispersion_plan
+            assert _flags(elements[1]) == (False, False)
+            PipelineContext(chain)
+            ChimePipeline(chain=_ToyFlags(complete, weights, kernels), prescale=1.0)
+            if weights:
+                _expect_raise(ValueError, check_no_search, chain, 'my_file.yml', match='my_file.yml: the chain has a transform')
+            else:
+                check_no_search(chain, 'my_file.yml')
+
+    # A transform whose plan isn't good enough, or with contradictory flags, is refused by a container, by a PipelineContext, and by a ChimePipeline.
+    for (p, kernels_only, match) in ((minimal, False, '_ToyFlags: expected a dedispersion plan with'), (ascending, False, 'input_freq_descending=false'),
+                                     (no_kernels, False, 'gpu_kernels=false'), (complete, True, 'implies')):
+        t = _ToyFlags(p, not kernels_only, True)
+        for f in (lambda: Pipeline([_ToyAdd(minimal, 1.0), t]), lambda: PipelineContext(t), lambda: ChimePipeline(t, 1.0), t.check_dedispersion_plan):
+            _expect_raise(RuntimeError, f, match=match)
+        if p is not complete:
+            _expect_raise(RuntimeError, ChimeDedisperser, p, match='ChimeDedisperser: expected a dedispersion plan with')
+
+    # The search needs the data at full resolution.
+    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(coarse, 1.0), _ToyFlags(coarse, True, False)], F, match='_ToyFlags is a part of the search')
 
 
 def _check_real_transforms(cp, rng):
@@ -1173,6 +1239,13 @@ _PRELUDE_TIMESCALES = {'pipeline_fake_bonsai_original.yml': 400.0,
                        'pipeline_aspirational.yml': 60.0}
 
 
+# The transforms that need the dedispersion config of a search: their flags (uses_dedispersion_weights, uses_dedispersion_kernels).
+_SEARCH_TRANSFORMS = {'BonsaiSnrmapWeights': (True, False),
+                      'CautiousSnrmapWeights': (True, False),
+                      'AspirationalSnrmapWeights': (True, False),
+                      'ChimeDedisperser': (True, True)}
+
+
 def _check_config_files(verbose=False):
     """Every yaml file in configs/chimefrb/ is readable as what it is:
 
@@ -1186,6 +1259,7 @@ def _check_config_files(verbose=False):
 
     Some files are checked further:
 
+      - The transforms of a pipeline have the right flags uses_dedispersion_{weights,kernels} (_SEARCH_TRANSFORMS).
       - The prelude_timescale of our pipelines is that of the slowest transform (_PRELUDE_TIMESCALES).
       - The last two transforms of the pipelines in _CHAIN_NBYTES are BonsaiSnrmapWeights and
         ChimeDedisperser. The others need no more GPU memory than in _CHAIN_NBYTES.
@@ -1224,7 +1298,7 @@ def _check_config_files(verbose=False):
         'the files configs/chimefrb/rfi_21_03_07_*.yml have different bad channels or clippers'
 
     for path in dedispersion:
-        ChimeDedisperser(make_params(1, 16384, 1024, 4096, 0, config=DedispersionConfig.from_yaml(path)))
+        ChimeDedisperser(make_params(1, 16384, 1024, 4096, 0, config=DedispersionConfig.from_yaml(path), complete=True))
 
     for path in pipelines:
         d = read_yaml(path)
@@ -1238,6 +1312,11 @@ def _check_config_files(verbose=False):
                 _expect_raise(RuntimeError, c.build_chain, match='wt_dm_downsampling=')
             else:
                 (config, chain) = (c, c.build_chain())
+
+        leaves = [x for t in chain.transforms for x in getattr(t, 'transforms', [t])]
+        for t in leaves:
+            assert _flags(t) == _SEARCH_TRANSFORMS.get(type(t).__name__, (False, False)), (path, t)
+        assert _flags(chain) == (True, True), path
 
         want = _PRELUDE_TIMESCALES.get(os.path.basename(path))
         assert want in (None, chain.prelude_timescale), f'{path}: prelude_timescale={chain.prelude_timescale}, expected {want}'
@@ -1314,6 +1393,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
         _check_devices(cp)
         _check_real_transforms(cp, rng)
         _check_params(rng)
+        _check_dedispersion_plan(rng)
         _check_example_transform(cp, rng)
 
     if verbose:

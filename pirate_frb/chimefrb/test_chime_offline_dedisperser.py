@@ -118,7 +118,7 @@ def random_search_config(rng):
             config.validate()
             if min(int(p.dd_rank) for p in DedispersionPlan(config).stage2_dd_kernel_params) < 3:
                 continue
-            ChimeDedisperser(make_params(1, nfreq, nfreq_coarse, cpb * nt, 0, config=config))
+            ChimeDedisperser(make_params(1, nfreq, nfreq_coarse, cpb * nt, 0, config=config, complete=True))
             # BonsaiSnrmapWeights' defaults (8 DM bins, nclip0 = 32).
             ad = ChimeTreeAdapter(config)
             ChimeTransferMatrix(config, nfreq_bins=1, nclip=ad.nclip)
@@ -322,7 +322,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     rw = ReferenceBonsaiSnrmapWeights(config, nfreq_bins=nfreq_bins) if (toy is None) else None
     G = (1, nfreq, nfreq_coarse, ntime, 0)
     cautious = isinstance(toy, ToyCautiousWeights)
-    cd = ChimeDedisperser(make_params(*G, config=config), normalized_mean_square=cautious)
+    cd = ChimeDedisperser(make_params(*G, config=config, complete=True), normalized_mean_square=cautious)
     source = ToyGlobalSource(cd.params, {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
     dd_chain = Pipeline([source, cd])
     ctx = make_context(dd_chain)

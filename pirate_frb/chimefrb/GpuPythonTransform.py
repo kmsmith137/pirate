@@ -45,7 +45,7 @@ class GpuPythonTransform(GpuTransform):
     :class:`ExamplePythonTransform` is a complete example, without arrays of its own, in fifty lines.
 
     **Parameters.** The first constructor argument of every transform, ``params``, is a :class:`GpuTransformParams`. It has
-    what the transforms of a chain have in common: the dedispersion config, which defines the data, the length of the block, the splines
+    what the transforms of a chain have in common: the dedispersion plan, whose config defines the data, the length of the block, the splines
     of the detrender, and the random seed. It is afterwards available as ``self.params``. (``self.nbeams`` etc. are
     shortcuts.) The splines and the seed can be missing, so a transform that needs them checks that, for
     example with ``params.get_seed('MyTransform')``. Its other parameters are its own constructor arguments, and
@@ -53,6 +53,10 @@ class GpuPythonTransform(GpuTransform):
 
     **Slow transforms.** If the transform has a running average that takes longer than a block to settle, then its constructor
     sets ``self.prelude_timescale`` (seconds, see :class:`GpuTransform`).
+
+    **Search transforms.** A transform that computes the weights of the search sets ``self.uses_dedispersion_weights = True`` in its
+    constructor. One that runs dedispersion kernels also sets ``self.uses_dedispersion_kernels = True``, and checks the dedispersion plan with
+    ``params.require_dedispersion_kernels('MyTransform')``. See :class:`GpuTransform`.
 
     **Arrays.** Besides the intensity and the RFI mask, all arrays belong to a
     :class:`PipelineContext`, which describes the three kinds: scratch, pstate and globals. The

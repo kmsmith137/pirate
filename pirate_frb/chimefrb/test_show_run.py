@@ -256,7 +256,8 @@ def test_show_run_pirate(iteration=0, rng=None):
     toy = None
     toy_class = [None, ToySnrmapWeights, ToyCautiousWeights][int(rng.integers(3))]
     if toy_class is not None:
-        toy = toy_class(chain.params.replace(dedispersion_config=config),
+        from ..pirate_pybind11 import DedispersionPlan
+        toy = toy_class(chain.params.replace(dedispersion_plan=DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)),
                         toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
     tmp = _scratch_dir('show_run_pirate')
     try:

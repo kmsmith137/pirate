@@ -90,6 +90,7 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
         super().__init__(params)
 
         config = get_search_config(params, 'BonsaiSnrmapWeights')
+        self.uses_dedispersion_weights = True
 
         ad = ChimeTreeAdapter(config, nclip0=nclip0)
         ctm = ChimeTransferMatrix(config, nfreq_bins=nfreq_bins, nbins=nbins, nclip=ad.nclip)

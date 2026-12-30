@@ -67,11 +67,16 @@ class RfiMaskPipeline(GpuContainerBase):
         Raises
         ------
         ValueError
-            On a geometry that breaks those rules.
+            On a geometry that breaks those rules, or if a transform has ``uses_dedispersion_weights=True``: the search needs the data at
+            full resolution.
         """
         (transforms, params) = self.check_transforms(transforms)       # of the transforms, with nfreq = nfreq_coarse
         (nfreq_in, nfreq_coarse) = (params.get_nfreq(), params.get_nfreq_coarse())
 
+        for t in transforms:
+            if t.uses_dedispersion_weights:
+                raise ValueError(f'RfiMaskPipeline: {type(t).__name__} is a part of the search (it has uses_dedispersion_weights=True), which needs'
+                                 f' the data at full resolution, so it must come after the RfiMaskPipeline, not inside')
         if nfreq_in != nfreq_coarse:
             raise ValueError(f'RfiMaskPipeline: the transforms must run at the resolution of the mask'
                              f' (nfreq == nfreq_coarse), got nfreq={nfreq_in}, nfreq_coarse={nfreq_coarse}')

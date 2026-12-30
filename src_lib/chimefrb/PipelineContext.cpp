@@ -46,6 +46,8 @@ PipelineContext::PipelineContext(GpuTransform &chain) :
     _context_id(_new_context_id()),
     _globals(1)
 {
+    chain.check_dedispersion_plan();
+
     _declaring = true;
     chain.declare_arrays(*this);
     _declaring = false;

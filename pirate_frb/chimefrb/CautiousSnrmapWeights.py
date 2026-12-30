@@ -132,6 +132,7 @@ class CautiousSnrmapWeights(GpuPythonTransform):
         super().__init__(params)
 
         config = get_search_config(params, 'CautiousSnrmapWeights')
+        self.uses_dedispersion_weights = True
         params.require_detrender('CautiousSnrmapWeights')
         (nt_unpadded, nt_postpadding) = (params.nt_unpadded, params.nt_postpadding)
         if nt_unpadded % NT_STEP:

@@ -11,6 +11,7 @@ import yaml
 
 from .Pipeline import Pipeline
 from .cpp_transforms import GpuTransformParams
+from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from .utils import _checked_seed, transform_from_yaml_dict
 
 
@@ -159,8 +160,6 @@ class ChimePipelineConfig:
         ValueError
             With a message that starts with the filename (or with "pipeline file" etc., if it is not known).
         """
-        from ..pirate_pybind11 import DedispersionConfig
-
         filenames = dict(filenames or {})
         if not (set(filenames) <= {'pipeline', 'rfi', 'dedispersion'}):
             raise ValueError(f"ChimePipelineConfig: expected filenames to have the keys 'pipeline', 'rfi' and 'dedispersion', got {sorted(filenames)}")
@@ -262,7 +261,8 @@ class ChimePipelineConfig:
     def build_chain(self, nbeams=None, classes=(), ntransforms=None):
         """Builds a new chain, on the current CUDA device.
 
-        (A chain can only be used for one stream of data, so every stream needs its own.)
+        (A chain can only be used for one stream of data, so every stream needs its own.) This takes at least a second, for
+        the dedispersion plan.
 
         Parameters
         ----------
@@ -287,12 +287,18 @@ class ChimePipelineConfig:
                                  f' is out of range')
             transforms = transforms[:ntransforms]
 
-        params = GpuTransformParams(dedispersion_config=self.dedispersion_config,
+        dd = self.dedispersion_config.clone()
+        if nbeams is not None:
+            (dd.beams_per_gpu, dd.beams_per_batch, dd.num_active_batches) = (nbeams, nbeams, 1)
+
+        # The plan has everything that ChimeDedisperser needs. This takes a second, also if the chain has no dedisperser: whether it does is only known
+        # after the transforms have been constructed (GpuTransform.uses_dedispersion_kernels), and they need the plan.
+        # input_freq_descending: CHIME's data have the highest frequency first.
+        plan = DedispersionPlan(dd, input_freq_descending=True)
+        params = GpuTransformParams(dedispersion_plan=plan,
                                     nt_unpadded=self.nt_unpadded, nt_postpadding=self.nt_postpadding,
                                     detrender_nt_node=self.detrender_nt_node, detrender_nfreq_intervals=self.detrender_nfreq_intervals,
                                     seed=self.seed)
-        if nbeams is not None:
-            params = params.replace_config(beams_per_gpu=nbeams, beams_per_batch=nbeams, num_active_batches=1)
         return Pipeline([transform_from_yaml_dict(t, params, classes) for t in transforms])
 
     def __repr__(self):

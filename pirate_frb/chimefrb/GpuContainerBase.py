@@ -70,6 +70,7 @@ class GpuContainerBase(GpuPythonTransform):
     - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- as for
       any transform.
     - ``params`` -- those of the elements. If the container downsamples, then the dedispersion config has another ``zone_nfreq``.
+    - ``uses_dedispersion_weights``, ``uses_dedispersion_kernels`` -- True if it is for one of the elements.
     - ``prelude_timescale`` -- the largest ``prelude_timescale`` of the elements (at any depth, since that is what a container among them has).
     """
 
@@ -85,8 +86,8 @@ class GpuContainerBase(GpuPythonTransform):
         The rules: each is a :class:`GpuTransform` (which guarantees the geometry attributes and
         the checked ``launch()``), all have the same :class:`GpuTransformParams` (with equal dedispersion configs), and
         all were built on the current CUDA device, which is the one the container is built on. An optional parameter
-        can be missing in some of the transforms. Returns ``(tuple_of_transforms, params)``,
-        where a parameter is only missing if it is missing in all of them.
+        can be missing in some of the transforms, and some can have a dedispersion plan without kernels. Returns ``(tuple_of_transforms, params)``,
+        where a parameter is only missing if it is missing in all of them, and the plan is the most complete one.
 
         Raises
         ------
@@ -95,6 +96,8 @@ class GpuContainerBase(GpuPythonTransform):
             another device.
         TypeError
             If an element is not a transform.
+        RuntimeError
+            If the dedispersion plan of a transform is not what it needs (:meth:`GpuTransform.check_dedispersion_plan`).
         """
 
         who = cls.__name__
@@ -105,7 +108,7 @@ class GpuContainerBase(GpuPythonTransform):
         import cupy as cp
         device = cp.cuda.Device().id
 
-        required = ('dedispersion_config', 'nt_unpadded', 'nt_postpadding')
+        required = ('nt_unpadded', 'nt_postpadding')
         params = {}                                    # name -> value, for the parameters that are given
         config_yaml = None                             # text of the dedispersion config of the first transform
         for (i, t) in enumerate(transforms):
@@ -114,21 +117,26 @@ class GpuContainerBase(GpuPythonTransform):
                 raise TypeError(f"{what} is not a transform: it does not subclass GpuTransform; see"
                                 f" pirate_frb.chimefrb.utils for what a transform is")
 
+            t.check_dedispersion_plan()
+
+            plan = t.params.dedispersion_plan
+            if plan is not params.get('dedispersion_plan'):
+                # Configs are compared as text. (It has all digits of a double.)
+                text = plan.config.to_yaml_string()
+                config_yaml = config_yaml or text
+                if text != config_yaml:
+                    (a, b) = next(((x, y) for (x, y) in itertools.zip_longest(text.splitlines(), config_yaml.splitlines(), fillvalue='')
+                                   if x != y))
+                    raise ValueError(f'{what} has another dedispersion config than an earlier transform: "{a.strip()}", not "{b.strip()}";'
+                                     f' all transforms of a pipeline have the same GpuTransformParams')
+                if ('dedispersion_plan' not in params) or (plan.gpu_kernels and not params['dedispersion_plan'].gpu_kernels):
+                    params['dedispersion_plan'] = plan
+
             for k in GpuTransformParams.names:
                 v = getattr(t.params, k)
-                if (k not in required) and not v:
-                    continue           # an optional parameter that is missing
-                if k == 'dedispersion_config':
-                    # Configs are compared as text. (It has all digits of a double.)
-                    text = v.to_yaml_string()
-                    config_yaml = config_yaml or text
-                    if text != config_yaml:
-                        (a, b) = next(((x, y) for (x, y) in itertools.zip_longest(text.splitlines(), config_yaml.splitlines(), fillvalue='')
-                                       if x != y))
-                        raise ValueError(f'{what} has another dedispersion config than an earlier transform: "{a.strip()}", not "{b.strip()}";'
-                                         f' all transforms of a pipeline have the same GpuTransformParams')
-                    params.setdefault(k, v)
-                elif params.setdefault(k, v) != v:
+                if (k == 'dedispersion_plan') or ((k not in required) and not v):
+                    continue           # done, or an optional parameter that is missing
+                if params.setdefault(k, v) != v:
                     raise ValueError(f'{what} has the parameter {k}={v}, but an earlier transform has {params[k]}; all transforms'
                                      f' of a pipeline have the same GpuTransformParams')
 
@@ -151,6 +159,8 @@ class GpuContainerBase(GpuPythonTransform):
         """
         super().__init__(params)
         self.transforms = transforms
+        self.uses_dedispersion_weights = any(t.uses_dedispersion_weights for t in transforms)
+        self.uses_dedispersion_kernels = any(t.uses_dedispersion_kernels for t in transforms)
         self.prelude_timescale = max(t.prelude_timescale for t in transforms)
 
     # ---------------------------------------------------------------------------------
@@ -204,7 +214,7 @@ class GpuContainerBase(GpuPythonTransform):
         ----------
         filename : str
         params : GpuTransformParams
-            What the file doesn't have: the dedispersion config (at FULL RESOLUTION, for a container that downsamples), the
+            What the file doesn't have: the dedispersion plan (at FULL RESOLUTION, for a container that downsamples), the
             length of the block, and the optional parameters that the transforms need.
         classes : sequence of type or None, optional
             Transform classes of your own that the file may name (matched by class name);

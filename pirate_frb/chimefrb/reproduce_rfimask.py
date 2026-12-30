@@ -96,9 +96,9 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
 
     from . import AssembledChunk, AssembledChunkReader, ChimePipeline, GpuTransformParams, RfiMaskPipeline
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
-    from .utils import CHIME_FREQ_RANGE
+    from .utils import CHIME_FREQ_RANGE, check_no_search
     from ..core import SlabAllocator
-    from ..pirate_pybind11 import DedispersionConfig
+    from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 
     pairs = list_chunk_files(acqdir)
 
@@ -114,9 +114,11 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
         config = DedispersionConfig.make_placeholder_for_rfi(
             nfreq=md.nfreq, nfreq_coarse=md.nfreq_coarse, freq_min_MHz=CHIME_FREQ_RANGE[0], freq_max_MHz=CHIME_FREQ_RANGE[1],
             time_sample_ms=1.0e3*md.fpga_counts_per_sample*SECONDS_PER_FPGA_COUNT, time_samples_per_chunk=nt_unpadded, nbeams=1)
-        params = GpuTransformParams(dedispersion_config=config, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
+        plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+        params = GpuTransformParams(dedispersion_plan=plan, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
                                     detrender_nt_node=detrender_nt_node, detrender_nfreq_intervals=detrender_nfreq_intervals)
         chain = RfiMaskPipeline.read_yaml_file(rfi_file, params)
+        check_no_search(chain, rfi_file)
     if nt_unpadded % md.nt:
         raise ValueError(f'the block length {nt_unpadded} is not a multiple of the chunk length {md.nt}')
     chunks_per_block = nt_unpadded // md.nt

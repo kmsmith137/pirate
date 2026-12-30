@@ -49,6 +49,7 @@
 #include "../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
 #include "../include/pirate/chimefrb/WrmsKernel.hpp"
 #include "../include/pirate/DedispersionConfig.hpp"
+#include "../include/pirate/DedispersionPlan.hpp"
 #include "../include/pirate/SlabAllocator.hpp"
 
 using namespace std;
@@ -771,8 +772,8 @@ void register_chimefrb_bindings(pybind11::module &m)
     // GpuTransform::Params: Python injections in cpp_transforms.py:
     //   - replace, replace_config, __repr__
     //
-    // Read-only, and the dedispersion config is copied on the way in and out, so that nobody can change the parameters
-    // of an existing transform.
+    // Read-only, so that nobody can change the parameters of an existing transform. The dedispersion plan is shared, but
+    // can't be modified.
     py::class_<GpuTransform::Params>(m, "GpuTransformParams",
         "The parameters that the transforms of a chain have in common. It is the first constructor argument of\n"
         "every transform (:class:`GpuTransform`).\n"
@@ -784,7 +785,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Usually constructed by :meth:`ChimePipelineConfig.build_chain`, from the yaml files. By hand (all\n"
         "arguments are keyword-only)::\n"
         "\n"
-        "    params = GpuTransformParams(dedispersion_config=config, nt_unpadded=4096, nt_postpadding=1024,\n"
+        "    params = GpuTransformParams(dedispersion_plan=plan, nt_unpadded=4096, nt_postpadding=1024,\n"
         "                                detrender_nt_node=512, detrender_nfreq_intervals=6, seed=137)\n"
         "\n"
         "All transforms of a chain get the same parameters, with one exception: the transforms inside an\n"
@@ -792,10 +793,16 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**Required parameters:**\n"
         "\n"
-        "- ``dedispersion_config`` (:class:`~pirate_frb.DedispersionConfig`) -- the data that the transform receives, and the\n"
-        "  search. The number of beams, the numbers of channels, the length of a time sample and the band are not parameters\n"
-        "  of their own, since they are here (see the methods). If there is no search, use\n"
-        "  :meth:`DedispersionConfig.make_placeholder_for_rfi() <pirate_frb.DedispersionConfig.make_placeholder_for_rfi>`.\n"
+        "- ``dedispersion_plan`` (:class:`~pirate_frb.DedispersionPlan`) -- the plan for a dedispersion config, which defines the\n"
+        "  data that the transform receives, and the search. The number of beams, the numbers of channels, the length of a\n"
+        "  time sample and the band are not parameters of their own, since they are in the config (see the methods).\n"
+        "\n"
+        "  - If there is no search, use the config from\n"
+        "    :meth:`DedispersionConfig.make_placeholder_for_rfi() <pirate_frb.DedispersionConfig.make_placeholder_for_rfi>`.\n"
+        "  - Most transforms only need a \"minimal\" plan, ``DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)``.\n"
+        "    One that runs dedispersion kernels (:class:`ChimeDedisperser`) needs ``DedispersionPlan(config,\n"
+        "    input_freq_descending=True)``, which takes a second to construct.\n"
+        "\n"
         "- ``nt_unpadded``, ``nt_postpadding`` (int) -- time samples of the block, and samples after it that the chain also\n"
         "  sees. Multiples of 32. The second one can be 0.\n"
         "\n"
@@ -814,12 +821,13 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  intervals of the splines in frequency. Either both are given, or neither. 0 means \"not given\".\n"
         "- ``seed`` (int, 64 bits) -- selects the random numbers that replace masked samples. 0 means \"not given\".\n"
         "\n"
-        "The attributes have the same names, and are read-only. :meth:`replace` makes a modified copy.\n")
+        "The attributes have the same names, and are read-only. There is also ``dedispersion_config``, a copy of the plan's config.\n"
+        ":meth:`replace` and :meth:`replace_config` make a modified copy.\n")
 
-        .def(py::init([](const DedispersionConfig &dedispersion_config, long nt_unpadded, long nt_postpadding, long detrender_nt_node,
+        .def(py::init([](const std::shared_ptr<DedispersionPlan> &dedispersion_plan, long nt_unpadded, long nt_postpadding, long detrender_nt_node,
                          long detrender_nfreq_intervals, uint64_t seed) {
                 GpuTransform::Params p;
-                p.dedispersion_config = std::make_shared<const DedispersionConfig> (dedispersion_config);
+                p.dedispersion_plan = dedispersion_plan;
                 p.nt_unpadded = nt_unpadded;
                 p.nt_postpadding = nt_postpadding;
                 p.detrender_nt_node = detrender_nt_node;
@@ -827,7 +835,7 @@ void register_chimefrb_bindings(pybind11::module &m)
                 p.seed = seed;
                 return p;
             }),
-            py::kw_only(), py::arg("dedispersion_config"), py::arg("nt_unpadded"), py::arg("nt_postpadding"),
+            py::kw_only(), py::arg("dedispersion_plan").none(false), py::arg("nt_unpadded"), py::arg("nt_postpadding"),
             py::arg("detrender_nt_node") = 0, py::arg("detrender_nfreq_intervals") = 0, py::arg("seed") = 0,
             "See the class docstring. The values are checked later, by the constructors of the transforms.")
 
@@ -836,7 +844,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("detrender_nt_node", &GpuTransform::Params::detrender_nt_node)
         .def_readonly("detrender_nfreq_intervals", &GpuTransform::Params::detrender_nfreq_intervals)
         .def_readonly("seed", &GpuTransform::Params::seed)
-        .def_property_readonly("dedispersion_config", [](const GpuTransform::Params &self) { return DedispersionConfig(*self.dedispersion_config); })
+        .def_readonly("dedispersion_plan", &GpuTransform::Params::dedispersion_plan)
+        .def_property_readonly("dedispersion_config", [](const GpuTransform::Params &self) { return DedispersionConfig(self.get_dedispersion_config()); })
 
         .def("get_nbeams", &GpuTransform::Params::get_nbeams,
             "The number of beams: ``beams_per_batch`` of the dedispersion config. This and the other methods that use the config raise\n"
@@ -853,6 +862,9 @@ void register_chimefrb_bindings(pybind11::module &m)
             "The seed. Raises RuntimeError if there is none.")
         .def("require_detrender", &GpuTransform::Params::require_detrender, py::arg("class_name"),
             "Raises RuntimeError if the two ``detrender_*`` parameters are not given.")
+        .def("require_dedispersion_kernels", &GpuTransform::Params::require_dedispersion_kernels, py::arg("class_name"),
+            "Raises RuntimeError unless the dedispersion plan has what a transform needs that runs dedispersion kernels (see the class\n"
+            "docstring).")
         .def("require_full_resolution_mask", &GpuTransform::Params::require_full_resolution_mask, py::arg("class_name"),
             "Raises RuntimeError if ``nfreq != nfreq_coarse``.")
         ;
@@ -876,7 +888,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("nt_postpadding", &GpuTransform::nt_postpadding)
         .def_readonly("nt_padded", &GpuTransform::nt_padded)
         .def_readonly("cuda_device_id", &GpuTransform::cuda_device_id)
-        .def_readwrite("prelude_timescale", &GpuTransform::prelude_timescale)      // set by the constructors of python transforms
+        // Not read-only, since the constructors of python transforms set them.
+        .def_readwrite("uses_dedispersion_weights", &GpuTransform::uses_dedispersion_weights)
+        .def_readwrite("uses_dedispersion_kernels", &GpuTransform::uses_dedispersion_kernels)
+        .def_readwrite("prelude_timescale", &GpuTransform::prelude_timescale)
 
         .def("launch",
             [](const GpuTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
@@ -890,6 +905,11 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         // Not called through these bindings for a chain's outermost transform (the PipelineContext constructor
         // is C++), but for the elements of the containers, which are python.
+        .def("check_dedispersion_plan", &GpuTransform::check_dedispersion_plan,
+            "Raises RuntimeError if the dedispersion plan in ``params`` doesn't have what the transform needs, according to its flags\n"
+            "``uses_dedispersion_weights`` and ``uses_dedispersion_kernels``. Called when a transform is put into a container, and by the\n"
+            "PipelineContext constructor.")
+
         .def("declare_arrays", &GpuTransform::declare_arrays, py::arg("ctx"),
             "Declares the arrays that the transform needs in ``ctx``, a :class:`PipelineContext`. Called once, by\n"
             "the PipelineContext constructor. By default, a transform declares nothing.")

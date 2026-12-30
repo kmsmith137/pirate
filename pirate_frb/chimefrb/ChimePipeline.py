@@ -148,7 +148,8 @@ class ChimePipeline:
             If the chain has ``nbeams != 1`` or ``nt_postpadding > nt_unpadded``, or ``prescale``
             is not a positive number, or ``cuda_device_id`` or the stream is not on the chain's device.
         RuntimeError
-            If the chain's arrays can't be declared, e.g. because it was used before.
+            If the chain's arrays can't be declared, e.g. because it was used before. Or if it runs dedispersion kernels, but its
+            dedispersion plan has none (:meth:`GpuTransform.check_dedispersion_plan`).
         """
         import cupy as cp
 
@@ -163,6 +164,9 @@ class ChimePipeline:
         if chain.nt_postpadding > chain.nt_unpadded:
             raise ValueError(f'ChimePipeline: expected a chain with nt_postpadding <= nt_unpadded, got'
                              f' nt_unpadded={chain.nt_unpadded}, nt_postpadding={chain.nt_postpadding}')
+
+        # (Also checked by the PipelineContext, but that is after a part of the GPU memory has been allocated.)
+        chain.check_dedispersion_plan()
 
         prescale = float(prescale)
         if not (prescale > 0.0) or not np.isfinite(prescale):

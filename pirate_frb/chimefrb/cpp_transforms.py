@@ -23,7 +23,7 @@ own.
 
 import ksgpu
 
-from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, GpuBadChannelMask,
+from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, DedispersionPlan, GpuBadChannelMask,
                                GpuIntensityClipper, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                                GpuTransform, GpuTransformParams, GpuWiDownsamplingKernel, GpuWrmsKernel, JointDetrender,
                                JointFitTransform, MaskFillingJointDetrender, PipelineArray, PipelineContext)
@@ -42,26 +42,28 @@ class GpuTransformParamsInjections:
     # notes/docstrings.md).
 
     # All parameters: the names of the constructor's arguments, and of the attributes.
-    names = ('dedispersion_config', 'nt_unpadded', 'nt_postpadding', 'detrender_nt_node', 'detrender_nfreq_intervals', 'seed')
+    names = ('dedispersion_plan', 'nt_unpadded', 'nt_postpadding', 'detrender_nt_node', 'detrender_nfreq_intervals', 'seed')
 
     def replace(self, **kwargs):
         """A copy with other values for the given parameters, e.g. ``params.replace(seed=5)``."""
         return GpuTransformParams(**{**{k: getattr(self, k) for k in self.names}, **kwargs})
 
     def replace_config(self, **members):
-        """A copy whose dedispersion config has other values for the given members, e.g. ``params.replace_config(zone_nfreq=[64])``."""
+        """A copy whose dedispersion config has other values for the given members, e.g. ``params.replace_config(zone_nfreq=[64])``.
+
+        The copy has a new dedispersion plan, which is minimal: it can't be used to run dedispersion kernels."""
         config = self.dedispersion_config           # (this is a copy)
         for (k, v) in members.items():
             if not hasattr(config, k):
                 raise AttributeError(f'DedispersionConfig has no member {k!r}')
             setattr(config, k, v)
-        return self.replace(dedispersion_config=config)
+        return self.replace(dedispersion_plan=DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False))
 
     def __repr__(self):
         config = self.dedispersion_config
         shape = f'nbeams={config.beams_per_batch}, zone_nfreq={list(config.zone_nfreq)}, zone_nfreq_coarse={list(config.zone_nfreq_coarse)}'
         given = [f'{k}={getattr(self, k)}' for k in self.names[1:] if (k == 'nt_postpadding') or getattr(self, k)]
-        return f'GpuTransformParams(dedispersion_config=<{shape}>, {", ".join(given)})'
+        return f'GpuTransformParams(dedispersion_plan=<{shape}, gpu_kernels={self.dedispersion_plan.gpu_kernels}>, {", ".join(given)})'
 
 
 # -------------------------------------------------------------------------------------------------
@@ -119,8 +121,13 @@ class GpuTransformInjections:
       GPU memory is there, so ``launch()`` must run with that device current (the current
       device is per thread, and a new thread starts on device 0).
 
-    One attribute is set by the transform's constructor, after that of this class:
+    Three attributes are set by the transform's constructor, after that of this class:
 
+    - ``uses_dedispersion_weights`` (bool) -- True if the transform computes or uses the weights of the search. So the dedispersion config
+      must be the one of the search, and not a placeholder. False by default; a container has the logical "or" of its elements.
+    - ``uses_dedispersion_kernels`` (bool) -- True if the transform runs dedispersion kernels. So the dedispersion plan must be
+      complete (:meth:`GpuTransformParams.require_dedispersion_kernels`). Then ``uses_dedispersion_weights`` must be True too. False by
+      default; a container has the logical "or" of its elements.
     - ``prelude_timescale`` (float, seconds) -- how long the transform needs to settle if it starts with all pstate arrays zero,
       e.g. the time constant of its slowest running average. 0 (the default) if it settles within a block. A
       container has the maximum of its elements'. :class:`ChimeOfflineDedisperser` runs the chain for twice this time before it uses

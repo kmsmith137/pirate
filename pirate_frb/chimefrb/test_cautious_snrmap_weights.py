@@ -372,7 +372,7 @@ def _test_dedisperser_times(rng, config_name):
     # The guard is not linear in N_out, and would move the mean time a little.
     t = CautiousSnrmapWeights(make_params(*geometry, config=config, nt_node=512, nfreq_intervals=6), guard=False, dm_min=0.0,
                               channel_correlation=None)
-    dd = ChimeDedisperser(make_params(*geometry, config=config), output_variance=False)
+    dd = ChimeDedisperser(make_params(*geometry, config=config, complete=True), output_variance=False)
     chain = Pipeline([source, t, dd])
     ctx = make_context(chain)
     trees = t.map.response.plan.trees

@@ -28,12 +28,14 @@ def default_rng(rng=None):
 
 
 def make_params(nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, *, config=None, dt_sample=None, freq_range=CHIME_FREQ_RANGE,
-                nt_node=0, nfreq_intervals=0, seed=0):
+                nt_node=0, nfreq_intervals=0, seed=0, complete=False):
     """A GpuTransformParams, with shorter names, and the geometry in the order in which our tests draw it.
 
     With 'config' (a DedispersionConfig with nfreq channels), the transform gets a copy that has nbeams beams and nfreq_coarse
-    coarse channels. Without it, a placeholder with the band 'freq_range' (MHz) and the sample length 'dt_sample' (seconds, None = CHIME's)."""
-    from ..pirate_pybind11 import DedispersionConfig
+    coarse channels. Without it, a placeholder with the band 'freq_range' (MHz) and the sample length 'dt_sample' (seconds, None = CHIME's).
+
+    The dedispersion plan is a minimal one, unless 'complete' is True. ChimeDedisperser needs a complete one, which can take a second."""
+    from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 
     if config is None:
         # The made-up trees depend on nfreq_coarse, not on nfreq. So if a test builds an RfiMaskPipeline by hand, then the params of the
@@ -49,7 +51,8 @@ def make_params(nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, *, con
         config = config.clone()
         config.beams_per_gpu = config.beams_per_batch = nbeams
         config.zone_nfreq_coarse = [nfreq_coarse]
-    return GpuTransformParams(dedispersion_config=config, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding, detrender_nt_node=nt_node,
+    plan = DedispersionPlan(config, mega_ringbuf=complete, gpu_kernels=complete, input_freq_descending=complete)
+    return GpuTransformParams(dedispersion_plan=plan, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding, detrender_nt_node=nt_node,
                               detrender_nfreq_intervals=nfreq_intervals, seed=int(seed))
 
 
@@ -348,6 +351,7 @@ class ToySnrmapWeights(GpuPythonTransform):
         from .ChimeTreeAdapter import ChimeTreeAdapter
 
         super().__init__(params)
+        self.uses_dedispersion_weights = True
         (self.toy_seed, self.trigger_mask) = (int(toy_seed), bool(trigger_mask))
         adapter = ChimeTreeAdapter(params.dedispersion_config)
         (self.wt_shapes, self.ndm_out) = (adapter.wt_shapes, adapter.ndm_out)

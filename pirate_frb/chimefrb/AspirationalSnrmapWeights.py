@@ -197,6 +197,7 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
         name = type(self).__name__
 
         config = get_search_config(params, name)
+        self.uses_dedispersion_weights = True
         params.require_detrender(name)
         (nt_unpadded, nt_postpadding) = (params.nt_unpadded, params.nt_postpadding)
         (nt_node, nfreq_intervals) = (params.detrender_nt_node, params.detrender_nfreq_intervals)
@@ -237,8 +238,7 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
         if self.loss_correction is not None:
             self._loss_correction = read_loss_correction(self.loss_correction, self.config, **self._detrender)
 
-        from ..pirate_pybind11 import DedispersionPlan
-        trees = DedispersionPlan(self.config, mega_ringbuf=False, gpu_kernels=False).trees
+        trees = params.dedispersion_plan.trees
         self.ntrees = len(trees)
         self.wt_shapes = [(1, int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in trees]
         self.tables = None
