@@ -3,7 +3,7 @@
 
 // Kernels for the transforms that detrend a block and fill its RFI mask with noise
 // (MaskFillingJointDetrender.cu, CautiousDetrender.cu): what runs before the fit whose output form is jd_out_fill or jd_out_fill_scaled
-// (JointDetrenderKernels.hpp). And AspirationalVarianceEstimator.cu, which only uses mf_launch_median(). Internal: nothing else
+// (JointSplineFitKernels.hpp). And AspirationalVarianceEstimator.cu, which only uses mf_launch_median(). Internal: nothing else
 // should include this.
 //
 // That fit has inverse-variance weights 1/Nhat, with Nhat an estimate of each channel's noise variance V that can't
@@ -18,7 +18,7 @@ namespace chimefrb {
 }}  // editor auto-indent
 #endif
 
-struct JdArgs;    // defined in JointDetrenderKernels.hpp
+struct JdArgs;    // defined in JointSplineFitKernels.hpp
 
 
 // A typical noise variance for each beam: vbar[b] is the median of the positive values V[b,f] over channels f, or 0

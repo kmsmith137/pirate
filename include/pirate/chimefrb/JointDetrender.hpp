@@ -62,7 +62,7 @@ namespace chimefrb {
 // which the other transforms with a joint fit share. (WeightedJointDetrender has the same fit with weights.)
 //
 // See GpuTransform in Transform.hpp for launch(). The kernels are a port of the GPU proof of concept of
-// the joint detrender (2026-12-19); see JointDetrenderKernels.cu.
+// the joint detrender (2026-12-19); see JointSplineFitKernels.cu.
 
 struct GpuJointDetrender : public GpuTransform
 {
@@ -90,7 +90,7 @@ public:
     // Derived in the constructor.
     const long nt_window;     // nt_node + nt_padded: the samples of the fit window
     const long nint_t;        // nt_window / nt_node: the time intervals of the window
-    const long nrow_stride;   // array stride of the kernels' row layout (see JointDetrenderKernels.cu)
+    const long nrow_stride;   // array stride of the kernels' row layout (see JointSplineFitKernels.cu)
 
     // The largest value of maxiter, and its default.
     static constexpr long max_iterations = JointSplineFit::max_iterations;

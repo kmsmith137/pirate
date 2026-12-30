@@ -1,5 +1,5 @@
 #include "../../include/pirate/chimefrb/JointSplineFit.hpp"
-#include "../../include/pirate/chimefrb/JointDetrenderKernels.hpp"
+#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 #include "../../include/pirate/chimefrb/Transform.hpp"
 #include "../../include/pirate/constants.hpp"
 #include "../../include/pirate/inlines.hpp"
@@ -21,7 +21,7 @@ namespace chimefrb {
 #endif
 
 
-// The kernels are in JointDetrenderKernels.cu, with a description of the algorithm and of their
+// The kernels are in JointSplineFitKernels.cu, with a description of the algorithm and of their
 // array layouts. This file checks the geometry, builds the tables the kernels read, lays out the
 // per-launch workspace, and runs the launch sequence.
 //
@@ -193,7 +193,7 @@ static JointSplineFitSettings _maxiter_settings(const string &class_name, long m
 }
 
 
-// Rows of the kernels' row layout (JointDetrenderKernels.cu): at most nfreq/16 groups plus one
+// Rows of the kernels' row layout (JointSplineFitKernels.cu): at most nfreq/16 groups plus one
 // for each interior frequency node, plus padding (at most 31 at the start of each interval, 3 at
 // the end), rounded up to a multiple of 32.
 static long _nrow_stride(long nfreq, long nif)
@@ -326,7 +326,7 @@ JointSplineFit::JointSplineFit(const string &class_name, long nbeams_, long nfre
 // One launch
 
 
-// See JdArgs in JointDetrenderKernels.hpp for the arrays.
+// See JdArgs in JointSplineFitKernels.hpp for the arrays.
 long JointSplineFit::set_scratch(JdArgs &a, char *base) const
 {
     const long B = nbeams, F = nfreq, FR = nfreq_rfi, nrs = nrow_stride;

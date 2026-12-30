@@ -1,6 +1,6 @@
 #include "../../include/pirate/chimefrb/CautiousDetrender.hpp"
 #include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
-#include "../../include/pirate/chimefrb/JointDetrenderKernels.hpp"
+#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 #include "../../include/pirate/chimefrb/MaskFillKernels.hpp"
 
 #include <cmath>
@@ -18,7 +18,7 @@ namespace chimefrb {
 #endif
 
 
-// The algorithm is described in CautiousDetrender.hpp. The kernels of the two fits are in JointDetrenderKernels.cu. They
+// The algorithm is described in CautiousDetrender.hpp. The kernels of the two fits are in JointSplineFitKernels.cu. They
 // also make the simulated noise, and multiply by the factor sqrt(N_out/Nhat). The noise model of the first fit is in
 // MaskFillKernels.cu. The only kernel here computes N_out, and the factor.
 //

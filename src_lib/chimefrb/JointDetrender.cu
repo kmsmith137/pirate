@@ -1,5 +1,5 @@
 #include "../../include/pirate/chimefrb/JointDetrender.hpp"
-#include "../../include/pirate/chimefrb/JointDetrenderKernels.hpp"
+#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 
 #include <random>
 #include <sstream>

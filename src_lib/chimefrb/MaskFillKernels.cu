@@ -1,5 +1,5 @@
 #include "../../include/pirate/chimefrb/MaskFillKernels.hpp"
-#include "../../include/pirate/chimefrb/JointDetrenderKernels.hpp"
+#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 
 #include <algorithm>
 #include <ksgpu/cuda_utils.hpp>   // CUDA_PEEK

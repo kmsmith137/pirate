@@ -1,6 +1,6 @@
 #include "../../include/pirate/chimefrb/MaskFillingJointDetrender.hpp"
 #include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
-#include "../../include/pirate/chimefrb/JointDetrenderKernels.hpp"
+#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 #include "../../include/pirate/chimefrb/MaskFillKernels.hpp"
 #include "../../include/pirate/chimefrb/bonsai_device.hpp"
 
@@ -22,7 +22,7 @@ namespace chimefrb {
 
 
 // The algorithm is described in MaskFillingJointDetrender.hpp. The kernels of the three fits are in
-// JointDetrenderKernels.cu; the random noise is generated there too, by the passes over the data
+// JointSplineFitKernels.cu; the random noise is generated there too, by the passes over the data
 // that use it. The kernels here, and the two in MaskFillKernels.cu, are what runs between the fits. They work on
 // arrays with one value per channel and 32-sample SEGMENT of the window, and test the per-beam flag 'failed'
 // (jd_failure_test()) themselves, so nothing goes through the host.

@@ -372,7 +372,7 @@ LIB_SRCFILES = \
   src_lib/chimefrb/ClipperBase.cu \
   src_lib/chimefrb/IntensityClipper.cu \
   src_lib/chimefrb/JointDetrender.cu \
-  src_lib/chimefrb/JointDetrenderKernels.cu \
+  src_lib/chimefrb/JointSplineFitKernels.cu \
   src_lib/chimefrb/JointSplineFit.cu \
   src_lib/chimefrb/MaskFillKernels.cu \
   src_lib/chimefrb/MaskFillingJointDetrender.cu \
@@ -693,7 +693,7 @@ HFILES = \
   include/pirate/chimefrb/ClipperBase.hpp \
   include/pirate/chimefrb/IntensityClipper.hpp \
   include/pirate/chimefrb/JointDetrender.hpp \
-  include/pirate/chimefrb/JointDetrenderKernels.hpp \
+  include/pirate/chimefrb/JointSplineFitKernels.hpp \
   include/pirate/chimefrb/JointSplineFit.hpp \
   include/pirate/chimefrb/MaskFillKernels.hpp \
   include/pirate/chimefrb/MaskFillingJointDetrender.hpp \

@@ -1,7 +1,7 @@
-#ifndef _PIRATE_CHIMEFRB_JOINT_DETRENDER_KERNELS_HPP
-#define _PIRATE_CHIMEFRB_JOINT_DETRENDER_KERNELS_HPP
+#ifndef _PIRATE_CHIMEFRB_JOINT_SPLINE_FIT_KERNELS_HPP
+#define _PIRATE_CHIMEFRB_JOINT_SPLINE_FIT_KERNELS_HPP
 
-// Internal interface to the CUDA kernels of the joint spline fit (JointDetrenderKernels.cu), for
+// Internal interface to the CUDA kernels of the joint spline fit (JointSplineFitKernels.cu), for
 // JointSplineFit.cu, which runs them, and for the transforms built on it (JointDetrender.cu,
 // MaskFillingJointDetrender.cu, CautiousVarianceEstimator.cu, CautiousDetrender.cu, WeightedJointDetrender.cu). Nothing
 // else should include this.
@@ -69,7 +69,7 @@ static constexpr int jd_out_masked_weighted = 5;   // W (data - fit) at valid sa
 //   the weights W are given per 32 samples), NWW = NTW/32 mask words and W's time samples,
 //   NIT = time intervals of the window (NTW/HT), NN = NIT+1 time nodes, PT = 2*NN time coefficients,
 //   TPI = HT/16 weight samples per interval, NROW = row-layout stride 'nrs' (a "row" is a group of
-//   16 consecutive channels together with one frequency interval; see JointDetrenderKernels.cu).
+//   16 consecutive channels together with one frequency interval; see JointSplineFitKernels.cu).
 //   Window sample t is block sample t - HT; samples t < HT are the lookback.
 struct JdArgs
 {
@@ -154,7 +154,7 @@ struct JdArgs
 };
 
 
-// The launchers, one per stage (JointDetrenderKernels.cu). 'rf' is nfreq/nfreq_rfi (16 or 1).
+// The launchers, one per stage (JointSplineFitKernels.cu). 'rf' is nfreq/nfreq_rfi (16 or 1).
 void jd_launch_swap_lookback(const JdArgs &a, cudaStream_t stream);        // the window's mask, then the lookback: pstate -> look, block -> pstate
 void jd_launch_prologue(const JdArgs &a, cudaStream_t stream);             // zeroes the targets of atomics
 void jd_launch_setup(const JdArgs &a, int rf, cudaStream_t stream);        // rows, packing, Gram matrices
@@ -171,4 +171,4 @@ void jd_launch_clear_failed_lookback(const JdArgs &a, cudaStream_t stream);   //
 
 }}  // namespace pirate::chimefrb
 
-#endif  // _PIRATE_CHIMEFRB_JOINT_DETRENDER_KERNELS_HPP
+#endif  // _PIRATE_CHIMEFRB_JOINT_SPLINE_FIT_KERNELS_HPP

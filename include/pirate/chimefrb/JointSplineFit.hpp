@@ -12,7 +12,7 @@ namespace chimefrb {
 }}  // editor auto-indent
 #endif
 
-struct JdArgs;         // defined in JointDetrenderKernels.hpp
+struct JdArgs;         // defined in JointSplineFitKernels.hpp
 
 
 // JointSplineFitSettings: the numbers that control the solver of the joint spline fit. Only tests and studies change them.
@@ -78,10 +78,10 @@ private:
 // (MaskFillingJointDetrender.hpp, three), CautiousVarianceEstimator (CautiousVarianceEstimator.hpp,
 // one), CautiousDetrender (CautiousDetrender.hpp, two) and WeightedJointDetrender (WeightedJointDetrender.hpp, one). Not a
 // transform itself. It owns what the fits of one geometry share: the geometry checks, the tables, the layout of the workspace and the launch
-// sequence of the kernels (JointDetrenderKernels.cu). See JointDetrender.hpp for what is fitted,
+// sequence of the kernels (JointSplineFitKernels.cu). See JointDetrender.hpp for what is fitted,
 // and notes/detrending.tex for the theory.
 //
-// Everything about one launch is in a JdArgs (JointDetrenderKernels.hpp). Usage, per launch:
+// Everything about one launch is in a JdArgs (JointSplineFitKernels.hpp). Usage, per launch:
 //
 //     JdArgs a;
 //     fit.init_args(a, intensity, rfi_mask, saved_look, saved_mask);
@@ -152,7 +152,7 @@ public:
     // without iteration; the flag and the residual then mean nothing.
     void solve(const JdArgs &a, cudaStream_t stream, StageTimer *timer = nullptr) const;
 
-    // Subtracts the fit, in the form a.out_mode says (jd_out_* in JointDetrenderKernels.hpp): in place,
+    // Subtracts the fit, in the form a.out_mode says (jd_out_* in JointSplineFitKernels.hpp): in place,
     // except for jd_out_squares, which leaves the data as they are.
     void write_output(const JdArgs &a, cudaStream_t stream) const;
 

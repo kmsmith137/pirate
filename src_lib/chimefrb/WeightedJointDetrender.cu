@@ -1,5 +1,5 @@
 #include "../../include/pirate/chimefrb/WeightedJointDetrender.hpp"
-#include "../../include/pirate/chimefrb/JointDetrenderKernels.hpp"
+#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/cuda_utils.hpp>
@@ -15,7 +15,7 @@ namespace chimefrb {
 
 
 // The operation is described in WeightedJointDetrender.hpp. There are no kernels here: the fit is in JointSplineFit.cu, and
-// its kernels, which also write the output, are in JointDetrenderKernels.cu.
+// its kernels, which also write the output, are in JointSplineFitKernels.cu.
 
 
 WeightedJointDetrender::WeightedJointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_,

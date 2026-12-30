@@ -35,10 +35,10 @@
 // 16-sample weight sample). With RF = 1 every channel has its own mask, and simpler kernels loop
 // over channels or samples directly (the 1024-channel position of the CHIME chain).
 //
-// Arrays and notation: see JdArgs in JointDetrenderKernels.hpp. Floating-point atomics add up the
+// Arrays and notation: see JdArgs in JointSplineFitKernels.hpp. Floating-point atomics add up the
 // sums over channels, so results are not reproducible bit for bit.
 
-#include "../../include/pirate/chimefrb/JointDetrenderKernels.hpp"
+#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 #include "../../include/pirate/chimefrb/bonsai_device.hpp"
 
 #include <algorithm>
@@ -1725,7 +1725,7 @@ __global__ void __launch_bounds__(128) jd_cg_samp_r(const JdArgs a, const int k)
 
 // -------------------------------------------------------------------------------------------------
 //
-// Pass 2: the data minus A_t a + A_f b, in one of the forms jd_out_* (JointDetrenderKernels.hpp). Written
+// Pass 2: the data minus A_t a + A_f b, in one of the forms jd_out_* (JointSplineFitKernels.hpp). Written
 // in place over the data: on the block, and with out_look on the lookback too. Same block
 // structure as pass 1; each thread reads, then writes, its own 4 samples per channel.
 //

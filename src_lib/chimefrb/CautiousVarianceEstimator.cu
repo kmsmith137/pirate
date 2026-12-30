@@ -1,6 +1,6 @@
 #include "../../include/pirate/chimefrb/CautiousVarianceEstimator.hpp"
 #include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
-#include "../../include/pirate/chimefrb/JointDetrenderKernels.hpp"
+#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 #include "../../include/pirate/chimefrb/bonsai_device.hpp"
 
 #include <cmath>
@@ -19,7 +19,7 @@ namespace chimefrb {
 
 
 // The algorithm is described in CautiousVarianceEstimator.hpp. The fit and the sums of squares are done by the kernels in
-// JointDetrenderKernels.cu. The only kernel here is the running mean.
+// JointSplineFitKernels.cu. The only kernel here is the running mean.
 
 
 // Warp = one channel of one beam. The running variance over the unpadded block, one 32-sample segment after another, from
