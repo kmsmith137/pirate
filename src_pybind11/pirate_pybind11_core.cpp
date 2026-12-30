@@ -557,7 +557,10 @@ void register_core_bindings(pybind11::module &m)
         "Coverage (optional): a list with coverage is the complete list of events found in one\n"
         "chunk, for a range of beams, so an empty list means \"no events\". Set it with\n"
         "``set_coverage()``. Merging lists that have coverage (``append()``, ``concatenate()``)\n"
-        "raises; call ``without_coverage()`` first.\n\n"
+        "raises, unless you say that their coverage can be dropped: call ``without_coverage()``\n"
+        "first, or ``concatenate()`` with ``drop_coverage=True``.\n\n"
+        "Event files: ``write_asdf()`` saves one list in one ASDF file, and ``from_asdf()`` reads it\n"
+        "back. ``pirate_frb show events`` prints such a file.\n\n"
         "Attributes (each a numpy view of the C++ memory; assigning a whole member, e.g.\n"
         "``ev.dms = arr``, replaces it, and ``check()`` verifies the lengths):\n\n"
         "- ``size`` (int, read-only) -- number of events.\n"
@@ -629,9 +632,32 @@ void register_core_bindings(pybind11::module &m)
           .def("append", &FrbEventList::append, py::arg("other"),
                "Append the events of ``other`` (reallocates every member). Raises if either list\n"
                "has coverage.")
-          .def_static("concatenate", &FrbEventList::concatenate, py::arg("lists"),
-               "Return a new FrbEventList holding the events of a list of FrbEventLists, in order.\n"
-               "Raises if any input has coverage.")
+          .def_static("concatenate", &FrbEventList::concatenate,
+               py::arg("lists"), py::arg("drop_coverage") = false,
+               "Return a new FrbEventList holding the events of a list of FrbEventLists, in order,\n"
+               "with no coverage.\n\n"
+               "If any input has coverage, this raises, since the result is not the complete list for\n"
+               "one chunk and beam range. With ``drop_coverage=True``, the coverage of the inputs is\n"
+               "ignored.")
+          .def("write_asdf", &FrbEventList::write_asdf, py::arg("filename"),
+               py::call_guard<py::gil_scoped_release>(),   // file I/O
+               "Write the list to an ASDF file, replacing the file if it exists.\n\n"
+               "The file has every member of the list, including the coverage, so ``from_asdf()``\n"
+               "returns an equal list. It has no other metadata. In particular, it doesn't say how to\n"
+               "convert ``fpga_timestamps`` to times, or which DMs a tree index stands for.\n\n"
+               "The YAML tree has one key ``pirate_event_list``. Its value is a mapping with\n\n"
+               "- ``format_version`` -- 1.\n"
+               "- ``beam_ids``, ``fpga_timestamps``, ... -- one 1-d array per event attribute of the\n"
+               "  class, with the same name and dtype.\n"
+               "- ``ichunk``, ``ibeam_start``, ``ibeam_end`` -- the coverage, or -1 if there is none.\n"
+               "- ``coarse_snr_max`` -- float64 array, of length 0 if not set.\n\n"
+               "The file is written under a temporary name, and then renamed, so it is never\n"
+               "incomplete.")
+          .def_static("from_asdf", &FrbEventList::from_asdf, py::arg("filename"),
+               py::call_guard<py::gil_scoped_release>(),   // file I/O
+               "Read a file written by ``write_asdf()``. The list is equal (``==``) to the one written.\n\n"
+               "Raises an exception that names the file if it can't be read, or is not an event list\n"
+               "file.")
           .def_static("from_dedisperser_output", &FrbEventList::from_dedisperser_output,
                py::arg("plan"), py::arg("xmd"), py::arg("initial_chunk"),
                py::arg("itree"), py::arg("ibeam"), py::arg("idm"), py::arg("it"),

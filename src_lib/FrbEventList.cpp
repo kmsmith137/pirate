@@ -1,15 +1,20 @@
 #include "../include/pirate/FrbEventList.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"
 #include "../include/pirate/XEngineMetadata.hpp"
+#include "../include/pirate/file_utils.hpp"   // TmpFileGuard
 
 #include <algorithm>  // std::max
+#include <cerrno>
 #include <cmath>      // std::rint, std::fabs
-#include <cstring>    // memcpy
+#include <cstring>    // memcpy, strerror
+#include <fstream>
 #include <sstream>
 #include <stdexcept>
 
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/mem_utils.hpp>   // af_uhost, af_zero
+
+#include <asdf/asdf.hxx>
 
 using namespace std;
 using namespace ksgpu;
@@ -21,24 +26,33 @@ namespace pirate {
 #endif
 
 
-// The per-event array members, as pointer-to-member lists, so that the loops over members in
-// check(), operator==() and concatenate() can't miss one. Keep in sync with the member list in
-// FrbEventList.hpp. (The coverage members are handled separately: coarse_snr_max has one
-// value per beam, not per event.)
+// The per-event array members, as tables of (name, pointer-to-member), so that the loops over
+// members in check(), operator==(), concatenate(), write_asdf() and from_asdf() can't miss one.
+// Keep in sync with the member list in FrbEventList.hpp. (The coverage members are handled
+// separately: coarse_snr_max has one value per beam, not per event.)
+//
+// The names are the keys in the ASDF file, so changing one is a change of the file format.
 
-static constexpr Array<long> FrbEventList::*long_members[] = {
-    &FrbEventList::beam_ids,
-    &FrbEventList::fpga_timestamps,
-    &FrbEventList::tree_indices
+template<typename T>
+struct EventMember
+{
+    const char *name;
+    Array<T> FrbEventList::*ptr;
 };
 
-static constexpr Array<double> FrbEventList::*double_members[] = {
-    &FrbEventList::dms,
-    &FrbEventList::snrs,
-    &FrbEventList::rfi_probs,
-    &FrbEventList::widths_ms,
-    &FrbEventList::subband_freqs_lo_MHz,
-    &FrbEventList::subband_freqs_hi_MHz
+static constexpr EventMember<long> long_members[] = {
+    { "beam_ids", &FrbEventList::beam_ids },
+    { "fpga_timestamps", &FrbEventList::fpga_timestamps },
+    { "tree_indices", &FrbEventList::tree_indices }
+};
+
+static constexpr EventMember<double> double_members[] = {
+    { "dms", &FrbEventList::dms },
+    { "snrs", &FrbEventList::snrs },
+    { "rfi_probs", &FrbEventList::rfi_probs },
+    { "widths_ms", &FrbEventList::widths_ms },
+    { "subband_freqs_lo_MHz", &FrbEventList::subband_freqs_lo_MHz },
+    { "subband_freqs_hi_MHz", &FrbEventList::subband_freqs_hi_MHz }
 };
 
 
@@ -47,9 +61,9 @@ FrbEventList::FrbEventList(long size_) : size(size_)
     xassert_ge(size, 0L);
 
     for (auto m: long_members)
-        this->*m = Array<long> ({size}, af_uhost | af_zero);
+        this->*m.ptr = Array<long> ({size}, af_uhost | af_zero);
     for (auto m: double_members)
-        this->*m = Array<double> ({size}, af_uhost | af_zero);
+        this->*m.ptr = Array<double> ({size}, af_uhost | af_zero);
 }
 
 
@@ -106,9 +120,9 @@ void FrbEventList::check() const
     xassert_ge(size, 0L);
 
     for (auto m: long_members)
-        _check_member(this->*m, size);
+        _check_member(this->*m.ptr, size);
     for (auto m: double_members)
-        _check_member(this->*m, size);
+        _check_member(this->*m.ptr, size);
 
     _check_coverage(ichunk, ibeam_start, ibeam_end, coarse_snr_max);
 }
@@ -139,11 +153,11 @@ bool FrbEventList::operator==(const FrbEventList &other) const
         return false;
 
     for (auto m: long_members)
-        if (!_same_elements(this->*m, other.*m, size))
+        if (!_same_elements(this->*m.ptr, other.*m.ptr, size))
             return false;
 
     for (auto m: double_members)
-        if (!_same_elements(this->*m, other.*m, size))
+        if (!_same_elements(this->*m.ptr, other.*m.ptr, size))
             return false;
 
     return true;
@@ -222,7 +236,8 @@ static void _check_no_coverage(const FrbEventList &l, const char *method_name, c
     stringstream ss;
     ss << "FrbEventList::" << method_name << "(): " << which << " has coverage (chunk " << l.ichunk
        << ", beams [" << l.ibeam_start << ", " << l.ibeam_end << ")), and the merged list would not be"
-       << " the complete list for one chunk and beam range. To merge anyway, call without_coverage() first.";
+       << " the complete list for one chunk and beam range. To merge anyway, call without_coverage() first,"
+       << " or concatenate() with drop_coverage=true.";
     throw runtime_error(ss.str());
 }
 
@@ -236,13 +251,14 @@ static void _copy_member(Array<T> FrbEventList::*m, FrbEventList &dst, long pos,
 }
 
 
-FrbEventList FrbEventList::concatenate(const vector<FrbEventList> &lists)
+FrbEventList FrbEventList::concatenate(const vector<FrbEventList> &lists, bool drop_coverage)
 {
     long total = 0;
     for (long i = 0; i < long(lists.size()); i++) {
         const FrbEventList &l = lists[i];
         l.check();
-        _check_no_coverage(l, "concatenate", "input " + to_string(i));
+        if (!drop_coverage)
+            _check_no_coverage(l, "concatenate", "input " + to_string(i));
         total += l.size;
     }
 
@@ -251,9 +267,9 @@ FrbEventList FrbEventList::concatenate(const vector<FrbEventList> &lists)
 
     for (const FrbEventList &l: lists) {
         for (auto m: long_members)
-            _copy_member(m, ret, pos, l);
+            _copy_member(m.ptr, ret, pos, l);
         for (auto m: double_members)
-            _copy_member(m, ret, pos, l);
+            _copy_member(m.ptr, ret, pos, l);
         pos += l.size;
     }
 
@@ -267,6 +283,155 @@ void FrbEventList::append(const FrbEventList &other)
     _check_no_coverage(other, "append", "the argument");
     *this = concatenate({ *this, other });
 }
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// ASDF files. The layout is described in FrbEventList.hpp.
+
+
+static constexpr const char *asdf_root_key = "pirate_event_list";
+static constexpr long asdf_format_version = 1;
+
+
+// Copies the array: event lists are short.
+template<typename T>
+static shared_ptr<ASDF::entry> _make_asdf_array(const Array<T> &arr)
+{
+    vector<T> v(arr.size);
+    if (arr.size > 0)
+        memcpy(v.data(), arr.data, arr.size * sizeof(T));
+
+    return make_shared<ASDF::ndarray_entry> (make_shared<ASDF::ndarray> (
+        std::move(v),
+        ASDF::block_format_t::block,
+        ASDF::compression_t::none,
+        0,                          // compression_level
+        vector<bool>(),             // mask
+        vector<int64_t>{arr.size}
+    ));
+}
+
+
+void FrbEventList::write_asdf(const string &filename) const
+{
+    check();
+
+    auto grp = make_shared<ASDF::group> ();
+    grp->insert("format_version", make_shared<ASDF::int_entry> (int64_t(asdf_format_version)));
+
+    for (auto m: long_members)
+        grp->insert(m.name, _make_asdf_array(this->*m.ptr));
+    for (auto m: double_members)
+        grp->insert(m.name, _make_asdf_array(this->*m.ptr));
+
+    grp->insert("ichunk", make_shared<ASDF::int_entry> (int64_t(ichunk)));
+    grp->insert("ibeam_start", make_shared<ASDF::int_entry> (int64_t(ibeam_start)));
+    grp->insert("ibeam_end", make_shared<ASDF::int_entry> (int64_t(ibeam_end)));
+    grp->insert("coarse_snr_max", _make_asdf_array(coarse_snr_max));
+
+    auto root = make_shared<ASDF::group> ();
+    root->insert(asdf_root_key, grp);
+
+    TmpFileGuard guard(filename);
+    string tmp = guard.tmp_filename;
+
+    ofstream os(tmp, ios::binary | ios::trunc | ios::out);
+    if (!os)
+        throw runtime_error("FrbEventList::write_asdf(): couldn't open " + tmp + " for writing: " + strerror(errno));
+
+    ASDF::asdf(map<string,string>(), root).write(os);
+
+    // The asdf library doesn't check for write errors (e.g. disk full), so we check here.
+    os.close();
+    if (!os)
+        throw runtime_error("FrbEventList::write_asdf(): I/O error writing " + tmp + " (disk full?): " + strerror(errno));
+
+    guard.commit();
+}
+
+
+static shared_ptr<ASDF::entry> _get_asdf_entry(const map<string, shared_ptr<ASDF::entry>> &grp, const string &key)
+{
+    auto it = grp.find(key);
+    if (it == grp.end())
+        throw runtime_error("'" + key + "' is missing");
+    return it->second;
+}
+
+
+static long _get_asdf_int(const map<string, shared_ptr<ASDF::entry>> &grp, const string &key)
+{
+    auto v = _get_asdf_entry(grp, key)->get_maybe_int();
+    if (!v.has_value())
+        throw runtime_error("'" + key + "' is not an integer");
+    return v.value();
+}
+
+
+template<typename T>
+static Array<T> _get_asdf_array(const map<string, shared_ptr<ASDF::entry>> &grp, const string &key)
+{
+    auto nd = _get_asdf_entry(grp, key)->get_maybe_ndarray();
+    if (!nd || (nd->get_shape().size() != 1))
+        throw runtime_error("'" + key + "' is not a 1-d array");
+
+    // Throws if the file's datatype is not T.
+    vector<T> v = nd->get_data_vector<T> ();
+
+    Array<T> ret({long(v.size())}, af_uhost);
+    if (v.size() > 0)
+        memcpy(ret.data, v.data(), v.size() * sizeof(T));
+    return ret;
+}
+
+
+static FrbEventList _read_asdf(const string &filename)
+{
+    ASDF::asdf file(filename);
+    auto root = file.get_group()->get_group();
+
+    if (root->count(asdf_root_key) == 0)
+        throw runtime_error(string("not an event list file (no '") + asdf_root_key + "' key)");
+
+    auto grp = root->at(asdf_root_key)->get_maybe_group();
+    if (!grp)
+        throw runtime_error(string("'") + asdf_root_key + "' is not a mapping");
+
+    long version = _get_asdf_int(*grp, "format_version");
+    if (version != asdf_format_version)
+        throw runtime_error("format_version is " + to_string(version) + ", expected " + to_string(asdf_format_version));
+
+    FrbEventList ret;
+    for (auto m: long_members)
+        ret.*m.ptr = _get_asdf_array<long> (*grp, m.name);
+    for (auto m: double_members)
+        ret.*m.ptr = _get_asdf_array<double> (*grp, m.name);
+
+    ret.size = ret.beam_ids.size;
+    ret.ichunk = _get_asdf_int(*grp, "ichunk");
+    ret.ibeam_start = _get_asdf_int(*grp, "ibeam_start");
+    ret.ibeam_end = _get_asdf_int(*grp, "ibeam_end");
+    ret.coarse_snr_max = _get_asdf_array<double> (*grp, "coarse_snr_max");
+
+    // Checks that all lengths are equal, and the coverage.
+    ret.check();
+    return ret;
+}
+
+
+FrbEventList FrbEventList::from_asdf(const string &filename)
+{
+    // The exceptions of the asdf library and of check() don't name the file.
+    try {
+        return _read_asdf(filename);
+    } catch (const exception &e) {
+        throw runtime_error("FrbEventList::from_asdf(): couldn't read " + filename + ": " + e.what());
+    }
+}
+
+
+// -------------------------------------------------------------------------------------------------
 
 
 // Checks one input array of from_dedisperser_output().

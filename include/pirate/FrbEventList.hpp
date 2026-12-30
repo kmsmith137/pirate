@@ -27,8 +27,8 @@ struct XEngineMetadata;    // defined in XEngineMetadata.hpp
 //
 // Copying an FrbEventList is shallow: the copy shares its arrays with the original.
 //
-// Event files (pirate_frb/event_file.py) save every per-event member below, by name. A new
-// per-event member must also be added to _EVENT_MEMBERS there (its test fails otherwise).
+// A new per-event member must also be added to the tables at the top of FrbEventList.cpp, which
+// check(), operator==(), concatenate(), write_asdf() and from_asdf() loop over.
 
 struct FrbEventList
 {
@@ -67,8 +67,7 @@ struct FrbEventList
     void set_coverage(long ichunk, long ibeam_start, long ibeam_end,
                       const ksgpu::Array<double> &coarse_snr_max = ksgpu::Array<double>());
 
-    // A shallow copy with the coverage unset. Merging lists that have coverage throws (see
-    // append()), so a caller who really wants to merge them calls this first.
+    // A shallow copy with the coverage unset.
     FrbEventList without_coverage() const;
 
     // Throws unless every array is 1-d, contiguous, on the host, with length 'size'. (Python
@@ -90,11 +89,32 @@ struct FrbEventList
     // precision) unchanged.
     void print(std::ostream &os = std::cout, const std::string &indent = "") const;
 
-    // Appends 'other' (reallocates; event lists are short). Both lists must have no coverage:
-    // the merged list wouldn't be the complete list for one chunk and beam range. Throws
-    // otherwise (see without_coverage()). The same applies to every input of concatenate().
+    // Appends 'other' (reallocates; event lists are short). Throws if either list has coverage:
+    // the merged list wouldn't be the complete list for one chunk and beam range. (To merge
+    // anyway, call without_coverage() first.)
     void append(const FrbEventList &other);
-    static FrbEventList concatenate(const std::vector<FrbEventList> &lists);
+
+    // A new list with the events of all 'lists', in order, and no coverage. If an input has
+    // coverage, then concatenate() throws, for the same reason as append(), unless
+    // drop_coverage=true, which means "ignore the coverage of the inputs".
+    static FrbEventList concatenate(const std::vector<FrbEventList> &lists, bool drop_coverage = false);
+
+    // One list <-> one ASDF file. The file has every member, including the coverage, so
+    // from_asdf() returns a list which is equal (==) to the one written. It has no metadata: a
+    // reader who wants to convert fpga_timestamps to times, or to interpret tree_indices, needs
+    // the X-engine metadata or the dedispersion config from elsewhere.
+    //
+    // The YAML tree has one key 'pirate_event_list', whose value is a mapping with
+    //
+    //   format_version                     1
+    //   beam_ids, fpga_timestamps, ...     one 1-d array (int64 or float64) per per-event member
+    //   ichunk, ibeam_start, ibeam_end     -1 if the list has no coverage
+    //   coarse_snr_max                     float64 array, length 0 if not set
+    //
+    // write_asdf() replaces an existing file. It writes a temporary file and renames it, so
+    // 'filename' is never incomplete. Both functions throw on failure, naming the file.
+    void write_asdf(const std::string &filename) const;
+    static FrbEventList from_asdf(const std::string &filename);
 
     // One event per element of the 1-d input arrays (all the same length, possibly 0), for
     // elements of the dedisperser's coarse SNR arrays: tree 'itree', beam index 'ibeam', DM

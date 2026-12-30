@@ -77,6 +77,7 @@ from .fast_varmap import compute_detrender_free_varcoarse
 from . import (
     DedispersionConfig,
     DedispersionPlan,
+    FrbEventList,
     GpuDedisperser,
 )
 
@@ -193,7 +194,7 @@ def parse_test(subparsers):
                         help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the nested-box clipper GpuNestedBoxClipper against its numpy reference, and the statistical properties of that reference, the mask filler as a transform (BonsaiMaskFiller) against its kernel, and the values that the yaml reader hands to a transform at any depth (dt_sample, the seed), the joint detrender\'s numpy reference ReferenceJointDetrender against an independent dense solve, GpuJointDetrender\'s yaml, arguments, convergence flag and containers, GpuJointDetrender\'s CUDA kernels against the reference (chains of blocks, within a tolerance derived from their stopping rule) and their properties on hard masks (leak, variance, idempotence), the same kernels with random weights and in one pass, the exact covariance of the mask-filling joint detrender\'s numpy reference against the theory, MaskFillingJointDetrender\'s CUDA kernels against that reference stage by stage, its failed fits, a Monte Carlo test that the mask is invisible in its output, its yaml and refusals, CautiousVarianceEstimator against its numpy reference, with failed fits, its yaml and refusals, the numpy reference of the cautious pipeline\'s detrender against the theory (exact covariance, chains of blocks), CautiousDetrender\'s CUDA kernels against that reference stage by stage, with failed fits, both cautious transforms against MaskFillingJointDetrender, the spectral index, the yaml and refusals, AspirationalVarianceEstimator on a stream of blocks against its numpy reference on one long array, its yaml and refusals, WeightedJointDetrender on a stream of blocks against its numpy reference on one long array, with failed fits, that its output is orthogonal to the frequency splines, its noise with weights 1/variance (Monte Carlo), its yaml and refusals, PipelineContext, which owns the arrays that transforms declare, the Pipeline/RfiMaskPipeline containers, cfrb json2yaml, the yaml files in configs/chimefrb/ (that every pipeline builds, and that files which belong together agree), ChimePipeline, which runs a chain on a stream of chunks, the time geometry every transform shares (nt_unpadded, nt_postpadding), a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and its two versions of normalized_mean_square against loops over rows, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, the transform BonsaiSnrmapWeights against its pieces run by hand, and on noise, the transform CautiousSnrmapWeights against plain loops, exact variances, and the times at which a burst of noise comes out of ChimeDedisperser, the transform AspirationalSnrmapWeights against its numpy reference, exact variances without a detrender (also for a burst of noise), and at CHIME\'s size with its data files, the three yaml files of a pipeline (ChimePipelineConfig), ChimeOfflineDedisperser against its pieces run by hand, with BonsaiSnrmapWeights or with other weights, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
     parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> grouper test (randomly, an external grouper process -- a PythonGrouper run by FrbGrouper.run() -- with SNR maps checked against a reference, or the in-process bowtie grouper with events sent to a sifter), and the grouper process\'s refusal of a bad handshake (a random defect, from a fake producer)')
-    parser.add_argument('--sifter', action='store_true', help='Runs FrbEventList tests (including coverage) and FrbSifterClient tests (the client against an in-process python sifter: merging of beam ranges, merge errors, configuration, and every 5th iteration ping, failed or rejected messages, and shutdown)')
+    parser.add_argument('--sifter', action='store_true', help='Runs FrbEventList tests (including coverage and ASDF files) and FrbSifterClient tests (the client against an in-process python sifter: merging of beam ranges, merge errors, configuration, and every 5th iteration ping, failed or rejected messages, and shutdown)')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() distribution test + AssembledFrame pulse-injection and pulse-invariants tests')
     parser.add_argument('--amax', action='store_true', help='Runs DedispersionPlan.decode_argmax() tests (black-box probe arrays)')
     parser.add_argument('--snrmap', action='store_true', help="Runs the tests of the offline tools and their files: the snrmap file format (SnrMapWriter/SnrMapFile round trip, python-asdf compatibility, partial reads, interrupted writes, version checks), 'run offline_grouper' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule, with the grouper from the files or -c, and --snr-threshold, the bowtie's get_num_events_dropped(), the chunk lines and the -e event file), 'run offline_dedisperser' (a random acqdir of noise frames, dedispersed and grouped, against the replay of its snrmap files by 'run offline_grouper': the same chunk lines and event file; and -G), and event files (the write_event_lists() / read_event_lists() round trip, with the standard metadata entries, the writer's refusals, and reading version 2 files)")
@@ -1677,6 +1678,38 @@ def show_asdf(args):
     _show_asdf(args.asdf_file)
 
 
+######################################   show events command  #######################################
+
+
+def parse_show_events(subparsers):
+    help_text = "Print the events in an ASDF file written by FrbEventList.write_asdf()."
+    parser = subparsers.add_parser("events", help=help_text, description=help_text + (
+        " (For example, by 'run offline_grouper -e'.) One line per event, in file order. Arrival times are"
+        " FPGA counts, since the file doesn't say how to convert them to times."))
+    parser.set_defaults(func=show_events)
+    parser.add_argument('asdf_file', help="Path to ASDF file")
+
+
+def show_events(args):
+    ev = FrbEventList.from_asdf(args.asdf_file)
+    lines = [f'{ev.size} events']
+
+    if ev.has_coverage():
+        lines.append(f'coverage: chunk {ev.ichunk}, beam indices [{ev.ibeam_start}, {ev.ibeam_end})')
+        if ev.coarse_snr_max.size > 0:
+            lines.append('coarse_snr_max: ' + ' '.join(f'{x:.2f}' for x in ev.coarse_snr_max))
+
+    if ev.size > 0:
+        lines.append(f"{'beam_id':>8} {'fpga_timestamp':>16} {'dm':>9} {'snr':>8} {'width_ms':>9}"
+                     f" {'subband_MHz':>15} {'tree':>5} {'rfi_prob':>9}")
+    for i in range(ev.size):
+        subband = f'{ev.subband_freqs_lo_MHz[i]:.1f}-{ev.subband_freqs_hi_MHz[i]:.1f}'
+        lines.append(f'{ev.beam_ids[i]:>8} {ev.fpga_timestamps[i]:>16} {ev.dms[i]:>9.2f} {ev.snrs[i]:>8.2f}'
+                     f' {ev.widths_ms[i]:>9.2f} {subband:>15} {ev.tree_indices[i]:>5} {ev.rfi_probs[i]:>9.3g}')
+
+    atomic_print('\n'.join(lines))
+
+
 ######################################   show file_format command  ##################################
 
 
@@ -1770,6 +1803,7 @@ def parse_show(subparsers):
     help_text = "Subcommand for printing information about config files or kernel registry (see show --help)"
     sub = _add_group(subparsers, "show", help_text)
     parse_show_asdf(sub)
+    parse_show_events(sub)
     parse_show_file_format(sub)
     parse_show_dedisperser(sub)
     parse_show_hardware(sub)

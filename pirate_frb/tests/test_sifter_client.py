@@ -8,8 +8,10 @@ fresh client. This relies on FrbSifterClient's blocking methods releasing the GI
 handlers need it to reply while the test thread waits.
 """
 
+import os
 import random
 import socket
+import tempfile
 import time
 
 import numpy as np
@@ -194,6 +196,12 @@ def _test_coverage():
     lists[random.randrange(len(lists))].set_coverage(random.randint(0, 100), 0, 2)
     expect_raises(Exception, lambda: FrbEventList.concatenate(lists), words="has coverage")
 
+    # With drop_coverage=True, concatenate() ignores the coverage, and leaves the inputs unchanged.
+    inputs = [_deep_copy(ev) for ev in lists]
+    cat = FrbEventList.concatenate(lists, drop_coverage=True)
+    assert cat == FrbEventList.concatenate([ev.without_coverage() for ev in lists])
+    assert all(a == b for (a, b) in zip(lists, inputs))
+
     x = random_events([7], random.randint(0, 3))
     y = random_events([7], random.randint(0, 3))
     random.choice([x, y]).set_coverage(random.randint(0, 100), 0, 1)
@@ -265,6 +273,79 @@ def _test_equality():
     assert random_events([7], n + random.randint(1, 3)) != ev
     assert not (ev == None) and (ev != None)
     assert not (ev == n) and (ev != n)
+
+
+def _test_asdf():
+    """Tests FrbEventList.write_asdf() and from_asdf().
+
+    A random list (of 0 to 10 events, with or without coverage) reads back equal, and python's asdf
+    package reads the same arrays. Files that aren't valid event lists are refused, with an error
+    that names the file."""
+
+    # In both conda env files, so a missing asdf is an error, not a skip.
+    import asdf
+
+    n = random.choice([0, random.randint(1, 10)])
+    ev = random_events([7, 8, 9], n)
+    if random.random() < 0.5:
+        b0 = random.randint(0, 5)
+        b1 = b0 + random.randint(1, 5)
+        ev.set_coverage(random.randint(0, 10**9), b0, b1, random.choice([None, np.random.uniform(0, 50, size=b1-b0)]))
+
+    # Every per-event member of the class. (Comparing them one by one, since == can't see a member
+    # that is missing in the tables in FrbEventList.cpp, which write_asdf() uses too.)
+    x = FrbEventList(3)
+    members = {k for k in dir(x) if isinstance(getattr(x, k), np.ndarray) and (getattr(x, k).shape == (3,))}
+    assert members == {attr for (attr, _) in SIFTER_EVENT_FIELDS}, members
+
+    with tempfile.TemporaryDirectory(prefix='pirate_test_event_list_') as tmpdir:
+        path = os.path.join(tmpdir, 'events.asdf')
+        if random.random() < 0.3:
+            random_events([7], 5).write_asdf(path)     # an existing file is replaced
+        ev.write_asdf(path)
+        assert os.listdir(tmpdir) == ['events.asdf'], os.listdir(tmpdir)
+
+        ev2 = FrbEventList.from_asdf(path)
+        assert ev2 == ev, (str(ev), str(ev2))
+        assert all(np.array_equal(getattr(ev, k), getattr(ev2, k)) for k in members)
+
+        with asdf.open(path) as f:
+            d = f['pirate_event_list']
+            assert set(d) == members | {'format_version', 'ichunk', 'ibeam_start', 'ibeam_end', 'coarse_snr_max'}
+            for k in sorted(members) + ['coarse_snr_max']:
+                (a, b) = (np.asarray(d[k]), getattr(ev, k))
+                assert (a.dtype == b.dtype) and np.array_equal(a, b), k
+            assert (d['ichunk'], d['ibeam_start'], d['ibeam_end']) == (ev.ichunk, ev.ibeam_start, ev.ibeam_end)
+
+        # Bad files, made by editing the good one (without changing its length, so that its binary
+        # blocks stay where the header says).
+        with open(path, 'rb') as f:
+            good = f.read()
+        k = random.choice(sorted(members) + ['ichunk', 'coarse_snr_max'])
+        edits = [
+            (b'pirate_event_list:', b'pirate_event_lisp:', 'not an event list file'),
+            (b'format_version: 1', b'format_version: 2', 'format_version is 2'),
+            (f' {k}:'.encode(), f' {k[:-1]}_:'.encode(), f"'{k}' is missing")]
+        (old, new, words) = random.choice(edits)
+        assert good.count(old) == 1, (old, good.count(old))
+
+        bad = os.path.join(tmpdir, 'bad.asdf')
+        with open(bad, 'wb') as f:
+            f.write(good.replace(old, new))
+        expect_raises(Exception, FrbEventList.from_asdf, bad, words=[bad, words])
+
+        # A truncated file (short enough to lose at least one array), and a missing one.
+        with open(bad, 'wb') as f:
+            f.write(good[:random.randint(0, len(good) // 2)])
+        expect_raises(Exception, FrbEventList.from_asdf, bad, words=bad)
+        missing = os.path.join(tmpdir, 'missing.asdf')
+        expect_raises(Exception, FrbEventList.from_asdf, missing, words=missing)
+
+        # Nothing is left behind if the file can't be written, or if the list is invalid.
+        expect_raises(Exception, ev.write_asdf, os.path.join(tmpdir, 'nosuchdir', 'events.asdf'), words='nosuchdir')
+        ev.snrs = np.zeros(n + 1)
+        expect_raises(Exception, ev.write_asdf, os.path.join(tmpdir, 'invalid.asdf'))
+        assert sorted(os.listdir(tmpdir)) == ['bad.asdf', 'events.asdf'], os.listdir(tmpdir)
 
 
 def _test_merging():
@@ -567,6 +648,7 @@ def test_sifter_client(iteration):
     _test_event_list_basics()
     _test_coverage()
     _test_equality()
+    _test_asdf()
     _test_merging()
     _test_merge_errors()
     _test_configuration()
