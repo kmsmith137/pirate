@@ -33,6 +33,8 @@
 //   - AspirationalVarianceEstimator: __init__ converts its arguments, and the yaml pair is added, with
 //     yaml_context_keys = ('dt_sample', 'dedispersion_config').
 //   - WeightedJointDetrender: __init__ checks its arguments, the yaml pair is added, and launch_for_test() gets a python form.
+//   - JointSplineFitSettings: none. The function joint_spline_fit() has a python wrapper, with the docstring, in
+//     pirate_frb/chimefrb/JointSplineFit.py.
 //   - PipelineContext: poison_for_test() converts stream=None to the current cupy stream.
 //
 // Three classes are the exception, none of them part of the transform interface -- they are
@@ -959,6 +961,81 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         ;
 
+    const JointSplineFitSettings dflt;
+    py::class_<JointSplineFitSettings>(m, "JointSplineFitSettings",
+        "The numbers that control the solver of the joint spline fit. Only tests and studies change them.\n"
+        "\n"
+        "The solver runs conjugate gradients (CG) for every beam. Its \"relative residual\" is the norm of CG's\n"
+        "residual, divided by the norm that it had at the start, which is what the time splines alone leave for the\n"
+        "frequency splines to explain. All arguments of the constructor are optional and keyword-only.\n"
+        "\n"
+        "Attributes (can be changed):\n"
+        "\n"
+        "- ``max_iterations`` (int, default 0) -- the most iterations per beam and fit. 0 means the default of the function\n"
+        "  that makes the fit.\n"
+        "- ``tolerance`` (float, default 3e-5) -- a beam has converged if its relative residual is at most this.\n"
+        "- ``guard`` (float, default 0.03) -- stops CG before it diverges in float32, which happens if there are few\n"
+        "  good samples. It is a limit on the curvature along CG's search direction, relative to the preconditioner's.\n"
+        "- ``failed_residual`` (float, default 1e-2) -- a fit that did not converge has failed if its relative residual is\n"
+        "  above this. A fit with a NaN or an overflow has always failed.\n"
+        "- ``drop_time`` (float, default 1e-6), ``drop_freq`` (float, default 3e-6) -- the cutoffs below which a time or a\n"
+        "  frequency spline that the good samples hardly constrain is left out of the fit.\n"
+        "- ``nothing_to_solve`` (float, default 1e-4) -- CG is skipped if its residual at the start is at most this\n"
+        "  fraction of what it would be without the time splines, since these already explain the data.\n"
+        "\n"
+        "All of them except ``max_iterations`` must be >= 0 and < 1. This is checked when they are used.\n")
+        .def(py::init([](long max_iterations, double tolerance, double guard, double failed_residual, double drop_time,
+                         double drop_freq, double nothing_to_solve) {
+                JointSplineFitSettings s;
+                s.max_iterations = max_iterations;
+                s.tolerance = tolerance;
+                s.guard = guard;
+                s.failed_residual = failed_residual;
+                s.drop_time = drop_time;
+                s.drop_freq = drop_freq;
+                s.nothing_to_solve = nothing_to_solve;
+                return s;
+            }),
+            py::kw_only(), py::arg("max_iterations") = dflt.max_iterations, py::arg("tolerance") = dflt.tolerance,
+            py::arg("guard") = dflt.guard, py::arg("failed_residual") = dflt.failed_residual,
+            py::arg("drop_time") = dflt.drop_time, py::arg("drop_freq") = dflt.drop_freq,
+            py::arg("nothing_to_solve") = dflt.nothing_to_solve)
+        .def_readwrite("max_iterations", &JointSplineFitSettings::max_iterations)
+        .def_readwrite("tolerance", &JointSplineFitSettings::tolerance)
+        .def_readwrite("guard", &JointSplineFitSettings::guard)
+        .def_readwrite("failed_residual", &JointSplineFitSettings::failed_residual)
+        .def_readwrite("drop_time", &JointSplineFitSettings::drop_time)
+        .def_readwrite("drop_freq", &JointSplineFitSettings::drop_freq)
+        .def_readwrite("nothing_to_solve", &JointSplineFitSettings::nothing_to_solve)
+        .def("__repr__", [](const JointSplineFitSettings &s) {
+            stringstream ss;
+            ss << "JointSplineFitSettings(max_iterations=" << s.max_iterations << ", tolerance=" << s.tolerance << ", guard=" << s.guard
+               << ", failed_residual=" << s.failed_residual << ", drop_time=" << s.drop_time << ", drop_freq=" << s.drop_freq
+               << ", nothing_to_solve=" << s.nothing_to_solve << ")";
+            return ss.str();
+        })
+        ;
+
+    // The python function pirate_frb.chimefrb.joint_spline_fit() (JointSplineFit.py) calls this, and has the docstring.
+    m.def("joint_spline_fit",
+        [](Array<float> &residual, const Array<float> &d, const Array<uint> &rfi_mask, long nt_node, long nfreq_intervals,
+           const Array<float> &weights, bool sequential, const JointSplineFitSettings &settings, uintptr_t stream_ptr) {
+            JointSplineFitInfo info;
+            {
+                py::gil_scoped_release nogil;
+                info = joint_spline_fit(residual, d, rfi_mask, nt_node, nfreq_intervals, weights, sequential, settings,
+                                        reinterpret_cast<cudaStream_t>(stream_ptr));
+            }
+            py::dict ret;
+            ret["iterations"] = info.iterations;
+            ret["reason"] = info.reason;
+            ret["relative_residual"] = info.relative_residual;
+            ret["failed"] = info.failed;
+            return ret;
+        },
+        py::arg("residual"), py::arg("d"), py::arg("rfi_mask"), py::arg("nt_node"), py::arg("nfreq_intervals"),
+        py::arg("weights"), py::arg("sequential"), py::arg("settings"), py::arg("stream_ptr"));
+
     // GpuJointDetrender: Python injections in cpp_transforms.py (the constructor's argument
     // checks and maxiter=None, and the yaml methods; see the top of this file).
     py::class_<GpuJointDetrender, GpuTransform>(m, "GpuJointDetrender",
@@ -1066,19 +1143,6 @@ void register_chimefrb_bindings(pybind11::module &m)
             "the stages' durations in milliseconds (names: stage_names()).")
 
         .def_static("stage_names", &GpuJointDetrender::stage_names)
-
-        .def("launch_weighted_for_test",
-            [](const GpuJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, const Array<float> &weights,
-               PipelineContext &ctx, uintptr_t stream_ptr, bool one_pass) {
-                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch_weighted_for_test(intensity, rfi_mask, weights, ctx, stream, one_pass);
-            },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("weights"), py::arg("ctx"), py::arg("stream_ptr"),
-            py::arg("one_pass") = false,
-            py::call_guard<py::gil_scoped_release>(),
-            "FOR TESTS: launch() with weights, shape (nbeams, nfreq, nt_window/32), constant over 32\n"
-            "samples of the window; with one_pass, the time fit and then the frequency fit, not iterated\n"
-            "(and no failure test or counters).")
 
         .def_static("time_selected", &GpuJointDetrender::time_selected,
             py::call_guard<py::gil_scoped_release>(),

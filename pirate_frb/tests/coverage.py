@@ -1698,19 +1698,27 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('property window: some beams failed', sum(any(p['failed']) for p in props), len(props),
              (3, 60), 'the failure rule beyond a flag; failed beams: only finiteness and the mask rule')
 
-    # ---- Weighted and one-pass fits (test_weighted_joint_fits)
+    # ---- The fit alone (test_joint_spline_fit)
 
-    rep.section('chimefrb.test_joint_detrender: check_weighted_kernels()', subtitle=f'the windows of {nwin} chains of each kind',
-                consumer='test --cfrb: test_weighted_joint_fits')
-    for (one_pass, what) in ((False, 'joint fit'), (True, 'one-pass fit')):
+    from ..chimefrb import test_joint_spline_fit as jsft
+
+    rep.section('chimefrb.test_joint_spline_fit: check_against_exact_fit(), check_solver_info()',
+                subtitle=f'{nwin} draws with weights and {nwin} without; {nwin} fits that stop after 1 or 2 iterations',
+                consumer='test --cfrb: test_joint_spline_fit')
+    for (weighted, what) in ((False, 'no weights'), (True, 'weights')):
         recs = []
         for _ in range(nwin):
-            jdt.check_weighted_kernels(jdt.random_kernel_problem(rng), rng, one_pass, measure=recs)
+            jsft.check_against_exact_fit(rng, weighted, measure=recs)
         well = [r for r in recs if r['well']]
-        rep.rate(f'{what}: windows well constrained', len(well), len(recs), (30, 90), 'compared with the reference')
-        rep.rate(f'{what}: the other kind of fit differs by more than the tolerance',
-                 sum(r['joint_minus_one_pass'] > r['tol'] for r in well), len(recs), (20, 85),
-                 'weights that vary enough to tell the two apart')
+        rep.rate(f'{what}: windows well constrained', len(well), len(recs), (45, 95), 'compared with the exact fits')
+        rep.rate(f'{what}: 7 to 15 node intervals, and well constrained', sum(r['is_long'] for r in well), len(recs), (3, 30),
+                 'the longest windows')
+        rep.rate(f'{what}: the joint and the sequential fit differ by more than the tolerance',
+                 sum(r['difference'] > r['tol'] for r in well), len(recs), (20, 85), 'masks and weights that tell the two apart')
+    recs = []
+    for _ in range(nwin):
+        jsft.check_solver_info(rng, measure=recs)
+    rep.rate('the fit has failed', sum(r['failed'] for r in recs), len(recs), (50, 95), 'its residual is returned all the same')
 
     # ---- The mask-filling joint detrender's recipe (test_mask_filling_recipe)
 
@@ -1743,7 +1751,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('nt_node = 128', sum(p['geom'][5] == 128 for p in probs), ndraw, (3, 35), 'the kernels\' path for production\'s spacings')
     rep.rate('2 or more beams', sum(p['geom'][0] > 1 for p in probs), ndraw, (15, 45), 'failed and good beams in one launch')
     rep.rate('fast rates (w_clamp >= 0.05)', sum(p['rates'][1] >= 0.05 for p in probs), ndraw, (35, 65), 'V and W vary within a window')
-    rep.rate('a fit made to fail', sum(p['fail'].any() for p in probs), ndraw, (30, 60), 'what follows a failure')
+    rep.rate('a fit made to fail', sum(p['fail'].any() for p in probs), ndraw, (20, 60), 'what follows a failure')
     rep.rate('a beam with nothing to solve', sum(any(k != 'noise' for k in p['kinds']) for p in probs), ndraw, (10, 40), 'must not be flagged')
     rep.rate('t0 = 0', sum(p['t0'] == 0 for p in probs), ndraw, (7, 25), 'a lookback before the time origin')
     recs = []

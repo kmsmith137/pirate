@@ -104,6 +104,8 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
   - *Subclass.* Runs a list of transforms in order; the whole search is one. Reads the old rf_pipelines json configs. Port of `rf_pipelines::pipeline`.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](RfiMaskPipeline.md)
   - *Subclass.* Runs a list of transforms at the resolution of the RFI mask: on a copy of the intensity downsampled to `nfreq_rfi` channels, and on the caller's mask. Port of `rf_pipelines::wi_sub_pipeline`.
+* - [`joint_spline_fit()`](joint_spline_fit.md)
+  - *Function, not a transform.* The spline fit of `GpuJointDetrender`, with optional weights, for any array and without a pipeline. It says how well the solver has converged, and the solver's settings can be changed. For tests and studies.
 ```
 
 ## Dedisperser (GPU)
@@ -367,6 +369,7 @@ GpuStdDevClipper
 GpuTransform
 GpuWiDownsamplingKernel
 GpuWrmsKernel
+joint_spline_fit
 MaskFillingJointDetrender
 Pipeline
 PipelineContext

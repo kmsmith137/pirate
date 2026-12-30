@@ -65,6 +65,9 @@ from .AssembledChunkReader import AssembledChunkReader
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from .BonsaiMaskFillingKernel import BonsaiMaskFillingKernel
 
+# The fit that five of the transforms above are built on, as a function of one array.
+from .JointSplineFit import JointSplineFitSettings, joint_spline_fit
+
 # GpuPythonTransform, the base class of a transform written in python, is plain python on
 # top of GpuTransform.
 from .GpuPythonTransform import GpuPythonTransform

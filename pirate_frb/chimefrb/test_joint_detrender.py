@@ -44,21 +44,19 @@ above check_kernels_against_reference() has the details.
 samples and up to about 1000 channels (LARGE_SHAPES). The kernels split their work into blocks of 512
 samples or 256 channels, and have loops over 32 mask words or segments, which the small windows never leave.
 
-``test_weighted_joint_fits()`` checks the options of the same kernels that GpuJointDetrender does not
-use but MaskFillingJointDetrender does (through launch_weighted_for_test()): weights that differ
-per beam, channel and 32-sample segment, and the one-pass fit.
-
 ``test_joint_fit_output_forms()`` checks the forms in which the kernels can write their result against each
 other. It is written in C++ (JointSplineFit::test_output_forms() in JointSplineFit.cu).
+
+The same fit with weights, and the sequential fit, are tested in test_joint_spline_fit.py.
 """
 
 import numpy as np
 import scipy.linalg
 import yaml
 
-from . import GpuJointDetrender, Pipeline, PipelineContext, RfiMaskPipeline
+from . import GpuJointDetrender, JointSplineFitSettings, Pipeline, PipelineContext, RfiMaskPipeline
 from .ReferenceJointDetrender import (RCOND, ReferenceJointDetrender, basis, basis_matrix, gram_matrices, hermite,
-                                      joint_detrend, joint_detrend_cg, one_pass_detrend)
+                                      joint_detrend, joint_detrend_cg)
 from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples, make_context,
                         random_good_samples)
 from .utils import pack_rfi_mask, transform_from_yaml_dict, unpack_rfi_mask, yaml_string
@@ -514,11 +512,10 @@ def solver_relative_residual(d, x, nt_node, nfreq_intervals, niter):
     return float(joint_detrend_cg(d, x, nt_node, nfreq_intervals, tol=0.0, maxiter=niter)[1]['history'][-1])
 
 
-# A flagged solve has failed if its final relative residual is above this (jd_failed_relres2, the
-# square, in JointDetrenderKernels.hpp). Keep in sync. The kernels compute the residual in
+# A flagged solve has failed if its final relative residual is above this. The kernels compute the residual in
 # float32: a solve within FAILED_MARGIN of the threshold (relative) may go either way. MEASURED
 # (3400 beams, the closest 4e-4 from the threshold): no disagreement at all.
-KERNEL_FAILED_RELRES = 1.0e-2
+KERNEL_FAILED_RELRES = JointSplineFitSettings().failed_residual
 FAILED_MARGIN = 0.01
 
 
@@ -664,9 +661,9 @@ def test_gpu_joint_detrender(iteration=0, rng=None):
 # beam: finite output, 0 at masked samples, mask_if_unconverged as above.
 
 
-# The kernels' constants that the tolerances below derive from (JointSplineFit.cu). Keep in sync.
-KERNEL_CG_TOL = 3.0e-5          # cg_tol: CG stops once sqrt(r.G_b^- r) <= this * sqrt(rz0)
-KERNEL_NOTHING_REL = 1.0e-4     # cg_nothing_rel: no iteration if sqrt(rz0) <= this * sqrt(v.G_b^- v)
+# The solver's settings that the tolerances below derive from. (test_joint_spline_fit.py checks their values.)
+KERNEL_CG_TOL = JointSplineFitSettings().tolerance               # CG stops once sqrt(r.G_b^- r) <= this * sqrt(rz0)
+KERNEL_NOTHING_REL = JointSplineFitSettings().nothing_to_solve   # no iteration if sqrt(rz0) <= this * sqrt(v.G_b^- v)
 EPS32 = float(np.finfo(np.float32).eps)
 
 # A window is WELL CONSTRAINED (KernelWindow.well) if
@@ -1139,12 +1136,6 @@ def check_kernels_against_reference(prob, measure=None, window=KernelWindow):
                 measure.append(rec)
 
 
-# ------------------------------------------------------------------------------------------------
-#
-# Weighted fits, and the one-pass fit (launch_weighted_for_test()): what MaskFillingJointDetrender
-# asks of the kernels.
-
-
 def random_fit_weights(rng, nbeams, nfreq, nseg):
     """Random weights, one per 32-sample segment of the window, different in every beam.
 
@@ -1160,70 +1151,6 @@ def random_fit_weights(rng, nbeams, nfreq, nseg):
             s = int(rng.integers(0, nseg))
             w[b, f, s:s + int(rng.integers(1, nseg + 1))] = 0.0
     return w.astype(np.float32)
-
-
-def check_weighted_kernels(prob, rng, one_pass, measure=None):
-    """Check the weighted fits of launch_weighted_for_test() against the reference.
-
-    The blocks of one random_kernel_problem() are launched with random_fit_weights(), the lookback
-    carried in pstate: the joint fit is compared with joint_detrend(), or the one-pass fit with
-    one_pass_detrend(), on the explicit window. Every norm is weighted. With ``measure`` (a list),
-    append a record per window instead of asserting the tolerance."""
-    import cupy as cp
-
-    (B, F, C, U, P, h, nf) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_unpadded'],
-                              prob['nt_postpadding'], prob['nt_node'], prob['nfreq_intervals'])
-    rf = F // C
-    t = GpuJointDetrender(B, F, C, U, P, h, nf, False)
-    ctx = make_context(t)
-    look = np.zeros((2, B, F, h))         # the lookback's data and mask, from the test's own copy of the last block
-
-    for (k, (intensity, good)) in enumerate(prob['blocks']):
-        w = random_fit_weights(rng, B, F, (h + U + P) // 32)
-        fine = np.repeat(good, rf, axis=1)
-        (x, m) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
-        counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts)]
-        c0 = counts()
-        t.launch_weighted_for_test(x, m, cp.asarray(w), ctx, stream_ptr=cp.cuda.get_current_stream().ptr,
-                                   one_pass=one_pass)
-        (flags, iters) = [c1 - c for (c1, c) in zip(counts(), c0)]
-        out = cp.asnumpy(x).astype(np.float64)
-
-        d = np.where(fine, intensity, 0.0).astype(np.float64)
-        dw = np.concatenate([look[0], d], axis=2)
-        xw = np.concatenate([look[1], fine], axis=2) * np.repeat(w.astype(np.float64), 32, axis=2)
-        look = np.stack([d[:, :, U-h:U], fine[:, :, U-h:U].astype(np.float64)])
-
-        for b in range(B):
-            where = (f'block {k}, beam {b} ({prob["kinds"][b]}), one_pass={one_pass} (nbeams={B}, nfreq={F}, nfreq_rfi={C},'
-                     f' nt_node={h}, nt_unpadded={U}, nt_postpadding={P}, nfreq_intervals={nf})')
-            assert np.isfinite(out[b]).all(), f'weighted fit: non-finite output, {where}'
-            assert (out[b][xw[b, :, h:] == 0] == 0).all(), f'weighted fit: nonzero output where the weight is 0, {where}'
-            win = KernelWindow(dw[b], xw[b], h, nf)
-            if not win.well:
-                if measure is not None:
-                    measure.append(dict(well=False))
-                continue
-            if one_pass:
-                want = one_pass_detrend(dw[b], xw[b], h, nf)
-                tol = float32_tolerance(win)
-            else:
-                want = win.out
-                tol = kernel_tolerance(win, bool(flags[b]), int(iters[b]))
-            err = float(np.sqrt((xw[b, :, h:] * (out[b] - want[:, h:])**2).sum()))
-            if measure is not None:
-                measure.append(dict(well=True, k=k, one_pass=one_pass, err=err, tol=tol, flag=int(flags[b]), iterations=int(iters[b]),
-                                    joint_minus_one_pass=float(np.sqrt((xw[b] * (win.out - one_pass_detrend(
-                                        dw[b], xw[b], h, nf))**2).sum()))))
-                continue
-            assert err <= tol, f'weighted fit: output differs from the reference by {err:.3g} > tolerance {tol:.3g}, {where}'
-
-
-def test_weighted_joint_fits(iteration=0, rng=None):
-    """One random chain of blocks with random weights, fitted jointly, and one in one pass."""
-    rng = _default_rng(rng)
-    for one_pass in (False, True):
-        check_weighted_kernels(random_kernel_problem(rng), rng, one_pass)
 
 
 def test_joint_fit_output_forms(iteration=0):

@@ -33,22 +33,6 @@ namespace chimefrb {
 // nfreq_intervals equal intervals, node i at nfreq*i/nfreq_intervals, channel f at f + 1/2.
 
 
-// Kernel constants (see the solver's description in JointDetrenderKernels.cu).
-static constexpr double eps_a = 1.0e-6;          // mode-dropping cutoff, per-channel (time) factorization in float64
-static constexpr float eps_b = 3.0e-6f;          // the same, per-sample (frequency) factorization in float32
-static constexpr float cg_tol = 3.0e-5f;         // relative residual at which a beam has converged
-
-// The guard: a beam freezes when p.q <= lam_min p.G_b p. With few good samples (strong RFI) the fit is ill-conditioned,
-// and CG in float32 starts to diverge before it has converged: this ratio falls from 0.05 to below 1e-3 in about 3
-// iterations, while the residual grows tenfold. At 0.03 the beam freezes while the residual is still near its minimum.
-static constexpr float cg_lam_min = 3.0e-2f;
-
-// "Nothing to solve": the CG right-hand side, relative to what it would be without the time fit,
-// below which the frequency fit is skipped (unflagged). Data with noise give 1e-3 and more; a window
-// whose time fit already explains its frequency content gives float32 roundoff, about 1e-6.
-static constexpr float cg_nothing_rel = 1.0e-4f;
-
-
 // -------------------------------------------------------------------------------------------------
 //
 // StageTimer
@@ -134,9 +118,9 @@ static long freq_interval(long f, long nfreq, long nif, double *u = nullptr)
 }
 
 
-// All the geometry rules in JointDetrender.hpp, and maxiter's. Returns nt_node.
+// All the geometry rules in JointDetrender.hpp. Returns nt_node.
 static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
-                             long nt_postpadding, long nt_node, long nfreq_intervals, long maxiter, long maxiter_limit)
+                             long nt_postpadding, long nt_node, long nfreq_intervals)
 {
     const long nt_padded = GpuTransform::checked_nt_padded(class_name, nt_unpadded, nt_postpadding);
     stringstream ss;
@@ -159,12 +143,53 @@ static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, 
         ss << "the window (nt_node + nt_padded = " << (nt_node + nt_padded) << " samples) has "
            << ((nt_node + nt_padded) / nt_node) << " time intervals of nt_node=" << nt_node << ", at most "
            << jd_nit_max << " are compiled";
-    else if ((maxiter < 1) || (maxiter > maxiter_limit))
-        ss << "expected 1 <= maxiter <= " << maxiter_limit << ", got maxiter=" << maxiter;
     else
         return nt_node;
 
     throw runtime_error(ss.str());
+}
+
+
+// Checks the settings, and replaces max_iterations = 0 by the default.
+static JointSplineFitSettings _checked_settings(const string &class_name, JointSplineFitSettings s, long default_max_iterations)
+{
+    if (s.max_iterations < 0) {
+        stringstream ss;
+        ss << class_name << ": expected JointSplineFitSettings::max_iterations >= 0, got " << s.max_iterations;
+        throw runtime_error(ss.str());
+    }
+
+    auto check = [&](const char *name, double x) {
+        if (!((x >= 0.0) && (x < 1.0))) {
+            stringstream ss;
+            ss << class_name << ": expected 0 <= JointSplineFitSettings::" << name << " < 1, got " << x;
+            throw runtime_error(ss.str());
+        }
+    };
+    check("tolerance", s.tolerance);
+    check("guard", s.guard);
+    check("failed_residual", s.failed_residual);
+    check("drop_time", s.drop_time);
+    check("drop_freq", s.drop_freq);
+    check("nothing_to_solve", s.nothing_to_solve);
+
+    if (s.max_iterations == 0)
+        s.max_iterations = default_max_iterations;
+    xassert_ge(s.max_iterations, 1);
+    return s;
+}
+
+
+static JointSplineFitSettings _maxiter_settings(const string &class_name, long maxiter, long maxiter_limit)
+{
+    if ((maxiter < 1) || (maxiter > maxiter_limit)) {
+        stringstream ss;
+        ss << class_name << ": expected 1 <= maxiter <= " << maxiter_limit << ", got maxiter=" << maxiter;
+        throw runtime_error(ss.str());
+    }
+    JointSplineFitSettings ret;
+    ret.max_iterations = maxiter;
+    return ret;
 }
 
 
@@ -177,16 +202,24 @@ static long _nrow_stride(long nfreq, long nif)
 }
 
 JointSplineFit::JointSplineFit(const string &class_name, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
-                               long nt_postpadding_, long nt_node_, long nfreq_intervals_, long maxiter_, long maxiter_limit) :
+                               long nt_postpadding_, long nt_node_, long nfreq_intervals_, long maxiter, long maxiter_limit) :
+    JointSplineFit(class_name, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_,
+                   _maxiter_settings(class_name, maxiter, maxiter_limit), maxiter_limit)
+{ }
+
+
+JointSplineFit::JointSplineFit(const string &class_name, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
+                               long nt_postpadding_, long nt_node_, long nfreq_intervals_,
+                               const JointSplineFitSettings &settings_, long default_max_iterations) :
     nbeams(nbeams_),
     nfreq(nfreq_),
     nfreq_rfi(nfreq_rfi_),
     nt_unpadded(nt_unpadded_),
     nt_padded(nt_unpadded_ + nt_postpadding_),
     nt_node(_checked_nt_node(class_name, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
-                             nfreq_intervals_, maxiter_, maxiter_limit)),
+                             nfreq_intervals_)),
     nfreq_intervals(nfreq_intervals_),
-    maxiter(maxiter_),
+    settings(_checked_settings(class_name, settings_, default_max_iterations)),
     nt_window(nt_node_ + nt_padded),
     nint_t(nt_window / nt_node_),
     nrow_stride(_nrow_stride(nfreq_, nfreq_intervals_))
@@ -367,11 +400,12 @@ void JointSplineFit::init_args(JdArgs &a, float *intensity, uint *rfi_mask, floa
     a.nrs = int(nrow_stride);
     a.ngroup = int(nfreq / 16);
 
-    a.eps_a = eps_a;
-    a.eps_b = eps_b;
-    a.tol = cg_tol;
-    a.lam_min = cg_lam_min;
-    a.nothing_rel2 = cg_nothing_rel * cg_nothing_rel;
+    a.eps_a = settings.drop_time;             // the time splines are factored in float64
+    a.eps_b = float(settings.drop_freq);
+    a.tol = float(settings.tolerance);
+    a.lam_min = float(settings.guard);
+    a.nothing_rel2 = float(settings.nothing_to_solve) * float(settings.nothing_to_solve);
+    a.failed_relres2 = float(settings.failed_residual * settings.failed_residual);
 
     a.intensity = intensity;
     a.rfi_mask = rfi_mask;
@@ -413,7 +447,7 @@ void JointSplineFit::solve(const JdArgs &a, cudaStream_t stream, StageTimer *tim
     // The start of the solver is the one-pass fit: the time coefficients a = G_a^- u of the time fit
     // alone, then (in a.z) the frequency coefficients G_b^- (v - C^T a), the frequency fit of what the
     // time fit leaves. An iteration would end with an update of the time coefficients.
-    const int niter = a.one_pass ? 0 : int(maxiter);
+    const int niter = a.one_pass ? 0 : int(settings.max_iterations);
     jd_launch_solve_init(a, rf, stream);
     for (int k = 1; k <= niter; k++)
         jd_launch_iteration(a, rf, k, stream);
@@ -429,6 +463,108 @@ void JointSplineFit::write_output(const JdArgs &a, cudaStream_t stream) const
     if (a.one_pass)
         a2.b = a.z;
     jd_launch_pass2(a2, int(nfreq / nfreq_rfi), stream);
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// One fit without a transform
+
+
+// Copies n columns of an array of nrows rows. Strides are in elements.
+template<typename T>
+static void _copy_columns(T *dst, long dst_stride, const T *src, long src_stride, long n, long nrows, cudaStream_t stream)
+{
+    CUDA_CALL(cudaMemcpy2DAsync(dst, dst_stride * sizeof(T), src, src_stride * sizeof(T), n * sizeof(T), nrows,
+                                cudaMemcpyDeviceToDevice, stream));
+}
+
+
+static string _stop_reason(const JdCgState &s, int flag)
+{
+    if (flag & jd_flag_nan)
+        return "nan";
+    if (flag & jd_flag_guard)
+        return "guard";
+    if (flag & jd_flag_tol)
+        return "limit";
+    return (s.it > 0) ? "converged" : "nothing_to_solve";
+}
+
+
+JointSplineFitInfo joint_spline_fit(Array<float> &residual, const Array<float> &d, const Array<uint> &rfi_mask, long nt_node,
+                                    long nfreq_intervals, const Array<float> &weights, bool sequential,
+                                    const JointSplineFitSettings &settings, cudaStream_t stream)
+{
+    // With few good channels, a fit can need more iterations than the 16 of most transforms.
+    static constexpr long default_max_iterations = 64;
+
+    xassert_eq(d.ndim, 3);
+    xassert_eq(rfi_mask.ndim, 3);
+    const long B = d.shape[0], F = d.shape[1], NT = d.shape[2], FR = rfi_mask.shape[1], HT = nt_node, T = NT - HT;
+
+    if ((HT < 1) || (HT % 32) || (NT % HT) || (NT < 3*HT) || (NT > jd_nit_max*HT)) {
+        stringstream ss;
+        ss << "joint_spline_fit(): expected nt_node to be 32, 64 or a multiple of 128, and the number of time samples to be nt_node times"
+           << " an integer from 3 to " << jd_nit_max << ", got nt_node=" << HT << " and " << NT << " samples";
+        throw runtime_error(ss.str());
+    }
+
+    // For the kernels, a window is a "lookback" of nt_node samples, and a block with at least nt_node samples of postpadding.
+    // The fit treats all samples alike. So the data can be split in this way, and the result is put together again.
+    const JointSplineFit fit("joint_spline_fit()", B, F, FR, NT - 2*HT, HT, HT, nfreq_intervals, settings, default_max_iterations);
+
+    xassert_shape_eq(rfi_mask, ({B, FR, NT/32}));
+    xassert_shape_eq(residual, ({B, F, NT}));
+    xassert(d.is_fully_contiguous() && d.on_gpu());
+    xassert(rfi_mask.is_fully_contiguous() && rfi_mask.on_gpu());
+    xassert(residual.is_fully_contiguous() && residual.on_gpu());
+    if (weights.size > 0) {
+        xassert_shape_eq(weights, ({B, F, NT/32}));
+        xassert(weights.is_fully_contiguous() && weights.on_gpu());
+    }
+
+    const Array<float> look({B, F, HT}, af_gpu), block({B, F, T}, af_gpu);
+    const Array<uint> look_mask({B, FR, HT/32}, af_gpu), block_mask({B, FR, T/32}, af_gpu);
+    _copy_columns(look.data, HT, d.data, NT, HT, B*F, stream);
+    _copy_columns(block.data, T, d.data + HT, NT, T, B*F, stream);
+    _copy_columns(look_mask.data, HT/32, rfi_mask.data, NT/32, HT/32, B*FR, stream);
+    _copy_columns(block_mask.data, T/32, rfi_mask.data + HT/32, NT/32, T/32, B*FR, stream);
+
+    JdArgs a;
+    fit.init_args(a, block.data, block_mask.data, look.data, look_mask.data);
+    const Array<char> scratch({fit.set_scratch(a, nullptr)}, af_gpu);
+    fit.set_scratch(a, scratch.data);
+    a.one_pass = sequential ? 1 : 0;
+    a.out_look = 1;
+    if (weights.size > 0) {
+        a.W = weights.data;
+        a.W_beam_stride = F * (NT/32);
+    }
+
+    fit.swap_lookback(a, stream);     // copies 'look' to a.look
+    fit.solve(a, stream);
+    fit.write_output(a, stream);
+    _copy_columns(residual.data, NT, a.look, HT, HT, B*F, stream);
+    _copy_columns(residual.data + HT, NT, block.data, T, T, B*F, stream);
+
+    vector<JdCgState> state(B);
+    vector<int> flag(B);
+    CUDA_CALL(cudaMemcpyAsync(state.data(), a.st, B * sizeof(JdCgState), cudaMemcpyDeviceToHost, stream));
+    CUDA_CALL(cudaMemcpyAsync(flag.data(), a.flag, B * sizeof(int), cudaMemcpyDeviceToHost, stream));
+    CUDA_CALL(cudaStreamSynchronize(stream));
+
+    JointSplineFitInfo info;
+    for (long b = 0; b < B; b++) {
+        const JdCgState &s = state[b];
+        const string reason = sequential ? "sequential" : _stop_reason(s, flag[b]);
+        const bool skipped = sequential || (reason == "nothing_to_solve");
+        info.iterations.push_back(sequential ? 0 : s.it);
+        info.reason.push_back(reason);
+        info.relative_residual.push_back(skipped ? numeric_limits<double>::quiet_NaN() : sqrt(double(s.rz) / double(s.rz0)));
+        info.failed.push_back(!sequential && jd_fit_has_failed(s, flag[b], a.failed_relres2));
+    }
+    return info;
 }
 
 

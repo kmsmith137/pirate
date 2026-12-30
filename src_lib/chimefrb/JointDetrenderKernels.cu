@@ -1827,7 +1827,7 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
 // Failures
 
 
-// Thread = beam. Whether the solve failed (jd_failed_relres2 has the rule), into the counters; and
+// Thread = beam. Whether the solve failed (jd_fit_has_failed()), into the counters; and
 // 'failed', whether this fit or an earlier one of the launch (fit = 0, 1, ...) has a failure that takes
 // effect (see JdArgs).
 __global__ void __launch_bounds__(128) jd_failure_test(const JdArgs a, const int fit)
@@ -1837,7 +1837,7 @@ __global__ void __launch_bounds__(128) jd_failure_test(const JdArgs a, const int
         const int fl = a.flag[ib];
         const long i = (long)ib * a.ncount + fit;
         const bool nan = (fl & jd_flag_nan) != 0;
-        const bool failed = nan || ((fl != 0) && !(s.rz <= jd_failed_relres2 * s.rz0));    // a NaN residual fails
+        const bool failed = jd_fit_has_failed(s, fl, a.failed_relres2);
         const bool act = (failed && a.mask_if_unconverged) || (nan && a.nan_takes_effect) || (a.force_fail && a.force_fail[i]);
         a.failed[ib] = (act || ((fit > 0) && a.failed[ib])) ? 1 : 0;
         atomicAdd(a.flag_counts + i, (unsigned long long) (fl != 0));

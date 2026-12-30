@@ -74,11 +74,9 @@ void GpuJointDetrender::_launch(const JdArgs &a, cudaStream_t stream, StageTimer
     _fit.write_output(a, stream);
     if (timer)
         timer->mark("pass2");
-    if (!a.one_pass) {        // a one-pass fit has no residual to test
-        jd_launch_failure_test(a, 0, stream);
-        if (mask_if_unconverged)
-            jd_launch_clear_failed(a, stream);
-    }
+    jd_launch_failure_test(a, 0, stream);
+    if (mask_if_unconverged)
+        jd_launch_clear_failed(a, stream);
     if (timer)
         timer->mark("epilogue");
 }
@@ -108,22 +106,6 @@ vector<double> GpuJointDetrender::launch_timed(Array<float> &intensity, Array<ui
     _launch(a, stream, &timer);
     xassert(timer.names == stage_names());
     return timer.finish();
-}
-
-
-void GpuJointDetrender::launch_weighted_for_test(Array<float> &intensity, Array<uint> &rfi_mask, const Array<float> &weights,
-                                                 PipelineContext &ctx, cudaStream_t stream, bool one_pass) const
-{
-    check_launch_args(intensity, rfi_mask, ctx);
-    xassert_shape_eq(weights, ({nbeams, nfreq, nt_window/32}));
-    xassert(weights.is_fully_contiguous() && weights.on_gpu());
-
-    JdArgs a;
-    _fill_args(a, intensity, rfi_mask, ctx);
-    a.W = weights.data;
-    a.W_beam_stride = nfreq * (nt_window/32);
-    a.one_pass = one_pass ? 1 : 0;
-    _launch(a, stream, nullptr);
 }
 
 

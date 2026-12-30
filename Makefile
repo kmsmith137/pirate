@@ -450,6 +450,7 @@ PYFILES = \
   pirate_frb/chimefrb/AssembledChunkReader.py \
   pirate_frb/chimefrb/BonsaiMaskFillingKernel.py \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
+  pirate_frb/chimefrb/JointSplineFit.py \
   pirate_frb/chimefrb/ReferenceAspirationalSnrmapWeights.py \
   pirate_frb/chimefrb/ReferenceAspirationalVarianceEstimator.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
@@ -518,6 +519,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_compare_runs.py \
   pirate_frb/chimefrb/test_intensity_clipper.py \
   pirate_frb/chimefrb/test_joint_detrender.py \
+  pirate_frb/chimefrb/test_joint_spline_fit.py \
   pirate_frb/chimefrb/test_mask_filling_joint_detrender.py \
   pirate_frb/chimefrb/test_nested_box_clipper.py \
   pirate_frb/chimefrb/test_pipeline.py \

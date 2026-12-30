@@ -38,10 +38,13 @@ static constexpr int jd_flag_tol = 2;     // tolerance not reached after the las
 static constexpr int jd_flag_nan = 4;     // r.z negative, infinite or NaN
 
 // A flag alone is often harmless: a solve can stall just above the stopping tolerance, at the
-// float32 floor. A fit has FAILED if it is flagged and its final relative residual sqrt(rz/rz0)
-// is above 1e-2, or if it has jd_flag_nan (see jd_failure_test()). An unflagged fit has never
-// failed: with "nothing to solve", rz stays at rz0 although the result is right.
-static constexpr float jd_failed_relres2 = 1.0e-4f;    // the square of 1e-2
+// float32 floor. A fit has FAILED if it is flagged and its final relative residual sqrt(rz/rz0) is
+// above JointSplineFitSettings::failed_residual (failed_relres2 is the square), or if it has jd_flag_nan. An
+// unflagged fit has never failed: with "nothing to solve", rz stays at rz0 although the result is right.
+__host__ __device__ inline bool jd_fit_has_failed(const JdCgState &s, int flag, float failed_relres2)
+{
+    return (flag & jd_flag_nan) || ((flag != 0) && !(s.rz <= failed_relres2 * s.rz0));    // a NaN residual fails
+}
 
 // The output of pass 2 (JdArgs::out_mode), with 'fit' the sum of both families' fits, and valid samples
 // those that the mask keeps and whose weight is not 0. All forms are written over the data, except for
@@ -86,6 +89,7 @@ struct JdArgs
     float tol;                // CG stopping tolerance on sqrt(r.z / r0.z0)
     float lam_min;            // the guard: freeze when p.q <= lam_min p.G_b p
     float nothing_rel2;       // nothing to solve if r0.z0 <= nothing_rel2 * v.G_b^- v
+    float failed_relres2;     // see jd_fit_has_failed()
 
     int one_pass;             // the time fit, then the frequency fit, without iteration (see JointSplineFit::solve())
     int out_mode;             // jd_out_*

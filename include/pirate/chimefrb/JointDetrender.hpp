@@ -136,14 +136,6 @@ public:
     // The names of the stages launch_timed() reports.
     static std::vector<std::string> stage_names();
 
-    // FOR TESTS of the kernels' options that this transform does not use: launch() with weights,
-    // shape (nbeams, nfreq, nt_window/32), finite and >= 0, constant over 32 samples of the window.
-    // With one_pass, not the joint fit but the time fit, then the frequency fit of what it leaves;
-    // no failure test then, and no counters. Does not synchronize.
-    void launch_weighted_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                  const ksgpu::Array<float> &weights, PipelineContext &ctx,
-                                  cudaStream_t stream, bool one_pass) const;
-
 private:
     // Fills a JdArgs (the kernels' geometry, tables and buffers) for one launch.
     void _fill_args(JdArgs &a, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
