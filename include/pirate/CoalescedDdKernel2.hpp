@@ -139,7 +139,6 @@ struct CoalescedDdKernel2
         // cuda_kernel(
         //     void *grb_base_, uint *grb_quads_, long grb_frame0,      // dedisperser input (ring buffer)
         //     void *coarse_snr_, uint *argmax_token, const void *wt_,  // peak-finder output
-        //     uint coarse_snr_bstride32, uint argmax_token_bstride32,  // output beam-strides (multiples of 32 bits)
         //     void *pstate_, int ntime,                                // shared between dedisperser and peak-finder
         //     ulong nt_cumul, bool is_downsampled_tree,                // dedisperser
         //     uint ndm_out_per_wt, uint nt_in_per_wt                   // peak-finder
@@ -153,7 +152,6 @@ struct CoalescedDdKernel2
         void (*cuda_kernel)(
             void *, uint *, long,
             void *, uint *, const void *,
-            uint, uint,                      // coarse_snr_bstride32, argmax_token_bstride32
             void *, int,
             ulong, bool,
             uint, uint

@@ -270,24 +270,12 @@ void CoalescedDdKernel2::launch(
     long nt_out_per_wt = xdiv(pf_params.nt_out, pf_params.nt_wt);
     long nt_in_per_wt = nt_out_per_wt * pf_params.time_downsampling;
 
-    // Output beam-strides (axis 0), expressed as multiples of 32 bits. We compute these directly
-    // from Array::strides, as if the output arrays could be non-contiguous, even though the
-    // is_fully_contiguous() asserts above currently require contiguity. ksgpu Array strides are in
-    // multiples of dtype size, so we convert to 32-bit units per-array:
-    //   - coarse_snr has dtype 'this->dtype' (fp16 or fp32). For fp16, 32-bit alignment guarantees
-    //     the beam stride is even, so the division below is exact.
-    //   - argmax_token is Array<uint> (32-bit elements), so its stride is already in 32-bit units.
-    xassert((coarse_snr.strides[0] * dtype.nbits) % 32 == 0);
-    uint coarse_snr_bstride32 = uint(coarse_snr.strides[0] * dtype.nbits / 32);
-    uint argmax_token_bstride32 = uint(argmax_token.strides[0]);
-
     dim3 grid_dims = { uint(pow2(dd_params.amb_rank)), uint(dd_params.beams_per_batch), 1 };
     dim3 block_dims = { 32, uint(registry_value.warps_per_threadblock), 1 };
 
     registry_value.cuda_kernel<<< grid_dims, block_dims, registry_value.shmem_nbytes, stream >>>
         (in.data, gpu_ringbuf_quadruples.data, rb_frame0,     // void *grb_base_, uint *grb_quads_, long grb_frame0,
          coarse_snr.data, argmax_token.data, wt.data,         // void *coarse_snr_, uint *argmax_token, const void *wt_,
-         coarse_snr_bstride32, argmax_token_bstride32,        // uint coarse_snr_bstride32, uint argmax_token_bstride32,
          pstate.data, dd_params.ntime,                        // void *pstate_, int ntime,
          nt_cumul, dd_params.input_is_downsampled_tree,       // ulong nt_cumul, bool input_is_downsampled_tree,
          ndm_out_per_wt, nt_in_per_wt);                       // uint ndm_out_per_wt, uint nt_in_per_wt
