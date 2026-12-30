@@ -186,7 +186,7 @@ class ChimeDedisperser(GpuPythonTransform):
     It is the last transform of a chain, and uses pirate's dedispersion kernels. It reads the unpadded
     part of the intensity, and changes neither the intensity nor the RFI mask. It doesn't look at the
     mask: an earlier transform must have replaced the masked samples, by noise (a mask filler such as
-    :class:`MaskFillingJointDetrender`) or by 0 (:class:`WeightedJointDetrender`). The intensity has
+    :class:`MaskFillingJointDetrender`) or by 0 (:class:`JointDetrender`). The intensity has
     frequency channel 0 at the HIGHEST frequency, as CHIME's data do.
 
     **Globals** (see :class:`PipelineContext`), where ``i`` is the tree. The shapes are attributes of

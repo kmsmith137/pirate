@@ -32,9 +32,9 @@ chain, and the mask-filling kernel is what the transform BonsaiMaskFiller (here)
 import ksgpu
 
 from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, GpuBadChannelMask,
-                               GpuIntensityClipper, GpuJointDetrender, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender,
-                               GpuStdDevClipper, GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel, JointFitTransform,
-                               MaskFillingJointDetrender, PipelineArray, PipelineContext, WeightedJointDetrender)
+                               GpuIntensityClipper, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
+                               GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel, JointDetrender, JointFitTransform,
+                               MaskFillingJointDetrender, PipelineArray, PipelineContext)
 
 # Note the two different 'utils': '..utils' is pirate_frb/utils.py (the package-level one),
 # and '.utils' is pirate_frb/chimefrb/utils.py (this subpackage's).
@@ -818,14 +818,9 @@ class JointFitTransformInjections:
         return dict(self._cpp_launch_timed(intensity, rfi_mask, ctx, stream.ptr))
 
 
-@ksgpu.inject_methods(GpuJointDetrender)
-class GpuJointDetrenderInjections:
-    yaml_keys = ('nt_node', 'nfreq_intervals')
-
-
-@ksgpu.inject_methods(WeightedJointDetrender)
-class WeightedJointDetrenderInjections:
-    yaml_keys = ('nt_node', 'nfreq_intervals')
+@ksgpu.inject_methods(JointDetrender)
+class JointDetrenderInjections:
+    yaml_keys = ('nt_node', 'nfreq_intervals', 'weights')
 
 
 @ksgpu.inject_methods(MaskFillingJointDetrender)

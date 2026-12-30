@@ -1,4 +1,4 @@
-"""Randomized unit tests for WeightedJointDetrender.
+"""Randomized unit tests for JointDetrender with weights.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -11,16 +11,15 @@ that the solver can do more than 16 iterations.
 
 ``test_weighted_joint_detrender_yaml()`` checks the yaml form. (test_joint_fit_transform.py has the constructor's checks.)
 
-The kernels are those of GpuJointDetrender, and test_joint_detrender.py has more tests of them (hard masks,
-and how their output can be written).
+test_joint_detrender.py has the tests without weights, and more tests of the kernels (hard masks).
 """
 
 import numpy as np
 import yaml
 
 from ..pirate_pybind11 import DedispersionConfig
-from . import (AspirationalVarianceEstimator, JointSplineFitSettings, Pipeline, PipelineContext, ReferenceWeightedJointDetrender,
-               WeightedJointDetrender)
+from . import (AspirationalVarianceEstimator, JointDetrender, JointSplineFitSettings, Pipeline, PipelineContext,
+               ReferenceWeightedJointDetrender)
 from .ReferenceJointDetrender import RCOND, basis_matrix, gram_matrices, gram_pinv
 from .test_joint_detrender import (KERNEL_MASK_KINDS, KERNEL_NBLOCKS, KERNEL_NOTHING_REL, LARGE_EVERY, WELL_SPECTRUM_MIN, KernelWindow,
                                    LargeKernelWindow, _kernel_mask, _unit_diagonal, _variance_bound, check_nan_in_good_data, kernel_mask_probs,
@@ -121,7 +120,7 @@ def check_orthogonality(x, dw, xw, nt_node, nfreq_intervals):
 
 
 def check_weighted_stream(prob, window=KernelWindow, measure=None):
-    """Run one random_weighted_problem() through WeightedJointDetrender, and check every block and beam.
+    """Run one random_weighted_problem() through JointDetrender, and check every block and beam.
 
     See the section comment. ``window``: KernelWindow, or LargeKernelWindow for a large shape. With ``measure`` (a list),
     append a record per (block, beam) instead of asserting the tolerances."""
@@ -129,8 +128,8 @@ def check_weighted_stream(prob, window=KernelWindow, measure=None):
 
     (B, F, C, U, P, h, nf) = g = prob['geometry']
     (rf, nblocks) = (F // C, len(prob['masks']))
-    t = WeightedJointDetrender(*g)
-    source = ToyGlobalSource(B, F, C, U, P, {'W': ((B, F, (h + U + P) // 32), 'float32')})
+    t = JointDetrender(*g, 'some_weights')
+    source = ToyGlobalSource(B, F, C, U, P, {'some_weights': ((B, F, (h + U + P) // 32), 'float32')})
     chain = Pipeline([source, t])
     ctx = make_context(chain)
     ref = ReferenceWeightedJointDetrender(F, U, P, h, nf)
@@ -151,7 +150,7 @@ def check_weighted_stream(prob, window=KernelWindow, measure=None):
         (x, m) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
         counts = lambda: [cp.asnumpy(c)[:, 0] for c in (t.flag_counts, t.iteration_counts, t.failed_counts, t.limit_counts)]
         before = counts()
-        source.values['W'] = W
+        source.values['some_weights'] = W
         if force.any():
             source.launch(x, m, ctx)
             t.launch_for_test(x, m, ctx, force_fail=force[:, None])
@@ -210,18 +209,18 @@ def check_weighted_stream(prob, window=KernelWindow, measure=None):
 
 
 def _make_unit_weights_chain(geometry):
-    """For check_nan_in_good_data(): a WeightedJointDetrender with W = 1."""
+    """For check_nan_in_good_data(): a JointDetrender with W = 1."""
     (B, F, C, U, P, h, nf) = geometry
     source = ToyGlobalSource(B, F, C, U, P, {'W': ((B, F, (h + U + P) // 32), 'float32')})
     source.values['W'] = np.float32(1.0)
-    t = WeightedJointDetrender(*geometry)
+    t = JointDetrender(*geometry, 'W')
     return (Pipeline([source, t]), t)
 
 
 def _check_iteration_limit(rng):
-    """With few good samples in some mask channels, many fits need more than 16 iterations. This transform goes on, and many converge.
+    """With few good samples in some mask channels, many fits need more than 16 iterations. With weights, JointDetrender goes on, and many converge.
 
-    The other transforms with a joint fit stop at 16. Many beams with different masks, with a limit of 16 and with the default."""
+    Without weights, it stops at 16, like the other transforms with a joint fit. Many beams with different masks, with a limit of 16 and with the default."""
     import cupy as cp
 
     (B, h, nf) = (256, int(rng.choice([32, 64])), int(rng.integers(1, 5)))
@@ -234,7 +233,7 @@ def _check_iteration_limit(rng):
     for limit in (16, 0):
         source = ToyGlobalSource(*g, {'W': ((B, F, (h + U + P) // 32), 'float32')})
         source.values['W'] = W
-        ts.append(WeightedJointDetrender(*g, h, nf, settings=JointSplineFitSettings(max_iterations=limit)))
+        ts.append(JointDetrender(*g, h, nf, 'W', settings=JointSplineFitSettings(max_iterations=limit)))
         chain = Pipeline([source, ts[-1]])
         chain.launch(x.copy(), good.copy(), make_context(chain))
     (slow, iters) = (cp.asnumpy(a)[:, 0] for a in (ts[0].limit_counts, ts[1].iteration_counts))
@@ -247,7 +246,7 @@ def test_weighted_joint_detrender(iteration=0, rng=None):
     """One random stream of blocks through the kernels, against the reference (see the module docstring)."""
     rng = _default_rng(rng)
     check_weighted_stream(random_weighted_problem(rng))
-    check_nan_in_good_data(rng, 'WeightedJointDetrender', _make_unit_weights_chain)
+    check_nan_in_good_data(rng, 'JointDetrender with weights', _make_unit_weights_chain)
     _check_iteration_limit(rng)
     if iteration % LARGE_EVERY == 0:
         check_weighted_stream(random_weighted_problem(rng, random_large_shape(rng)), window=LargeKernelWindow)
@@ -290,7 +289,7 @@ def test_weighted_joint_detrender_noise(iteration=0, rng=None, measure=None):
 
     source = ToyGlobalSource(*g[:5], {'W': ((B, F, (h + T) // 32), 'float32')})
     source.values['W'] = W
-    t = WeightedJointDetrender(*g)
+    t = JointDetrender(*g, 'W')
     chain = Pipeline([source, t])
     x = cp.asarray(sigma * rng.normal(size=(B, F, T)), dtype=cp.float32)
     chain.launch(x, cp.asarray(pack_rfi_mask(np.broadcast_to(good, (B, C, T)))), make_context(chain))
@@ -325,12 +324,12 @@ def _check_yaml(rng):
     h = int(rng.choice([128, 256]))
     F = 64 * int(rng.integers(2, 5))
     g = (int(rng.integers(1, 3)), F, F // int(rng.choice([1, 16])), 1280, 256)
-    d = {'class_name': 'WeightedJointDetrender', 'nt_node': h, 'nfreq_intervals': int(rng.integers(1, 7))}
+    d = {'class_name': 'JointDetrender', 'nt_node': h, 'nfreq_intervals': int(rng.integers(1, 7)), 'weights': 'W'}
     assert yaml.safe_load(yaml_string(d)) == d
     make = lambda: transform_from_yaml_dict(d, *g)
     t = make()
-    assert isinstance(t, WeightedJointDetrender) and (t.to_yaml_dict() == d) and (t.seed is None)
-    k = str(rng.choice(['nt_node', 'nfreq_intervals']))
+    assert isinstance(t, JointDetrender) and (t.to_yaml_dict() == d) and (t.seed is None)
+    k = str(rng.choice(['nt_node', 'nfreq_intervals', 'weights']))
     _expect_raise(ValueError, transform_from_yaml_dict, {q: v for (q, v) in d.items() if q != k}, *g, match=k)
     _expect_raise(ValueError, transform_from_yaml_dict, dict(d, max_iterations=64), *g, match='max_iterations')
 

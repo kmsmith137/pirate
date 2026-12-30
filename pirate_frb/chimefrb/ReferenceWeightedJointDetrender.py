@@ -1,4 +1,4 @@
-"""Numpy reference for WeightedJointDetrender, in float64.
+"""Numpy reference for JointDetrender with weights, in float64.
 
 The reference is written for clarity rather than speed. It is the oracle that the CUDA implementation is
 tested against."""
@@ -12,7 +12,7 @@ BLOCK = 32       # samples per value of W
 
 
 class ReferenceWeightedJointDetrender:
-    """Numpy reference for WeightedJointDetrender: one beam, float64, exact fits.
+    """Numpy reference for JointDetrender with weights: one beam, float64, exact fits.
 
     :meth:`apply` processes one block. It works on a window: ``nt_node`` samples before the block (the lookback), then the
     padded block. On this window, let d be the raw intensity, M the RFI mask (1 = good), W the weights, and ``X = M W``. Then the
@@ -28,14 +28,14 @@ class ReferenceWeightedJointDetrender:
     W has one value for every channel and 32 samples of the window, lookback included.
 
     **Failed fits.** The fit here is exact and cannot fail, so the caller says whether to treat it as failed. Then the block counts as
-    masked: x = 0, and the next block gets no lookback. (WeightedJointDetrender also clears the RFI mask.)
+    masked: x = 0, and the next block gets no lookback. (JointDetrender also clears the RFI mask.)
 
     **Persistent state.** A dict with the raw data of the lookback: ``d``, the intensity (0 where it is masked), and ``m`` (bool), the
     mask. The weights of the lookback are not part of it: they are given anew for each block.
     """
 
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals):
-        """The arguments are those of WeightedJointDetrender, without the beams and the mask's resolution."""
+        """The arguments are those of JointDetrender, without the beams and the mask's resolution."""
         if any((n % BLOCK) or (n < 0) for n in (nt_unpadded, nt_postpadding, nt_node)) or (nt_unpadded % nt_node) or (nt_postpadding % nt_node):
             raise ValueError(f'ReferenceWeightedJointDetrender: bad geometry: nt_unpadded={nt_unpadded}, nt_postpadding={nt_postpadding},'
                              f' nt_node={nt_node}')

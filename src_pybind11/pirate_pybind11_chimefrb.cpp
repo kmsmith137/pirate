@@ -85,7 +85,6 @@
 #include "../include/pirate/chimefrb/StdDevClipper.hpp"
 #include "../include/pirate/chimefrb/SweepWeightKernels.hpp"
 #include "../include/pirate/chimefrb/Transform.hpp"
-#include "../include/pirate/chimefrb/WeightedJointDetrender.hpp"
 #include "../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
 #include "../include/pirate/chimefrb/WrmsKernel.hpp"
 #include "../include/pirate/SlabAllocator.hpp"
@@ -1112,22 +1111,59 @@ void register_chimefrb_bindings(pybind11::module &m)
 
     // The subclasses of JointFitTransform. Python injections in cpp_transforms.py: only the names of the yaml keys.
 
-    py::class_<GpuJointDetrender, JointFitTransform>(m, "GpuJointDetrender",
-        "Fits splines in time and in frequency together, and subtracts them. All good samples have the same weight in the\n"
-        "fit. The output is the data minus the fit at good samples, and 0 at the others. It is also 0 in a beam whose fit has\n"
-        "failed. :class:`JointFitTransform` describes the fit, the state, and failed fits.\n"
+    py::class_<JointDetrender, JointFitTransform>(m, "JointDetrender",
+        "Subtracts a smooth baseline, a sum of splines in time and in frequency that are fitted together. It can use weights W.\n"
+        ":class:`JointFitTransform` describes the fit, the state, and failed fits. It is usually an element of a pipeline file, and\n"
+        "constructed by :class:`ChimePipelineConfig`.\n"
         "\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceJointDetrender` states the operation exactly.\n"
+        "**Without weights,** all good samples count the same in the fit. The output is the data minus the fit at good samples, and\n"
+        "0 at the others. The noise under the mask can then be filled in by another transform.\n"
         "\n"
-        "In a yaml file, both keys are required::\n"
+        "**With weights,** the output can be dedispersed as it is. W has one value for every channel and 32 samples. It says how\n"
+        "much these data count in the search, and it can be anything: this class knows nothing about noise variances. W is used\n"
+        "twice. In the fit, every good sample counts with weight W. And the residual is multiplied by W::\n"
         "\n"
-        "    class_name: GpuJointDetrender\n"
-        "    nt_node: 512\n"
-        "    nfreq_intervals: 6\n")
+        "    output = W * (data - fit)        at good samples with W > 0\n"
+        "    output = 0                       at masked samples, and where W = 0\n"
+        "\n"
+        "**Why one W for both.** Then the output is orthogonal to every frequency spline, at every time sample and\n"
+        "for any W. In particular, its sum over all channels is 0. If the residual were multiplied by other weights than\n"
+        "those of the fit, then a part of the baseline would be left in this sum.\n"
+        "\n"
+        ":class:`~pirate_frb.chimefrb.ReferenceJointDetrender` (without weights) and\n"
+        ":class:`~pirate_frb.chimefrb.ReferenceWeightedJointDetrender` state the operation exactly.\n"
+        "\n"
+        "**The global with the weights** comes from an earlier transform, for example :class:`AspirationalVarianceEstimator`. The\n"
+        "argument ``weights`` is its name, or None. It has shape (nbeams, nfreq, (nt_node + nt_padded)//32), float32, finite and\n"
+        ">= 0. It starts ``nt_node`` samples BEFORE the block, since the fit needs weights there: element [b,f,i] is for the samples\n"
+        "``32*i - nt_node`` to ``32*i - nt_node + 31`` of the block. If it has another length, then the pipeline can't be\n"
+        "built. (AspirationalVarianceEstimator makes the right one if its ``nt_lookback`` is ``nt_node``.) W doesn't\n"
+        "need to contain the RFI mask. A sample with W = 0 counts as masked, and can be NaN.\n"
+        "\n"
+        "**Few good channels.** The fit is less exact at times when only a small part of the band is good, or if many\n"
+        "channels have long gaps. In the hardest cases that we have tested, the error in a sum over a part of the band was\n"
+        "up to a quarter of the noise of this sum, and in the sum over all channels up to about 5% of it. (In ordinary\n"
+        "data, both are below 1%.) With weights, the default iteration limit is 64, and not 16 as in the other transforms.\n"
+        "\n"
+        "**Failed fits.** If the fit fails, then the output is 0, so nothing is found in this block, and nothing false.\n"
+        "\n"
+        "In a yaml file, every key is required::\n"
+        "\n"
+        "    class_name: JointDetrender\n"
+        "    nt_node: 512               # samples between the nodes of the splines in time\n"
+        "    nfreq_intervals: 6         # intervals of the splines in frequency\n"
+        "    weights: W                 # the global with the weights. null = no weights\n"
+        "\n"
+        "Attributes (read-only):\n"
+        "\n"
+        "- those of :class:`JointFitTransform`.\n"
+        "- ``weights`` (str or None) -- the constructor argument.\n")
 
-        .def(py::init<long, long, long, long, long, long, long, const JointSplineFitSettings &>(),
-            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
-            py::arg("nt_postpadding"), py::arg("nt_node"), py::arg("nfreq_intervals"), py::kw_only(), py::arg("settings") = dflt)
+        .def(py::init<long, long, long, long, long, long, long, const std::optional<std::string> &, const JointSplineFitSettings &>(),
+            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"), py::arg("nt_postpadding"),
+            py::arg("nt_node"), py::arg("nfreq_intervals"), py::arg("weights") = py::none(), py::kw_only(), py::arg("settings") = dflt)
+
+        .def_readonly("weights", &JointDetrender::weights)
         ;
 
     m.def("test_fit_window", &FitWindow::test, py::call_guard<py::gil_scoped_release>(),
@@ -1475,54 +1511,6 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_static("time_selected", &AspirationalVarianceEstimator::time_selected,
             py::call_guard<py::gil_scoped_release>(),
             "Run a timing benchmark at CHIME's geometry (called via 'python -m pirate_frb time --cfrb')")
-        ;
-
-    py::class_<WeightedJointDetrender, JointFitTransform>(m, "WeightedJointDetrender",
-        "Subtracts a smooth baseline from the raw data, and multiplies the result by a weight W, so that the output\n"
-        "can be dedispersed. ``launch()`` replaces the intensity, and reads the global ``W``, which an earlier transform\n"
-        "has created, for example :class:`AspirationalVarianceEstimator`. It is usually an element of a pipeline file,\n"
-        "and constructed by :class:`ChimePipelineConfig`.\n"
-        "\n"
-        "W has one value for every channel and 32 samples. It says how much these data count in the search, and it can\n"
-        "be anything: this class knows nothing about noise variances. W is used twice. In the fit of the baseline,\n"
-        "every good sample counts with weight W. And the residual is multiplied by W::\n"
-        "\n"
-        "    output = W * (data - fit)        at good samples with W > 0\n"
-        "    output = 0                       at masked samples, and where W = 0\n"
-        "\n"
-        "The baseline is a sum of splines in time, one for each channel, and splines in frequency, one for each time\n"
-        "sample, which are fitted together. :class:`JointFitTransform` describes the fit, the state, and failed fits.\n"
-        "\n"
-        "**Why one W for both.** Then the output is orthogonal to every frequency spline, at every time sample and\n"
-        "for any W. In particular, its sum over all channels is 0. If the residual were multiplied by other weights than\n"
-        "those of the fit, then a part of the baseline would be left in this sum.\n"
-        "\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceWeightedJointDetrender` states the operation exactly.\n"
-        "\n"
-        "**The global** ``W`` has shape (nbeams, nfreq, (nt_node + nt_padded)//32), float32, finite and >= 0. It starts\n"
-        "``nt_node`` samples BEFORE the block, since the fit needs weights there: element [b,f,i] is for the samples\n"
-        "``32*i - nt_node`` to ``32*i - nt_node + 31`` of the block. If W has another length, then the pipeline can't be\n"
-        "built. (:class:`AspirationalVarianceEstimator` makes the right one if its ``nt_lookback`` is ``nt_node``.) W doesn't\n"
-        "need to contain the RFI mask. A sample with W = 0 counts as masked, and can be NaN.\n"
-        "\n"
-        "**Few good channels.** The fit is less exact at times when only a small part of the band is good, or if many\n"
-        "channels have long gaps. In the hardest cases that we have tested, the error in a sum over a part of the band was\n"
-        "up to a quarter of the noise of this sum, and in the sum over all channels up to about 5% of it. (In ordinary\n"
-        "data, both are below 1%.)\n"
-        "\n"
-        "The default iteration limit is 64, not 16 as in the other transforms.\n"
-        "\n"
-        "**Failed fits.** If the fit fails, then the output is 0, so nothing is found in this block, and nothing false.\n"
-        "\n"
-        "In a yaml file, both keys are required::\n"
-        "\n"
-        "    class_name: WeightedJointDetrender\n"
-        "    nt_node: 512               # samples between the nodes of the splines in time\n"
-        "    nfreq_intervals: 6         # intervals of the splines in frequency\n")
-
-        .def(py::init<long, long, long, long, long, long, long, const JointSplineFitSettings &>(),
-            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"), py::arg("nt_postpadding"),
-            py::arg("nt_node"), py::arg("nfreq_intervals"), py::kw_only(), py::arg("settings") = dflt)
         ;
 
     // BonsaiMaskFiller: Python injections in cpp_transforms.py (the constructor's argument

@@ -73,7 +73,7 @@ GpuPolynomialDetrender, GpuSplineDetrender) is a subclass of the C++ class `GpuT
 (`include/pirate/chimefrb/Transform.hpp`), and so are `GpuNestedBoxClipper` and
 `AspirationalVarianceEstimator` (not ports), the mask filler `BonsaiMaskFiller` (below), the
 transforms that fit splines in time and frequency together (not ports: the subclasses of
-`JointFitTransform`, which are `GpuJointDetrender`, `WeightedJointDetrender`, `MaskFillingJointDetrender`,
+`JointFitTransform`, which are `JointDetrender`, `MaskFillingJointDetrender`,
 `CautiousVarianceEstimator` and `CautiousDetrender`), and the container classes
 `Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline`
 (`rf_pipelines::wi_sub_pipeline`), which are
@@ -183,7 +183,7 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 | `V` (cautious) | (1, nfreq, nt_padded/32) | `CautiousVarianceEstimator` | `CautiousDetrender`, `ChimeRunWriter` |
 | `N_out` (cautious) | (1, nfreq, nt_padded/32) | `CautiousDetrender` | `CautiousSnrmapWeights`, `ChimeRunWriter` |
 | `V` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalVarianceEstimator` | `AspirationalSnrmapWeights` |
-| `W` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalVarianceEstimator` | `WeightedJointDetrender`, `AspirationalSnrmapWeights` |
+| `W` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalVarianceEstimator` | `JointDetrender`, `AspirationalSnrmapWeights` |
 | `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights`, `CautiousSnrmapWeights` or `AspirationalSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` (only those of `BonsaiSnrmapWeights`) |
 | `trigger_mask_{i}` | (1, ndm_out) | `BonsaiSnrmapWeights` | `ChimeRunWriter` |
 | `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `ChimeDedisperser` | `ChimeRunWriter` |
@@ -316,7 +316,7 @@ other two fake-bonsai pipelines the detrender runs first and noise is then put u
 through the detrender, so the variance of a dedispersed sum depends on how much of it is masked. The
 new class combines the two steps so that the mask leaves no trace in the variance (within one block and
 its lookback; see `notes/detrending.tex` for the theory, and the limit below). A launch makes three
-joint spline fits, `GpuJointDetrender`'s on the same window, on the GPU without a host round trip:
+joint spline fits, `JointDetrender`'s on the same window, on the GPU without a host round trip:
 
 - fit 1, weighted by the mask, whose residual feeds bonsai's running estimates of variance and
   weight, V and W, one value per channel and 32 samples (the arithmetic of `BonsaiMaskFillingKernel`,
@@ -343,7 +343,7 @@ and `floored_counts` say how often this happens, and how many channels are at th
 `RfiMaskExtractor` sits inside the `RfiMaskPipeline`, before this transform, the saved RFI mask does
 not show such blocks. Its pstate also has the raw lookback of `nt_node` samples (36 MB per beam at
 16384 channels). Its beam ids must be consecutive. The noise is the same function of (seed, beam id, channel, sample) as
-`BonsaiMaskFiller`'s. The three fits share their code with `GpuJointDetrender`, through the helper
+`BonsaiMaskFiller`'s. The three fits share their code with `JointDetrender`, through the helper
 class `FitWindow` (`JointSplineFit.hpp`), which also has the rule for failed fits. The numpy reference `ReferenceMaskFillingJointDetrender` defines the
 operation, and its test checks it against the theory by computing covariances exactly.
 
@@ -525,8 +525,8 @@ ports. The theory is in `notes/detrending.tex`, section "Introduction".
   - `AspirationalVarianceEstimator` (C++) estimates the noise variance V of every channel, every 32 samples, from the raw data
     within 0.8 s. It creates the globals `V` and `W`. The weight W is 1/V times a power of the frequency, or 0 where V is not
     reliable or the channel is dead. It leaves the intensity and the mask alone.
-  - `WeightedJointDetrender` (C++) subtracts a joint spline fit, in which every good sample counts with weight W, and
-    multiplies the result by W. It works for any global `W`, and knows nothing about variances. The fit can need more iterations than
+  - `JointDetrender` (C++), with weights, subtracts a joint spline fit, in which every good sample counts with weight W, and
+    multiplies the result by W. It works for any weights, and knows nothing about variances. The fit can need more iterations than
     in the other transforms if few channels are good, so the limit is 64 instead of 16.
   - `AspirationalSnrmapWeights` (python, one beam) predicts the variance of every dedispersed output from the RFI mask, `V` and
     `W`. It adds up the noise along the dispersion sweep, from sums over 256 groups of channels that it keeps for the last 40 s (in

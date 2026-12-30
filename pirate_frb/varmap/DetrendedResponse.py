@@ -77,7 +77,7 @@ class DetrendedResponse:
     """
 
     def __init__(self, config, *, nt_node, nfreq_intervals, nt_unpadded, nt_postpadding, input_freq_descending=False):
-        """Set the detrender's geometry, which is that of GpuJointDetrender.
+        """Set the detrender's geometry, which is that of JointDetrender.
 
         The detrender fits a window of ``nt_node`` samples before the block, the block (``nt_unpadded``),
         and ``nt_postpadding`` samples after it. The time splines have a node every ``nt_node``

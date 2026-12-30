@@ -23,7 +23,7 @@ default_files:
   dedispersion: null
 
 # Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. No samples after the block, since
-# the old search had none. (So an rfi file with a GpuJointDetrender can't be used without changing this.)
+# the old search had none. (So an rfi file with a JointDetrender can't be used without changing this.)
 nt_unpadded: 4096
 nt_postpadding: 0
 

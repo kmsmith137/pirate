@@ -45,14 +45,15 @@ transforms:
   prelude_timescale: 60.0               # seconds until the RFI removal has settled. (V needs no time to settle)
 
 # Subtracts smooth splines in time and in frequency, fitted together with weights W, and multiplies the result by W.
-- class_name: WeightedJointDetrender
+- class_name: JointDetrender
   nt_node: 512                          # samples between the nodes of the splines in time
   nfreq_intervals: 6                    # intervals of the splines in frequency
+  weights: W                            # the name of the weights
 
 # The peak finder's weights, from the RFI mask, V and W. Computes its tables when the pipeline starts (about 10 s).
 - class_name: AspirationalSnrmapWeights
-  nt_node: 512                          # nt_node and nfreq_intervals must be those of the detrender. If nfreq_intervals is not, then
-  nfreq_intervals: 6                    # there is an error only as long as there is a loss_correction. Otherwise the weights are wrong
+  nt_node: 512                          # nt_node and nfreq_intervals must be those of the detrender (this is checked)
+  nfreq_intervals: 6
   min_neff: 0.1                         # don't search with less than this fraction of a subband's channels
   # The noise in the channels F and F+16 is correlated, because of CHIME's channelizer. The coefficients depend on the position
   # of F in its coarse channel, F mod 16 = 0, ..., 15. F=0 is the highest frequency.

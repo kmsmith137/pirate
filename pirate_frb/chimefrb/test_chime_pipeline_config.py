@@ -11,6 +11,8 @@ chain has an RfiMaskPipeline, it goes into an rfi file half of the time. Then:
   - from_files() gives the texts exactly as they are in the files, with the defaults of the pipeline file (relative to its
     directory) or the files that are given, and with another seed.
 
+A pipeline whose transforms have different splines is refused (_check_splines()).
+
 On iteration 0 also the errors, each identified by its message; and load_module_classes(), with a file that has two
 transforms: RunningVariance, which publishes a running average of the variance per channel, and DumpGlobal, which writes a
 global to disk. The pipeline runs on a few chunks, and the numbers on disk are compared with numpy.
@@ -285,6 +287,31 @@ class DumpGlobal(GpuPythonTransform):
 '''
 
 
+def _check_splines(rng):
+    """The transforms of a pipeline file must have the same nt_node and nfreq_intervals. Otherwise, the error names them all.
+
+    Transforms without these parameters don't matter, nor does a detrender in the rfi file."""
+    from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
+
+    (nt_node, nfreq_intervals) = (int(rng.choice([256, 512])), int(rng.integers(2, 7)))
+    (names, splines) = (['CautiousVarianceEstimator', 'JointDetrender', 'CautiousSnrmapWeights'], dict(nt_node=nt_node, nfreq_intervals=nfreq_intervals))
+    transforms = [{'class_name': name, **splines} for name in names] + [{'class_name': 'BonsaiMaskFiller'}, {'class_name': 'RfiMaskPipeline'}]
+    transforms = [transforms[i] for i in rng.permutation(len(transforms))]
+    rfi = yaml_string({'class_name': 'RfiMaskPipeline', 'transforms': [{'class_name': 'JointDetrender', 'nt_node': 2 * nt_node, 'nfreq_intervals': 1}]})
+
+    def make():
+        text = yaml_string({'class_name': 'ChimePipeline', 'default_files': {'rfi': None, 'dedispersion': None}, 'nt_unpadded': 4096,
+                            'nt_postpadding': 1024, 'transforms': transforms})
+        return ChimePipelineConfig(text, rfi, CHIME_CONFIG_YAML['dedisperser_nosb.yml'], dict(pipeline='p.yml'))
+
+    make()
+    name = str(rng.choice(names))
+    t = next(t for t in transforms if t['class_name'] == name)
+    t[str(rng.choice(['nt_node', 'nfreq_intervals']))] *= 2
+    want = ', '.join(f"{t['class_name']}: {t['nt_node']}, {t['nfreq_intervals']}" for t in transforms if 'nt_node' in t)
+    _expect_raise(ValueError, make, match=f'p.yml: all transforms must have the same nt_node and nfreq_intervals, got {want}')
+
+
 def _check_module(rng, tmp):
     """A pipeline with two transforms from a file (see the module docstring)."""
     from .test_assembled_chunk_reader import TempChunkFiles
@@ -331,6 +358,7 @@ def test_chime_pipeline_config(iteration=0, rng=None):
     tmp = _scratch_dir()
     try:
         s = _check_random_pipeline(rng, tmp)
+        _check_splines(rng)
         if iteration == 0:
             _check_errors(tmp)
             _check_module(rng, tmp)

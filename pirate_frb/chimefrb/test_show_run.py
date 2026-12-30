@@ -18,6 +18,8 @@ test_show_run_pirate() does it on a small pirate run (test_chime_offline_dedispe
 drawing; one GPU run), whose weights are those of a BonsaiSnrmapWeights, or of a ToySnrmapWeights or
 ToyCautiousWeights: runs without some of the data, for which the report must say so. It also checks the means of nmsq in the
 section "Normalization", by a loop over the elements.
+
+test_report_fits() checks the lines about the spline fits, for made-up records of new and of older runs.
 """
 
 import io
@@ -279,10 +281,43 @@ def test_show_run_pirate(iteration=0, rng=None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def test_show_run(iteration=0):
-    """Both tests, one random case each.
+def test_report_fits(iteration=0, rng=None):
+    """What the report says about the spline fits, for a run with random records.
 
-    The pirate one, which makes a run on the GPU, runs in every other iteration."""
+    Older runs don't say how many channels a transform has. In runs with the classes GpuJointDetrender and WeightedJointDetrender, a block
+    with a failed fit was not always masked. And the oldest runs have no records."""
+    from .show_run import _report_fits
+
+    rng = _default_rng(rng)
+    old_classes = {'GpuJointDetrender': 'the result of the failed fit was used', 'WeightedJointDetrender': 'the output is 0, but the RFI mask is unchanged',
+                   'CautiousDetrender': None}
+    (res, want) = ([], [])
+    for b in range(4):
+        fits = None if (rng.uniform() < 0.2) else []
+        for _ in range(0 if (fits is None) else int(rng.integers(0, 4))):
+            (new, failed) = (rng.uniform() < 0.5, sorted(rng.choice(np.arange(0, 100, 2), size=int(rng.integers(0, 3)), replace=False).tolist()))
+            name = str(rng.choice(['JointDetrender', 'CautiousDetrender'] if new else list(old_classes)))
+            fit = dict(class_name=name, prelude_failed=1, prelude_flagged=2, failed_blocks=failed, flagged_blocks=[], floored_channels=None)
+            if new:
+                fit['nfreq'] = int(rng.choice([1024, 16384]))
+            fits.append(fit)
+            note = None if new else old_classes[name]
+            details = '; '.join([', '.join(map(str, failed))] + ([note] if note else []))
+            want.append(f'beam {b}: {name}' + (f' ({fit["nfreq"]} channels)' if new else '') + f': failed in {len(failed)}' + (f' ({details})' if failed else '')
+                        + ', not converged in 0 of 100 blocks (prelude: 1, 2)')
+        if not fits:
+            want.append(f'beam {b}: ' + ('not recorded' if (fits is None) else 'none'))
+        res.append(dict(beam=f'beam {b}', nchunks=100, frontend=dict(fits=fits)))
+    lines = []
+    _report_fits(lines.append, res)
+    assert [x.strip() for x in lines[1:]] == want, (lines[1:], want)
+
+
+def test_show_run(iteration=0):
+    """All tests, one random case each.
+
+    test_show_run_pirate(), which makes a run on the GPU, runs in every other iteration."""
+    test_report_fits(iteration)
     test_show_run_bonsai(iteration)
     if iteration % 2 == 1:
         test_show_run_pirate(iteration)

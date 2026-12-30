@@ -61,10 +61,10 @@ into signal-to-noise ratios:
 | pipeline file | detrending and mask filling | default rfi file |
 |---|---|---|
 | `pipeline_fake_bonsai.yml` | one transform, `MaskFillingJointDetrender` | `rfi_21_03_07_nested_box.yml` |
-| `pipeline_fake_bonsai_joint_detrender.yml` | `GpuJointDetrender`, then `BonsaiMaskFiller` | `rfi_21_03_07_nested_box.yml` |
+| `pipeline_fake_bonsai_joint_detrender.yml` | `JointDetrender`, then `BonsaiMaskFiller` | `rfi_21_03_07_nested_box.yml` |
 | `pipeline_fake_bonsai_original.yml` | as in the old CHIME search | `rfi_21_03_07_original.yml` |
 | `pipeline_cautious.yml` | `CautiousVarianceEstimator`, then `CautiousDetrender` | `rfi_21_03_07_nested_box.yml` |
-| `pipeline_aspirational.yml` | `AspirationalVarianceEstimator`, then `WeightedJointDetrender`. No mask filling | `rfi_21_03_07_nested_box.yml` |
+| `pipeline_aspirational.yml` | `AspirationalVarianceEstimator`, then `JointDetrender` with weights. No mask filling | `rfi_21_03_07_nested_box.yml` |
 
 ## The files, one by one
 
@@ -106,7 +106,7 @@ says how they were tested, and what they cost: some bright pulses, and most of t
    detrenders: a `GpuPolynomialDetrender`, followed by a `GpuSplineDetrender`. Replace the two lines by this one:
 
    ```
-   - {class_name: GpuJointDetrender, nt_node: 512, nfreq_intervals: 6}
+   - {class_name: JointDetrender, nt_node: 512, nfreq_intervals: 6, weights: null}
    ```
 
    It fits smooth splines in time and in frequency together, where the two old detrenders work one after the other. The
@@ -115,6 +115,7 @@ says how they were tested, and what they cost: some bright pulses, and most of t
    - `nt_node: 512`, the distance between the nodes of the splines in time, in samples. A slow variation in time is then
      suppressed by half (in power) at the same frequency as by the old polynomials (degree 4, on 1024 samples), within 1%.
    - `nfreq_intervals: 6`: the splines in frequency are those of the old spline detrender (`nbins: 6`).
+   - `weights: null`: all good samples count the same.
 
 2. At the end of the list, insert four lines before the `RfiMaskExtractor`, in this order:
 
@@ -148,7 +149,7 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 | root | `nt_unpadded: 4096` | the block of the old search: its clippers work on 4096 samples |
 | | `nt_postpadding: 1024` | see "What must be changed together" |
 | | `seed: 0` | arbitrary. It selects the noise that replaces masked samples |
-| `MaskFillingJointDetrender` | `nt_node`, `nfreq_intervals` | the same numbers, for the same reasons, as for the `GpuJointDetrender` in the rfi file |
+| `MaskFillingJointDetrender` | `nt_node`, `nfreq_intervals` | the same numbers, for the same reasons, as for the `JointDetrender` in the rfi file |
 | | `variance_timescale: 200.0`, `reweighting_timescale: 400.0` | bonsai's production config (`bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015.txt` in `misc/chimefrb/configs/`), in seconds |
 | | `prelude_timescale: 400.0` | equal to `reweighting_timescale`: the weights take this long to settle at the start of a run |
 | | `mask_fill_variance_floor: 0.02` | keeps a nearly dead channel from dominating a fit. Below about 0.003, some fits don't converge |
@@ -172,7 +173,7 @@ detrended, so the variance of the output depends a little on how much is masked.
 **When to use it.** To see what `MaskFillingJointDetrender` changes.
 
 **How to create it.** Start from `pipeline_fake_bonsai.yml`, and replace the `MaskFillingJointDetrender` by two transforms: a
-`GpuJointDetrender` with the parameters of the one in the rfi file, and a `BonsaiMaskFiller` with the three timescales. The parameter
+`JointDetrender` with the parameters of the one in the rfi file, and a `BonsaiMaskFiller` with the three timescales. The parameter
 `mask_fill_variance_floor` of `MaskFillingJointDetrender` has no counterpart.
 
 ### `pipeline_fake_bonsai_original.yml`
@@ -186,7 +187,7 @@ when it is run twice: the joint detrenders add up numbers in an order that varie
 
 1. The default rfi file is `rfi_21_03_07_original.yml`.
 2. `nt_postpadding: 0`, since the old search had none.
-3. Replace the `GpuJointDetrender` by the two detrenders that `json2yaml` prints as "left out" (see above): a `GpuPolynomialDetrender`,
+3. Replace the `JointDetrender` by the two detrenders that `json2yaml` prints as "left out" (see above): a `GpuPolynomialDetrender`,
    then a `GpuSplineDetrender`.
 
 The old json file has no mask filler and no weights, since these were steps of bonsai.
@@ -240,7 +241,7 @@ from the same variances. After the RFI removal:
 
 1. `AspirationalVarianceEstimator` estimates the noise variance V of every channel from the data within 0.8 seconds, so that V can follow a
    sudden change. The weight is W = 1/V, times a power of the frequency. Where V can't be trusted, W is 0.
-2. `WeightedJointDetrender` subtracts a smooth baseline, fitted with the weights W, and multiplies by W. Masked samples become 0.
+2. `JointDetrender` subtracts a smooth baseline, fitted with the weights W, and multiplies by W (`weights: W`). Masked samples become 0.
 3. `AspirationalSnrmapWeights` adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed.
 
 Before the dedisperser, only two things are remembered for more than about a second: the noise along the dispersion sweep (up to 4.4
@@ -311,16 +312,15 @@ needs one weight per 64 trial DMs, and says so.
   on, so another value changes the RFI removal.
 - **`prelude_timescale`** must be equal to `reweighting_timescale` (the test below checks this, for the three fake-bonsai pipelines).
 - **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
-- **`nt_node` and `nfreq_intervals`** are repeated three times in `pipeline_cautious.yml`, and must be the same (the test below checks this).
-  If they are not, the weights are wrong, and there is no error message. With other values, `variance_correction` must be measured again.
-- **`nt_lookback`, `nt_node` and `nfreq_intervals`** in `pipeline_aspirational.yml`: `nt_lookback` and the two `nt_node` must be equal, and
-  so must the two `nfreq_intervals` (the test below checks this). The file `loss_correction` is only valid for these values, and for the
+- **`nt_node` and `nfreq_intervals`** must be the same in all transforms of a pipeline file that have them. This is checked when the file is
+  read. (The rfi file is separate.) If you change them in `pipeline_cautious.yml`, then `variance_correction` must be measured again.
+- **`nt_lookback`** in `pipeline_aspirational.yml` must be equal to `nt_node` (the test below checks this). The file `loss_correction` is only valid for these values, and for the
   trees and subbands of `dedisperser_sb2_et_wt16.yml`. For others, `AspirationalSnrmapWeights` refuses it: make a new file, or set it to `null`.
 - **`channel_correlation`** is the same in `pipeline_cautious.yml` and `pipeline_aspirational.yml`.
 - **The three fake-bonsai pipelines** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
   three.
-- **If a transform depends on a parameter of another one,** the parameter is repeated in its own entry. Nothing checks that the two agree. So
-  say it in a comment in the file, next to both.
+- **If a transform depends on a parameter of another one,** the parameter is repeated in its own entry. Except for the
+  splines (see above), nothing checks that the two agree. So say it in a comment in the file, next to both.
 - **The sample length** is only in the dedispersion file (`time_sample_ms`).
 - **The GPU memory** of the three fake-bonsai pipelines is in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_pipeline.py`. If a pipeline needs more
   after a change, and this is intended, change the numbers there. A new pipeline file can have an entry too, if it also ends in

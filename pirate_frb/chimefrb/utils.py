@@ -265,6 +265,14 @@ def unpack_rfi_mask(rfi_mask, nfreq=None):
 # Class resolution
 
 
+# Classes that older yaml files name, and what to write instead.
+REPLACED_CLASSES = {
+    'GpuJointDetrender': "Write 'class_name: JointDetrender', and add the key 'weights: null'. If there is a key 'mask_if_unconverged',"
+                         " delete it.",
+    'WeightedJointDetrender': "Write 'class_name: JointDetrender', and add the key 'weights: W'.",
+}
+
+
 def resolve_class(class_name, classes=None):
     """The transform class named ``class_name``.
 
@@ -280,7 +288,8 @@ def resolve_class(class_name, classes=None):
     Raises
     ------
     ValueError
-        If nothing of that name is found, or what is found is not a GpuTransform subclass.
+        If nothing of that name is found, or what is found is not a GpuTransform subclass. For a class that older yaml files name,
+        the message says what to write instead.
     """
 
     if not isinstance(class_name, str):
@@ -289,6 +298,9 @@ def resolve_class(class_name, classes=None):
     for cls in (classes or ()):
         if getattr(cls, '__name__', None) == class_name:
             return _checked_transform_class(cls, class_name)
+
+    if class_name in REPLACED_CLASSES:
+        raise ValueError(f"the transform class {class_name!r} no longer exists: please change the yaml file. {REPLACED_CLASSES[class_name]}")
 
     import pirate_frb.chimefrb as pkg
     cls = getattr(pkg, class_name, None)

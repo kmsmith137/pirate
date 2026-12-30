@@ -1626,10 +1626,10 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('an eigenvalue dropped above the roundoff level', dropped, nspec, (0, 30),
              'the cutoff of the pseudo-inverse acts on a real direction')
 
-    # ---- GpuJointDetrender's forced flag (test_gpu_joint_detrender)
+    # ---- JointDetrender's forced flag (test_joint_detrender)
 
     rep.section('chimefrb.test_joint_detrender: _check_forced_flag()', subtitle=f'{ndraw} draws',
-                consumer='test --cfrb: test_gpu_joint_detrender')
+                consumer='test --cfrb: test_joint_detrender')
     (nfail, nflag) = (0, 0)
     for _ in range(ndraw):
         geom = jdt.random_gpu_geometry(rng)
@@ -1863,7 +1863,7 @@ def _sec_chimefrb(rep, ndraw):
     for _ in range(nlarge):
         jdt.check_kernels_against_reference(jdt.random_kernel_problem(rng, jdt.random_large_shape(rng)), measure=recs, window=jdt.LargeKernelWindow)
         mft2.check_filling_chain(mft2.random_filling_problem(rng, jdt.random_large_shape(rng)), measure=recs2, window=jdt.LargeKernelWindow)
-    rep.rate('GpuJointDetrender: windows compared with the reference', sum(r['well'] for r in recs), len(recs), (50, 100), 'LargeKernelWindow.well')
+    rep.rate('JointDetrender: windows compared with the reference', sum(r['well'] for r in recs), len(recs), (50, 100), 'LargeKernelWindow.well')
     for i in (1, 2, 3):
         rep.rate(f'MaskFillingJointDetrender: windows where fit {i} is compared', sum(r[f'well{i}'] for r in recs2), len(recs2), (35, 100), '')
 

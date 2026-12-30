@@ -604,8 +604,10 @@ class ChimeRunReader:
         A list with one dict per transform that has such a fit, in the order of the chain. None if the run
         was made before they were recorded. The keys:
 
-        - ``class_name``;
-        - ``failed_blocks`` -- the chunks in which a fit has failed, so that the transform has treated the chunk as masked;
+        - ``class_name``, and ``nfreq``, the number of channels that it works on. (With 1024 channels, it is the detrender inside the
+          RFI removal.) Older runs don't have the key ``nfreq``;
+        - ``failed_blocks`` -- the chunks in which a fit has failed, so that the transform has treated the chunk as masked. (In older
+          runs, the classes GpuJointDetrender and WeightedJointDetrender did something else: see ``show_run``);
         - ``flagged_blocks`` -- the chunks in which the solver has not converged (not every such fit counts as failed);
         - ``floored_channels`` -- per chunk, the number of channels whose variance is below the lower limit that the fit's
           weights have. None if the transform has no such limit;

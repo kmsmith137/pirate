@@ -54,8 +54,8 @@ transforms:
 
 # The peak finder's weights, from N_out along each dispersion sweep. Computes its tables when the pipeline starts (3 s).
 - class_name: CautiousSnrmapWeights
-  nt_node: 512                          # nt_node and nfreq_intervals must be those of the CautiousDetrender. If they are not,
-  nfreq_intervals: 6                    # the weights are wrong, and there is no error message
+  nt_node: 512                          # nt_node and nfreq_intervals must be those of the CautiousDetrender (this is checked)
+  nfreq_intervals: 6
   guard: true                           # predict a larger variance if few channels have most of the noise
   dm_min: 13.0                          # don't search below this DM
   # The noise in the channels F and F+16 is correlated, because of CHIME's channelizer. The coefficients depend on the position

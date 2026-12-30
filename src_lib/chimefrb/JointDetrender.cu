@@ -10,17 +10,27 @@ namespace chimefrb {
 #endif
 
 
-GpuJointDetrender::GpuJointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_,
-                                     long nt_node_, long nfreq_intervals_, const JointSplineFitSettings &settings_) :
-    JointFitTransform("GpuJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_,
-                      settings_, /*num_joint_fits=*/1)
+JointDetrender::JointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_, long nt_node_,
+                               long nfreq_intervals_, const optional<string> &weights_, const JointSplineFitSettings &settings_) :
+    JointFitTransform("JointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_,
+                      settings_, /*num_joint_fits=*/1, /*seed=*/nullopt, /*default_max_iterations=*/(weights_ ? 64 : 16)),
+    weights(weights_)
 { }
 
 
-void GpuJointDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) const
+void JointDetrender::declare_arrays(PipelineContext &ctx)
 {
-    w.fit();
-    w.write();
+    JointFitTransform::declare_arrays(ctx);
+    if (weights)
+        pa_W = attach_global<float> (ctx, *weights, vector<long> {nbeams, nfreq, nt_window/32});
+}
+
+
+void JointDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) const
+{
+    const Array<float> W = weights ? ctx[pa_W] : Array<float>();     // an empty array means weights 1
+    w.fit(W);
+    w.write({.scale = W});
 }
 
 

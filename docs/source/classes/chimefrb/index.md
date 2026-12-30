@@ -47,7 +47,7 @@ A pipeline is a chain of transforms: RFI removal, detrending and mask filling, t
 
 ## RFI removal and mask filling (GPU transforms)
 
-Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one block to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the block's beam ids and `t0`, the absolute index of its first time sample. After the RFI removal, the data are detrended for the last time, and the result is what is dedispersed. Our three kinds of pipelines do this in different ways. In the fake-bonsai pipelines, there is a mask filler, `BonsaiMaskFiller` or `MaskFillingJointDetrender`, which creates the globals `V` and `W`, its running variance and weight per channel, every 32 samples. The cautious pipeline has `CautiousVarianceEstimator` and `CautiousDetrender`, and the aspirational pipeline `AspirationalVarianceEstimator` and `WeightedJointDetrender`. The last two transforms of a search, the peak finder's weights and `ChimeDedisperser`, are in the next two sections. `pirate_frb cfrb json2yaml` converts the RFI removal of an old rf_pipelines json config to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one block to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the block's beam ids and `t0`, the absolute index of its first time sample. After the RFI removal, the data are detrended for the last time, and the result is what is dedispersed. Our three kinds of pipelines do this in different ways. In the fake-bonsai pipelines, there is a mask filler, `BonsaiMaskFiller` or `MaskFillingJointDetrender`, which creates the globals `V` and `W`, its running variance and weight per channel, every 32 samples. The cautious pipeline has `CautiousVarianceEstimator` and `CautiousDetrender`, and the aspirational pipeline `AspirationalVarianceEstimator` and `JointDetrender`. The last two transforms of a search, the peak finder's weights and `ChimeDedisperser`, are in the next two sections. `pirate_frb cfrb json2yaml` converts the RFI removal of an old rf_pipelines json config to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
 
 ```{list-table}
 :widths: 36 64
@@ -69,11 +69,9 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 * - &emsp;&emsp;&#8627;&nbsp;[`BonsaiMaskFillingKernel`](BonsaiMaskFillingKernel.md)
   - *Helper.* The kernel the filler runs on each beam, with the algorithm in its docstring.
 * - &emsp;&#8627;&nbsp;[`JointFitTransform`](JointFitTransform.md)
-  - *Subclass.* Base class of the next five transforms, which all fit cubic splines in time and in frequency together. It has what they share: the splines, the data before the block, what happens after a failed fit, and the counters. None of them is part of the old code.
-* - &emsp;&emsp;&#8627;&nbsp;[`GpuJointDetrender`](GpuJointDetrender.md)
-  - *Subclass.* Subtracts the fit. All good samples have the same weight. Its numpy reference is `ReferenceJointDetrender`.
-* - &emsp;&emsp;&#8627;&nbsp;[`WeightedJointDetrender`](WeightedJointDetrender.md)
-  - *Subclass.* Subtracts a joint spline fit in which every good sample counts with weight `W`, and multiplies the result by `W`. Masked samples become 0. Works for any global `W`, for example that of `AspirationalVarianceEstimator`. Its numpy reference is `ReferenceWeightedJointDetrender`.
+  - *Subclass.* Base class of the next four transforms, which all fit cubic splines in time and in frequency together. It has what they share: the splines, the data before the block, what happens after a failed fit, and the counters. None of them is part of the old code.
+* - &emsp;&emsp;&#8627;&nbsp;[`JointDetrender`](JointDetrender.md)
+  - *Subclass.* Subtracts the fit. Masked samples become 0. It can use weights, for example the global `W` of `AspirationalVarianceEstimator`: then every good sample counts with weight `W` in the fit, and the result is multiplied by `W`. Its numpy references are `ReferenceJointDetrender` and `ReferenceWeightedJointDetrender`.
 * - &emsp;&emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](MaskFillingJointDetrender.md)
   - *Subclass.* The other mask filler, in place of a detrender and a `BonsaiMaskFiller`: detrends and fills the mask together (three spline fits, with `BonsaiMaskFiller`'s running variance and weight), so that the variance of the output, also after dedispersion, does not depend on the mask. Its numpy reference is `ReferenceMaskFillingJointDetrender`.
 * - &emsp;&emsp;&#8627;&nbsp;[`CautiousVarianceEstimator`](CautiousVarianceEstimator.md)
@@ -107,7 +105,7 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](RfiMaskPipeline.md)
   - *Subclass.* Runs a list of transforms at the resolution of the RFI mask: on a copy of the intensity downsampled to `nfreq_rfi` channels, and on the caller's mask. Port of `rf_pipelines::wi_sub_pipeline`.
 * - [`joint_spline_fit()`](joint_spline_fit.md)
-  - *Function, not a transform.* The spline fit of `GpuJointDetrender`, with optional weights, for any array and without a pipeline. It says how well the solver has converged, and the solver's settings can be changed. For tests and studies. The page also has the masks for which the fit has numerical problems (`pirate_frb cfrb fit_cases`).
+  - *Function, not a transform.* The spline fit of `JointDetrender`, with optional weights, for any array and without a pipeline. It says how well the solver has converged, and the solver's settings can be changed. For tests and studies. The page also has the masks for which the fit has numerical problems (`pirate_frb cfrb fit_cases`).
 ```
 
 ## Dedisperser (GPU)
@@ -360,7 +358,6 @@ GpuBadChannelMask
 GpuClipperBase
 GpuContainerBase
 GpuIntensityClipper
-GpuJointDetrender
 GpuNestedBoxClipper
 GpuPolynomialDetrender
 GpuPythonTransform
@@ -369,6 +366,7 @@ GpuStdDevClipper
 GpuTransform
 GpuWiDownsamplingKernel
 GpuWrmsKernel
+JointDetrender
 JointFitTransform
 joint_spline_fit
 MaskFillingJointDetrender
@@ -378,5 +376,4 @@ ReferenceBonsaiSnrmapWeights
 RfiMaskExtractor
 RfiMaskPipeline
 TreeGeometry
-WeightedJointDetrender
 ```

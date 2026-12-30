@@ -1,7 +1,7 @@
-"""Numpy reference for GpuJointDetrender: the joint time + frequency spline detrender.
+"""Numpy reference for JointDetrender without weights: the joint time + frequency spline detrender.
 
 It is computed as an exact weighted least-squares projection, in float64, and written for clarity
-rather than speed. It is the oracle that GpuJointDetrender's implementations are tested against.
+rather than speed. It is the oracle that JointDetrender's implementations are tested against.
 The theory is in notes/detrending.tex.
 
 The spline basis (``hermite()``, ``basis()``, ``basis_matrix()``) is defined here, and every
@@ -288,13 +288,13 @@ def joint_detrend_cg(d, x, nt_node, nfreq_intervals, tol=1.0e-11, maxiter=200):
 
 
 class ReferenceJointDetrender:
-    """Numpy reference for GpuJointDetrender: one beam, float64, the exact projection.
+    """Numpy reference for JointDetrender without weights: one beam, float64, the exact projection.
 
     **The operator.** Per beam, the detrender fits a WINDOW of ``nt_node + nt_padded`` samples:
     the ``nt_node`` samples before the block (its "lookback", kept from the previous block in
     the persistent state), then the block's ``nt_padded`` samples, postpadding included. With
     ``d`` the intensity on the window, ``X = M W`` its weighting (the RFI mask M times the
-    weights W, which GpuJointDetrender sets to 1), and ``A`` the splines, the output on the
+    weights W, which are 1 for JointDetrender without weights), and ``A`` the splines, the output on the
     block is::
 
         out = V (d - A G^+ A^T X d),      G = A^T X A,
@@ -327,9 +327,9 @@ class ReferenceJointDetrender:
     "no history": a fully masked lookback, whose splines the pseudo-inverse drops, so that the
     result is the fit of the block alone. ``pstate`` is a float64 array of shape (2, nfreq,
     nt_node): ``pstate[0]`` the lookback's intensity (0 where masked), ``pstate[1]`` its
-    weighting X. (GpuJointDetrender keeps the same data in a layout of its own.)
+    weighting X. (JointDetrender keeps the same data in a layout of its own.)
 
-    Unlike GpuJointDetrender, the reference has no convergence flag: the projection is computed
+    Unlike JointDetrender, the reference has no convergence flag: the projection is computed
     exactly. It forms the whole Gram matrix, of ``nfreq*2*(nint_t+1) + (nt_node+nt_padded)*
     2*(nfreq_intervals+1)`` rows, so it is meant for small problems: up to a few thousand rows
     (for example 64 channels and a 256-sample window), where it takes seconds.
@@ -342,9 +342,9 @@ class ReferenceJointDetrender:
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals):
         """Create a ReferenceJointDetrender.
 
-        The geometry is GpuJointDetrender's, without the beams and the mask's resolution
+        The geometry is JointDetrender's, without the beams and the mask's resolution
         (both are free in :meth:`apply`): ``nt_unpadded`` and ``nt_postpadding`` are multiples
-        of ``nt_node``, ``nt_unpadded >= nt_node``. GpuJointDetrender also requires
+        of ``nt_node``, ``nt_unpadded >= nt_node``. JointDetrender also requires
         ``nt_postpadding >= nt_node``, which the reference does not need."""
         (nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals) = \
             (int(nfreq), int(nt_unpadded), int(nt_postpadding), int(nt_node), int(nfreq_intervals))
@@ -417,7 +417,7 @@ class ReferenceJointDetrender:
             stream, then what the previous call returned. Not modified.
         weights : numpy.ndarray or None, optional
             W, shape (nfreq, nt_padded), finite and >= 0 at the good samples; None means 1
-            (GpuJointDetrender's case).
+            (JointDetrender's case).
 
         Returns
         -------

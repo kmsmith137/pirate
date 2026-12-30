@@ -84,6 +84,18 @@ def _has_nested_rfi_file(transforms):
     return False
 
 
+def _check_splines(transforms, where):
+    """The transforms that depend on the detrender's splines must have the same 'nt_node' and 'nfreq_intervals'.
+
+    These are the detrenders themselves, and the transforms that predict what is left of the noise after them. Nothing else would notice a
+    difference: the peak finder's weights would be wrong. A detrender inside the RfiMaskPipeline has nothing to do with the others."""
+    splines = [(t.get('class_name'), t['nt_node'], t['nfreq_intervals']) for t in transforms
+               if isinstance(t, dict) and ('nt_node' in t) and ('nfreq_intervals' in t)]
+    if any(s[1:] != splines[0][1:] for s in splines):
+        raise ValueError(f"{where}: all transforms must have the same nt_node and nfreq_intervals, got "
+                         + ', '.join(f'{name}: {h}, {n}' for (name, h, n) in splines))
+
+
 class ChimePipelineConfig:
     """A CHIME pipeline: the texts of the yaml files that describe it, exactly as read. Usage::
 
@@ -118,6 +130,9 @@ class ChimePipelineConfig:
       length of a time sample come from it, and its ``time_samples_per_chunk`` must be ``nt_unpadded``.
 
     ``default_files`` lists the other files that the pipeline uses, each with a filename or null.
+
+    All transforms in the pipeline file that have the parameters ``nt_node`` and ``nfreq_intervals`` (the splines of a joint fit) must
+    agree on them.
 
     Attributes (read-only):
 
@@ -188,6 +203,7 @@ class ChimePipelineConfig:
         self.dt_sample = float(dd.time_sample_ms) * 1e-3
         # The yaml form of each transform, with the contents of the rfi file.
         self._transforms = [(rfi if _is_from_rfi_file(t) else t) for t in d['transforms']]
+        _check_splines(d['transforms'], where('pipeline'))
 
     @staticmethod
     def from_files(pipeline, rfi=None, dedispersion=None, seed=None):

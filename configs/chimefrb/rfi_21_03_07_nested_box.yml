@@ -1,10 +1,10 @@
 # The RFI removal of rfi_21_03_07_original.yml, with two changes: the two detrenders in the middle are replaced by one
-# GpuJointDetrender, and four GpuNestedBoxClippers follow at the end. An rfi file, for default_files.rfi in a pipeline file.
+# JointDetrender, and four GpuNestedBoxClippers follow at the end. An rfi file, for default_files.rfi in a pipeline file.
 #
 # Made by hand from rfi_21_03_07_original.yml: README.md in this directory says how. The bad channels and the 108 clippers
 # must stay the same in both files.
 #
-# The GpuJointDetrender needs a postpadding of at least nt_node = 512 samples. Since CHIME's files have 1024 samples, that
+# The JointDetrender needs a postpadding of at least nt_node = 512 samples. Since CHIME's files have 1024 samples, that
 # means 1024.
 
 class_name: RfiMaskPipeline
@@ -74,7 +74,7 @@ transforms:
 - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
 - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
 - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
-- {class_name: GpuJointDetrender, nt_node: 512, nfreq_intervals: 6}
+- {class_name: JointDetrender, nt_node: 512, nfreq_intervals: 6, weights: null}
 - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
 - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
 - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}

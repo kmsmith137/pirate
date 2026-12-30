@@ -1,4 +1,4 @@
-# pipeline_fake_bonsai.yml with separate steps for detrending and for filling the mask: first a GpuJointDetrender, then
+# pipeline_fake_bonsai.yml with separate steps for detrending and for filling the mask: first a JointDetrender, then
 # bonsai's mask filler. The noise under the mask is then not detrended, so the variance of the output depends a bit on how
 # much is masked. For comparisons.
 #
@@ -35,9 +35,10 @@ transforms:
 - class_name: RfiMaskPipeline
 
 # Subtracts smooth splines in time and in frequency. (If a fit fails, the whole block is masked.)
-- class_name: GpuJointDetrender
+- class_name: JointDetrender
   nt_node: 512                          # samples between the nodes of the splines in time
   nfreq_intervals: 6                    # intervals of the splines in frequency
+  weights: null                         # all good samples count the same
 
 # Replaces masked samples by noise, and multiplies each channel by a slowly varying weight. Creates V and W (variance and
 # weight).

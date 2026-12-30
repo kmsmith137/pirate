@@ -559,6 +559,7 @@ class _ToyFit:
     """Has the counters of a transform with 'nfits' spline fits, which the test increases."""
 
     def __init__(self, cp, nfits, floor):
+        self.nfreq = 1024 * nfits
         (self.failed_counts, self.flag_counts) = (cp.zeros((1, nfits), dtype=np.int64) for _ in range(2))
         if floor:
             self.floored_counts = cp.zeros((1,), dtype=np.int64)
@@ -579,7 +580,7 @@ def _test_fit_counters(rng):
         f.failed_counts += 3            # counts from before are not reported
     counters = _FitCounters(chain)
 
-    want = [dict(class_name='_ToyFit', prelude_failed=0, prelude_flagged=0, failed_blocks=[], flagged_blocks=[],
+    want = [dict(class_name='_ToyFit', nfreq=f.nfreq, prelude_failed=0, prelude_flagged=0, failed_blocks=[], flagged_blocks=[],
                  floored_channels=([] if hasattr(f, 'floored_counts') else None)) for f in fits]
     for k in range(-int(rng.integers(0, 4)), int(rng.integers(1, 6))):
         for (f, w) in zip(fits, want):

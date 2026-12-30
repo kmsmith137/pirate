@@ -57,7 +57,7 @@ class _FitCounters:
         self._transforms = list(self._find(chain))
         self._last = self._read()
         # The value of the manifest's key 'fits': see ChimeRunReader.
-        self.result = [dict(class_name=type(t).__name__, prelude_failed=0, prelude_flagged=0, failed_blocks=[], flagged_blocks=[],
+        self.result = [dict(class_name=type(t).__name__, nfreq=int(t.nfreq), prelude_failed=0, prelude_flagged=0, failed_blocks=[], flagged_blocks=[],
                             floored_channels=([] if hasattr(t, 'floored_counts') else None)) for t in self._transforms]
 
     @classmethod

@@ -29,7 +29,7 @@ import tempfile
 import numpy as np
 import yaml
 
-from . import AspirationalVarianceEstimator, Pipeline, WeightedJointDetrender
+from . import AspirationalVarianceEstimator, JointDetrender, Pipeline
 from ..fast_varmap import compute_detrender_free_varcoarse
 from ..pirate_pybind11 import DedispersionConfig, PrimaryTree
 from ..utils import atomic_print
@@ -566,7 +566,7 @@ def _test_failed_fits(rng):
     def make():
         estimator = AspirationalVarianceEstimator(*geometry, dt_sample=CHIME_DT_SAMPLE, nt_lookback=nt_node, max_drift=2.0, max_sigma=0.3, min_V_local=0.1,
                                                   min_V_band=0.0003, alpha=-1.0, prelude_timescale=0.0, freq_range=tuple(config.zone_freq_edges))
-        ts = (estimator, WeightedJointDetrender(*geometry, **splines),
+        ts = (estimator, JointDetrender(*geometry, **splines, weights='W'),
               AspirationalSnrmapWeights(*geometry, config, **splines, min_neff=0.1, channel_correlation=None, typical_noise=files.noise, loss_correction=None))
         return (ts, make_context(Pipeline(list(ts))))
 

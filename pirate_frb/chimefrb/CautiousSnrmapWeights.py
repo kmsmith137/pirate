@@ -87,8 +87,8 @@ class CautiousSnrmapWeights(GpuPythonTransform):
         dm_min: 13.0
         channel_correlation: [0.187, 0.115, 0.048, 0.015, 0.003, 0.001, 0, 0, 0, 0, 0.001, 0.003, 0.012, 0.042, 0.105, 0.181]
 
-    **A trap:** ``nt_node`` and ``nfreq_intervals`` must be those of the detrender. If they are not, then the weights
-    are wrong, and no error is raised.
+    ``nt_node`` and ``nfreq_intervals`` must be those of the detrender. Otherwise the weights are wrong. This class can't notice
+    it, but :class:`ChimePipelineConfig` refuses such a pipeline file.
 
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 

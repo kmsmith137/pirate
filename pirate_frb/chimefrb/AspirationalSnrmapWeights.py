@@ -153,8 +153,8 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
     - ``loss_correction`` has small corrections for the noise that the detrender removes. It changes single weights by up to 8%, and 0.6%
       rms. It is only valid for one set of trees and one detrender. ``null`` means that there are no corrections.
 
-    **A trap:** ``nfreq_intervals`` must be that of the detrender. If it is not, then the weights are wrong, and no error is raised (except
-    if ``loss_correction`` is for another value). A wrong ``nt_node`` is an error, since ``V`` and ``W`` then have another length.
+    ``nt_node`` and ``nfreq_intervals`` must be those of the detrender. Otherwise the weights are wrong. This class doesn't notice a wrong
+    ``nfreq_intervals`` (except if ``loss_correction`` is for another value), but :class:`ChimePipelineConfig` refuses such a pipeline file.
 
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 

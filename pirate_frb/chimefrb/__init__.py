@@ -5,13 +5,13 @@ They are combined into pipelines that search CHIME's saved data.
 A pipeline is a chain of transforms, launched on one block of data after another:
 
 - *RFI removal*: GPU ports of the transforms of the old search (each with a numpy reference), and new ones
-  (``GpuNestedBoxClipper``, ``GpuJointDetrender``), inside an ``RfiMaskPipeline``.
+  (``GpuNestedBoxClipper``, ``JointDetrender``), inside an ``RfiMaskPipeline``.
 - *Mask filling*: bonsai's mask filler (``BonsaiMaskFiller``, which runs the kernel
   ``BonsaiMaskFillingKernel``), or a detrender that also fills the mask (``MaskFillingJointDetrender``, not part of the
   old code). They also estimate the noise variance of every channel.
 - *Variance estimation* and *detrending*: the cautious and the aspirational pipeline have these two transforms in place of a mask
   filler. They are ``CautiousVarianceEstimator`` and ``CautiousDetrender``, or ``AspirationalVarianceEstimator`` and
-  ``WeightedJointDetrender``.
+  ``JointDetrender``.
 - *The peak finder's weights*: bonsai's running variance estimator (``BonsaiSnrmapWeights``), which normalizes the
   dedisperser's output. Its parts are ``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``, ``ChimeTransferMatrix`` and
   ``ChimeTreeAdapter``. Or ``CautiousSnrmapWeights`` and ``AspirationalSnrmapWeights``, which compute the weights from the known noise level of
@@ -52,9 +52,9 @@ from ..pirate_pybind11 import AssembledChunk, GpuClipperBase
 # imported first: from here on, these names are the injected classes.
 from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClipper,
                              GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
-                             GpuWiDownsamplingKernel, GpuWrmsKernel, JointFitTransform, GpuJointDetrender,
+                             GpuWiDownsamplingKernel, GpuWrmsKernel, JointFitTransform, JointDetrender,
                              BonsaiMaskFiller, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender,
-                             AspirationalVarianceEstimator, WeightedJointDetrender,
+                             AspirationalVarianceEstimator,
                              PipelineArray, PipelineContext)
 
 # Three more classes with injections in files of their own, none of them a transform. The reader
@@ -87,7 +87,7 @@ from .ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper
 
-# The numpy reference of the joint time + frequency detrender, GpuJointDetrender: the oracle its
+# The numpy reference of the joint time + frequency detrender, JointDetrender without weights: the oracle its
 # implementations are tested against. Its basis functions (basis_matrix() and friends) are not
 # re-exported either.
 from .ReferenceJointDetrender import ReferenceJointDetrender
