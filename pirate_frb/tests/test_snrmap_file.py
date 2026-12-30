@@ -110,7 +110,7 @@ class _Case:
             'input_path': None,
         }
         if rng.integers(2):       # else not given
-            self.kw['pipeline_yaml'] = "# a comment: 1\nclass_name: ChimePipeline\n\n  - {include: rfi}   # another\t'comment' \u00e9\n"
+            self.kw['pipeline_yaml'] = "# a comment: 1\nclass_name: ChimePipeline\n\n  - {class_name: RfiMaskPipeline}   # another\t'comment' \u00e9\n"
             self.kw['rfi_yaml'] = None if rng.integers(2) else 'class_name: RfiMaskPipeline\ntransforms: []'
         if rng.integers(2):
             self.kw['unix_ns_at_seq_0'] = max(self.kw['unix_ns_at_seq_0'], 1)

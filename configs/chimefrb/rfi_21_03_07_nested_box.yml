@@ -1,5 +1,5 @@
 # The RFI removal of rfi_21_03_07_original.yml, with two changes: the two detrenders in the middle are replaced by one
-# GpuJointDetrender, and four GpuNestedBoxClippers follow at the end. An rfi file, for {include: rfi} in a pipeline file.
+# GpuJointDetrender, and four GpuNestedBoxClippers follow at the end. An rfi file, for default_files.rfi in a pipeline file.
 #
 # Made by hand from rfi_21_03_07_original.yml: README.md in this directory says how. The bad channels and the 108 clippers
 # must stay the same in both files.

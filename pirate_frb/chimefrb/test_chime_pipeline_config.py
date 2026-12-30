@@ -45,7 +45,7 @@ def write_pipeline_texts(rng, transforms, nt_unpadded, nt_postpadding, seed, def
     places = [i for (i, t) in enumerate(transforms) if t['class_name'] == 'RfiMaskPipeline']
     if places and (rng.uniform() < 0.5):
         rfi_yaml = '# An rfi file\n' + yaml_string(transforms[places[0]])
-        transforms[places[0]] = {'include': 'rfi'}
+        transforms[places[0]] = {'class_name': 'RfiMaskPipeline'}
 
     name = lambda f: 'null' if (f is None) else f
     lines = ['# A pipeline file', 'class_name: ChimePipeline', '', 'default_files:']
@@ -169,7 +169,7 @@ def _check_errors(tmp):
         nt_postpadding: 0
         seed: 5
         transforms:
-        - {include: rfi}
+        - class_name: RfiMaskPipeline
         - {class_name: BonsaiMaskFiller, variance_timescale: 200.0, reweighting_timescale: 400.0, prelude_timescale: 400.0}
         """)
     names = dict(pipeline='p.yml', rfi='r.yml', dedispersion='d.yml')
@@ -193,11 +193,13 @@ def _check_errors(tmp):
     bad('seed: 5\n', '', "root key 'seed'", build=True)
     bad('{class_name: BonsaiMaskFiller, variance_timescale: 200.0, reweighting_timescale: 400.0, prelude_timescale: 400.0}',
         '{class_name: RfiMaskExtractor, array_name: other}', 'no transform of the pipeline draws random numbers', build=True)
-    bad('{include: rfi}', '{include: grouper}', "the only include that is allowed")
-    bad('{include: rfi}', '{include: rfi, x: 1}', "the only include that is allowed")
-    bad('- {include: rfi}\n', '- {include: rfi}\n- {include: rfi}\n', "the only include that is allowed")
-    bad('- {include: rfi}\n', '- {include: rfi}\n- {class_name: Pipeline, transforms: [{include: rfi}]}\n', 'not of a transform inside it')
-    bad('- {include: rfi}\n', '', "'default_files' must list the files that the pipeline uses, ['dedispersion']")
+    R = '- class_name: RfiMaskPipeline\n'
+    bad(R, '- {class_name: RfiMaskPipeline, x: 1}\n', "can't have other keys")
+    bad(R, R + R, "only one RfiMaskPipeline can be without 'transforms'")
+    bad(R, R + '- {class_name: Pipeline, transforms: [{class_name: RfiMaskPipeline}]}\n', 'not of a transform inside it')
+    bad(R, '- {class_name: RfiMaskPipeline, transforms: [{class_name: RfiMaskExtractor}]}\n',
+        "'default_files' must list the files that the pipeline uses, ['dedispersion']")
+    bad(R, '', "'default_files' must list the files that the pipeline uses, ['dedispersion']")
     bad('{rfi: null, dedispersion: null}', '{dedispersion: null}', "'default_files' must list the files that the pipeline uses, ['dedispersion', 'rfi']")
     bad('{rfi: null, dedispersion: null}', '{rfi: null, dedispersion: 3}', 'default_files.dedispersion must be a filename or null')
     bad(good[good.index('transforms:'):], 'transforms: []\n', 'non-empty list')
@@ -206,8 +208,8 @@ def _check_errors(tmp):
     _expect_raise(TypeError, make, None, match='p.yml: expected the text')
 
     # The other two files.
-    _expect_raise(ValueError, make, r=None, match='no rfi file was given')
-    no_rfi = good.replace('- {include: rfi}\n', '').replace('rfi: null, ', '')
+    _expect_raise(ValueError, make, r=None, match='uses an rfi file, and none was given')
+    no_rfi = good.replace(R, '').replace('rfi: null, ', '')
     make(no_rfi, None).build_chain()
     _expect_raise(ValueError, make, no_rfi, match="doesn't use an rfi file")
     _expect_raise(ValueError, make, r=rfi.replace('RfiMaskPipeline', 'Pipeline'), match='r.yml: expected an rfi file')

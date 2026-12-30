@@ -102,13 +102,13 @@ base is what prefixes its error messages), and only transforms
 with a legacy json form get a `from_json_dict()`. `pirate_frb cfrb json2yaml` converts
 the RFI removal of an old json chain to yaml.
 
-A whole pipeline is described by three yaml files. The *pipeline file* has the list of transforms, the block's
-`nt_unpadded` and `nt_postpadding` (below), and the random `seed`. The *rfi file* is an `RfiMaskPipeline`, which takes the
-place of the line `{include: rfi}` in that list. The *dedispersion file* is a `DedispersionConfig`. `configs/chimefrb/README.md`
-says what the files in `configs/chimefrb/` are, and how to make and change them. `ChimePipelineConfig` reads the three files
-and builds the chain. The commands are `pirate_frb cfrb run_acq`, which searches saved data with a pipeline;
-`time_pipeline`, which times one on random data; and `reproduce_rfimask`, which runs an rfi file alone and compares its
-masks with the saved ones.
+A whole pipeline is described by three yaml files. The *pipeline file* has the list of transforms, the block's `nt_unpadded`
+and `nt_postpadding` (below), and the random `seed`. The *rfi file* is an `RfiMaskPipeline`, which takes the place of the
+entry `class_name: RfiMaskPipeline` (without `transforms`) in that list. The *dedispersion file* is a `DedispersionConfig`.
+`configs/chimefrb/README.md` says what the files in `configs/chimefrb/` are, and how to make and change them.
+`ChimePipelineConfig` reads the three files and builds the chain. The commands are `pirate_frb cfrb run_acq`, which searches
+saved data with a pipeline; `time_pipeline`, which times one on random data; and `reproduce_rfimask`, which runs an rfi file
+alone and compares its masks with the saved ones.
 
 The yaml form of a transform doesn't have the block's geometry, or the other values that are the same for the whole
 pipeline. Its factory gets the geometry as arguments, and three other values as keyword arguments (the "reader

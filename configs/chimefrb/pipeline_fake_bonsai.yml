@@ -8,9 +8,18 @@
 
 class_name: ChimePipeline
 
-default_files:                          # relative to the directory of this file
-  rfi: rfi_21_03_07_nested_box.yml      # --rfi FILE overrides it
-  dedispersion: null                    # no default: --dedispersion FILE is required
+# A pipeline is described by three files: this one, and the two below. The filenames here are defaults, relative to the
+# directory of this file. "null" means that there is no default, and the file must be given on the command line.
+#
+#   rfi           The transforms that find the bad samples: the "transforms" of the RfiMaskPipeline below.
+#                 To use another file: --rfi FILE.
+#
+#   dedispersion  The search: dedispersion trees, frequency subbands, and the length of a time sample. It is not included
+#                 anywhere below. The transforms that need it, such as ChimeDedisperser, get it automatically.
+#                 To choose a file: --dedispersion FILE.
+default_files:
+  rfi: rfi_21_03_07_nested_box.yml
+  dedispersion: null
 
 # Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the block that
 # the chain also sees: at least nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
@@ -21,8 +30,8 @@ seed: 0                                 # of the noise that replaces masked samp
 
 transforms:
 
-# Finds the bad samples, and masks them.
-- {include: rfi}
+# Finds the bad samples, and masks them. Its transforms are in the rfi file: default_files.rfi above, or --rfi FILE.
+- class_name: RfiMaskPipeline
 
 # Subtracts smooth splines in time and in frequency, replaces masked samples by noise, and multiplies each channel by a
 # slowly varying weight. The statistics of the output don't depend on the mask. Creates V and W (variance and weight).

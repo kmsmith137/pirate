@@ -32,8 +32,8 @@ def _parse_pipeline(text, where):
     d = _parse(text, where)
     if d.get('class_name') != 'ChimePipeline':
         raise ValueError(f"{where}: expected a pipeline file, whose root has 'class_name: ChimePipeline', got class_name"
-                         f" {d.get('class_name')!r}. (An RfiMaskPipeline is an rfi file: it is included by a pipeline file, or"
-                         f" given with --rfi.) See configs/chimefrb/README.md")
+                         f" {d.get('class_name')!r}. (An RfiMaskPipeline is an rfi file: a pipeline file refers to it in"
+                         f" 'default_files', or it is given with --rfi.) See configs/chimefrb/README.md")
 
     required = {'class_name', 'default_files', 'nt_unpadded', 'nt_postpadding', 'transforms'}
     (missing, unexpected) = (sorted(required - set(d)), sorted(str(k) for k in set(d) - required - {'seed'}))
@@ -48,30 +48,38 @@ def _parse_pipeline(text, where):
 
     if not (isinstance(d['transforms'], list) and (len(d['transforms']) > 0)):
         raise ValueError(f"{where}: 'transforms' must be a non-empty list")
-    includes = [t for t in d['transforms'] if isinstance(t, dict) and ('include' in t)]
-    if any(t != {'include': 'rfi'} for t in includes) or (len(includes) > 1):
-        raise ValueError(f"{where}: the only include that is allowed is one '{{include: rfi}}', got {includes}")
-    if _has_nested_include(d['transforms']):
-        raise ValueError(f"{where}: '{{include: rfi}}' must be an element of the pipeline file's own list of transforms, not of a"
-                         f" transform inside it")
+    from_rfi_file = [t for t in d['transforms'] if _is_from_rfi_file(t)]
+    if len(from_rfi_file) > 1:
+        raise ValueError(f"{where}: only one RfiMaskPipeline can be without 'transforms' (they are then in the rfi file), got {len(from_rfi_file)}")
+    if any(set(t) != {'class_name'} for t in from_rfi_file):
+        raise ValueError(f"{where}: an RfiMaskPipeline without 'transforms' (they are then in the rfi file) can't have other keys, got"
+                         f" {from_rfi_file[0]}")
+    if _has_nested_rfi_file(d['transforms']):
+        raise ValueError(f"{where}: an RfiMaskPipeline without 'transforms' (they are then in the rfi file) must be an element of the"
+                         f" pipeline file's own list of transforms, not of a transform inside it")
 
-    roles = {'dedispersion'} | ({'rfi'} if includes else set())
+    roles = {'dedispersion'} | ({'rfi'} if from_rfi_file else set())
     files = d['default_files']
     if not isinstance(files, dict) or (set(files) != roles):
         raise ValueError(f"{where}: 'default_files' must list the files that the pipeline uses, {sorted(roles)} (the rfi file if"
-                         f" and only if there is an '{{include: rfi}}'), each with a filename or null, got {files!r}")
+                         f" and only if there is an RfiMaskPipeline without 'transforms'), each with a filename or null, got {files!r}")
     for (role, f) in files.items():
         if not ((f is None) or (isinstance(f, str) and f)):
             raise ValueError(f'{where}: default_files.{role} must be a filename or null, got {f!r}')
     return d
 
 
-def _has_nested_include(transforms):
-    """Whether some transform in the list has an element (at any depth) with the key 'include'."""
+def _is_from_rfi_file(t):
+    """Whether an element of a pipeline file's 'transforms' is an RfiMaskPipeline whose own transforms are in the rfi file."""
+    return isinstance(t, dict) and (t.get('class_name') == 'RfiMaskPipeline') and ('transforms' not in t)
+
+
+def _has_nested_rfi_file(transforms):
+    """Whether _is_from_rfi_file() is true for an element of some transform in the list, at any depth."""
     for t in transforms:
         elements = t.get('transforms') if isinstance(t, dict) else None
         if isinstance(elements, list):
-            if any(isinstance(e, dict) and ('include' in e) for e in elements) or _has_nested_include(elements):
+            if any(_is_from_rfi_file(e) for e in elements) or _has_nested_rfi_file(elements):
                 return True
     return False
 
@@ -90,7 +98,7 @@ class ChimePipelineConfig:
           class_name: ChimePipeline
 
           default_files:                 # relative to this file's directory
-            rfi: my_rfi_file.yml         # the default for {include: rfi}
+            rfi: my_rfi_file.yml         # has the transforms of the RfiMaskPipeline below
             dedispersion: null           # no default: it must be given
 
           nt_unpadded: 4096
@@ -98,13 +106,14 @@ class ChimePipelineConfig:
           seed: 0                        # only if a transform draws random numbers
 
           transforms:
-          - {include: rfi}               # replaced by the contents of the rfi file
+          - class_name: RfiMaskPipeline  # without 'transforms': they are in the rfi file
           - {class_name: MaskFillingJointDetrender, nt_node: 512, ...}
           - {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}
           - {class_name: ChimeDedisperser, output_variance: true, normalized_mean_square: false}
 
-    - The **rfi file** is an :class:`RfiMaskPipeline` (``class_name`` and ``transforms``, no other keys). A pipeline
-      without ``{include: rfi}`` has no rfi file.
+    - The **rfi file** is an :class:`RfiMaskPipeline` (``class_name`` and ``transforms``, no other keys). It takes the
+      place of the RfiMaskPipeline without ``transforms`` in the pipeline file. If there is none, then the pipeline has
+      no rfi file. (An RfiMaskPipeline can also have its ``transforms`` in the pipeline file.)
     - The **dedispersion file** is a :class:`~pirate_frb.DedispersionConfig`. The number of frequency channels and the
       length of a time sample come from it, and its ``time_samples_per_chunk`` must be ``nt_unpadded``.
 
@@ -130,7 +139,7 @@ class ChimePipelineConfig:
         pipeline_yaml, dedispersion_yaml : str
             The texts of the pipeline file and the dedispersion file.
         rfi_yaml : str or None
-            The text of the rfi file. None if and only if the pipeline has no ``{include: rfi}``.
+            The text of the rfi file. None if and only if the pipeline uses none (see the class docstring).
         filenames : dict or None, optional
             See the class docstring. Missing keys mean "not known".
 
@@ -150,8 +159,8 @@ class ChimePipelineConfig:
         d = _parse_pipeline(pipeline_yaml, where('pipeline'))
         uses_rfi = ('rfi' in d['default_files'])
         if uses_rfi != (rfi_yaml is not None):
-            raise ValueError(f"{where('pipeline')}: the pipeline has " + ("an '{include: rfi}', and no rfi file was given" if uses_rfi else
-                             "no '{include: rfi}', so it doesn't use an rfi file, but one was given"))
+            raise ValueError(f"{where('pipeline')}: the pipeline " + ("uses an rfi file, and none was given" if uses_rfi else
+                             "doesn't use an rfi file, but one was given"))
 
         if uses_rfi:
             rfi = _parse(rfi_yaml, where('rfi'))
@@ -177,8 +186,8 @@ class ChimePipelineConfig:
         self.seed = d.get('seed')
         self.dedispersion_config = dd
         self.dt_sample = float(dd.time_sample_ms) * 1e-3
-        # The yaml form of each transform, with the include replaced.
-        self._transforms = [(rfi if (t == {'include': 'rfi'}) else t) for t in d['transforms']]
+        # The yaml form of each transform, with the contents of the rfi file.
+        self._transforms = [(rfi if _is_from_rfi_file(t) else t) for t in d['transforms']]
 
     @staticmethod
     def from_files(pipeline, rfi=None, dedispersion=None, seed=None):
@@ -213,7 +222,7 @@ class ChimePipelineConfig:
         defaults = _parse_pipeline(text, pipeline)['default_files']
 
         if (rfi is not None) and ('rfi' not in defaults):
-            raise ValueError(f"{pipeline}: the pipeline has no '{{include: rfi}}', so it doesn't use an rfi file, but one was given: {rfi}")
+            raise ValueError(f"{pipeline}: the pipeline doesn't use an rfi file, but one was given: {rfi}")
 
         (texts, filenames) = ({}, {'pipeline': pipeline})
         for (role, given) in (('rfi', rfi), ('dedispersion', dedispersion)):

@@ -254,7 +254,7 @@ nt_postpadding: 1024
 seed: 0
 
 transforms:
-- {include: rfi}
+- class_name: RfiMaskPipeline       # its transforms are in default_files.rfi
 - {class_name: ChannelNormalizer, tau: 60.0}
 - class_name: MaskFillingJointDetrender
   nt_node: 512

@@ -622,7 +622,7 @@ def pipeline_yaml_header(class_name, from_json=False):
 
     if class_name == 'RfiMaskPipeline':
         lines = ["An rfi file: the RFI removal of a CHIME pipeline. For 'pirate_frb cfrb run_acq --rfi', and for",
-                 '{include: rfi} in a pipeline file (see configs/chimefrb/README.md).']
+                 'default_files.rfi in a pipeline file (see configs/chimefrb/README.md).']
     else:
         lines = ['A list of chimefrb transforms. To read it:',
                  f'  chain = pirate_frb.chimefrb.{class_name}.read_yaml_file(filename, nbeams=..., nfreq=..., nfreq_rfi=...,',

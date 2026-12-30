@@ -18,12 +18,12 @@ yaml files describe it:
 | **rfi file** | the RFI removal: a long list of clippers, kept in a file of its own | `rfi_*.yml` |
 | **dedispersion file** | the dedisperser's configuration: trees, frequency subbands, sample length | `dedisperser_*.yml` |
 
-The pipeline file refers to the other two. The rfi file takes the place of the line `{include: rfi}` in its list of transforms.
+The pipeline file refers to the other two. The rfi file has the transforms of the `RfiMaskPipeline` in its list.
 The dedispersion file is used by the transforms that need it.
 
 ```
 pipeline file                          rfi file
-  {include: rfi}         <-----------    RfiMaskPipeline: bad channels, clippers, ..., RfiMaskExtractor
+  RfiMaskPipeline        <-----------    RfiMaskPipeline: bad channels, clippers, ..., RfiMaskExtractor
   variance estimation, detrender
   weights                <-----------  dedispersion file
   ChimeDedisperser       <-----------

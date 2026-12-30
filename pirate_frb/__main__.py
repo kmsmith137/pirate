@@ -2001,7 +2001,8 @@ def _add_pipeline_args(parser):
     parser.add_argument('pipeline', metavar='PIPELINE_YML',
                         help='a pipeline file (e.g. configs/chimefrb/pipeline_fake_bonsai.yml; see configs/chimefrb/README.md)')
     parser.add_argument('--rfi', default=None, metavar='FILE',
-                        help="the rfi file, which replaces '{include: rfi}' in the pipeline file (default: the pipeline file's default_files.rfi)")
+                        help="the rfi file, which has the transforms of the pipeline file's RfiMaskPipeline (default: the pipeline"
+                             " file's default_files.rfi)")
     parser.add_argument('--dedispersion', default=None, metavar='FILE',
                         help="the dedispersion config, e.g. configs/chimefrb/dedisperser_nosb.yml (default: the pipeline file's"
                              " default_files.dedispersion; if that is null, as in most files in configs/chimefrb/, the flag is required)")

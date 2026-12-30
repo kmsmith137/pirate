@@ -1,6 +1,6 @@
 # Created with: pirate_frb cfrb json2yaml misc/chimefrb/configs/21-03-07-low-latency-uniform-badchannel-mask-noplot.json --nbeams 1 --nfreq 16384 --nfreq-rfi 1024 --nt-unpadded 4096 --nt-postpadding 0 -w 130
 
-# The RFI removal that the CHIME FRB search ran on 2021-03-07. An rfi file, for {include: rfi} in a pipeline file
+# The RFI removal that the CHIME FRB search ran on 2021-03-07. An rfi file, for default_files.rfi in a pipeline file
 # (README.md in this directory). Converted from the search's own json file with the command above.
 #
 # A list of bad channels, then 108 clippers in 12 rounds of 9, with two detrenders in the middle (after round 6). Works
