@@ -707,6 +707,200 @@ kernels.
 
 \clearpage
 
+\section{The grouper}
+\label{sec:grouper}
+
+A bright burst puts many elements of the coarse SNR arrays (\S\ref{ssec:dedispersion_output_arrays})
+above threshold, in several trees. The {\em grouper} reduces the coarse SNR arrays to a short list
+of {\em events}, ideally one per burst. Pirate's default is the {\em bowtie grouper} (class
+\verb|GpuBowtieGrouper|), which runs on the GPU right after the dedisperser.
+
+\subsection{The bowtie grouper}
+\label{ssec:bowtie_grouper}
+
+We refer to an element of a coarse SNR array as a {\em cell}. The rule is simple:
+{\bf a cell is an event if its SNR is above threshold, and larger than the SNR of every other cell in
+a ``bowtie'' around it.}
+Let $\delta d$ be an offset in DM (in rows of the array), and $\delta t$ an offset in arrival time
+(in columns). The bowtie is the set of offsets with
+\begin{equation}
+|\delta d| \le R_b
+  \hspace{1cm} \mbox{and} \hspace{1cm}
+\min(0,\delta d) - W_b \; \le \; \delta t \; \le \; \max(0,\delta d) + W_b
+\label{eq:bowtie}
+\end{equation}
+where $R_b$ and $W_b$ are the config params \verb|dm_reach| and \verb|waist_bins| (Figure \ref{fig:bowtie}).
+
+To see where this shape comes from, recall that arrival times are defined at the lowest radio frequency
+in the tree, and that one row and one column correspond to the same delay (since $D_{\rm ds} = T_{\rm ds}$).
+If a burst is detected at the wrong DM, then the trial dispersion track must still cross the
+burst's track somewhere in the band. If the tracks cross at the lowest frequency, then $\delta t = 0$.
+If they cross at the highest frequency, then $\delta t = \delta d$. Crossings in between fill the bowtie.
+The waist $W_b$ allows for the width of the pulse.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  x=5mm, y=5mm, font=\footnotesize,
+  dim/.style={{Latex[length=1.6mm]}-{Latex[length=1.6mm]}, semithick},
+  ax/.style={-{Latex[length=1.8mm]}, semithick}
+]
+% The bowtie for R_b=5, W_b=1. Cell (dt,dd) is the unit square centered at (dt,dd).
+\foreach \dd in {-5,...,5} {
+  \pgfmathtruncatemacro{\tlo}{min(0,\dd)-1}
+  \pgfmathtruncatemacro{\thi}{max(0,\dd)+1}
+  \foreach \dt in {\tlo,...,\thi}
+    \fill[blue!18] (\dt-0.5,\dd-0.5) rectangle (\dt+0.5,\dd+0.5);
+}
+\draw[black!25, very thin, shift={(-0.5,-0.5)}, xstep=1, ystep=1] (-7,-6) grid (8,7);
+\fill[orange!90!black] (-0.5,-0.5) rectangle (0.5,0.5);
+
+% The two extreme lines, where the tracks cross at the lowest or highest frequency.
+\draw[dashed, semithick] (0,-6.2) -- (0,6.2);
+\draw[dashed, semithick] (-6.2,-6.2) -- (6.2,6.2);
+\node[anchor=south] at (-0.6,6.6) {$\delta t = 0$};
+\node[anchor=south] at (6.6,6.6) {$\delta t = \delta d$};
+
+% Dimensions.
+\draw[dim] (-2.2,0.5) -- node[left] {$R_b$} (-2.2,5.5);
+\draw[dim] (0.5,-1.1) -- node[below] {$W_b$} (1.5,-1.1);
+
+% Axes.
+\draw[ax] (-7.5,-7.4) -- node[below] {arrival time (columns)} (7.5,-7.4);
+\draw[ax] (-8.4,-6.5) -- node[above, rotate=90] {DM (rows)} (-8.4,6.5);
+\end{tikzpicture}
+\caption{The bowtie (blue) around a cell (orange), for $R_b=5$ and $W_b=1$. (The default is $R_b=16$ and
+$W_b=2$.) The cell is an event if it is above threshold, and no blue cell has larger SNR.
+On the dashed lines, the trial dispersion track crosses the burst's track at the lowest radio
+frequency ($\delta t = 0$) or the highest radio frequency ($\delta t = \delta d$).}
+\label{fig:bowtie}
+\end{figure}
+
+\par\noindent
+Two more details:
+\begin{itemize}
+\item {\bf Multiple trees.} Consider two trees with the same early trigger level $e$, and adjacent DM ranges
+(i.e.\ $\gamma$ and $\gamma+1$). A bowtie near the boundary extends into the other tree. If the cell sizes differ,
+then the comparison is done on the coarser tree's grid.
+Trees with different $e$ are never compared, so a burst can produce one event for each value of $e$.
+\item {\bf Latency.} A cell can't be an event until its whole bowtie has arrived, which takes
+$(R_b+W_b)$ columns. (Near a boundary with a tree whose cells are twice as large, $2(R_b+W_b)$ columns.)
+\end{itemize}
+
+\subsection{Config parameters}
+\label{ssec:grouper_params}
+
+The grouper is specified by an optional block in the dedispersion config file (no block means no grouper):
+\begin{verbatim}
+  grouper:
+    type: bowtie
+    snr_threshold: 9.0
+    dm_reach: 16
+    waist_bins: 2
+    max_events_per_beam: 10
+\end{verbatim}
+\begin{itemize}
+\item \verb|type|: which grouper to use. The parameters below are for \verb|bowtie|.
+\item \verb|snr_threshold|: minimum SNR of an event.
+\item \verb|dm_reach|: the half-height $R_b$ of the bowtie, in DM rows ($0 \le R_b \le 32$). Increasing it gives fewer
+duplicate events per burst, but a faint burst is more likely to be hidden by a brighter one nearby, and
+the latency increases.
+\item \verb|waist_bins|: the half-width $W_b$ of the bowtie in the cell's own row, in time columns ($0 \le W_b \le 16$).
+Increasing it has similar effects, for duplicates which are offset in time.
+\item \verb|max_events_per_beam|: maximum number of events per beam per time chunk (from 1 to 32). If there are
+more, then only the ones with highest SNR are kept. This limits the output during RFI storms.
+\end{itemize}
+Note that $R_b$ and $W_b$ are in units of each tree's own cells, so the bowtie is physically larger in
+trees with coarser cells.
+
+\subsection{Comparison with other groupers}
+\label{ssec:grouper_comparison}
+
+Table \ref{tab:groupers} compares groupers on 400 simulated bursts, with SNR 10--100 and DM $<2900$, in
+Gaussian noise. (For details, see \verb|misc/grouper_injections/README.md|.) The groupers are:
+\begin{itemize}
+\item {\bf fixed$(R_b,W_b)$}: the bowtie grouper of \S\ref{ssec:bowtie_grouper}, with
+\verb|max_events_per_beam|=32.
+\item {\bf two\_stage}: Matteo Trudu's grouper, which finds peaks in each tree separately using a small bowtie
+($R_b=8$, $W_b=1$), then clusters the peaks from all trees into events.
+\item {\bf Adaptive bowties}: the other rows use a different bowtie for each cell, based on its argmax token.
+(Two cells are compared if either one is in the other's bowtie.)
+The motivation is that a pulse of width $w$, detected in a fraction $\phi$ of the tree's frequency band, stays bright
+over a range of delays of order $w/\phi$. The bowtie of each cell, in units of time, is:
+\begin{center}
+\small
+\begin{tabular}{l l l}
+\toprule
+ & DM reach & waist \\
+\midrule
+adaptive$(\rho,\omega)$ & $\rho\, w/\phi + h$ & $\omega w + h$ \\
+adaptive\_floor & same with $\rho=1.5$, but at least $8h$ & same with $\omega=2$ \\
+width\_only$(\rho,\omega)$ & $\rho\, w/\phi_{\rm min} + h$ & $\omega w + h$ \\
+uniform & $1.5\, w_{\rm max}/\phi_{\rm min} + h$ & $2 w_{\rm max} + h$ \\
+snr\_scaled & $\min\big(1.5\,(w/\phi) \max({\rm SNR}/8,\,1),\; \mbox{3 s}\big) + h$ & $2w+h$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+where $h$ is the cell size, $w_{\rm max}$ is the largest pulse width searched, and $\phi_{\rm min}$ corresponds to the
+narrowest subband searched.
+\end{itemize}
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{l c c c c c c c}
+\toprule
+ & near & any & any extra & max events & & pairs resolved & lag \\
+Grouper & dup & extra & (Euclidean) & per burst & missed & (broad / narrow) & (s) \\
+\midrule
+fixed(8,1) & 10.8\% & 29.7\% & 14.7\% & 105 & 1.7\% & 0.90 / 0.85 & 1.15 \\
+{\bf fixed(16,2)} [default] & {\bf 1.7\%} & {\bf 21.3\%} & {\bf 9.8\%} & {\bf 39} & {\bf 1.7\%} & {\bf 0.90 / 0.85} & {\bf 2.30} \\
+fixed(32,3) & 0.2\% & 13.6\% & 5.5\% & 20 & 1.7\% & 0.78 / 0.75 & 4.47 \\
+\midrule
+two\_stage & 17.7\% & 33.6\% & 17.6\% & 133 & 1.7\% & 0.93 / 0.85 & 2.04 \\
+\midrule
+adaptive(1,2) & 2.1\% & 19.6\% & 7.9\% & 22 & 1.7\% & 1.00 / 0.82 & 1.12 \\
+adaptive(1.5,2) & 1.0\% & 16.1\% & 6.2\% & 15 & 1.9\% & 1.00 / 0.80 & 1.50 \\
+adaptive(2,2) & 0.3\% & 13.5\% & 5.1\% & 11 & 1.9\% & 1.00 / 0.72 & 1.88 \\
+adaptive(3,2) & 0.2\% & 10.0\% & 3.8\% & 8 & 2.1\% & 1.00 / 0.68 & 2.65 \\
+adaptive\_floor & 0.9\% & 15.9\% & 6.0\% & 15 & 1.9\% & 0.90 / 0.80 & 1.50 \\
+width\_only(1,2) & 0.2\% & 15.9\% & 6.1\% & 16 & 1.7\% & 0.95 / 0.72 & 1.12 \\
+width\_only(1.5,2) & 0.2\% & 12.8\% & 4.8\% & 13 & 1.9\% & 0.95 / 0.68 & 1.50 \\
+uniform & 0.2\% & 12.8\% & 4.8\% & 13 & 1.9\% & 0.70 / 0.62 & 1.50 \\
+snr\_scaled & 0.3\% & 15.0\% & 5.4\% & 13 & 2.1\% & 1.00 / 0.70 & 3.35 \\
+\bottomrule
+\end{tabular}
+\caption{Comparison of groupers on simulated bursts, for the CHORD config {\tt chord\_sb2\_et.yml}, with SNR threshold 8.
+Lower is better, except for ``pairs resolved''.
+{\em Near dup}: fraction of bursts with more than one event within 2.5 s and 40 pc\,cm$^{-3}$ of the burst.
+{\em Any extra}: fraction with more than one event anywhere, including fragments far from the burst.
+{\em Euclidean}: the same, with bursts reweighted to a Euclidean SNR distribution.
+{\em Missed}: fraction of bursts with ${\rm SNR} \ge 10$ and no event nearby.
+{\em Pairs resolved}: fraction of close pairs of bursts which give two events, for broadband / narrowband bursts.
+{\em Lag}: maximum time the grouper waits before reporting an event.
+(Each early trigger level is counted separately, i.e.\ ``burst'' means a (burst, $e$) pair.)}
+\label{tab:groupers}
+\end{table}
+
+\par\noindent
+Our conclusions are:
+\begin{itemize}
+\item {\bf The simple bowtie beats the two-stage grouper.} With the default parameters, near duplicates are
+10 times less common (1.7\% versus 17.7\%), and there are fewer extra events of any kind.
+The two groupers miss the same fraction of bursts, and are nearly equal at resolving pairs.
+\item {\bf Some of the adaptive bowties may beat the simple bowtie.} For example, width\_only(1.5,2) has fewer
+duplicates and a shorter lag, although it resolves fewer narrowband pairs (0.68 versus 0.85).
+However, the adaptive bowties would be more challenging to implement on the GPU (so far, we only have a
+CPU reference implementation), since each cell has its own bowtie. Computational cost may also be an issue, since
+the largest bowties are larger than the ones we use now: for $\rho=1.5$, the DM reach can be $\sim$70 rows in the
+$\gamma=0$ tree, versus 16 for the default. For comparison, the simple bowtie is very fast: $\sim$0.1\% of real time
+for 60 CHORD beams on an L40S GPU, and $<1$\% in the worst case.
+\end{itemize}
+One caveat: since the simulations use Gaussian noise, there were no false events, and we don't know how the groupers
+compare in the presence of RFI.
+
+\clearpage
+
 \section{Implementation}
 
 \subsection{Non-recursive formulation of tree dedispersion}
@@ -1601,6 +1795,14 @@ $d_{\rm min}$, $d_{\rm max}$ & full-band delay range searched by a tree, in time
 {\tt ndm\_out}, {\tt nt\_out} & shape of the {\tt coarse\_snr} and {\tt argmax\_token} arrays & \ref{sssec:output_shapes} \\
 $\Theta_{\bar d \bar t}$ & {\tt argmax\_token} array, with $0 \le \bar d < {\tt ndm\_out}$ and $0 \le \bar t < {\tt nt\_out}$ & \ref{sssec:argmax_token} \\
 $D_{\rm core}$, $c$ & internal time-downsampling factor of the peak-finding kernel; token field $\log_2(D_{\rm core})+1$ & \ref{sssec:argmax_token} \\
+}
+
+\notationtable{The grouper.}{
+$\delta d$, $\delta t$ & offset between two cells of a coarse SNR array, in DM rows and time columns & \ref{ssec:bowtie_grouper} \\
+$R_b$, $W_b$ & {\tt dm\_reach}, {\tt waist\_bins}: half-height of the bowtie, and half-width of its waist & \ref{ssec:bowtie_grouper} \\
+$h$ & size of a cell, in units of time (the same on both axes) & \ref{ssec:grouper_comparison} \\
+$w$, $\phi$ & a cell's pulse width, and its subband as a fraction of the tree's band (from its argmax token) & \ref{ssec:grouper_comparison} \\
+$\rho$, $\omega$ & params of the adaptive bowties & \ref{ssec:grouper_comparison} \\
 }
 
 \notationtable{Implementation.}{
