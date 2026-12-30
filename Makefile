@@ -361,6 +361,7 @@ LIB_SRCFILES = \
   src_lib/utils.cpp \
   src_lib/varmap.cpp \
   src_lib/XEngineMetadata.cpp \
+  src_lib/chimefrb/AspirationalVarianceEstimator.cu \
   src_lib/chimefrb/AssembledChunk.cpp \
   src_lib/chimefrb/AssembledChunkReader.cpp \
   src_lib/chimefrb/BadChannelMask.cu \
@@ -449,6 +450,7 @@ PYFILES = \
   pirate_frb/chimefrb/AssembledChunkReader.py \
   pirate_frb/chimefrb/BonsaiMaskFillingKernel.py \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
+  pirate_frb/chimefrb/ReferenceAspirationalVarianceEstimator.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
   pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py \
   pirate_frb/chimefrb/ReferenceCautiousDetrender.py \
@@ -491,6 +493,7 @@ PYFILES = \
   pirate_frb/chimefrb/acquisition.py \
   pirate_frb/chimefrb/utils.py \
   pirate_frb/chimefrb/test_acquisition.py \
+  pirate_frb/chimefrb/test_aspirational_variance_estimator.py \
   pirate_frb/chimefrb/test_assembled_chunk.py \
   pirate_frb/chimefrb/test_assembled_chunk_reader.py \
   pirate_frb/chimefrb/test_badchannel_mask.py \
@@ -697,6 +700,7 @@ HFILES = \
   include/pirate/XEngineMetadata.hpp \
   include/pirate/YamlFile.hpp \
   include/pirate/loose_ends/avx256_downsample.hpp \
+  include/pirate/chimefrb/AspirationalVarianceEstimator.hpp \
   include/pirate/chimefrb/AssembledChunk.hpp \
   include/pirate/chimefrb/AssembledChunkReader.hpp \
   include/pirate/chimefrb/BadChannelMask.hpp \

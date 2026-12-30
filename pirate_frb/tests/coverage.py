@@ -1872,6 +1872,24 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('a channel below the floor in the next lookback', sum(r['floor on the lookback'] for r in recs), len(recs), (35, 90),
              'the factor must be kept, not computed again')
 
+    # ---- The aspirational pipeline's variance estimator (test_aspirational_variance_estimator)
+
+    from ..chimefrb import test_aspirational_variance_estimator as avt
+
+    rep.section('chimefrb.test_aspirational_variance_estimator: random_estimator_stream(), check_estimator_stream()',
+                subtitle=f'the blocks of {nwin} streams through the kernels', consumer='test --cfrb: test_aspirational_variance_estimator')
+    recs = []
+    for _ in range(nwin):
+        avt.check_estimator_stream(avt.random_estimator_stream(rng), measure=recs)
+    rep.rate('no usable V in the block', sum(r['empty'] for r in recs), len(recs), (3, 35), 'V = W = 0, and no medians')
+    rep.rate('more than half of the vbins usable', sum(r['usable'] > 0.5 for r in recs), len(recs), (15, 60), 'ordinary data')
+    rep.rate('a vbin with good samples and V = 0', sum(r['sigma_rule'] for r in recs), len(recs), (60, 98), 'the relative error is above max_sigma')
+    rep.rate('V is the lowest possible value somewhere', sum(r['limited'] for r in recs), len(recs), (55, 97), 'instead of the line')
+    rep.rate('a vbin below the local limit', sum(r['local_rule'] for r in recs), len(recs), (35, 85), 'V > 0 and W = 0')
+    rep.rate('a vbin below the limit of the band only', sum(r['band_rule'] for r in recs), len(recs), (8, 45), 'the same')
+    rep.rate('more than 1% of the times skipped', sum(r['skipped'] > 0.01 for r in recs), len(recs), (0, 20),
+             'sigma is at the threshold, so nothing is compared')
+
     # ---- Large windows (test_joint_detrender_large, test_mask_filling_large)
 
     nlarge = max(1, nwin // 4)

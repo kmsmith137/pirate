@@ -3,7 +3,8 @@
 
 // Kernels for the transforms that detrend a block and fill its RFI mask with noise
 // (MaskFillingJointDetrender.cu, CautiousDetrender.cu): what runs before the fit whose output form is jd_out_fill or jd_out_fill_scaled
-// (JointDetrenderKernels.hpp). Internal: nothing else should include this.
+// (JointDetrenderKernels.hpp). And AspirationalVarianceEstimator.cu, which only uses mf_launch_median(). Internal: nothing else
+// should include this.
 //
 // That fit has inverse-variance weights 1/Nhat, with Nhat an estimate of each channel's noise variance V that can't
 // be arbitrarily small. It is made to data to which simulated noise has been added, of variance 2 Nhat - V, which

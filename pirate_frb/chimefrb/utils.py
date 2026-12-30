@@ -5,10 +5,11 @@ yaml/json file functions. Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`
 RFI mask.
 
 WHAT A TRANSFORM IS. A subclass of :class:`GpuTransform`, which is anything a
-:class:`Pipeline` or :class:`RfiMaskPipeline` can run. Eleven are C++, on that class directly:
+:class:`Pipeline` or :class:`RfiMaskPipeline` can run. Twelve are C++, on that class directly:
 the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
 GpuPolynomialDetrender, GpuSplineDetrender), GpuNestedBoxClipper, GpuJointDetrender,
-BonsaiMaskFiller, MaskFillingJointDetrender, CautiousVarianceEstimator and CautiousDetrender. A transform written in python subclasses :class:`GpuPythonTransform`, which
+BonsaiMaskFiller, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender and
+AspirationalVarianceEstimator. A transform written in python subclasses :class:`GpuPythonTransform`, which
 is plain python on top of it -- ``ExamplePythonTransform`` (the worked example) and anything a
 user writes. ``GpuPythonTransform``'s docstring says how. A transform that RUNS other
 transforms subclasses :class:`GpuContainerBase` one level further down: the two pipeline
@@ -99,8 +100,8 @@ SERIALIZATION.
   *, dt_sample=None, seed=None)`` for the two mask fillers (:class:`BonsaiMaskFiller`,
   :class:`MaskFillingJointDetrender`), only ``dt_sample`` for :class:`GpuNestedBoxClipper` and
   :class:`CautiousVarianceEstimator`, and only
-  ``dedispersion_config`` for :class:`BonsaiSnrmapWeights`, :class:`CautiousSnrmapWeights` and :class:`ChimeDedisperser`, and all
-  three for :class:`CautiousDetrender`; a
+  ``dedispersion_config`` for :class:`BonsaiSnrmapWeights`, :class:`CautiousSnrmapWeights` and :class:`ChimeDedisperser`, both of
+  these for :class:`AspirationalVarianceEstimator`, and all three for :class:`CautiousDetrender`; a
   container's factory takes the whole context and passes it on (:func:`transform_from_yaml_dict`, which hands each
   factory what it takes).
 - ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is
@@ -131,6 +132,30 @@ from ..utils import atomic_print
 # The CHIME band, which the legacy json never recorded: rf_pipelines' badchannel_mask read
 # it from the stream at bind time. GpuBadChannelMask.from_json_dict() assumes it.
 CHIME_FREQ_RANGE = (400.0, 800.0)
+
+
+def channel_frequencies(dedispersion_config):
+    """The center of each frequency channel of CHIME's data, in MHz.
+
+    CHIME's data have the highest frequency first. (A DedispersionConfig counts channels from the lowest frequency.)
+
+    Parameters
+    ----------
+    dedispersion_config : DedispersionConfig
+        Only its frequency zones are used. There can be more than one.
+
+    Returns
+    -------
+    numpy.ndarray
+        Float64, shape (nfreq,), decreasing.
+    """
+    zone_nfreq = np.asarray(dedispersion_config.zone_nfreq, dtype=np.int64)
+    edges = np.asarray(dedispersion_config.zone_freq_edges, dtype=np.float64)
+    if (len(zone_nfreq) == 0) or (len(edges) != len(zone_nfreq) + 1):
+        raise ValueError(f'channel_frequencies: the dedispersion config has zone_nfreq={list(zone_nfreq)} and'
+                         f' zone_freq_edges={list(edges)}')
+    first = np.concatenate([[0], np.cumsum(zone_nfreq)])          # first channel of each zone, counted from the lowest frequency
+    return np.interp(np.arange(first[-1]) + 0.5, first, edges)[::-1].copy()
 
 
 def source_configs_dir():

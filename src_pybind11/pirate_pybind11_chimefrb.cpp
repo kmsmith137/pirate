@@ -30,6 +30,8 @@
 //   - MaskFillingJointDetrender: as BonsaiMaskFiller, and launch_for_test() gets a python form.
 //   - CautiousVarianceEstimator: the same, but only with yaml_context_keys = ('dt_sample',).
 //   - CautiousDetrender: the same, with yaml_context_keys = ('dt_sample', 'seed', 'dedispersion_config').
+//   - AspirationalVarianceEstimator: __init__ converts its arguments, and the yaml pair is added, with
+//     yaml_context_keys = ('dt_sample', 'dedispersion_config').
 //   - PipelineContext: poison_for_test() converts stream=None to the current cupy stream.
 //
 // Three classes are the exception, none of them part of the transform interface -- they are
@@ -60,6 +62,7 @@
 #include <pybind11/stl.h>
 #include <ksgpu/pybind11.hpp>
 
+#include "../include/pirate/chimefrb/AspirationalVarianceEstimator.hpp"
 #include "../include/pirate/chimefrb/AssembledChunk.hpp"
 #include "../include/pirate/chimefrb/AssembledChunkReader.hpp"
 #include "../include/pirate/chimefrb/BadChannelMask.hpp"
@@ -1493,6 +1496,114 @@ void register_chimefrb_bindings(pybind11::module &m)
             "the stages' durations in milliseconds (names: stage_names()).")
 
         .def_static("stage_names", &CautiousDetrender::stage_names)
+        ;
+
+    // AspirationalVarianceEstimator: Python injections in cpp_transforms.py (the constructor's argument
+    // conversion, the yaml methods and yaml_context_keys; see the top of this file).
+    py::class_<AspirationalVarianceEstimator, GpuTransform>(m, "AspirationalVarianceEstimator",
+        "Estimates the noise variance V of every channel, every 32 samples, from the raw data, and decides\n"
+        "how much weight W every channel gets in the search. ``launch()`` creates the globals ``V`` and ``W``, for\n"
+        "later transforms that detrend and dedisperse the data. It doesn't change the intensity or the RFI\n"
+        "mask. It is usually an element of a pipeline file, and constructed by :class:`ChimePipelineConfig`.\n"
+        "\n"
+        "The noise can change quickly, for example if a bright source drifts through the beam, or if RFI comes\n"
+        "and goes. So V at one moment only depends on the data within 0.8 seconds of it (if ``max_drift`` is 0.5),\n"
+        "and there is no running average. Where V is missing, or not reliable, W is 0, which means that the data\n"
+        "are not used.\n"
+        "\n"
+        "Below, a *vbin* is one channel and 32 samples. Per beam:\n"
+        "\n"
+        "1. The scatter of the good samples in each vbin around their own mean. (So there is no need to\n"
+        "   detrend first: the baseline changes little within 32 samples.)\n"
+        "2. V is the value of a straight line in time, fitted to these numbers in the same channel. The line covers\n"
+        "   ``0.4/max_drift`` seconds on each side of the vbin. V is never below the lowest value that is\n"
+        "   possible if the noise changes by at most a fraction ``max_drift`` per second.\n"
+        "3. ``W = (f/f_mid)^alpha / V``, where f is the frequency of the channel, and ``f_mid`` the geometric mean\n"
+        "   of the band's edges. This is the best weight for a burst with intensity proportional to\n"
+        "   ``f^alpha``.\n"
+        "\n"
+        "**Zero-weighting.** A vbin has W = 0 in these cases:\n"
+        "\n"
+        "- It has less than two good samples, or a good sample is NaN or infinite, or there is no usable V (then\n"
+        "  V = 0 too).\n"
+        "- The relative error of V, which follows from the number of good samples near the vbin, is ``max_sigma``\n"
+        "  or more (then V = 0 too).\n"
+        "- V is too low for a channel that receives the sky: less than ``min_V_local`` times the median of V\n"
+        "  over the channels within 12.5 MHz, or less than ``min_V_band`` times the median over the band. Here V\n"
+        "  keeps its value, but no transform should use it: look at W.\n"
+        "\n"
+        ":class:`~pirate_frb.chimefrb.ReferenceAspirationalVarianceEstimator` states the operation exactly.\n"
+        "\n"
+        "**The globals** ``V`` and ``W`` have shape (nbeams, nfreq, (nt_lookback + nt_padded)//32), float32. They start\n"
+        "``nt_lookback`` samples BEFORE the block, unlike the ``V`` of other transforms: a detrender that also uses\n"
+        "the data before the block needs weights there. Element [b,f,i] is for the samples\n"
+        "``32*i - nt_lookback`` to ``32*i - nt_lookback + 31`` of the block. W doesn't contain the RFI mask: a masked\n"
+        "sample can have W > 0. :class:`BonsaiMaskFiller`, :class:`MaskFillingJointDetrender` and\n"
+        ":class:`CautiousVarianceEstimator` also create a global ``V``, so a chain can have only one of the four.\n"
+        "\n"
+        "**Start of a stream.** Before the first block, V = W = 0. The first vbins of the first block are\n"
+        "already used, although their lines have data on one side only.\n"
+        "\n"
+        "**Geometry:** ``nfreq`` is a multiple of 64 and ``nt_lookback`` a multiple of 32. The block must be long\n"
+        "enough: ``nt_lookback/32 + line_halfwidth <= nt_unpadded/32``. A range of 25 MHz can have at most 1024\n"
+        "channels (CHIME's 16384 channels are just wide enough).\n"
+        "\n"
+        "In a yaml file, the length of a time sample and the band come from the reader (from the pipeline's\n"
+        "dedispersion file, which must have a single frequency zone). Every key is required::\n"
+        "\n"
+        "    class_name: AspirationalVarianceEstimator\n"
+        "    nt_lookback: 512         # V and W start this many samples before the block\n"
+        "    max_drift: 0.5           # fastest change of the noise by a source, as a fraction per second\n"
+        "    max_sigma: 0.15          # W = 0 if the relative error of V is this large\n"
+        "    min_V_local: 0.1         # W = 0 if V is less than this times the median within 12.5 MHz\n"
+        "    min_V_band: 0.0003       # the same, for the median over the band\n"
+        "    alpha: -1.0              # spectrum of the bursts to look for: f^alpha\n"
+        "    prelude_timescale: 60.0  # seconds until the chain has settled\n"
+        "\n"
+        "``nt_lookback`` must be what the detrender needs. ``prelude_timescale`` is not used by the transform,\n"
+        "and V itself settles in the first block. It tells the driver how long the transforms before this one\n"
+        "need (see :class:`GpuTransform`).\n"
+        "\n"
+        "Attributes (read-only):\n"
+        "\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
+        "  :class:`GpuTransform`.\n"
+        "- ``dt_sample``, ``nt_lookback``, ``max_drift``, ``max_sigma``, ``min_V_local``, ``min_V_band``, ``alpha``,\n"
+        "  ``prelude_timescale``, ``freq_range`` -- the constructor arguments.\n"
+        "- ``line_halfwidth`` (int) -- the line at vbin i is fitted to the vbins from ``i - line_halfwidth`` to\n"
+        "  ``i + line_halfwidth``. 25 for CHIME.\n"
+        "- ``nfreq_local`` (int) -- the number of channels in a local median. 1024 for CHIME.\n"
+        "- ``pa_local_median``, ``pa_band_median`` (:class:`PipelineArray`) -- the medians, scratch arrays of shape\n"
+        "  (nbeams, nfreq/64, nt) and (nbeams, 1, nt), where nt is the time length of V. For tests.\n")
+
+        .def(py::init<long, long, long, long, long, double, long, double, double, double, double, double, double,
+                      std::pair<double,double>>(),
+            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"), py::arg("nt_postpadding"),
+            py::arg("dt_sample"), py::arg("nt_lookback"), py::arg("max_drift"), py::arg("max_sigma"), py::arg("min_V_local"),
+            py::arg("min_V_band"), py::arg("alpha"), py::arg("prelude_timescale"), py::arg("freq_range"),
+            "Create an AspirationalVarianceEstimator (the C++ constructor; the python one is in\n"
+            "cpp_transforms.py).\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: on arguments that the class does not accept (see the class docstring).")
+
+        .def_readonly("dt_sample", &AspirationalVarianceEstimator::dt_sample)
+        .def_readonly("nt_lookback", &AspirationalVarianceEstimator::nt_lookback)
+        .def_readonly("max_drift", &AspirationalVarianceEstimator::max_drift)
+        .def_readonly("max_sigma", &AspirationalVarianceEstimator::max_sigma)
+        .def_readonly("min_V_local", &AspirationalVarianceEstimator::min_V_local)
+        .def_readonly("min_V_band", &AspirationalVarianceEstimator::min_V_band)
+        .def_readonly("alpha", &AspirationalVarianceEstimator::alpha)
+        .def_readonly("prelude_timescale", &AspirationalVarianceEstimator::prelude_timescale)
+        .def_readonly("freq_range", &AspirationalVarianceEstimator::freq_range)
+        .def_readonly("line_halfwidth", &AspirationalVarianceEstimator::line_halfwidth)
+        .def_readonly("nfreq_local", &AspirationalVarianceEstimator::nfreq_local)
+        .def_property_readonly("pa_local_median", [](const AspirationalVarianceEstimator &self) { return PipelineArray<void> (self.pa_local_median); })
+        .def_property_readonly("pa_band_median", [](const AspirationalVarianceEstimator &self) { return PipelineArray<void> (self.pa_band_median); })
+
+        .def_static("time_selected", &AspirationalVarianceEstimator::time_selected,
+            py::call_guard<py::gil_scoped_release>(),
+            "Run a timing benchmark at CHIME's geometry (called via 'python -m pirate_frb time --cfrb')")
         ;
 
     // BonsaiMaskFiller: Python injections in cpp_transforms.py (the constructor's argument

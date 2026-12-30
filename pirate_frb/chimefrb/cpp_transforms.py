@@ -9,9 +9,10 @@ and launch_masked(), the yaml / legacy-json
 methods of the five ported RFI transforms, the yaml methods of GpuNestedBoxClipper, the
 constructor checks and yaml methods of GpuJointDetrender (these two are not ports, and have no
 legacy json form), and the constructor and yaml methods of the two mask fillers, BonsaiMaskFiller
-and MaskFillingJointDetrender, and of CautiousVarianceEstimator and CautiousDetrender. Some yaml
-factories take values from the chain reader: dt_sample (these four and GpuNestedBoxClipper), the seed
-(the mask fillers and CautiousDetrender) and the dedispersion config (CautiousDetrender).
+and MaskFillingJointDetrender, and of CautiousVarianceEstimator, CautiousDetrender and
+AspirationalVarianceEstimator. Some yaml factories take values from the chain reader: dt_sample (these
+five and GpuNestedBoxClipper), the seed (the mask fillers and CautiousDetrender) and the dedispersion
+config (CautiousDetrender and AspirationalVarianceEstimator).
 
 The injections are small and all follow one pattern, so they live together here rather than
 one per class. The numpy reference for each class -- which is the interesting code, and much
@@ -32,7 +33,7 @@ chain, and the mask-filling kernel is what the transform BonsaiMaskFiller (here)
 
 import ksgpu
 
-from ..pirate_pybind11 import (BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, GpuBadChannelMask, GpuIntensityClipper,
+from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, GpuBadChannelMask, GpuIntensityClipper,
                                GpuJointDetrender, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                                GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel, MaskFillingJointDetrender,
                                PipelineArray, PipelineContext)
@@ -1114,6 +1115,21 @@ class CautiousVarianceEstimatorInjections:
 # dt_sample, the seed and the dedispersion config, for the band, from the chain reader (yaml_context_keys).
 
 
+def _freq_range_from_config(name, dedispersion_config, nfreq):
+    """The band (lowest, highest) in MHz, for a transform whose channels have equal widths.
+
+    Raises ValueError if the config is None, or doesn't have a single frequency zone of ``nfreq`` channels. ``name`` is the
+    transform's class name, for the message."""
+    if dedispersion_config is None:
+        raise ValueError(f'{name}.from_yaml_dict: needs the dedispersion config, for the frequencies of the'
+                         f' channels (the dedispersion_config= argument of the reader)')
+    (zones, edges) = (list(dedispersion_config.zone_nfreq), list(dedispersion_config.zone_freq_edges))
+    if zones != [nfreq]:
+        raise ValueError(f'{name}.from_yaml_dict: expected a dedispersion config with a single frequency zone of'
+                         f' {nfreq} channels, got zone_nfreq={zones}')
+    return tuple(edges)
+
+
 # The yaml keys of CautiousDetrender: its constructor's argument names after the geometry and dt_sample, except freq_range
 # and the seed.
 CAUTIOUS_DETRENDER_YAML_KEYS = ('nt_node', 'nfreq_intervals', 'n_out_timescale', 'mask_fill_variance_floor', 'spectral_index')
@@ -1198,15 +1214,9 @@ class CautiousDetrenderInjections:
         single frequency zone, so that all channels have the same width."""
         cls.check_yaml_keys(d, CAUTIOUS_DETRENDER_YAML_KEYS)
         _check_filler_context('CautiousDetrender', dt_sample, seed)
-        if dedispersion_config is None:
-            raise ValueError('CautiousDetrender.from_yaml_dict: needs the dedispersion config, for the frequencies of the'
-                             ' channels (the dedispersion_config= argument of the reader)')
-        (zones, edges) = (list(dedispersion_config.zone_nfreq), list(dedispersion_config.zone_freq_edges))
-        if zones != [nfreq]:
-            raise ValueError(f'CautiousDetrender.from_yaml_dict: expected a dedispersion config with a single frequency zone of'
-                             f' {nfreq} channels, got zone_nfreq={zones}')
+        freq_range = _freq_range_from_config('CautiousDetrender', dedispersion_config, nfreq)
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
-                   *(d[k] for k in CAUTIOUS_DETRENDER_YAML_KEYS), edges, seed)
+                   *(d[k] for k in CAUTIOUS_DETRENDER_YAML_KEYS), freq_range, seed)
 
     def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None, stream=None):
         """FOR TESTS: :meth:`launch`, which also returns intermediate results.
@@ -1224,3 +1234,91 @@ class CautiousDetrenderInjections:
             stream = cp.cuda.get_current_stream()
         force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
         return self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream_ptr=stream.ptr, force_fail=force_fail)
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# AspirationalVarianceEstimator: the variance of every channel at every moment, and the weights of the search. Its yaml
+# factory takes dt_sample and the dedispersion config, for the band, from the chain reader (yaml_context_keys).
+
+
+# The yaml keys of AspirationalVarianceEstimator: its constructor's argument names after the geometry and dt_sample,
+# except freq_range.
+ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS = ('nt_lookback', 'max_drift', 'max_sigma', 'min_V_local', 'min_V_band', 'alpha',
+                                             'prelude_timescale')
+
+
+@ksgpu.inject_methods(AspirationalVarianceEstimator)
+class AspirationalVarianceEstimatorInjections:
+    # No class docstring here: AspirationalVarianceEstimator's docstring lives in the pybind11 binding
+    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform; this injector converts
+    # the constructor's arguments, and adds the yaml methods (utils.py) with the reader context they take.
+
+    # Save reference to C++ method
+    _cpp_init = AspirationalVarianceEstimator.__init__
+
+    # See GpuTransform's docstring: the chain reader passes these to from_yaml_dict().
+    yaml_context_keys = ('dt_sample', 'dedispersion_config')
+
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, nt_lookback, max_drift, max_sigma,
+                 min_V_local, min_V_band, alpha, prelude_timescale, freq_range):
+        """Create an AspirationalVarianceEstimator.
+
+        Parameters
+        ----------
+        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
+            The geometry (see :class:`GpuTransform`), with the rules of the class docstring.
+        dt_sample : float
+            The length of a time sample, in seconds.
+        nt_lookback : int
+            ``V`` and ``W`` start this many samples before the block: a multiple of 32, can be 0.
+        max_drift : float
+            The fastest change of the noise that a source in the beam can make, as a fraction per second.
+        max_sigma : float
+            ``V`` is not used if its relative error is this large or larger.
+        min_V_local, min_V_band : float
+            In [0, 1): ``V`` is not used if it is less than this times its median over the channels within 12.5 MHz, or
+            over the band. 0 means no test.
+        alpha : float
+            The spectrum of the bursts to look for: intensity proportional to ``f^alpha``.
+        prelude_timescale : float
+            In seconds, 0 for no prelude (see the class docstring).
+        freq_range : (float, float)
+            The band (lowest, highest) in MHz, (400, 800) for CHIME. Channel 0 has the HIGHEST frequency.
+
+        Raises
+        ------
+        ValueError
+            If ``freq_range`` is not a pair.
+        TypeError
+            If another argument is not a number.
+        RuntimeError
+            On the other rules of the class docstring (checked by the C++ constructor).
+        """
+        if len(freq_range) != 2:
+            raise ValueError(f'AspirationalVarianceEstimator: expected freq_range to be a pair (lowest, highest), got {freq_range!r}')
+        self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), dt_sample,
+                       nt_lookback, max_drift, max_sigma, min_V_local, min_V_band, alpha, prelude_timescale, tuple(freq_range))
+
+    def to_yaml_dict(self):
+        """The yaml form (see ``chimefrb.utils``): the class name and the parameters.
+
+        It is without ``dt_sample`` and ``freq_range``, which the reader supplies."""
+        return {'class_name': 'AspirationalVarianceEstimator', 'nt_lookback': int(self.nt_lookback),
+                **{k: float(getattr(self, k)) for k in ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS[1:]}}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None,
+                       dedispersion_config=None):
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+
+        Every key is required, and so are the chain reader's ``dt_sample`` and ``dedispersion_config``: None
+        raises ValueError. The band is the config's. It must have a single frequency zone, so that all
+        channels have the same width."""
+        cls.check_yaml_keys(d, ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS)
+        if dt_sample is None:
+            raise ValueError('AspirationalVarianceEstimator.from_yaml_dict: needs the length of a time sample: pass dt_sample='
+                             ' (in seconds) to the reader (read_yaml_file(), or chimefrb.utils.transform_from_yaml_dict())')
+        freq_range = _freq_range_from_config('AspirationalVarianceEstimator', dedispersion_config, nfreq)
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
+                   *(d[k] for k in ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS), freq_range)
