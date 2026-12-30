@@ -210,11 +210,13 @@ static void _emit_metadata_yaml(ASDF::writer &w, const XEngineMetadata &m, bool 
             "Frequency zones. The observed frequency band is divided into\n"
             "zones; within a zone all channels have the same width, but width\n"
             "may differ between zones.\n"
-            "  zone_nfreq:      number of channels in each zone.\n"
-            "  zone_freq_edges: zone boundary frequencies in MHz; length (len(zone_nfreq) + 1)."
+            "  zone_nfreq:        number of channels in each zone.\n"
+            "  zone_nfreq_coarse: number of coarse channels in each zone (the telescope's channels before upchannelization).\n"
+            "  zone_freq_edges:   zone boundary frequencies in MHz; length (len(zone_nfreq) + 1)."
         ) << YAML::Newline << YAML::Newline;
     }
     w << YAML::Key << "zone_nfreq" << YAML::Value << *_make_int_seq(m.zone_nfreq);
+    w << YAML::Key << "zone_nfreq_coarse" << YAML::Value << *_make_int_seq(m.zone_nfreq_coarse);
     w << YAML::Key << "zone_freq_edges" << YAML::Value << *_make_float_seq(m.zone_freq_edges);
 
     if (verbose) {
@@ -312,7 +314,7 @@ static void _emit_metadata_yaml(ASDF::writer &w, const XEngineMetadata &m, bool 
 }
 
 
-// Inverse of _metadata_to_asdf_group(). Reads the ~17 round-trip-stable
+// Inverse of _metadata_to_asdf_group(). Reads the ~18 round-trip-stable
 // fields back from the sub-group. Does NOT populate freq_channels / beam_ids
 // / beam_positions_{x,y} (those are reconstructed from per-frame data by
 // AssembledFrame::from_asdf), and does NOT call validate() (the returned
@@ -322,6 +324,7 @@ static shared_ptr<XEngineMetadata> _metadata_from_asdf_group(const shared_ptr<AS
     auto m = make_shared<XEngineMetadata>();
     m->version = _read_int(g, "version");
     m->zone_nfreq = _read_int_vec(g, "zone_nfreq");
+    m->zone_nfreq_coarse = _read_int_vec(g, "zone_nfreq_coarse");
     m->zone_freq_edges = _read_float_vec(g, "zone_freq_edges");
     m->beamset = _read_int(g, "beamset");
     // freq_channels / beam_ids / beam_positions_{x,y} reconstructed by caller

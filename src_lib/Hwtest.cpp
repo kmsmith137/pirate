@@ -683,6 +683,7 @@ struct ChimeWorker : public Hwtest::Worker
         // except beams_per_gpu=16 and max_gpu_clag=1000. GPU memory usage is ~30 GB.
         
         dedispersion_config.zone_nfreq = { 16384 };
+        dedispersion_config.zone_nfreq_coarse = { 1024 };
         dedispersion_config.zone_freq_edges = { 400, 800 };
         dedispersion_config.time_sample_ms = 1.0;
         dedispersion_config.toplevel_tree_rank = 15;
@@ -969,7 +970,7 @@ struct SsdWorker : public Hwtest::Worker
             // Create an AssembledFrame for repeated writing, and randomize it:
             // the random bytes are incompressible, so a compressed filesystem
             // can't inflate the measured SSD write throughput.
-            auto xmd = XEngineMetadata::make_fiducial({32768}, {400.0, 800.0}, {0}, 1.0);
+            auto xmd = XEngineMetadata::make_fiducial({32768}, {1024}, {400.0, 800.0}, {0}, 1.0);
             asdf_frame = AssembledFrame::make_uninitialized(xmd, 2048, 0, 0);
             asdf_frame->randomize(/*normalize=*/ false, /*gaussian=*/ false, {}, 0);
             asdf_nbytes = asdf_frame->nfreq * asdf_frame->ntime / 2;

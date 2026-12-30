@@ -37,6 +37,7 @@ def _config_yaml(subband_counts, num_early_triggers, wt_dm_downsampling, wt_time
 
     return f"""
 zone_nfreq: [16384]
+zone_nfreq_coarse: [1024]
 zone_freq_edges: [400, 800]
 time_sample_ms: 0.98304
 toplevel_tree_rank: 15

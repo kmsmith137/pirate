@@ -29,7 +29,17 @@ struct DedispersionConfig
     //   zone_nfreq = {N}      zone_freq_edges={400,800}      one zone, channel width (400/N)
     //   zone_nfreq = {2*N,N}  zone_freq_edges={400,600,800}  width (100/N), (200/N) in lower/upper band
 
+    // The telescope first divides the band into "coarse" channels. Then, in each zone, every coarse channel is divided
+    // into (zone_nfreq / zone_nfreq_coarse) channels of equal width ("upchannelization"), and these are the channels
+    // that the search receives. The ratio must be an integer, and is 1 in a zone without upchannelization. For example:
+    //
+    //   CHIME:  zone_nfreq = {16384}                          zone_nfreq_coarse = {1024}
+    //   CHORD:  zone_nfreq = {8192, 8192, 6144, 4096, 3584}   zone_nfreq_coarse = {256, 512, 768, 1024, 3584}
+    //
+    // Dedispersion doesn't depend on the coarse channels, but RFI removal does.
+
     std::vector<long> zone_nfreq;         // length (nzones)
+    std::vector<long> zone_nfreq_coarse;  // length (nzones), each element divides the element of zone_nfreq
     std::vector<double> zone_freq_edges;  // length (nzones+1), monotone increasing, in MHz.
 
     // Time sample length in milliseconds.

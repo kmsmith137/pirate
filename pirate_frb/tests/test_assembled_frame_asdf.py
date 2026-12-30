@@ -31,9 +31,10 @@ from ..utils import atomic_print
 
 
 def _assert_metadata_unchanged(md1, md2):
-    """Assert the ~17 round-trip-stable fields match exactly."""
+    """Assert the ~18 round-trip-stable fields match exactly."""
     assert md2.version == md1.version
     assert list(md2.zone_nfreq) == list(md1.zone_nfreq)
+    assert list(md2.zone_nfreq_coarse) == list(md1.zone_nfreq_coarse)
     assert list(md2.zone_freq_edges) == list(md1.zone_freq_edges)
     assert md2.beamset == md1.beamset
     assert md2.unix_ns_at_seq_0 == md1.unix_ns_at_seq_0

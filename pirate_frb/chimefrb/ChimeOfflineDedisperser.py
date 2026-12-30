@@ -380,8 +380,7 @@ class ChimeOfflineDedisperser:
         fpc = int(first.fpga_counts_per_sample)
         (free0, total) = cp.cuda.runtime.memGetInfo()
 
-        # The RFI mask has one channel per coarse channel of the data.
-        chain = self.config.build_chain(nfreq_rfi=int(first.nfreq_coarse), classes=self.classes)
+        chain = self.config.build_chain(classes=self.classes)
 
         # The prelude's length is computed from the selected blocks, not the processed ones, so
         # that runs of the same files with and without postpadding have the same prelude.

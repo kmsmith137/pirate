@@ -121,11 +121,12 @@ def _check_random_pipeline(rng, tmp):
     assert (config.pipeline_yaml, config.rfi_yaml, config.dedispersion_yaml) == (pipeline_yaml, rfi_yaml, dd_yaml)
     assert (config.nt_unpadded, config.nt_postpadding, config.seed) == (G[3], G[4], seed), tag
     assert (config.detrender_nt_node, config.detrender_nfreq_intervals) == splines, tag
+    assert (config.nfreq, config.nfreq_rfi) == G[1:3], tag
     assert config.dedispersion_config.to_yaml_string() == dd.to_yaml_string()
     assert config.filenames == dict(pipeline=None, rfi=None, dedispersion=None)
 
     # The chain: a new one in every call.
-    build = lambda **kw: config.build_chain(nfreq_rfi=G[2], classes=TOY_CLASSES, **kw)
+    build = lambda **kw: config.build_chain(classes=TOY_CLASSES, **kw)
     (c1, c2) = (build(), build())
     assert c1 is not c2 and not any(t1 is t2 for (t1, t2) in zip(c1.transforms, c2.transforms))
     for c in (c1, c2):
@@ -178,7 +179,7 @@ def _check_random_pipeline(rng, tmp):
     else:
         config = ChimePipelineConfig.from_files(path('pipeline.yml'), **kw, seed=new_seed)
         assert config.seed == new_seed and config.pipeline_yaml == pipeline_yaml.replace(f'\nseed: {seed} ', f'\nseed: {new_seed} '), tag
-        assert config.build_chain(nfreq_rfi=G[2], classes=TOY_CLASSES).params.seed == new_seed
+        assert config.build_chain(classes=TOY_CLASSES).params.seed == new_seed
         _expect_raise(ValueError, ChimePipelineConfig.from_files, path('pipeline.yml'), **kw, seed=0, match='must not be 0')
 
     return f'{[t["class_name"] for t in transforms]}, rfi file: {rfi_yaml is not None}'
@@ -245,6 +246,9 @@ def _check_errors(tmp):
     _expect_raise(ValueError, make, r=rfi + 'nt_unpadded: 4096\n', match='r.yml: expected an rfi file')
     _expect_raise(ValueError, make, d=dd.replace('dtype: float32', 'dtype: float31'), match='d.yml: ')
     _expect_raise(ValueError, ChimePipelineConfig, good, rfi, dd, {'config': 'x.yml'}, match='expected filenames')
+    zones = lambda nc: ('zone_nfreq: [8192, 8192]\nzone_nfreq_coarse: [%s]\nzone_freq_edges: [400, 600, 800]\n' % nc) + dd[dd.index('time_sample_ms:'):]
+    assert make(d=zones('512, 512')).nfreq_rfi == 1024
+    _expect_raise(ValueError, make, d=zones('512, 256'), match='d.yml: expected the same number of channels per coarse channel')
 
     # The yaml forms of the two transforms that need the dedispersion config.
     ext = '- {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}\n- {class_name: ChimeDedisperser, output_variance: %s, normalized_mean_square: %s}\n'
@@ -325,7 +329,7 @@ def _check_module(rng, tmp):
     (tau, nblocks, npre, ichunk0) = (float(rng.uniform(1.0, 5.0)), 4, 1, 8 * cpb)
     transforms = [{'class_name': 'RunningVariance', 'tau': tau}, {'class_name': 'DumpGlobal', 'array_name': 'running_variance', 'outdir': tmp}]
     config = make_pipeline_config(rng, transforms, cpb * nt, 0, None, dd)
-    _expect_raise(ValueError, config.build_chain, nfreq_rfi=nfreq_coarse, match="unknown transform class_name 'RunningVariance'")
+    _expect_raise(ValueError, config.build_chain, match="unknown transform class_name 'RunningVariance'")
 
     name = f'pirate_cpc_{os.getpid()}_b'
     with open(os.path.join(tmp, name + '.py'), 'w') as f:
@@ -338,7 +342,7 @@ def _check_module(rng, tmp):
         sys.modules.pop(name, None)
     assert [c.__name__ for c in classes] == ['RunningVariance', 'DumpGlobal']
 
-    pipe = ChimePipeline(config.build_chain(nfreq_rfi=nfreq_coarse, classes=classes), 1.0)
+    pipe = ChimePipeline(config.build_chain(classes=classes), 1.0)
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
     avg = np.zeros((1, nfreq))
     with TempChunkFiles(chunks, rng) as filenames:

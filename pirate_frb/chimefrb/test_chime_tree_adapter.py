@@ -67,7 +67,7 @@ def _random_config(rng, max_toplevel_rank=8, gpu_valid=True, single_beam=True):
     """
     config = DedispersionConfig.make_random(max_toplevel_rank=max_toplevel_rank, max_early_triggers=0,
                                             single_beam=single_beam, gpu_valid=gpu_valid)
-    config.zone_nfreq = [int(sum(config.zone_nfreq))]
+    config.zone_nfreq = config.zone_nfreq_coarse = [int(sum(config.zone_nfreq))]
     config.zone_freq_edges = [float(config.zone_freq_edges[0]), float(config.zone_freq_edges[-1])]
     config.validate()
     return config
@@ -532,7 +532,7 @@ def _test_bad_arguments(rng):
     for _ in range(100):
         c = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=2, single_beam=True)
         if any(int(pt.num_early_triggers) > 0 for pt in c.primary_trees):
-            c.zone_nfreq = [int(sum(c.zone_nfreq))]
+            c.zone_nfreq = c.zone_nfreq_coarse = [int(sum(c.zone_nfreq))]
             c.zone_freq_edges = [float(c.zone_freq_edges[0]), float(c.zone_freq_edges[-1])]
             _expect_raise(ValueError, ChimeTreeAdapter, c)
             break

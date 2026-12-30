@@ -1605,7 +1605,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
             b = (beam_id += ksgpu::rand_int(1, 100));
         ksgpu::randomly_permute(beam_ids);
 
-        xmd = XEngineMetadata::make_fiducial(config.zone_nfreq, config.zone_freq_edges, beam_ids, 1.0);
+        xmd = XEngineMetadata::make_fiducial(config.zone_nfreq, config.zone_nfreq_coarse, config.zone_freq_edges, beam_ids, 1.0);
         xmd->dt_ns_per_seq = ksgpu::rand_int(1000, 10001);
         xmd->seq_per_frb_time_sample = ksgpu::rand_int(1, 513);
         plan_config.time_sample_ms = xmd->dt_ns_per_seq * xmd->seq_per_frb_time_sample / 1.0e6;

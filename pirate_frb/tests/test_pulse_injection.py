@@ -98,7 +98,7 @@ def test_pulse_injection():
     dt_sp = 0
 
     # make_fiducial defaults noise_variance to 1.0 per zone; use that for V.
-    xmd = XEngineMetadata.make_fiducial([nfreq], [flo, fhi], beam_ids, 0.983)
+    xmd = XEngineMetadata.make_fiducial([nfreq], [nfreq], [flo, fhi], beam_ids, 0.983)
     V = float(list(xmd.noise_variance)[0])
     xmd.validate()
 

@@ -32,7 +32,7 @@ package frb.search.v1;
 
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 2;
+  PROTOCOL_VERSION_CURRENT = 3;
 }
 
 
@@ -163,6 +163,9 @@ message GetConfigResponse {
   repeated int64 frequency_subband_counts = 16;   // From config_prefilled.frequency_subband_counts
   double max_dm_of_all_trees = 17;
   int64 max_width_of_base_tree = 18;   // in samples, not ms
+
+  // Used by fake X-engine, like the other fake_* fields above.
+  repeated int64 fake_zone_nfreq_coarse = 19;   // From config_prefilled.zone_nfreq_coarse (pre-metadata)
 }
 
 // Request message for GetXEngineMetadata

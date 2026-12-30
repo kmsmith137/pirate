@@ -34,8 +34,8 @@ chunks is strided.
 To interpret the arrays, the file also holds:
 
 - **the postfilled DedispersionConfig that actually ran** (pirate's producers override
-  `zone_nfreq`, `zone_freq_edges` and `time_sample_ms` from the data, so the config file on disk
-  is not enough). The tree geometry and the decoding of tokens come from this config alone;
+  `zone_nfreq`, `zone_nfreq_coarse`, `zone_freq_edges` and `time_sample_ms` from the data, so the
+  config file on disk is not enough). The tree geometry and the decoding of tokens come from this config alone;
 - **the timing**: FPGA seq per time sample, ns per seq, and the unix time of seq 0;
 - **chunk indices**: the absolute index of the file's first chunk, and of the chunk where the
   dedisperser started (which tells which early chunks are still warming up);
@@ -125,6 +125,7 @@ postfilled; the two embedded yamls and the command line abbreviated here with `[
             unix_ns_at_seq_0: 1793208816500498944
         dedispersion_config: |-
             zone_nfreq: [640]
+            zone_nfreq_coarse: [160]
             zone_freq_edges: [400, 800]
             time_sample_ms: 0.99839999999999995
             [...]
@@ -135,8 +136,9 @@ postfilled; the two embedded yamls and the command line abbreviated here with `[
         pipeline_config: null
         rfi_config: null
         xengine_metadata: |-
-            version: 2
+            version: 3
             zone_nfreq: [640]
+            zone_nfreq_coarse: [160]
             [...]
         provenance:
             pirate_version: 1.5.0

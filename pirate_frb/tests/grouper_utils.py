@@ -112,7 +112,7 @@ def make_xmd(config, beam_ids, timing=None):
     Made with XEngineMetadata.make_fiducial(). If 'timing' (a dict, see random_timing()) is not
     None, the metadata has that timing."""
 
-    xmd = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges),
+    xmd = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_nfreq_coarse), list(config.zone_freq_edges),
                                         [int(b) for b in beam_ids], 1.0)
     for (k, v) in (timing or {}).items():
         # XEngineMetadata needs unix_ns_at_seq_0 > 0 (a snrmap file's timing may have 0).

@@ -9,6 +9,7 @@
 # refuses early triggers.
 
 zone_nfreq: [16384]
+zone_nfreq_coarse: [1024]
 zone_freq_edges: [400, 800]
 
 # CHIME's real sample (chime_sb2_et.yml rounds it to 1.0), so that the trees' DM ranges are right.

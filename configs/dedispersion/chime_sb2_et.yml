@@ -2,6 +2,7 @@
 
 # Overrideable params: frequency channels, time sample length, number of beams.
 zone_nfreq: [16384]
+zone_nfreq_coarse: [1024]
 zone_freq_edges: [400, 800]
 time_sample_ms: 1.0
 beams_per_gpu: 200

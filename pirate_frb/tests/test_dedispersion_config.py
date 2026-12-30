@@ -23,12 +23,19 @@ Covers the cases that random configs cannot exercise on their own.
     different flag -- so without this, a change to the key-selection logic could silently stop
     honouring them and only the varmap sweep tests would notice.
 
+  - test_zone_nfreq_coarse(): 'zone_nfreq_coarse', in DedispersionConfig and in XEngineMetadata: it
+    survives a yaml round trip, and validate() refuses it if it's missing or doesn't divide
+    'zone_nfreq'.
+
   - test_grouper_config(): the config's 'grouper:' block (GrouperConfig). It is part of the
     grouper framework, so 'test --pyg' runs it, not 'test --dd'.
 """
 
+import re
+
 import numpy as np
 
+from ..core import XEngineMetadata
 from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
 from .grouper_utils import grouper_file_text
@@ -190,6 +197,37 @@ def test_random_args_flags(ndraw=4):
 
     atomic_print(f'test_random_args_flags: {2*ndraw} draws, all float32 with'
                  ' max_gpu_clag=10000')
+
+
+def test_zone_nfreq_coarse():
+    """'zone_nfreq_coarse' in a random DedispersionConfig and a random XEngineMetadata (see the module docstring)."""
+
+    for x in (DedispersionConfig.make_random(max_toplevel_rank=8, gpu_valid=False), XEngineMetadata.make_random()):
+        (cls, nfreq, good) = (type(x), list(x.zone_nfreq), list(x.zone_nfreq_coarse))
+        assert (len(good) == len(nfreq)) and all((nc > 0) and (n % nc == 0) for (n, nc) in zip(nfreq, good)), (nfreq, good)
+
+        text = x.to_yaml_string()
+        y = cls.from_yaml_string(text)
+        assert (list(y.zone_nfreq), list(y.zone_nfreq_coarse)) == (nfreq, good), text
+
+        (without_key, n) = re.subn(r'^zone_nfreq_coarse:.*\n', '', text, flags=re.MULTILINE)
+        assert n == 1, text
+        expect_raises(RuntimeError, cls.from_yaml_string, without_key, words='zone_nfreq_coarse')
+
+        # One zone gets a number that isn't a positive divisor. (2*n + 1 is odd and larger than n.)
+        i = int(np.random.randint(len(nfreq)))
+        bad = [good[:i] + [b] + good[i+1:] for b in (0, -good[i], 2 * nfreq[i] + 1)]
+        nondivisors = [b for b in range(1, nfreq[i]) if nfreq[i] % b]
+        if nondivisors:
+            bad.append(good[:i] + [int(np.random.choice(nondivisors))] + good[i+1:])
+        for b in bad:
+            x.zone_nfreq_coarse = b
+            expect_raises(RuntimeError, x.validate, words=[f'{cls.__name__}::validate()', f'zone_nfreq_coarse[{i}]={b[i]}'], what=str((nfreq, b)))
+        for b in ([], good + [1]):
+            x.zone_nfreq_coarse = b
+            expect_raises(RuntimeError, x.validate, words=f'zone_nfreq_coarse has length {len(b)}')
+        x.zone_nfreq_coarse = good
+        x.validate()
 
 
 ####################################################################################################

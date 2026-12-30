@@ -98,7 +98,7 @@ def _make_counted_slab_allocator(nfreq, time_samples_per_chunk, num_slabs_reques
 
 def _test_metadata(nfreq, beam_ids):
     """Helper: construct a fully-valid XEngineMetadata for one-zone tests."""
-    return XEngineMetadata.make_fiducial([nfreq], [400.0, 800.0], beam_ids, 1.0)
+    return XEngineMetadata.make_fiducial([nfreq], [nfreq], [400.0, 800.0], beam_ids, 1.0)
 
 
 def test_frame_properties():

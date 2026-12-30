@@ -106,7 +106,7 @@ def random_geometry(rng, i):
     freq_hi = freq_lo * float(rng.uniform(1.5, 3.0))      # rho = freq_hi/freq_lo <= 3
 
     config = DedispersionConfig()
-    config.zone_nfreq = [nfreq]
+    config.zone_nfreq = config.zone_nfreq_coarse = [nfreq]
     config.zone_freq_edges = [freq_lo, freq_hi]
     config.toplevel_tree_rank = rank
     return ("random %d" % i, config)

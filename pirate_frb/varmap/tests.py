@@ -225,7 +225,7 @@ def _make_test_config(toplevel_tree_rank, subband_counts, num_primary_trees=1,
     min_tree_rank = toplevel_tree_rank - num_early_triggers - (1 if num_primary_trees > 1 else 0)
 
     config = DedispersionConfig()
-    config.zone_nfreq = [nfreq]
+    config.zone_nfreq = config.zone_nfreq_coarse = [nfreq]
     config.zone_freq_edges = [400.0, 800.0]
     config.time_sample_ms = 1.0
     config.dtype = np.float32
@@ -362,10 +362,11 @@ def _shrink_nfreq(config, rng):
     channels large next to the rank of the variance map. VarianceMap.factorize() has a
     branch-free but shape-sensitive case when it is the other way round (nfreq < K0, see its
     stage 3), which an unshrunk draw reaches about 5% of the time and a shrunk one about 40%.
-    Only zone_nfreq changes, and validate() requires nothing of it beyond positivity.
+    Only the channel counts change. (zone_nfreq_coarse, which must divide zone_nfreq and is irrelevant here, is set equal to it.)
     """
     k = int(rng.integers(1, 5))
     config.zone_nfreq = [max(1, int(z) >> k) for z in config.zone_nfreq]
+    config.zone_nfreq_coarse = config.zone_nfreq
     config.validate()
 
 
@@ -739,7 +740,7 @@ def _map_config(rank, nfreq, subband_counts, max_widths, num_early_triggers):
     from ..pirate_pybind11 import DedispersionConfig, PrimaryTree
 
     config = DedispersionConfig()
-    config.zone_nfreq = [int(nfreq)]
+    config.zone_nfreq = config.zone_nfreq_coarse = [int(nfreq)]
     config.zone_freq_edges = [400.0, 800.0]
     config.time_sample_ms = 0.98304
     config.dtype = np.float32

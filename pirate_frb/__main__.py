@@ -432,6 +432,7 @@ def test(args):
             # right (DedispersionConfig.cpp) and the False path is the only one this loop
             # ever exercised.
             tests.test_random_args_flags()
+            tests.test_zone_nfreq_coarse()
             for j in range(10):
                 c = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=4,
                                                    gpu_valid=bool(j % 2))

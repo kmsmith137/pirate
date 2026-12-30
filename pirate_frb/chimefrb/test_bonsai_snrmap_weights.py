@@ -76,7 +76,7 @@ def _merge_zones(config):
 
     make_random() draws up to five. Merging them into one with the same channel count and band edges
     changes no tree."""
-    config.zone_nfreq = [int(sum(config.zone_nfreq))]
+    config.zone_nfreq = config.zone_nfreq_coarse = [int(sum(config.zone_nfreq))]
     config.zone_freq_edges = [float(config.zone_freq_edges[0]), float(config.zone_freq_edges[-1])]
     config.validate()
     return config

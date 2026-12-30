@@ -148,6 +148,7 @@ class RunFakeXEngineHelper:
         self._beam_id_base += cfg.fake_nbeams
         xmd = XEngineMetadata.make_fiducial(
             list(cfg.fake_zone_nfreq),
+            list(cfg.fake_zone_nfreq_coarse),
             list(cfg.fake_zone_freq_edges),
             beam_ids,
             cfg.fake_time_sample_ms,

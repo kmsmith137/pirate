@@ -122,8 +122,9 @@ class ChimePipelineConfig:
     - The **rfi file** is an :class:`RfiMaskPipeline` (``class_name`` and ``transforms``, no other keys). It takes the
       place of the RfiMaskPipeline without ``transforms`` in the pipeline file. If there is none, then the pipeline has
       no rfi file. (An RfiMaskPipeline can also have its ``transforms`` in the pipeline file.)
-    - The **dedispersion file** is a :class:`~pirate_frb.DedispersionConfig`. The number of frequency channels and the
-      length of a time sample come from it, and its ``time_samples_per_chunk`` must be ``nt_unpadded``.
+    - The **dedispersion file** is a :class:`~pirate_frb.DedispersionConfig`. The number of frequency channels, the number
+      of channels of the RFI mask (one per coarse channel, see ``zone_nfreq_coarse``) and the length of a time sample come
+      from it, and its ``time_samples_per_chunk`` must be ``nt_unpadded``.
 
     ``default_files`` lists the other files that the pipeline uses, each with a filename or null.
 
@@ -135,6 +136,7 @@ class ChimePipelineConfig:
     - ``detrender_nt_node``, ``detrender_nfreq_intervals`` (int) -- the splines of the joint detrender. 0 if they are not given.
     - ``seed`` (int) -- of the transforms' random numbers. 0 if it is not given.
     - ``dedispersion_config`` (DedispersionConfig) -- the dedispersion file, parsed.
+    - ``nfreq``, ``nfreq_rfi`` (int) -- the channels of the intensity, and of the RFI mask.
     - ``dt_sample`` (float) -- the length of a time sample in seconds.
     - ``filenames`` (dict) -- where the texts came from, with the keys ``pipeline``, ``rfi`` and ``dedispersion``. A
       value is None if there is no such file, or if the name is not known. For messages and labels only.
@@ -186,6 +188,10 @@ class ChimePipelineConfig:
         if d['nt_unpadded'] != int(dd.time_samples_per_chunk):
             raise ValueError(f"{where('pipeline')} has nt_unpadded={d['nt_unpadded']}, but {where('dedispersion')} has"
                              f' time_samples_per_chunk={int(dd.time_samples_per_chunk)}: the two must be equal')
+        # A channel of the RFI mask is a coarse channel, and our transforms assume that all of them cover the same number of channels.
+        if len({n // nc for (n, nc) in zip(dd.zone_nfreq, dd.zone_nfreq_coarse)}) != 1:
+            raise ValueError(f"{where('dedispersion')}: expected the same number of channels per coarse channel in every frequency zone, got"
+                             f' zone_nfreq={list(dd.zone_nfreq)} and zone_nfreq_coarse={list(dd.zone_nfreq_coarse)}')
 
         self.pipeline_yaml = pipeline_yaml
         self.rfi_yaml = rfi_yaml
@@ -196,6 +202,8 @@ class ChimePipelineConfig:
         self.detrender_nfreq_intervals = d.get('detrender_nfreq_intervals', 0)
         self.seed = d.get('seed', 0)
         self.dedispersion_config = dd
+        self.nfreq = sum(dd.zone_nfreq)
+        self.nfreq_rfi = sum(dd.zone_nfreq_coarse)
         self.dt_sample = float(dd.time_sample_ms) * 1e-3
         # The yaml form of each transform, with the contents of the rfi file.
         self._transforms = [(rfi if _is_from_rfi_file(t) else t) for t in d['transforms']]
@@ -252,7 +260,7 @@ class ChimePipelineConfig:
             text = _replace_seed(text, _checked_seed(seed, 'the seed'), pipeline)
         return ChimePipelineConfig(text, texts.get('rfi'), texts['dedispersion'], filenames)
 
-    def build_chain(self, nbeams=1, nfreq_rfi=1024, classes=(), ntransforms=None):
+    def build_chain(self, nbeams=1, classes=(), ntransforms=None):
         """Builds a new chain, on the current CUDA device.
 
         (A chain can only be used for one stream of data, so every stream needs its own.)
@@ -261,8 +269,6 @@ class ChimePipelineConfig:
         ----------
         nbeams : int, optional
             Some transforms, such as :class:`ChimeDedisperser`, only accept 1.
-        nfreq_rfi : int, optional
-            Channels of the RFI mask: the number of coarse channels in the data. The default is CHIME's.
         classes : sequence of type, optional
             Transform classes that are not in ``pirate_frb.chimefrb``, and that the yaml files name (e.g. from
             :func:`~pirate_frb.chimefrb.utils.load_module_classes`).
@@ -281,7 +287,7 @@ class ChimePipelineConfig:
                                  f' is out of range')
             transforms = transforms[:ntransforms]
 
-        params = GpuTransformParams(nbeams=nbeams, nfreq=int(self.dedispersion_config.get_total_nfreq()), nfreq_rfi=nfreq_rfi,
+        params = GpuTransformParams(nbeams=nbeams, nfreq=self.nfreq, nfreq_rfi=self.nfreq_rfi,
                                     nt_unpadded=self.nt_unpadded, nt_postpadding=self.nt_postpadding,
                                     dt_sample=self.dt_sample, dedispersion_config=self.dedispersion_config,
                                     detrender_nt_node=self.detrender_nt_node, detrender_nfreq_intervals=self.detrender_nfreq_intervals,

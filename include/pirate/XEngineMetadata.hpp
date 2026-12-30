@@ -36,10 +36,13 @@ namespace pirate {
 //     four metadata members are handled specially: freq_channels is dropped,
 //     and beam_ids / beam_positions_x / beam_positions_y are projected to
 //     length-1 vectors holding the single saved beam's data. The remaining
-//     ~17 members round-trip bit-exactly through ASDF.
+//     ~18 members round-trip bit-exactly through ASDF.
 
 struct XEngineMetadata
 {
+    // The version of the metadata format that this code reads and writes. validate() rejects any other version.
+    static constexpr long current_version = 3;
+
     // Version number of the metadata format.
     // Initialized to 0 (an invalid value) so default-constructed instances must be
     // explicitly populated -- guards against forgetting to set 'version' or other fields.
@@ -54,7 +57,17 @@ struct XEngineMetadata
     //   zone_nfreq = {N}      zone_freq_edges={400,800}      one zone, channel width (400/N)
     //   zone_nfreq = {2*N,N}  zone_freq_edges={400,600,800}  width (100/N), (200/N) in lower/upper band
 
+    // The telescope first divides the band into "coarse" channels. Then, in each zone, every coarse channel is divided
+    // into (zone_nfreq / zone_nfreq_coarse) channels of equal width ("upchannelization"), and these are the channels
+    // that the search receives. The ratio must be an integer, and is 1 in a zone without upchannelization. For example:
+    //
+    //   CHIME:  zone_nfreq = {16384}                          zone_nfreq_coarse = {1024}
+    //   CHORD:  zone_nfreq = {8192, 8192, 6144, 4096, 3584}   zone_nfreq_coarse = {256, 512, 768, 1024, 3584}
+    //
+    // Dedispersion doesn't depend on the coarse channels, but RFI removal does.
+
     std::vector<long> zone_nfreq;         // length (nzones)
+    std::vector<long> zone_nfreq_coarse;  // length (nzones), each element divides the element of zone_nfreq
     std::vector<double> zone_freq_edges;  // length (nzones+1), monotone increasing, in MHz.
     
     // The 'freq_channels' member deserves special discussion.
@@ -164,7 +177,7 @@ struct XEngineMetadata
     static XEngineMetadata from_yaml(const YamlFile &file);
 
     // Check that two XEngineMetadata objects (from different senders) have consistent fields.
-    // Checks zone_nfreq, zone_freq_edges, beamset, beam_ids, beam_positions_x/y, all timekeeping
+    // Checks zone_nfreq, zone_nfreq_coarse, zone_freq_edges, beamset, beam_ids, beam_positions_x/y, all timekeeping
     // fields, all tel_* fields, and noise_variance. Does NOT check freq_channels (which legitimately
     // differ across X-engine nodes; pairwise DISJOINTNESS is assumed but currently unvalidated --
     // see the known-issue note in Receiver.hpp). Throws exception on mismatch.
@@ -188,6 +201,7 @@ struct XEngineMetadata
     // FrbServer test paths, and the C++ Hwtest benchmark setup.
     static std::shared_ptr<XEngineMetadata>
     make_fiducial(const std::vector<long> &zone_nfreq,
+                  const std::vector<long> &zone_nfreq_coarse,
                   const std::vector<double> &zone_freq_edges,
                   const std::vector<long> &beam_ids,
                   double time_sample_ms);

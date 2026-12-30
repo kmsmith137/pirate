@@ -139,6 +139,7 @@ def pirate_config():
     subbands, float32, chunks of 1024 samples."""
     return DedispersionConfig.from_yaml_string(f"""
 zone_nfreq: [{NFREQ}]
+zone_nfreq_coarse: [{NFREQ}]
 zone_freq_edges: [400, 800]
 time_sample_ms: 1.0
 toplevel_tree_rank: {RANK}

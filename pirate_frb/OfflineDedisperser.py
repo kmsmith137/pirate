@@ -60,6 +60,7 @@ class OfflineDedisperser:
 
         # Metadata captured from the first frame + checked against later frames.
         self.zone_nfreq = None
+        self.zone_nfreq_coarse = None
         self.zone_freq_edges = None
         self.dt_ns_per_seq = None
         self.seq_per_frb_time_sample = None
@@ -91,6 +92,7 @@ class OfflineDedisperser:
         self.config.beams_per_batch = 1
         self.config.num_active_batches = 1
         self.config.zone_nfreq = list(md.zone_nfreq)
+        self.config.zone_nfreq_coarse = list(md.zone_nfreq_coarse)
         self.config.zone_freq_edges = list(md.zone_freq_edges)
         # FRB time-sample length (ms) implied by the metadata's seq timing.
         self.config.time_sample_ms = md.dt_ns_per_seq * md.seq_per_frb_time_sample / 1.0e6
@@ -128,6 +130,7 @@ class OfflineDedisperser:
 
         # Capture the metadata that later frames must match.
         self.zone_nfreq = list(md.zone_nfreq)
+        self.zone_nfreq_coarse = list(md.zone_nfreq_coarse)
         self.zone_freq_edges = list(md.zone_freq_edges)
         self.dt_ns_per_seq = md.dt_ns_per_seq
         self.seq_per_frb_time_sample = md.seq_per_frb_time_sample
@@ -140,6 +143,8 @@ class OfflineDedisperser:
         """Check a subsequent frame's metadata against the first frame's."""
         assert list(md.zone_nfreq) == self.zone_nfreq, \
             (list(md.zone_nfreq), self.zone_nfreq)
+        assert list(md.zone_nfreq_coarse) == self.zone_nfreq_coarse, \
+            (list(md.zone_nfreq_coarse), self.zone_nfreq_coarse)
         assert list(md.zone_freq_edges) == self.zone_freq_edges, \
             (list(md.zone_freq_edges), self.zone_freq_edges)
         # dt_ns_per_seq + seq_per_frb_time_sample determine time_sample_ms; checking

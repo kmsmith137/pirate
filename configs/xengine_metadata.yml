@@ -4,12 +4,14 @@
 #
 # The purpose of this git-controlled example file is to document the file format.
 
-version: 2
+version: 3
 
 # Frequency channels. The observed frequency band is divided into "zones".
 # Within each zone, all frequency channels have the same width, but the
 # channel width may differ between zones.
 #   zone_nfreq: number of frequency channels in each zone.
+#   zone_nfreq_coarse: number of coarse channels in each zone, i.e. the telescope's channels before
+#     upchannelization. In each zone, zone_nfreq must be a multiple of zone_nfreq_coarse.
 #   zone_freq_edges: frequency band edges in MHz.
 # For example:
 #   zone_nfreq: [N]      zone_freq_edges: [400,800]      one zone, channel width (400/N) MHz
@@ -18,8 +20,10 @@ version: 2
 # In this config, we have:
 #  Total frequency channels: 30208
 #  Channel widths (MHz): [ 0.00610352, 0.012207, 0.0244141, 0.0488281, 0.195312 ]
+#  Channels per coarse channel: [ 32, 16, 8, 4, 1 ]
 
 zone_nfreq: [8192, 8192, 6144, 4096, 3584]
+zone_nfreq_coarse: [256, 512, 768, 1024, 3584]
 zone_freq_edges: [300, 350, 450, 600, 800, 1500]
 
 # Optional: which frequency channels are present?
@@ -160,6 +164,7 @@ noise_variance: 1.0
 # 2. Required to be bit-identical across senders (compared with ==):
 #       version
 #       zone_nfreq
+#       zone_nfreq_coarse
 #       beamset
 #       beam_ids
 #       unix_ns_at_seq_0

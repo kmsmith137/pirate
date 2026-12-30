@@ -175,7 +175,7 @@ FrbServer::FrbServer(const Params &p) : params(p)
     xassert(params.gpu_allocator);
     xassert(params.cuda_device_id >= 0);
 
-    // Fail fast on a malformed user-supplied config. (The four metadata-
+    // Fail fast on a malformed user-supplied config. (The five metadata-
     // dependent members are overwritten later by the processing thread,
     // but params.config_prefilled must already be self-consistent enough
     // to pass validate() -- DedispersionConfig::from_yaml requires those
@@ -826,10 +826,10 @@ void FrbServer::reaper_thread_main()
 //
 // Pins to params.cuda_device_id first thing, then blocks until X-engine
 // metadata is available. After metadata arrives, this thread overwrites
-// the four metadata-dependent members of params.config_prefilled
-// (zone_nfreq, zone_freq_edges, time_sample_ms, beams_per_gpu) to build a
-// "postfilled" DedispersionConfig, validates it, and constructs a
-// DedispersionPlan. It then builds a CudaStreamPool and a GpuDedisperser
+// the five metadata-dependent members of params.config_prefilled
+// (zone_nfreq, zone_nfreq_coarse, zone_freq_edges, time_sample_ms,
+// beams_per_gpu) to build a "postfilled" DedispersionConfig, validates it,
+// and constructs a DedispersionPlan. It then builds a CudaStreamPool and a GpuDedisperser
 // on top of the plan and calls allocate() to attach the FrbServer's
 // host/gpu allocators. plan + dedisperser (along with evrb_dq /
 // evrb_h2g and dedisperser_is_initialized) are published via the
@@ -862,7 +862,7 @@ void FrbServer::_processing_thread_main()
     shared_ptr<const XEngineMetadata> m = frame_allocator->get_metadata(/*blocking=*/true);
 
     // Build config_postfilled by copying config_prefilled and overwriting the
-    // four metadata-dependent members. Print a one-line message when an
+    // five metadata-dependent members. Print a one-line message when an
     // overwrite changes the value.
     DedispersionConfig config_postfilled = params.config_prefilled;
 
@@ -871,6 +871,13 @@ void FrbServer::_processing_thread_main()
                       << tuple_str(config_postfilled.zone_nfreq) << " to "
                       << tuple_str(m->zone_nfreq);
         config_postfilled.zone_nfreq = m->zone_nfreq;
+    }
+
+    if (config_postfilled.zone_nfreq_coarse != m->zone_nfreq_coarse) {
+        AtomicPrint() << "FrbServer: config_postfilled.zone_nfreq_coarse changed from "
+                      << tuple_str(config_postfilled.zone_nfreq_coarse) << " to "
+                      << tuple_str(m->zone_nfreq_coarse);
+        config_postfilled.zone_nfreq_coarse = m->zone_nfreq_coarse;
     }
 
     if (config_postfilled.zone_freq_edges != m->zone_freq_edges) {
@@ -2396,7 +2403,7 @@ void FrbRpcService::_GetConfig(const fs::GetConfigRequest *request, fs::GetConfi
     response->set_nfs_threads(fwp.num_nfs_threads);
 
     // Dedispersion / fake X-engine fields from the pre-metadata config.
-    // (The processing thread overwrites four members of config_prefilled
+    // (The processing thread overwrites five members of config_prefilled
     // into a local config_postfilled; the prefilled values are what the
     // fake X-engine sender should mimic.)
     const DedispersionConfig &c = s->params.config_prefilled;
@@ -2406,6 +2413,8 @@ void FrbRpcService::_GetConfig(const fs::GetConfigRequest *request, fs::GetConfi
         response->add_frequency_subband_counts(v);
     for (long v : c.zone_nfreq)
         response->add_fake_zone_nfreq(v);
+    for (long v : c.zone_nfreq_coarse)
+        response->add_fake_zone_nfreq_coarse(v);
     for (double v : c.zone_freq_edges)
         response->add_fake_zone_freq_edges(v);
     response->set_fake_time_sample_ms(c.time_sample_ms);

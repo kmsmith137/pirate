@@ -1243,10 +1243,15 @@ void register_core_bindings(pybind11::module &m)
         "XEngineMetadata.from_yaml_string(), XEngineMetadata.make_fiducial(),\n"
         "FrbSearchClient.xengine_metadata, or AssembledFrameSet.metadata.")
           .def(py::init<>())
+          .def_readonly_static("CURRENT_VERSION", &XEngineMetadata::current_version,
+               "The version number that validate() accepts")
           .def_readwrite("version", &XEngineMetadata::version,
                "Version number of the metadata format")
           .def_readwrite("zone_nfreq", &XEngineMetadata::zone_nfreq,
                "Number of frequency channels in each zone")
+          .def_readwrite("zone_nfreq_coarse", &XEngineMetadata::zone_nfreq_coarse,
+               "Number of coarse channels in each zone: the telescope's channels before\n"
+               "upchannelization. Each element must divide the element of zone_nfreq.")
           .def_readwrite("zone_freq_edges", &XEngineMetadata::zone_freq_edges,
                "Frequency band edges in MHz (length nzones+1, monotone increasing)")
           .def_readwrite("freq_channels", &XEngineMetadata::freq_channels,
@@ -1315,8 +1320,8 @@ void register_core_bindings(pybind11::module &m)
                py::arg("filename"),
                "Parse XEngineMetadata from a YAML file")
           .def_static("make_fiducial", &XEngineMetadata::make_fiducial,
-               py::arg("zone_nfreq"), py::arg("zone_freq_edges"), py::arg("beam_ids"),
-               py::arg("time_sample_ms"),
+               py::arg("zone_nfreq"), py::arg("zone_nfreq_coarse"), py::arg("zone_freq_edges"),
+               py::arg("beam_ids"), py::arg("time_sample_ms"),
                "Return a fully-valid XEngineMetadata with placeholder telescope and\n"
                "timekeeping values. noise_variance defaults to {1.0, ...} of length\n"
                "nzones, beamset defaults to 0, and beam_positions_{x,y} are arranged\n"
@@ -2017,9 +2022,9 @@ void register_core_bindings(pybind11::module &m)
                py::arg("shared_host_allocator") = false,
                "Create an FrbServer.\n\n"
                "Args:\n"
-               "    config_prefilled: DedispersionConfig. Four members\n"
-               "        (zone_nfreq, zone_freq_edges, time_sample_ms,\n"
-               "        beams_per_gpu) will be overwritten by the processing\n"
+               "    config_prefilled: DedispersionConfig. Five members\n"
+               "        (zone_nfreq, zone_nfreq_coarse, zone_freq_edges,\n"
+               "        time_sample_ms, beams_per_gpu) will be overwritten by the processing\n"
                "        thread once X-engine metadata arrives; the rest\n"
                "        (including time_samples_per_chunk) are taken as-is.\n"
                "        The 'filled' config is available as server.plan.config\n"

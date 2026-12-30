@@ -235,7 +235,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
         "    config = DedispersionConfig.from_yaml('config.yaml')\n\n"
         "    # Create and configure programmatically\n"
         "    config = DedispersionConfig()\n"
-        "    config.zone_nfreq = [1024]\n"
+        "    config.zone_nfreq = [16384]\n"
+        "    config.zone_nfreq_coarse = [1024]\n"
         "    config.zone_freq_edges = [400.0, 800.0]\n"
         "    config.time_sample_ms = 0.983\n"
         "    config.toplevel_tree_rank = 13")
@@ -392,6 +393,9 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           // Frequency channel configuration
           .def_readwrite("zone_nfreq", &DedispersionConfig::zone_nfreq,
                "Number of frequency channels in each zone (list of length nzones)")
+          .def_readwrite("zone_nfreq_coarse", &DedispersionConfig::zone_nfreq_coarse,
+               "Number of coarse channels in each zone (list of length nzones): the telescope's\n"
+               "channels before upchannelization. Each element must divide the element of zone_nfreq.")
           .def_readwrite("zone_freq_edges", &DedispersionConfig::zone_freq_edges,
                "Frequency edges in MHz (list of length nzones+1, monotone increasing)")
           // Core dedispersion parameters

@@ -110,6 +110,7 @@ def random_search_config(rng):
                                                 force_float32=True, no_host_mega_ringbuf=True,
                                                 single_beam=True)
         config.zone_nfreq = [nfreq]
+        config.zone_nfreq_coarse = [nfreq_coarse]
         config.zone_freq_edges = [400.0, 800.0]
         config.time_samples_per_chunk = cpb * nt
         # The chunks' sample time (make_chunk_sequence()'s 384 FPGA counts per sample), as in

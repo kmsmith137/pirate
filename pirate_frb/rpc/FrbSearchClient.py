@@ -91,6 +91,7 @@ class FrbSearchClient:
           time samples, not ms)
         - min_data_mtu: minimum data-NIC MTU expected on the sender side
         - fake_zone_nfreq: list[int] from config_prefilled.zone_nfreq (pre-metadata)
+        - fake_zone_nfreq_coarse: list[int] from config_prefilled.zone_nfreq_coarse (pre-metadata)
         - fake_zone_freq_edges: list[float] from config_prefilled.zone_freq_edges (pre-metadata)
         - fake_time_sample_ms: float from config_prefilled.time_sample_ms (pre-metadata)
         - fake_nbeams: int from config_prefilled.beams_per_gpu (pre-metadata)
@@ -160,7 +161,7 @@ class FrbSearchClient:
 
         The parsed form of xengine_metadata_yaml_string. Keys include
         dt_ns_per_seq, unix_ns_at_seq_0, seq_per_frb_time_sample, zone_nfreq,
-        zone_freq_edges, beamset, beam_ids, and version.
+        zone_nfreq_coarse, zone_freq_edges, beamset, beam_ids, and version.
 
         On first access, may send a GetXEngineMetadata RPC (via
         xengine_metadata_yaml_string).

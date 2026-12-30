@@ -125,6 +125,9 @@ block's length; see below). `include/pirate/chimefrb/rfi_mask.hpp` states the fo
 `pack_rfi_mask()` / `unpack_rfi_mask()` in `pirate_frb/chimefrb/utils.py` convert it to and
 from a bool array. The mask can be coarser in frequency than the intensity:
 each of its `nfreq_rfi` channels covers `nfreq/nfreq_rfi` consecutive channels of the intensity.
+In a pipeline, `nfreq_rfi` is the number of coarse channels, `zone_nfreq_coarse` in the dedispersion file.
+(The number of channels per coarse channel must be the same in the whole band. For CHORD it isn't, and
+the transforms can't do that yet.)
 For CHIME, `nfreq_rfi` is 1024 everywhere, one mask channel per coarse channel, so everything
 pirate masks -- missing data at the decode, the bad channels, and every decision of the chain --
 is masked in whole coarse channels. The old code carries float32 weights at 16384 channels

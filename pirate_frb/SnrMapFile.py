@@ -188,7 +188,8 @@ class SnrMapWriter:
         The file to write. By convention ``snrmap_beam<beam_id>_chunk<ichunk_first>.asdf``.
     config : DedispersionConfig
         The config that ran, after the producer's changes (e.g. OfflineDedisperser.config,
-        whose ``zone_nfreq``, ``zone_freq_edges`` and ``time_sample_ms`` come from the data).
+        whose ``zone_nfreq``, ``zone_nfreq_coarse``, ``zone_freq_edges`` and ``time_sample_ms`` come
+        from the data).
         It sets the arrays' shapes and the ``coarse_snr`` dtype, and is what a reader decodes
         tokens with. Its ``time_sample_ms`` must agree with the timing below (to a relative
         1e-9), as every grouper requires, so that the file can be replayed through one.
@@ -707,8 +708,9 @@ class SnrMapFile:
             return xmd
 
         xmd = XEngineMetadata()
-        xmd.version = 2    # the format version that XEngineMetadata.validate() accepts
+        xmd.version = XEngineMetadata.CURRENT_VERSION
         xmd.zone_nfreq = list(self.config.zone_nfreq)
+        xmd.zone_nfreq_coarse = list(self.config.zone_nfreq_coarse)
         xmd.zone_freq_edges = list(self.config.zone_freq_edges)
         xmd.beam_ids = [self.beam_id]
         for k in TIMING_KEYS:

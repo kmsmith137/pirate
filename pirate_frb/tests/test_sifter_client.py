@@ -26,7 +26,7 @@ from .utils import SIFTER_EVENT_FIELDS, CaptureFd, SifterServer, check_message_e
 def _random_xmd(nbeams):
     """Random X-engine metadata: distinct beam ids, beam set id, and FPGA counts per sample."""
     beam_ids = random.sample(range(10**6), nbeams)
-    xmd = XEngineMetadata.make_fiducial([16], [400.0, 800.0], beam_ids, 1.0)
+    xmd = XEngineMetadata.make_fiducial([16], [4], [400.0, 800.0], beam_ids, 1.0)
     xmd.beamset = random.randint(0, 1000)
     xmd.seq_per_frb_time_sample = random.randint(1, 400)
     return xmd

@@ -223,11 +223,12 @@ class ChordIncoherentFile:
     inputs were flagged, and how many.
 
     **Using it in a search.** A pirate DedispersionConfig needs ``zone_nfreq = [6656]``,
-    ``zone_freq_edges = [299.90234375, 1599.90234375]`` and ``time_sample_ms = 1.31072``, and
+    ``zone_nfreq_coarse = [6656]`` (the data are not upchannelized), ``zone_freq_edges = [299.90234375, 1599.90234375]`` and ``time_sample_ms = 1.31072``, and
     the input in ascending frequency order (``DedispersionPlan(config,
     input_freq_descending=False)``, the default). The main loop could look like this::
 
         config.zone_nfreq = [6656]
+        config.zone_nfreq_coarse = [6656]
         config.zone_freq_edges = [299.90234375, 1599.90234375]
         config.time_sample_ms = ChordIncoherentFile.sample_time_ms
         nt = 4096                                    # any divisor of 65536

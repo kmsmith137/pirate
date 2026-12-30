@@ -534,7 +534,7 @@ class ServerTester:
         # normalized factory frames have unit variance (keeps the fp16
         # dedispersion in a good dynamic range).
         self.xmd = XEngineMetadata.make_fiducial(
-            p['config'].zone_nfreq, p['config'].zone_freq_edges, beam_ids, 1.0)
+            p['config'].zone_nfreq, p['config'].zone_nfreq_coarse, p['config'].zone_freq_edges, beam_ids, 1.0)
 
         ip_addrs = [f"127.0.0.1:{p['data_base_port'] + j}"
                     for j in range(p['num_receivers'])]

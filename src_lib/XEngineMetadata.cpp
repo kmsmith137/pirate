@@ -136,7 +136,7 @@ std::vector<double> XEngineMetadata::get_channel_variances() const
 void XEngineMetadata::validate() const
 {
     // Check version.
-    xassert_eq(version, 2L);
+    xassert_eq(version, long(current_version));
 
     // Validate zone_nfreq and zone_freq_edges.
     xassert(zone_nfreq.size() > 0);
@@ -149,6 +149,22 @@ void XEngineMetadata::validate() const
     for (size_t i = 0; i+1 < zone_freq_edges.size(); i++) {
         xassert(zone_freq_edges[i] > 0.0);
         xassert(zone_freq_edges[i] < zone_freq_edges[i+1]);
+    }
+
+    // Validate zone_nfreq_coarse: each zone must have an integer number of channels per coarse channel.
+    if (zone_nfreq_coarse.size() != zone_nfreq.size()) {
+        stringstream ss;
+        ss << "XEngineMetadata::validate(): zone_nfreq_coarse has length " << zone_nfreq_coarse.size()
+           << ", expected " << zone_nfreq.size() << " (the length of zone_nfreq)";
+        throw runtime_error(ss.str());
+    }
+    for (size_t i = 0; i < zone_nfreq.size(); i++) {
+        if ((zone_nfreq_coarse[i] <= 0) || (zone_nfreq[i] % zone_nfreq_coarse[i])) {
+            stringstream ss;
+            ss << "XEngineMetadata::validate(): zone_nfreq_coarse[" << i << "]=" << zone_nfreq_coarse[i]
+               << " is not a positive divisor of zone_nfreq[" << i << "]=" << zone_nfreq[i];
+            throw runtime_error(ss.str());
+        }
     }
 
     // Validate freq_channels (if present): each value in range, no duplicates.
@@ -297,6 +313,8 @@ void XEngineMetadata::to_yaml(YAML::Emitter &emitter, bool verbose) const
         ss << "Within each zone, all frequency channels have the same width, but the\n";
         ss << "channel width may differ between zones.\n";
         ss << "  zone_nfreq: number of frequency channels in each zone.\n";
+        ss << "  zone_nfreq_coarse: number of coarse channels in each zone, i.e. the telescope's channels before\n";
+        ss << "    upchannelization. In each zone, zone_nfreq must be a multiple of zone_nfreq_coarse.\n";
         ss << "  zone_freq_edges: frequency band edges in MHz.\n";
         ss << "For example:\n";
         ss << "  zone_nfreq: [N]      zone_freq_edges: [400,800]      one zone, channel width (400/N) MHz\n";
@@ -309,6 +327,10 @@ void XEngineMetadata::to_yaml(YAML::Emitter &emitter, bool verbose) const
             double width = (zone_freq_edges[i+1] - zone_freq_edges[i]) / zone_nfreq[i];
             ss << (i ? ", " : "") << width;
         }
+        ss << " ]\n";
+        ss << "  Channels per coarse channel: [ ";
+        for (size_t i = 0; i < zone_nfreq.size(); i++)
+            ss << (i ? ", " : "") << (zone_nfreq[i] / zone_nfreq_coarse[i]);
         ss << " ]";
         emitter << YAML::Newline << YAML::Newline << YAML::Comment(ss.str()) << YAML::Newline << YAML::Newline;
     }
@@ -316,6 +338,12 @@ void XEngineMetadata::to_yaml(YAML::Emitter &emitter, bool verbose) const
     emitter << YAML::Key << "zone_nfreq"
             << YAML::Value << YAML::Flow << YAML::BeginSeq;
     for (long n: zone_nfreq)
+        emitter << n;
+    emitter << YAML::EndSeq;
+
+    emitter << YAML::Key << "zone_nfreq_coarse"
+            << YAML::Value << YAML::Flow << YAML::BeginSeq;
+    for (long n: zone_nfreq_coarse)
         emitter << n;
     emitter << YAML::EndSeq;
 
@@ -466,6 +494,7 @@ XEngineMetadata XEngineMetadata::from_yaml(const YamlFile &f)
 
     ret.version = f.get_scalar<long> ("version");
     ret.zone_nfreq = f.get_vector<long> ("zone_nfreq");
+    ret.zone_nfreq_coarse = f.get_vector<long> ("zone_nfreq_coarse");
     ret.zone_freq_edges = f.get_vector<double> ("zone_freq_edges");
     ret.freq_channels = f.get_vector<long> ("freq_channels", std::vector<long>());
 
@@ -553,6 +582,8 @@ void XEngineMetadata::check_sender_consistency(const XEngineMetadata &ref, const
     }
     if (m.zone_nfreq != ref.zone_nfreq)
         _consistency_throw("mismatch in zone_nfreq");
+    if (m.zone_nfreq_coarse != ref.zone_nfreq_coarse)
+        _consistency_throw("mismatch in zone_nfreq_coarse");
 
     _check_double_vec_eq(m.zone_freq_edges, ref.zone_freq_edges, freq_eps, "zone_freq_edges");
 
@@ -631,6 +662,7 @@ static void _fill_test_beam_positions(std::vector<double> &bx, std::vector<doubl
 // static member function
 std::shared_ptr<XEngineMetadata>
 XEngineMetadata::make_fiducial(const std::vector<long> &zone_nfreq_,
+                               const std::vector<long> &zone_nfreq_coarse_,
                                const std::vector<double> &zone_freq_edges_,
                                const std::vector<long> &beam_ids_,
                                double time_sample_ms)
@@ -646,8 +678,9 @@ XEngineMetadata::make_fiducial(const std::vector<long> &zone_nfreq_,
     }
 
     auto ret = std::make_shared<XEngineMetadata>();
-    ret->version = 2;
+    ret->version = current_version;
     ret->zone_nfreq = zone_nfreq_;
+    ret->zone_nfreq_coarse = zone_nfreq_coarse_;
     ret->zone_freq_edges = zone_freq_edges_;
     // freq_channels left empty (default).
     ret->beamset = 0;
@@ -725,16 +758,21 @@ std::shared_ptr<XEngineMetadata> XEngineMetadata::make_random()
     std::mt19937 &rng = ksgpu::default_rng();
 
     auto ret = std::make_shared<XEngineMetadata>();
-    ret->version = 2;
+    ret->version = current_version;
 
     // ---- Frequency zones ----
 
     long nzones = rand_int(1, 5, rng);
     long max_nfreq_per_zone = 100 / nzones;
 
-    ret->zone_nfreq.resize(nzones);
-    for (long i = 0; i < nzones; i++)
-        ret->zone_nfreq[i] = rand_int(max_nfreq_per_zone/2, max_nfreq_per_zone+1, rng);
+    for (long i = 0; i < nzones; i++) {
+        // 'nup' = channels per coarse channel. It is at most 8, which is small enough that there is a multiple in the
+        // range of zone_nfreq (max_nfreq_per_zone is at least 25).
+        long nup = 1L << rand_int(0, 4, rng);
+        long nfreq_coarse = rand_int((max_nfreq_per_zone/2 + nup - 1) / nup, max_nfreq_per_zone/nup + 1, rng);
+        ret->zone_nfreq_coarse.push_back(nfreq_coarse);
+        ret->zone_nfreq.push_back(nfreq_coarse * nup);
+    }
 
     // zone_freq_edges: nzones+1 sorted distinct values in [300, 1500] MHz.
     // freq_eps = 1e-3 in validate(); easily exceeded by uniform samples in this range.

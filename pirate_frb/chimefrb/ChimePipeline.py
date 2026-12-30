@@ -286,7 +286,7 @@ class ChimePipeline:
         if chunk.nfreq_coarse != self.nfreq_rfi:
             raise ValueError(f'{who}: the chunk has {chunk.nfreq_coarse} coarse channels, but the chain\'s'
                              f' RFI mask has nfreq_rfi={self.nfreq_rfi}; the decode makes one mask channel'
-                             f' per coarse channel')
+                             f' per coarse channel. (In a dedispersion file, the number of coarse channels is zone_nfreq_coarse)')
         for (name, n) in (('nt_unpadded', self.nt_unpadded), ('nt_postpadding', self.nt_postpadding)):
             if n % chunk.nt != 0:
                 raise ValueError(f'{who}: the chain\'s {name} ({n}) is not a multiple of the chunk length'

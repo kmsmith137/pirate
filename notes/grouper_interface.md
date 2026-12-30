@@ -331,7 +331,7 @@ Note: a `dedispersion_config` file is specified on the `pirate` command line
 when `pirate` is started, and passed through to the grouper mostly unmodified
 (item 2 above). However, the following members may be modified, if the real-time
 values in the X-engine are different from the "static" values in the config file:
-`zone_nfreq`, `zone_freq_edges`, `time_sample_ms`, `beams_per_gpu`.
+`zone_nfreq`, `zone_nfreq_coarse`, `zone_freq_edges`, `time_sample_ms`, `beams_per_gpu`.
 
 ## SNR maps in `_process_batch()`
 

@@ -103,6 +103,7 @@ def pirate_config(nfreq, tree_size):
     r = int(np.log2(tree_size))
     return DedispersionConfig.from_yaml_string(f"""
 zone_nfreq: [{nfreq}]
+zone_nfreq_coarse: [{nfreq}]
 zone_freq_edges: [400, 800]
 time_sample_ms: 1.0
 toplevel_tree_rank: {r}

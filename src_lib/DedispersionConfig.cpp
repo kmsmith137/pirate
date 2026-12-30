@@ -432,6 +432,22 @@ void DedispersionConfig::validate() const
         xassert(zone_freq_edges[i] < zone_freq_edges[i+1]);
     }
 
+    // Validate zone_nfreq_coarse: each zone must have an integer number of channels per coarse channel.
+    if (zone_nfreq_coarse.size() != zone_nfreq.size()) {
+        stringstream ss;
+        ss << "DedispersionConfig::validate(): zone_nfreq_coarse has length " << zone_nfreq_coarse.size()
+           << ", expected " << zone_nfreq.size() << " (the length of zone_nfreq)";
+        throw runtime_error(ss.str());
+    }
+    for (size_t i = 0; i < zone_nfreq.size(); i++) {
+        if ((zone_nfreq_coarse[i] <= 0) || (zone_nfreq[i] % zone_nfreq_coarse[i])) {
+            stringstream ss;
+            ss << "DedispersionConfig::validate(): zone_nfreq_coarse[" << i << "]=" << zone_nfreq_coarse[i]
+               << " is not a positive divisor of zone_nfreq[" << i << "]=" << zone_nfreq[i];
+            throw runtime_error(ss.str());
+        }
+    }
+
     // Note: calling get_nelts_per_segment() checks 'dtype' for validity.
     int nelts_per_segment = this->get_nelts_per_segment();
     int min_nt = nelts_per_segment * pow2(num_primary_trees()-1);
@@ -682,6 +698,8 @@ void DedispersionConfig::to_yaml(YAML::Emitter &emitter, bool verbose) const
         ss << "Within each zone, all frequency channels have the same width, but the\n";
         ss << "channel width may differ between zones.\n";
         ss << "  zone_nfreq: number of frequency channels in each zone.\n";
+        ss << "  zone_nfreq_coarse: number of coarse channels in each zone, i.e. the telescope's channels before\n";
+        ss << "    upchannelization. In each zone, zone_nfreq must be a multiple of zone_nfreq_coarse.\n";
         ss << "  zone_freq_edges: frequency band edges in MHz.\n";
         ss << "For example:\n";
         ss << "  zone_nfreq: [N]      zone_freq_edges: [400,800]      one zone, channel width (400/N) MHz\n";
@@ -694,6 +712,10 @@ void DedispersionConfig::to_yaml(YAML::Emitter &emitter, bool verbose) const
             double width = (zone_freq_edges[i+1] - zone_freq_edges[i]) / zone_nfreq[i];
             ss << (i ? ", " : "") << width;
         }
+        ss << " ]\n";
+        ss << "  Channels per coarse channel: [ ";
+        for (size_t i = 0; i < zone_nfreq.size(); i++)
+            ss << (i ? ", " : "") << (zone_nfreq[i] / zone_nfreq_coarse[i]);
         ss << " ]";
         emitter << YAML::Comment(ss.str()) << YAML::Newline << YAML::Newline;
     }
@@ -701,6 +723,12 @@ void DedispersionConfig::to_yaml(YAML::Emitter &emitter, bool verbose) const
     emitter << YAML::Key << "zone_nfreq"
             << YAML::Value << YAML::Flow << YAML::BeginSeq;
     for (long n: zone_nfreq)
+        emitter << n;
+    emitter << YAML::EndSeq;
+
+    emitter << YAML::Key << "zone_nfreq_coarse"
+            << YAML::Value << YAML::Flow << YAML::BeginSeq;
+    for (long n: zone_nfreq_coarse)
         emitter << n;
     emitter << YAML::EndSeq;
 
@@ -955,6 +983,7 @@ DedispersionConfig DedispersionConfig::from_yaml(const YamlFile &f)
     DedispersionConfig ret;
 
     ret.zone_nfreq = f.get_vector<long> ("zone_nfreq");
+    ret.zone_nfreq_coarse = f.get_vector<long> ("zone_nfreq_coarse");
     ret.zone_freq_edges = f.get_vector<double> ("zone_freq_edges");
     ret.time_sample_ms = f.get_scalar<double> ("time_sample_ms");
     ret.toplevel_tree_rank = f.get_scalar<long> ("toplevel_tree_rank");
@@ -1045,6 +1074,7 @@ void DedispersionConfig::emit_cpp(ostream &os, const char *name, int indent) con
     string s = ss.str();
 
     os << s << "zone_nfreq = " << ksgpu::brace_str(zone_nfreq) << ";\n"
+       << s << "zone_nfreq_coarse = " << ksgpu::brace_str(zone_nfreq_coarse) << ";\n"
        << s << "zone_freq_edges = " << ksgpu::brace_str(zone_freq_edges) << ";\n"
        << s << "time_sample_ms = " << time_sample_ms << ";\n"
        << s << "toplevel_tree_rank = " << toplevel_tree_rank << ";\n"
@@ -1427,7 +1457,13 @@ DedispersionConfig DedispersionConfig::make_random(const RandomArgs &args)
     long nzones = rand_int(1,6);
     long zone_nfreq_min = max(pow2(ret.toplevel_tree_rank)/4, 1L);
     long zone_nfreq_max = pow2(ret.toplevel_tree_rank);
-    ret.zone_nfreq = rand_int_vec(nzones, zone_nfreq_min, zone_nfreq_max);
+    for (long i = 0; i < nzones; i++) {
+        // Channels per coarse channel. (With at most zone_nfreq_max/2, there is a multiple in the range of zone_nfreq.)
+        long nup = min(pow2(rand_int(0,6)), max(zone_nfreq_max/2, 1L));
+        long nfreq_coarse = rand_int((zone_nfreq_min + nup - 1) / nup, zone_nfreq_max/nup + 1);
+        ret.zone_nfreq_coarse.push_back(nfreq_coarse);
+        ret.zone_nfreq.push_back(nfreq_coarse * nup);
+    }
     ret.zone_freq_edges = rand_uniform_vec(nzones+1, 200.0, 2000.0);
     std::sort(ret.zone_freq_edges.begin(), ret.zone_freq_edges.end());
 
@@ -1772,6 +1808,7 @@ DedispersionConfig DedispersionConfig::make_mini_chord(Dtype dtype)
     // Parameters modelled on configs/dedispersion/chord_sb0.yml:
     //   zone_freq_edges: [300, 350, 450, 600, 800, 1500]
     //   zone_nfreq: [8192, 8192, 6144, 4096, 3584]   # total = 30208
+    //   zone_nfreq_coarse: [256, 512, 768, 1024, 3584]
     //   toplevel_tree_rank: 16
     //   time_samples_per_chunk: 2048
     //   beams_per_batch: 2
@@ -1788,6 +1825,7 @@ DedispersionConfig DedispersionConfig::make_mini_chord(Dtype dtype)
     DedispersionConfig ret;
     ret.zone_freq_edges = { 300, 350, 450, 600, 800, 1500 };
     ret.zone_nfreq = { 8192, 8192, 6144, 4096, 3584 };
+    ret.zone_nfreq_coarse = { 256, 512, 768, 1024, 3584 };
     ret.toplevel_tree_rank = 16;
     ret.time_sample_ms = 1.0;
     ret.time_samples_per_chunk = 2048;

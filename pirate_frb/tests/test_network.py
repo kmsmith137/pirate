@@ -343,7 +343,7 @@ class NetworkTester:
                                    p['base_beam_id'] + p['nbeams']))
 
         self.xmd = XEngineMetadata.make_fiducial(
-            p['config'].zone_nfreq, p['config'].zone_freq_edges, self.beam_ids,
+            p['config'].zone_nfreq, p['config'].zone_nfreq_coarse, p['config'].zone_freq_edges, self.beam_ids,
             1.0,
         )
 

@@ -133,6 +133,7 @@ def make_plan(config_yaml, xmd):
     config = DedispersionConfig.from_yaml_string(config_yaml)
     config.grouper = GrouperConfig()
     config.zone_nfreq = list(xmd.zone_nfreq)
+    config.zone_nfreq_coarse = list(xmd.zone_nfreq_coarse)
     config.zone_freq_edges = list(xmd.zone_freq_edges)
     config.time_sample_ms = xmd.dt_ns_per_seq * xmd.seq_per_frb_time_sample / 1.0e6
     return _make_plan(config)

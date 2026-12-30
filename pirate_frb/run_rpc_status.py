@@ -122,6 +122,7 @@ def _print_config(addr, cfg):
         f"  frequency_subband_counts = {list(cfg.frequency_subband_counts)}\n"
         f"  min_data_mtu = {cfg.min_data_mtu}\n"
         f"  fake_zone_nfreq = {list(cfg.fake_zone_nfreq)}\n"
+        f"  fake_zone_nfreq_coarse = {list(cfg.fake_zone_nfreq_coarse)}\n"
         f"  fake_zone_freq_edges = {list(cfg.fake_zone_freq_edges)}\n"
         f"  fake_time_sample_ms = {cfg.fake_time_sample_ms}\n"
         f"  fake_nbeams = {cfg.fake_nbeams}")

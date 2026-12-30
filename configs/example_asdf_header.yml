@@ -68,19 +68,26 @@ unix_time_ns: 1772483060000000000
 #   beam_positions_*: not emitted (see top-level beam_position_x / _y).
 
 xengine_metadata:
-    version: 2
+    version: 3
 
 # Frequency zones. The observed frequency band is divided into
 # zones; within a zone all channels have the same width, but width
 # may differ between zones.
-#   zone_nfreq:      number of channels in each zone.
-#   zone_freq_edges: zone boundary frequencies in MHz; length (len(zone_nfreq) + 1).
+#   zone_nfreq:        number of channels in each zone.
+#   zone_nfreq_coarse: number of coarse channels in each zone (the telescope's channels before upchannelization).
+#   zone_freq_edges:   zone boundary frequencies in MHz; length (len(zone_nfreq) + 1).
 
     zone_nfreq:
         -   8192
         -   8192
         -   6144
         -   4096
+        -   3584
+    zone_nfreq_coarse:
+        -   256
+        -   512
+        -   768
+        -   1024
         -   3584
     zone_freq_edges:
         -   300.0

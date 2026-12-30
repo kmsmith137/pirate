@@ -48,8 +48,8 @@ struct FrbSifterClient;   // FrbSifterClient.hpp
 // a ThreadAffinity context manager.
 //
 // FrbServer construction takes a DedispersionConfig (params.config_prefilled)
-// whose four metadata-dependent members (zone_nfreq, zone_freq_edges,
-// time_sample_ms, beams_per_gpu) will be overwritten by the processing
+// whose five metadata-dependent members (zone_nfreq, zone_nfreq_coarse,
+// zone_freq_edges, time_sample_ms, beams_per_gpu) will be overwritten by the processing
 // thread once XEngineMetadata is available. The "filled" config is
 // reachable as FrbServer::plan->config after the plan has been built.
 //
@@ -93,8 +93,8 @@ struct FrbServer
 {
     struct Params {
         // Dedispersion config specified at construction.
-        // Some members (zone_nfreq, zone_freq_edges, time_sample_ms, beams_per_gpu)
-        // will be overwritten ("filled") later. (The "filled" DedispersionConfig
+        // Some members (zone_nfreq, zone_nfreq_coarse, zone_freq_edges, time_sample_ms,
+        // beams_per_gpu) will be overwritten ("filled") later. (The "filled" DedispersionConfig
         // is available as FrbServer::plan->config.)
         DedispersionConfig config_prefilled;
 

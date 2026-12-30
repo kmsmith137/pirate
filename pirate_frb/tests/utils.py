@@ -38,8 +38,8 @@ def make_random_subscale_config(bowtie=False, low_threshold=False):
     include/pirate/DedispersionConfig.hpp for the numbers.
 
     The config is built FIRST and the rest of the test params derived from it, so
-    that the four metadata-dependent members (zone_nfreq, zone_freq_edges,
-    time_sample_ms, beams_per_gpu) that the FrbServer's processing thread
+    that the five metadata-dependent members (zone_nfreq, zone_nfreq_coarse,
+    zone_freq_edges, time_sample_ms, beams_per_gpu) that the FrbServer's processing thread
     overwrites with XMD-derived values land on values matching the random config
     -- so config_postfilled.validate() trivially succeeds.
 

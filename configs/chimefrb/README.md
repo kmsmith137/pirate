@@ -325,7 +325,8 @@ needs one weight per 64 trial DMs, and says so.
   three.
 - **If a transform depends on a parameter of another one,** then it should be a key at the root of the pipeline file, like the splines and the
   seed, so that the two can't disagree. (This needs a new member of `GpuTransform::Params`, see `notes/chimefrb.md`.)
-- **The sample length** is only in the dedispersion file (`time_sample_ms`).
+- **The sample length and the numbers of channels** are only in the dedispersion file (`time_sample_ms`, `zone_nfreq`, `zone_nfreq_coarse`).
+  The RFI mask has one channel per coarse channel, so `zone_nfreq_coarse` must be the number of coarse channels in the data files (this is checked).
 - **The GPU memory** of the three fake-bonsai pipelines is in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_pipeline.py`. If a pipeline needs more
   after a change, and this is intended, change the numbers there. A new pipeline file can have an entry too, if it also ends in
   `BonsaiSnrmapWeights` and `ChimeDedisperser`. It doesn't need one.

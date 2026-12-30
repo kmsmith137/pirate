@@ -181,7 +181,9 @@ enum ProtocolVersion {
   // Bumped to 6 when the grouper params in dedispersion_config_yaml moved from four
   // top-level 'grouper_*' keys to a 'grouper:' block (GrouperConfig.hpp).
   // Bumped to 7 when Handshake.argmax_token_encoding was added.
-  PROTOCOL_VERSION_CURRENT = 7;
+  // Bumped to 8 when 'zone_nfreq_coarse' was added to xengine_metadata_yaml and
+  // dedispersion_config_yaml.
+  PROTOCOL_VERSION_CURRENT = 8;
 }
 
 // First producer -> consumer message. Conveys everything the consumer needs to
