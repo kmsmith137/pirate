@@ -59,9 +59,9 @@ struct GpuSplineDetrender : public GpuTransform
 {
     // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) is the geometry of the arrays
     // launch() will be given, as in GpuTransform; the tables and the kernel geometry are built
-    // from it. The detrender treats all nt_padded samples alike. Note that the kernel geometry
-    // (channels_per_range, solve_threads) depends on nt_padded, so the same data detrended at
-    // two different nt_padded can differ by float32 roundoff.
+    // from it. The detrender treats all nt_padded samples alike. Note that the order of the sums
+    // over channels depends on nt_padded (through channels_per_range), so the same data detrended
+    // at two different nt_padded can differ by float32 roundoff.
     //
     // Throws on whatever GpuTransform throws on, nbins < 1, nfreq < nbins (every bin must hold
     // at least one channel), or epsilon <= 0. The old code's nfreq >= 16*nbins was an AVX2
@@ -84,10 +84,9 @@ struct GpuSplineDetrender : public GpuTransform
     // so that a test can check them against the reference rather than recompute them.
     std::vector<long> bin_edges() const;
 
-    // Scratch arrays, which the three kernels pass on to each other. ('ncomp' is a private member below.)
-    PipelineArray<float> pa_gu;       // (nbeams, nfrange, ncomp, nt_padded)
-    PipelineArray<float> pa_acoef;    // (nbeams, N_phi, nt_padded)
-    PipelineArray<float> pa_rmin;     // (nbeams, 1, nt_padded)
+    // Scratch arrays, which the three kernels pass on to each other.
+    PipelineArray<float> pa_gu;       // (nbeams, nfrange, 14, nt_padded): the sums of the normal equations
+    PipelineArray<float> pa_acoef;    // (nbeams, N_phi, nt_padded): the coefficients of the spline
 
     void declare_arrays(PipelineContext &ctx) override;
 
@@ -119,7 +118,6 @@ private:
         std::vector<long> fr_lo, fr_hi, fr_j0;    // one freq-range per element (see the .cu)
         long N_phi = 0;                           // 2*(nbins+1)
         long channels_per_range = 0;
-        long ncomp = 0;                           // per-freq-range components (14)
 
         long nfrange() const { return long(fr_lo.size()); }
     };
@@ -131,19 +129,11 @@ private:
     GpuSplineDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
                        long nbins, double epsilon, const Geometry &g);
 
-    // Persistent device arrays, built once in the constructor: the per-channel basis
-    // tables, the regulator table and the constant function's coefficients, and the
-    // freq-range / zone descriptors. See the .cu file.
-    ksgpu::Array<float> phi_tab;      // (nfreq, 4)
-    ksgpu::Array<float> prod_tab;     // (nfreq, 12)
-    ksgpu::Array<float> reg_tab;      // (N_phi, 4)
-    ksgpu::Array<float> unit_coef;    // (N_phi,)
-    ksgpu::Array<int> fr_desc;        // (nfrange, 4)
-    ksgpu::Array<int> zone_desc;      // (1, 4)
-
-    // Per-freq-range components the first kernel accumulates (14 for the cubic Hermite
-    // basis).
-    const long ncomp;
+    // Tables on the GPU, built once in the constructor. See the .cu file.
+    ksgpu::Array<float> phi_tab;      // (nfreq, 4): the basis functions that are nonzero at each channel
+    ksgpu::Array<float> prod_tab;     // (nfreq, 10): their pairwise products
+    ksgpu::Array<float> reg_tab;      // (N_phi, 4): the bands of the penalty matrix
+    ksgpu::Array<int> fr_desc;        // (nfrange, 3): the freq-ranges
 
     const std::vector<long> _bin_edges;
 };
