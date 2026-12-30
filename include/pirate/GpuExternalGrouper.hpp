@@ -20,7 +20,7 @@ namespace pirate {
 #endif
 
 struct CudaEventRingbuf;   // defined in CudaEventRingbuf.hpp
-struct FrbGrouperClient;   // defined in FrbGrouper.hpp
+struct FrbGrouperClient;   // defined in FrbGrouperClient.hpp
 
 
 // GpuExternalGrouper: a GpuGrouperBase that forwards each batch to a grouper in another

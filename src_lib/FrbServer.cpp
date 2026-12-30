@@ -1,5 +1,5 @@
 #include "../include/pirate/FrbServer.hpp"
-#include "../include/pirate/FrbGrouper.hpp"       // FrbGrouperClient
+#include "../include/pirate/FrbGrouperClient.hpp"
 #include "../include/pirate/FrbSifterClient.hpp"
 #include "../include/pirate/GpuExternalGrouper.hpp"
 #include "../include/pirate/GpuBowtieGrouper.hpp"

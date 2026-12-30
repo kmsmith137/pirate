@@ -1,5 +1,5 @@
 #include "../include/pirate/GpuExternalGrouper.hpp"
-#include "../include/pirate/FrbGrouper.hpp"          // FrbGrouperClient
+#include "../include/pirate/FrbGrouperClient.hpp"
 #include "../include/pirate/BumpAllocator.hpp"
 #include "../include/pirate/CudaEventRingbuf.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"

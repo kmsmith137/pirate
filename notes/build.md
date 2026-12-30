@@ -82,7 +82,8 @@ still uses it). Instead we scope `NDEBUG` narrowly, using
 `#pragma push_macro`/`pop_macro`:
 
 - Hand-written source files that include grpc headers (`FrbServer.cpp`,
-  `FrbGrouper.cpp`, `FrbSifterClient.cpp`, `GpuExternalGrouper.cpp`, `FakeXEngine.cpp`) wrap the block of grpc/protobuf `#include`s in a
+  `FrbGrouper.cpp`, `FrbGrouperClient.cpp`, `FrbSifterClient.cpp`, `GpuExternalGrouper.cpp`,
+  `FakeXEngine.cpp`) wrap the block of grpc/protobuf `#include`s in a
   `push_macro("NDEBUG")` + `#define NDEBUG` / ... / `pop_macro("NDEBUG")`
   pair. `NDEBUG` is active only while abseil is being parsed; the rest of
   the TU is unaffected.

@@ -27,6 +27,7 @@
 #include "../include/pirate/Receiver.hpp"
 #include "../include/pirate/FrbServer.hpp"
 #include "../include/pirate/FrbGrouper.hpp"
+#include "../include/pirate/FrbGrouperClient.hpp"
 #include "../include/pirate/GpuGrouperBase.hpp"   // FrbGrouper::run() argument
 #include "../include/pirate/FrbEventList.hpp"
 #include "../include/pirate/FrbSnrMap.hpp"

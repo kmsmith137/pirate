@@ -35,7 +35,7 @@ struct GpuDedisperser;    // Dedisperser.hpp
 struct CudaStreamPool;    // CudaStreamPool.hpp
 struct CudaEventRingbuf;  // CudaEventRingbuf.hpp
 struct FrbRpcService;     // defined in FrbServer.cpp
-struct FrbGrouperClient;  // FrbGrouper.hpp (producer-side grouper connection)
+struct FrbGrouperClient;  // FrbGrouperClient.hpp (producer-side grouper connection)
 struct FrbSifterClient;   // FrbSifterClient.hpp
 
 
