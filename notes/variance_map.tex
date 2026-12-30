@@ -799,8 +799,8 @@ detrending.pdf}.) The smooth functions are {\em splines} (\dtnotes{Spline modes}
 with a continuous first derivative. All we need to know about them is that they are fixed functions, and that the constant function is
 one of them.
 
-The parameters are arguments of {\tt DetrendedVarianceMap}. They must be those of the detrender in the pipeline. (Nothing checks this. If
-they are different, the variances are wrong, without an error message.)
+The parameters are arguments of {\tt DetrendedVarianceMap}. They must be those of the detrender in the pipeline. (The class can't
+check this. But all transforms in a pipeline file must have the same {\tt nt\_node} and {\tt nfreq\_intervals}, otherwise there is an error message.)
 \begin{center}
 \small
 \begin{tabular}{l l l l}

@@ -184,7 +184,7 @@ variance $N_{\rm out}$ which we choose, and which varies slowly in time:
 {\mathcal O} = D_1^{(f)} D_1^{(t)} \left( \frac{N_{\rm out}}{N} \right)^{1/2}
 \label{eq:cautious_outer}
 \end{equation}
-(In the few channels where $N$ is below a lower limit, the limit takes the place of $N$: this is $\hat N$ in Appendix~\ref{app:reg}.)
+(In the few channels where $N$ is below a lower limit, the limit takes the place of $N$: this is $\hat N$ in \S\ref{app:reg}.)
 The last two steps have equal weights in all channels ($W=1$), so they are a fixed linear operation. Then the variance of
 the dedispersion output follows from $N_{\rm out}$ alone
 (\vmnotes{Variance map part 2: including a detrender}).
@@ -351,7 +351,7 @@ the time when the pulse was there (\vmnotes{Variance map part 2: including a det
 ]
 \node (in) at (0,1.9) {\small raw intensity $I_{ft}$, RFI mask $M_{\bar f t}$};
 \node[sbox] (var) at (0,0) {{\bf Variance estimation}\\[2pt] {\tt AspirationalVarianceEstimator}\\[2pt] Computes noise variance $V_{f\bar t}$,\\ data weights $W_{f\bar t}$};
-\node[sbox] (det) at (-4.0,-3.8) {{\bf Final detrend}\\[2pt] {\tt WeightedJointDetrender}\\[2pt] Computes detrended intensity $x_{ft}$};
+\node[sbox] (det) at (-4.0,-3.8) {{\bf Final detrend}\\[2pt] {\tt JointDetrender}\\[2pt] Computes detrended intensity $x_{ft}$};
 \node[sbox] (wt) at (4.0,-3.8) {{\bf Snrmap weights}\\[2pt] {\tt AspirationalSnrmapWeights}\\[2pt] Computes weights $w_{\beta\bar t}$};
 \node[sbox] (dd) at (0,-7.0) {{\bf Dedispersion}\\[2pt] Computes snrmap $y_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
 \node (out) at (0,-8.9) {\small $y_{\bar d\bar t}$, $\Theta_{\bar d\bar t}$};
@@ -408,14 +408,15 @@ with $\nu_f$, $\nu_{\rm mid}$ and $\alpha = -1$ as in the {\tt cautious} pipelin
  times its median over the band.
 \end{itemize}
 
-{\bf Final detrend.} {\tt WeightedJointDetrender} makes one joint fit (\S\ref{sec:jd}), and computes
+{\bf Final detrend.} {\tt JointDetrender} makes one joint fit (\S\ref{sec:jd}) with the weights $W$, and computes
 \begin{equation}
 x = M W D_{MW} I .
 \label{eq:asp_x}
 \end{equation}
 The weights in the fit are the ones that multiply the residual. So $\sum_f \phi(f)\, x_{ft} = 0$ for every frequency spline $\phi$ and
 every $t$, whatever $W$ is (Lemma 1(c) in \S\ref{sec:proj_def}). In particular, the sum of $x$ over the band is 0. With other
-weights, a part of the baseline could be left in this sum. If the fit fails, then $x = 0$ in the whole block.
+weights, a part of the baseline could be left in this sum. If the fit fails, then the whole block counts as masked: $x = 0$, and the
+snrmap weights know about it (\S\ref{sec:jd_stop}).
 
 {\bf Snrmap weights.} {\tt AspirationalSnrmapWeights} predicts the variance of every dedispersed output. Let $g$ be the good
 fraction of a vbin. Averaged over the vbin, the variance of $MWI$ is
@@ -496,7 +497,7 @@ The stages of the {\tt fake-bonsai} pipeline are shown in Fig.\ \ref{fig:fake_bo
 described by {\tt pipeline\_fake\_bonsai.yml}. There are two other versions, for comparisons. They have the two stages in the dotted frame in the
 opposite order: the data are detrended, then the variance is estimated from the result, and used to fill the mask.
 \begin{itemize}
-\item {\tt pipeline\_fake\_bonsai\_joint\_detrender.yml}: {\tt GpuJointDetrender}, then {\tt BonsaiMaskFiller}.
+\item {\tt pipeline\_fake\_bonsai\_joint\_detrender.yml}: a joint fit without weights ({\tt JointDetrender}), then {\tt BonsaiMaskFiller}.
 \item {\tt pipeline\_fake\_bonsai\_original.yml}, the closest to the 2018 code: {\tt GpuPolynomialDetrender} (in time), {\tt
  GpuSplineDetrender} (in frequency), then {\tt BonsaiMaskFiller}.
 \end{itemize}
@@ -541,7 +542,7 @@ be modified (detrended) freely.
 We use coarse frequency resolution in the {\tt RfiMaskPipeline} for computational reasons.
 Since realistic RFI mask pipelines consist of many transforms, it would be expensive to run
 at full resolution.
-(Additionally, the joint detrender in \S\ref{sec:proj} turns out to be faster if the RFI
+(Additionally, the joint spline fit in \S\ref{sec:jd} turns out to be faster if the RFI
 mask has coarse frequency resolution.)
 Currently, we degrade resolution in frequency but not time, but this may change in the
 future.
@@ -558,17 +559,16 @@ The planned CHORD upchannelization is frequency-dependent, which may complicate
 some of the transforms.
 
 
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-\section{Detrending part 1: general properties of projection detrenders}
+\section{Theory of projection detrenders}
 \label{sec:proj}
 
 Before dedispersion, the intensity of each beam must be {\em detrended}: a slowly varying baseline (gain drift,
 bandpass, broadband sky and receiver changes) is subtracted, while short structure such as an FRB is kept. The
-detrender sees only the samples that the RFI mask leaves valid. The masked samples can then be {\em filled} with
-simulated noise before dedispersion. The processing chain is not settled yet, so this section aims to be a
-mathematical toolkit, rather than the description of one chain. The later sections describe specific detrenders that
-have been implemented in pirate.
+detrender only uses the samples that the RFI mask keeps. The masked samples can then be {\em filled} with
+simulated noise before dedispersion. This section is a mathematical toolkit. It doesn't matter here how the fits are
+computed. That is the subject of \S\ref{sec:jd}, and \S\ref{sec:det} describes the detrenders of our pipelines.
 
 \subsection{Detrending and notation}
 \label{sec:proj_notation}
@@ -580,22 +580,24 @@ in the basis of samples, so they commute with each other.
 
 {\bf Detrending.} The data are $d = Ac + \eta$: a slowly varying baseline, plus noise $\eta$ with mean 0 and diagonal,
 positive covariance $N$. The baseline is a linear combination, with unknown coefficients $c$, of a fixed set of slowly
-varying modes, the columns of the matrix $A$. Some samples are masked; no RFI is left on the valid ones. A {\em
-detrender} estimates the baseline by a fit to the valid samples, and subtracts it. Short structure in the data, such as
+varying modes, the columns of the matrix $A$. Some samples are masked; no RFI is left on the others. A {\em
+detrender} estimates the baseline by a fit to the samples that are not masked, and subtracts it. Short structure in the data, such as
 an FRB, is mostly kept, since the modes cannot represent it.
 
 {\bf Notation.}
 \begin{itemize}
 \item $N_{ft}$ is the noise variance of sample $(f,t)$. It is defined at masked samples too: there it is the variance
   that the noise would have without RFI.
-\item $M$ is the diagonal matrix of the RFI mask: $M_{ft} = 1$ if sample $(f,t)$ is valid, $0$ if it is masked.
+\item $M$ is the diagonal matrix of the RFI mask: $M_{ft} = 0$ if sample $(f,t)$ is masked, and $1$ if it isn't.
   $1$ denotes the identity matrix.
-\item $X$ is a diagonal, nonnegative {\em weighting} of the samples in a fit. For example, $X = M$ is a uniform fit to
-  the valid samples, and $X = M N^{-1}$ is an inverse-variance fit to the valid samples.
+\item $X$ is a diagonal, nonnegative {\em weighting} of the samples in a fit. For example, $X = M$ is a fit in which all
+  samples that are not masked count equally, and $X = M N^{-1}$ is an inverse-variance fit to them.
+\item A sample is {\em good} if it has a positive weight in the fit ($X_{ft} > 0$), and {\em bad} otherwise. In both examples, the good
+  samples are those that are not masked.
 \item $B_X$ is the {\em baseline operator} for the weighting $X$: $B_X d$ is the fitted slowly varying baseline,
-  defined at {\em every} sample, masked ones included. A detrender is a definition of $B_X$ for every $X$.
-\item $D_X = 1 - B_X$ is the {\em detrending operator}. The output of a masked detrender, the data minus the fit at
-  valid samples and $0$ at masked ones, is $M D_X d$ (for example with $X = M N^{-1}$).
+  defined at {\em every} sample, bad ones included. A detrender is a definition of $B_X$ for every $X$.
+\item $D_X = 1 - B_X$ is the {\em detrending operator}. For example, $M D_M d$ is the data minus the fit at good samples, and
+  $0$ at masked ones.
 \end{itemize}
 
 \subsection{Projection detrenders}
@@ -609,7 +611,7 @@ B_X = A\, G_X^{+} A^T X , \qquad G_X = A^T X A ,
 \end{equation}
 where $G_X$ is the weighted Gram matrix and $^+$ is the Moore--Penrose pseudo-inverse. $B_X d = A\hat c$ with
 $\hat c = G_X^+ A^T X d$, the minimum-norm minimizer of $\|d - Ac\|_X^2 = \sum_i X_i (d - Ac)_i^2$. Real masks
-make $G_{MN^{-1}}$ singular (a dead channel, or a spline interval with no valid sample, leaves its modes
+make $G_X$ singular (a dead channel, or a spline interval with no good sample, leaves its modes
 unconstrained); the pseudo-inverse drops those directions. Of its properties, only $G^+ G G^+ = G^+$, $G G^+ G = G$ and
 the symmetry of $G^+$ are used below.
 
@@ -621,15 +623,16 @@ B_X^{(t)} = A_t\, (A_t^T X A_t)^{+} A_t^T X , \qquad D_X^{(t)} = 1 - B_X^{(t)} ,
 \label{eq:proj_tf}
 \end{equation}
 and the same with $f$ in place of $t$. The lemmas below apply to each of them, with its own modes. Without a
-superscript, $B_X$ and $D_X$ belong to the {\em joint} fit of both families.
+superscript, $B_X$ and $D_X$ belong to the {\em joint} fit of both families. Fitting first the one family, then the other one to what
+is left, gives $D_X^{(f)} D_X^{(t)} d$. In general, this is a different operator, and not a projection.
 
 {\bf Lemma 1 (properties of a projection detrender).} For every weighting $X$:
 \begin{itemize}
 \item[(a)] $B_X^2 = B_X$ and $X B_X = B_X^T X$: $B_X$ is the orthogonal projection onto the range of $A$ in the
   (semi-)inner product $\langle x, y\rangle_X = x^T X y$ (up to vectors of zero norm, which $X$ does not see);
 \item[(b)] $X B_X A = X A$, hence $X D_X A = 0$: the detrender removes every baseline in the span of the modes,
-  at every sample where $X > 0$. In particular $M D_{MN^{-1}} A = 0$, and $W D_W A = 0$ for every $W$;
-\item[(c)] $A^T X D_X = 0$ (the normal equations).
+  at every good sample. In particular $M D_{MN^{-1}} A = 0$, and $W D_W A = 0$ for every $W$;
+\item[(c)] $A^T X D_X = 0$ (the normal equations): the weighted residual $X D_X d$ is orthogonal to every mode.
 \end{itemize}
 
 {\em Proof.} Write $Y = X^{1/2} A$, so $G_X = Y^T Y$. $G_X^+ G_X$ is the orthogonal projector onto the row space
@@ -638,13 +641,13 @@ G) = X^{1/2} Y = XA$. (c): $A^T X B_X = G G^+ A^T X = G G^+ Y^T X^{1/2} = Y^T X^
 G^+ (A^T X A) G^+ A^T X = A G^+ G G^+ A^T X = B_X$, and $X B_X = X A G^+ A^T X$ is symmetric, so it equals its
 transpose $B_X^T X$. $\square$
 
-{\bf Lemma 2 (statement P: the valid part of the fit).} Let $G = G_{MN^{-1}} = A^T M N^{-1} A$ and
+{\bf Lemma 2 (the good part of the fit).} Let $G = G_{MN^{-1}} = A^T M N^{-1} A$ and
 \begin{equation}
 P = M B_{MN^{-1}} = M A\, G^+ A^T M N^{-1} .
 \label{eq:proj_P}
 \end{equation}
 Then $P^2 = P$, $PM = MP = P$, and $PN = M A G^+ A^T M$ is symmetric and positive semidefinite: $P$ is the
-projector onto the range of $MA$ (the modes, seen on the valid samples) that is orthogonal in the inner product
+projector onto the range of $MA$ (the modes, seen on the good samples) that is orthogonal in the inner product
 $\langle x, y \rangle_{N^{-1}} = x^T N^{-1} y$. Moreover $M D_{MN^{-1}} = M - P$, which is also idempotent, with
 $(M - P)N$ symmetric.
 
@@ -654,11 +657,10 @@ because $P M A = M B_{MN^{-1}} A = MA$ (Lemma~1(b)). $PN = MAG^+A^TM$ is symmetr
 $G^+$ is. $M D_{MN^{-1}} = M - MB_{MN^{-1}} = M - P$; $(M-P)^2 = M - MP - PM + P^2 =
 M - P$; and $(M - P)N = MN - PN$ is symmetric. $\square$
 
-{\bf Which detrenders are projections.} CHIME's time detrender (a degree-4 polynomial per 1024-sample chunk;
-its gate, which drops a whole (channel, chunk) row, is a mask enlargement and is absorbed into $M$), the cubic
-B-spline regression BS of the study, the joint fit JP and {\tt GpuJointDetrender} (\S\ref{sec:jd}) are
-projections. Not projections: a fit with a penalty, such as CHIME's frequency spline (its {\tt epsilon} is a slope
-penalty), a moving local fit, and any composition of two detrenders with general weights, such as CHIME's sequential
+{\bf Which detrenders are projections.} Our joint spline fit (\S\ref{sec:jd}) is a projection, and so is CHIME's time detrender (a
+degree-4 polynomial per 1024-sample chunk; it drops some chunks of a channel completely, which is the same as masking them). Not
+projections: a fit with a penalty, such as CHIME's frequency spline (its {\tt epsilon} is a penalty on the slope), a moving
+local fit, and any composition of two detrenders with general weights, such as CHIME's sequential
 pair $D_M^{(f)} D_M^{(t)}$ (time, then frequency).
 
 \subsection{Spline modes}
@@ -719,33 +721,30 @@ functions are
 \label{eq:proj_phi}
 \end{equation}
 
-{\bf The two families are fitted jointly.} Fitting the time splines first, and then the frequency splines to what is left,
-would give $D_X^{(f)} D_X^{(t)} d$, which is a different operator from $D_X$ (and not a projection in general).
-
 {\bf The two families overlap.} A product $\phi_k(f)\, \psi_j(t)$ belongs to both, so it can be added to the time splines and
 subtracted from the frequency splines without changing the baseline. So $G_X = A^T X A$ is always singular, with at least
 $N_a N_b$ null directions. The coefficients $a_{fj}$, $b_{tk}$ are not unique, but the fitted baseline is unique at every
-sample with $X_{ft} > 0$.
+good sample.
 
 {\bf Matching spline parameters to CHIME.} The old CHIME search fits a degree-4 polynomial in time, on chunks of 1024
 samples, and then a 6-bin cubic spline in frequency (\cfnotes{Back to 16K: applying the mask, and detrending}). The choice
 $h = 512$, $J_f = 6$ removes nearly the same modes:
 \begin{itemize}
-\item {\em Time.} We compare half-power frequencies: the angular frequency at which an unmasked detrender keeps half
+\item {\em Time.} We compare half-power frequencies: the angular frequency at which a detrender without a mask keeps half
   of the power of a sinusoid, averaged over time samples. It is $0.0122$ rad/sample for CHIME's polynomials, and 1\% higher
   for our splines, averaged over a block of 4096 samples. In the first node interval of a block it is 5\% higher, because the
   fit window starts only one node interval before the block (\S\ref{sec:jd_window}).
 \item {\em Frequency.} The splines with $J_f = 6$ span exactly the same functions of frequency as CHIME's 6-bin spline. The
   only difference is that CHIME's fit has a small penalty on the slope.
 \end{itemize}
-(Measured in \texttt{joint\_detrender\_pirate/matching/README.md}.)
 
 \subsection{Mask filling}
 \label{sec:proj_fill}
 
-The masked samples need some value before dedispersion. This section shows that if the detrender is a projection, then
-the data can be turned into an array $z$ with ${\rm Cov}(z) = N$ {\em exactly}, for every mask. We are still deciding
-whether to include this step in our pipeline. (An implementation exists: \S\ref{sec:mf}.)
+The masked samples need some value before dedispersion. This subsection shows that if the detrender is a projection, then
+the data can be turned into an array $z$ with ${\rm Cov}(z) = N$ {\em exactly}, for every mask. The {\tt cautious} and the {\tt
+fake-bonsai} pipeline do this (\S\ref{sec:det_cautious}, \S\ref{sec:mf}). The {\tt aspirational} pipeline doesn't: its masked samples are 0, and
+the mask is taken into account in the snrmap weights.
 
 {\bf The goal of mask filling.} We look for a recipe that turns $d$ and the mask into an array $z$, defined at
 {\em every} sample, with the statistics of pure noise:
@@ -754,18 +753,14 @@ whether to include this step in our pipeline. (An implementation exists: \S\ref{
 \label{eq:proj_goal}
 \end{equation}
 So $z$ looks as if there had been neither a baseline nor a mask. The recipe may use simulated noise, but it must keep
-the signal: at valid samples, $z$ contains the data minus a fitted baseline.
+the signal: at good samples, $z$ contains the data minus a fitted baseline.
 
 {\bf Why this would be useful.} Suppose that everything that happens to $z$ afterwards is a {\em fixed} linear map
 ${\cal L}$, one that does not depend on the mask: for example a second detrender (\S\ref{sec:pipeline}), dedispersion
 at a trial delay $\delta$, and the convolution with a peak-finding kernel $k_p$. If ${\rm Cov}(z) = N$, then ${\cal L}z$
 has covariance ${\cal L} N {\cal L}^T$, whatever the mask. So the variance that the trigger divides by follows from $N$
-alone, and nothing downstream has to know the mask. We then say that the mask is {\em invisible}.
-
-{\bf How far a recipe is from the goal.} Let $y_{\delta p}[t]$ be the output of ${\cal L}$ at delay $\delta$, kernel
-$p$ and time $t$. Let $U_{\delta p}(t)$ be its variance if ${\cal L}$ acts on pure noise $\eta$, and $V_{\delta p}(t)$
-its variance if ${\cal L}$ acts on the recipe's output, and let $R = V/U$. The mask is invisible if $R = 1$ everywhere,
-for every mask. $R > 1$ produces false positives; $R < 1$ costs a little sensitivity but is harmless.
+alone, and nothing downstream has to know the mask. We then say that the mask is {\em invisible}. If it isn't, let $R$ be the variance of an output of
+${\cal L}$, divided by its value without a mask. $R > 1$ produces false positives; $R < 1$ costs a little sensitivity but is harmless.
 
 {\bf The recipe.} Let $n'$ and $n''$ be simulated noise vectors with mean 0 and covariance $N$, independent of each
 other and of $\eta$, and let
@@ -773,10 +768,10 @@ other and of $\eta$, and let
 z = M D_{MN^{-1}}\, d - M B_{MN^{-1}}\, n'' + (1-M)\, n' .
 \label{eq:proj_z}
 \end{equation}
-In words: a valid sample gets the data minus the fitted baseline, minus a random baseline; a masked sample gets
-simulated noise. The fit has removed some of the noise from the valid samples, along with the baseline, and the random
+In words: a good sample gets the data minus the fitted baseline, minus a random baseline; a masked sample gets
+simulated noise. The fit has removed some of the noise from the good samples, along with the baseline, and the random
 baseline $B_{MN^{-1}} n''$ puts back exactly what is missing. We call this the {\em posterior-sample fill}, since
-$B_{MN^{-1}} (d + n'')$ is a random sample from the posterior distribution of the baseline given the valid data (for
+$B_{MN^{-1}} (d + n'')$ is a random sample from the posterior distribution of the baseline given the good data (for
 Gaussian noise and a flat prior on $c$).
 
 {\bf Theorem E.} Let $B$ be a projection detrender with modes $A$, $M$ any mask, and $N$ a diagonal, positive
@@ -795,18 +790,19 @@ The sum is $N$. $\square$
 
 {\bf Computing $z$.} Since $D_X = 1 - B_X$, Eq.\ (\ref{eq:proj_z}) is equivalent to
 \begin{equation}
-z = M D_{MN^{-1}} (d + n'') - M n'' + (1-M)\, n' .
+z = M \big( d - B_{MN^{-1}} (d + n'') \big) + (1-M)\, n' .
 \label{eq:proj_z2}
 \end{equation}
-So the cost is one run of the detrender, on $d + n''$. One simulated noise field $\epsilon$ of covariance $N$ is enough,
-since $n''$ is only needed at valid samples and $n'$ at masked ones: $n'' = M\epsilon$, $n' = (1-M)\epsilon$.
+So the cost is one fit, to the data plus simulated noise, and that noise is not part of the output. One simulated noise field
+$\epsilon$ of covariance $N$ is enough,
+since $n''$ is only needed at good samples and $n'$ at masked ones: $n'' = M\epsilon$, $n' = (1-M)\epsilon$.
 
 {\bf What the proof uses.}
 \begin{itemize}
 \item {\em The fit must have inverse-variance weights}, $X = MN^{-1}$ (up to a constant). For other weights,
   $M B_X N$ is not symmetric in general, and ${\rm Cov}(z) \ne N$.
-\item {\em The modes may depend on the mask.} A solver may drop modes that the valid samples barely constrain
-  (\S\ref{sec:jd_numerics}). The fit is then a projection onto the modes that are kept, and ${\rm Cov}(z) = N$ still
+\item {\em The modes may depend on the mask.} Our solver drops modes that the good samples hardly constrain
+  (\S\ref{sec:jd_dropped}). The fit is then a projection onto the modes that are kept, and ${\rm Cov}(z) = N$ still
   holds exactly. But a baseline in the dropped modes is not removed.
 \end{itemize}
 
@@ -824,15 +820,15 @@ since $n''$ is only needed at valid samples and $n'$ at masked ones: $n'' = M\ep
   where $P$ is computed with $N_{\rm est}$. ({\em Proof:} if $\eta$ had covariance $N_{\rm est}$, then ${\rm Cov}(z)$ would
   be $N_{\rm est}$ by Theorem~E. But $\eta$ has covariance $N_{\rm est} - \Delta N$, and it enters $z$ as $(M-P)\eta$.)
   In particular, the variance at a masked sample is $N_{\rm est}$, not $N$.
-\item {\em Detrending twice.} Let $X$ and $X'$ be two weightings that are positive at valid samples and 0 at masked ones.
+\item {\em Detrending twice.} Let $X$ and $X'$ be two weightings with the same good samples (those that are not masked).
   Then
   \begin{equation}
   M D_X (M D_{X'}\, d) = M D_X\, d .
   \label{eq:proj_twice}
   \end{equation}
-  ({\em Proof:} at valid samples, the first fit only subtracts a baseline, which the second fit would remove anyway, by
+  ({\em Proof:} at good samples, the first fit only subtracts a baseline, which the second fit would remove anyway, by
   Lemma~1(b).) So $N$ can be estimated from the residual of a first fit with other weights, and the fit with weights
-  $MN^{-1}$ can then run on that residual. This assumes that both fits use the same modes. If a solver drops different
+  $MN^{-1}$ can then run on that residual. This assumes that both fits use the same modes. If the solver drops different
   modes in the two fits, there can be a small error (\S\ref{sec:bd_mismatch}).
 \item {\em Block boundaries.} Theorem~E is about a single fit. In a real-time search, each time block has its own fit, and a
   dispersion track can cross several blocks. Then the variance can depend on the mask near a block boundary. The effect
@@ -840,52 +836,221 @@ since $n''$ is only needed at valid samples and $n'$ at masked ones: $n'' = M\ep
   (measurements in \S\ref{sec:mf_validation}).
 \end{itemize}
 
+\subsection{A regularized noise model}
+\label{app:reg}
+
+The inner fit has weights $MN^{-1}$. This is a problem at samples where the noise variance $N$ is
+zero or very small. In practice $N$ comes from a running estimate for each channel, and some estimates are zero or nearly
+so: a channel that has never been unmasked has no estimate, and an unmasked channel of zeros (or of constant data) has
+an estimate that decays toward 0. Then the weights $MN^{-1}$ would be infinite, or span a huge range. One infinite
+or NaN weight spoils the whole beam, since the frequency splines couple all channels, and a large but
+finite range is hard on the solver, which uses float32 (\S\ref{sec:jd_numerics}).
+
+There are two ways out. One is to give such samples the weight 0. The {\tt aspirational} pipeline does this (\S\ref{ssec:aspirational}). The
+other one is a lower limit for the variance. This is what we do in the pipelines that fill the mask. The inner fit then
+uses a {\em regularized} model $\hat N = \max(N, N_{\rm min})$ of the noise, which is equal to $N$ at most samples. This subsection says how the
+simulated noise must then be drawn, and which limit we use.
+
+{\bf Setting.} $\hat N$ is diagonal and positive, and $\Delta = \hat N - N$ (diagonal; $\Delta \ge 0$ for a lower limit).
+The inner fit is weighted by $M \hat N^{-1}$:
+\begin{equation}
+\hat P = M B_{M\hat N^{-1}} , \qquad
+\hat z = M D_{M\hat N^{-1}}\, d - M B_{M\hat N^{-1}}\, n'' + (1-M)\, n' ,
+\label{eq:proj_zhat}
+\end{equation}
+where $n'$ and $n''$ are independent of each other and of $\eta$, with mean 0 and diagonal covariances $C'$ and $C''$
+that need not be $N$. Lemma~2 holds with $\hat N$ in place of $N$, since its proof uses only that the covariance is
+diagonal and positive: $\hat P^2 = \hat P$, $M \hat P = \hat P M = \hat P$, and $\hat P \hat N$ is symmetric. Let
+${\cal F} = \{ i : M_i = 1,\ \Delta_i \ne 0 \}$ be the good samples at which the model differs from $N$.
+
+{\bf Proposition R (a regularized inner fit).} Let $B$ be a projection detrender with modes $A$, $M$ any mask, $N$
+and $\hat N$ diagonal and positive, and $d = Ac + \eta$ with ${\rm Cov}(\eta) = N$. Then
+\begin{itemize}
+\item[(a)] ${\rm Cov}(\hat z) - N = \hat P\, (C'' - N - 2\Delta)\, \hat P^T + (M \Delta \hat P^T + \hat P \Delta M) +
+  (1-M)(C' - N)(1-M)$;
+\item[(b)] with $C' = N$ and $C'' = N + 2\Delta = 2\hat N - N$ (a covariance if $\hat N \ge N/2$ at good samples,
+  which holds for a lower limit),
+  \begin{equation}
+  {\rm Cov}(\hat z) = N + M \Delta \hat P^T + \hat P \Delta M ,
+  \label{eq:proj_reg}
+  \end{equation}
+  so ${\rm Cov}(\hat z)_{ij} = N_{ij}$ whenever neither $i$ nor $j$ is in ${\cal F}$: the error is confined to the
+  rows and columns of the samples where the model is wrong.
+\end{itemize}
+
+{\em Proof.} By Lemma~1(b), $M D_{M\hat N^{-1}} A = 0$, so the three terms of $\hat z$ are $(M - \hat P)\eta$, $-\hat P
+n''$ and $(1-M)n'$, which are independent. As in the proof of Theorem~E (with $\hat N$), $(M - \hat P)\hat N(M - \hat
+P)^T = M\hat N - \hat P \hat N$ and $\hat P \hat N = \hat P \hat N \hat P^T$. With $N = \hat N - \Delta$ and $M\Delta M
+= M\Delta$,
+\begin{align*}
+(M - \hat P)\, N\, (M - \hat P)^T &= M\hat N - \hat P\hat N - (M - \hat P)\,\Delta\,(M - \hat P)^T \\
+&= MN - \hat P (N + 2\Delta) \hat P^T + M\Delta \hat P^T + \hat P \Delta M .
+\end{align*}
+Adding $\hat P C'' \hat P^T$ and $(1-M)C'(1-M)$, and subtracting $N = MN + (1-M)N(1-M)$, gives (a), and (b) follows
+by substitution. In (\ref{eq:proj_reg}), $(M\Delta\hat P^T)_{ij} = M_i \Delta_i \hat P_{ji}$ vanishes unless $i \in
+{\cal F}$, and $(\hat P \Delta M)_{ij}$ unless $j \in {\cal F}$. $\square$
+
+{\bf Remarks.}
+\begin{itemize}
+\item {\em Other choices are worse.} By (a), drawing $n''$ with variance $N$ or $\hat N$ adds $-2\hat P \Delta \hat P^T$ or $-\hat P \Delta \hat
+  P^T$ to (\ref{eq:proj_reg}). This error reaches every sample that the fit couples to ${\cal F}$. And with variance $\hat N$ for $n'$, the masked
+  samples of a nearly dead channel would get much more noise than its good ones.
+\item {\em The baseline is removed for any $\hat N$} (Lemma~1(b) holds for every weighting).
+\item {\em The error could be avoided completely,} if everything that happens to $\hat z$ afterwards ignores the samples of ${\cal F}$, for example with outer
+  weights that are 0 there. We don't do this, since these weights would then jump. The error is small enough without it (\S\ref{sec:mf}).
+\end{itemize}
+
+{\bf The lower limit in pirate.} {\tt CautiousDetrender} and {\tt MaskFillingJointDetrender} have an estimate $V_{ft}$ of the noise variance, one
+value per channel and 32 samples, and use
+\begin{equation}
+\hat N_{ft} = \max\!\big(V_{ft},\ f_{\rm floor}\, \bar V\big) \quad \mbox{if } V_{ft} > 0 , \qquad
+\hat N_{ft} = \bar V \quad \mbox{if } V_{ft} = 0 , \qquad f_{\rm floor} = 0.02 .
+\label{eq:proj_floor}
+\end{equation}
+Here $\bar V$ is the median over channels of the estimates at the end of the block. (Only channels that have one, $V > 0$.) The parameter $f_{\rm
+floor}$ is called {\tt mask\_fill\_variance\_floor} in the pipeline files. The reasons:
+\begin{itemize}
+\item {\em Most samples keep $\hat N = V$}, so that ${\cal F}$ is small. In six CHIME beams, 0--41 of the 16384
+  channels were below the limit in a block (on average 26 in the worst beam, none in the best).
+\item {\em The weights stay in a range that float32 can handle.} No channel's weight is more than $1/f_{\rm floor} =
+  50$ times that of a channel with the median variance. Factors of 30 and 100 were tested on real data, without new problems for the
+  solver. With a factor of 300 or more, some fits of a heavily masked block need more than 16 iterations.
+\item {\em $\hat N \ge V$}, so $2\hat N - V$ is positive, and can be the variance of $n''$.
+\item {\em A channel without an estimate} ($V_{ft} = 0$) can have good samples, if its first ones are in the
+  postpadding. It gets a typical weight. The lower limit would give this unknown channel the {\em largest} weight.
+\item {\em The median is robust}, and a single number per beam is simple. If no channel has an estimate yet (the start
+  of a stream), the output is 0.
+\end{itemize}
+
+\subsection{Output variance above the noise variance}
+\label{sec:proj_excess}
+
+A fit removes a part of the noise, together with the baseline. So one would expect that the variance of the output is always less than that
+of the noise. This is only true with inverse-variance weights: then the variance of a good sample is $(MN - PN)_{ii} \le N_{ii}$, since
+$PN$ is positive semidefinite (Lemma~2).
+
+With other weights, the variance of the output can be larger than that of the noise, at good samples whose weight is small compared to their inverse variance. Such a
+sample hardly influences the fit. So its output is its own noise, minus a baseline that was determined by the other samples. The baseline has an
+error, which is nearly independent of the noise of this sample, so the two variances add up. An example (exact, 32 channels $\times$ 256 samples, $h = 64$, $J_f = 3$, a random mask, noise
+with $N = 1$, so that inverse-variance weights are $W = 1$):
+\begin{center}
+\small
+\begin{tabular}{ll}
+\toprule
+weights & largest variance of a good sample \\
+\midrule
+$W = 1$ & 0.81 \\
+$W$ uniform in $[0.5, 1]$ & 0.94 \\
+$W$ uniform in $[0, 1]$, but $10^{-6}$ to $10^{-2}$ at 5\% of the samples & 132--431, and above 1 at 27\% of the good samples \\
+\bottomrule
+\end{tabular}
+\end{center}
+In our pipelines, this effect is small. The fits before the mask filling have inverse-variance weights, except below the lower limit of \S\ref{app:reg}. In the {\tt aspirational} pipeline,
+the weights are nearly inverse variances, and samples with a small weight contribute little to the dedispersed data. In fits with $W =
+1$, the samples in question are those of quiet channels. There, the error of the baseline has a variance of about $N_b/(\mbox{number of good
+channels}) \approx 0.2\%$ of that of a typical channel (a few times more at the edges of the band). So this only matters for nearly dead channels.
+
+\subsection{Phase dependence of the variance}
+\label{sec:bd_phase}
+
+A local projection cannot be stationary (the only stationary orthogonal projections are ideal band
+filters). So even with no mask, the output variance after a peak-finding kernel depends on the kernel's position
+relative to the spline nodes. For one channel, white noise, nodes every 512 samples, and a fit to the whole stream, let $U$ be this variance (exact),
+and $\bar U$ its average over the positions:
+\begin{center}
+\small
+\begin{tabular}{l p{0.19\textwidth} l p{0.3\textwidth}}
+\toprule
+kernel & variance removed by the fit (average) & min -- max of $U/\bar U$ & $7\sigma$ false positives if normalized by $\bar U$: average (worst position) \\
+\midrule
+1 sample & 0.004 & 0.999 -- 1.001 & 1.00 (1.02) \\
+8-sample boxcar & 0.031 & 0.994 -- 1.007 & 1.005 (1.19) \\
+32-sample boxcar & 0.124 & 0.974 -- 1.031 & 1.11 (2.10) \\
+64 samples, tapered & 0.222 & 0.949 -- 1.060 & 1.45 (4.15) \\
+\bottomrule
+\end{tabular}
+\end{center}
+The minimum is at 0.2 and 0.8 of a node interval, the maximum midway. This is not special to our splines. CHIME's polynomials on 1024-sample chunks
+are far worse (0.43--1.12 for the 64-sample kernel).
+
+After dedispersion, the effect averages out over channels, except at low DM. (For the full CHORD band, about 1/8 of it
+is left at DM 10. Narrow subbands need DM 100--250.) Our blocks add a second effect, with the period
+$N_u$ of the blocks: in the first node interval of each block, the fit removes a little more (\S\ref{sec:proj_splines}). In simulations
+with {\tt MaskFillingJointDetrender} and no mask, the variance after dedispersion varies by at most 1.5\% (maximum over minimum, statistical errors
+included) with the position in the block, for DM $\le 10$ and widths up to 48 samples. If this ever matters, one can divide by $U$, from a table of $U$
+against the position. By Theorem~E, such a table does not depend on the mask.
+
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-\section{The joint spline detrender (GpuJointDetrender)}
+\section{The joint spline fit}
 \label{sec:jd}
 
-\subsection{What it computes}
+All our detrenders are built from one operation: a least-squares fit of smooth functions of time and smooth functions of frequency,
+both at once, with an RFI mask $M$ and weights $W$. This section describes it for any $M$ and $W$. Which fits a detrender makes, and
+with which weights, is the subject of \S\ref{sec:det}. In the code, the fit is the class {\tt FitWindow} ({\tt JointSplineFit.hpp}),
+and its GPU kernels are in {\tt JointSplineFitKernels.cu}. The function {\tt joint\_spline\_fit()} makes a fit of any data, from python.
+
+\subsection{What is computed}
 \label{sec:jd_overview}
 
-{\tt GpuJointDetrender} is a {\tt GpuTransform}, pirate's base class for GPU operations that modify the intensity and the
-RFI mask in place. Its inputs are the intensity $d$ and the mask $M$, for one block of time samples. It detrends the
-intensity, independently for each beam:
+{\bf Input.} Each beam has its own fit. It covers a {\em window} of $N_w$ time samples (\S\ref{sec:jd_window}), and uses three arrays:
+\begin{itemize}
+\item the data $d_{ft}$, for $N_f$ frequency channels;
+\item the RFI mask $M_{ft}$, which is 1 at the samples that are kept, and 0 at the others. It has a lower resolution in frequency: there are $N_r$
+ mask channels, and each one covers $R_F = N_f/N_r$ consecutive frequency channels. ($R_F$ is 16 or 1.) In the equations, $M_{ft}$ is
+ the mask after expanding it to $N_f$ channels;
+\item the weights $W_{ft} \ge 0$, one value for each channel and {\em segment} of 32 time samples. They are optional. Without weights, $W = 1$.
+\end{itemize}
+
+{\bf The fit} is that of \S\ref{sec:proj_splines}, with $X = MW$. So it finds the coefficients $a_{fj}$ and $b_{tk}$ of the splines that minimize
 \begin{equation}
-d \;\longrightarrow\; M D_M\, d .
-\label{eq:jd_transform}
+\sum_{ft} M_{ft} W_{ft} \bigg( d_{ft} - \sum_j a_{fj}\, \psi_j(t) - \sum_k b_{tk}\, \phi_k(f) \bigg)^2 .
+\label{eq:jd_chi2}
 \end{equation}
-Here $D_M = 1 - B_M$ is the detrending operator of \S\ref{sec:proj_notation} with weighting $X = M$, i.e.\ all valid
-samples have equal weight in the fit. In words: a baseline is fitted to the valid samples, and subtracted from them.
-Masked samples are set to 0.
+A sample is {\em good} if the mask keeps it ($M_{ft} = 1$), and its weight is positive ($W_{ft} > 0$). Only good samples are used. The data may
+have any value at the others, even NaN.
 
-This is a projection detrender (\S\ref{sec:proj_def}), and its modes are the splines of \S\ref{sec:proj_splines}. So the
-transform minimizes (\ref{eq:proj_chi2}) with $X = M$ over the spline coefficients $a_{fj}$ and $b_{tk}$, and replaces
-$d_{ft}$ by the quantity in parentheses (or by 0, if the sample is masked). The joint fit of the two families couples all
-channels and time samples, so it needs an iterative solver (\S\ref{sec:jd_solver}).
+Every good sample couples the coefficients of its channel to those of its time sample. So all coefficients
+are coupled (472,000 for CHIME), and we need an iterative solver (\S\ref{sec:jd_solver}).
 
-{\bf The mask} has lower frequency resolution than the intensity. There are $N_f$ frequency channels but only $N_r$ mask
-channels, and each mask channel covers $R_F = N_f/N_r$ consecutive frequency channels. In the equations, $M_{ft}$ is the
-mask after expanding it to $N_f$ channels. In time, the mask has the same resolution as the intensity.
+{\bf Output.} The data are replaced by
+\begin{equation}
+x_{ft} = s_{ft} \times \begin{cases} d_{ft} - \mbox{fit}_{ft} & \mbox{at good samples} \\
+\mbox{simulated noise of variance $V^{\rm fill}_{ft}$} & \mbox{at bad samples} \end{cases}
+\label{eq:jd_output}
+\end{equation}
+where ``fit'' is the sum of the splines. The scale $s$ and the variance $V^{\rm fill}$ have one value per channel and segment. If they are not given, then
+$s = 1$ and $V^{\rm fill} = 0$. For example, $s = W$ gives $x = MW D_{MW}\, d$. There are two more options:
+\begin{itemize}
+\item {\em Noise in the fit.} The splines can be fitted to $d + n''$, where $n''$ is simulated noise with a given variance. The output is
+ still $d$ minus the fit, without $n''$. This is what the mask filling needs, see Eq.\ (\ref{eq:proj_z2}).
+\item {\em Sum of squares.} The data don't change. Instead, $(d_{ft} - \mbox{fit}_{ft})^2$ is summed over the good samples of each segment.
+\end{itemize}
 
-{\bf Time blocks.} The data arrive in blocks of $N_u$ time samples. The array $d$ that is detrended in place is a {\em
-padded} block, with $N_{\rm pad} = N_u + N_p$ samples: the block itself, then the first $N_p$ samples of the next
-block (the {\em postpadding}). The fit also uses the $h$ samples before the block (prepadding, which we call the {\em
-lookback}), which the transform saves from the previous launch in its persistent state. So in Eqs.\ (\ref{eq:jd_transform}) and (\ref{eq:proj_chi2}), $t$
-runs over a window of $N_w = h + N_u + N_p$ samples, but only the last $N_{\rm pad}$ are written. The extra samples on
-both sides are there because a spline fit is poorly constrained near its ends (\S\ref{sec:jd_window}).
+{\bf The fits that we make.} A detrender makes one to three fits, one after the other. Each fit works on the output of the one before. After the mask
+has been filled, the next fit ignores it: then every sample with $W_{ft} > 0$ is good. ``Joint'' is the fit above. ``Sequential'' means the time
+splines first, then the frequency splines (\S\ref{sec:jd_sequential}). $\hat N$ is an estimate of the noise variance with a lower limit (\S\ref{app:reg}).
+\begin{center}
+\small
+\begin{tabular}{l l l l l}
+\toprule
+class & fit & weights $X$ & noise in the fit & output \\
+\midrule
+{\tt JointDetrender}, no weights & joint & $M$ & & $s = 1$ \\
+{\tt JointDetrender}, weights $W$ & joint & $MW$ & & $s = W$ \\
+{\tt CautiousVarianceEstimator} & joint & $M$ & & sum of squares \\
+{\tt CautiousDetrender} & 1.\ joint & $M \hat N^{-1}$ & yes & $s = (N_{\rm out}/\hat N)^{1/2}$, \ $V^{\rm fill} = V$ \\
+ & 2.\ sequential & 1 (all samples) & & $s = 1$ \\
+{\tt MaskFillingJointDetrender} & 1.\ joint & $M$ & & $s = 1$ \\
+ & 2.\ joint & $M \hat N^{-1}$ & yes & $s = 1$, \ $V^{\rm fill} = V$ \\
+ & 3.\ sequential & $W$ (all samples) & & $s = W$ \\
+\bottomrule
+\end{tabular}
+\end{center}
 
-{\bf Differences from the exact projection.} The GPU kernels compute (\ref{eq:jd_transform}) approximately. Modes that the
-valid samples barely constrain are dropped from the fit (\S\ref{sec:jd_numerics}), the iterative solver stops at a finite
-tolerance (\S\ref{sec:jd_solver}), and most of the arithmetic is float32. The solver can also fail to converge.
-There is an option ({\tt mask\_if\_unconverged}) to mask the whole padded block of a beam if this happens. This is the
-only case in which the transform modifies $M$.
-
-{\bf General weights.} The fit is done by a helper class {\tt JointSplineFit}, which computes $M D_{MW}\, d$ for any
-weights $W \ge 0$ (one value per channel and 32 time samples). {\tt GpuJointDetrender} uses $W=1$, but {\tt
-MaskFillingJointDetrender} (\S\ref{sec:mf}), {\tt CautiousDetrender} (\S\ref{ssec:cautious}) and {\tt WeightedJointDetrender}
-(\S\ref{ssec:aspirational}) use other weights. The rest of this section describes the general case, with
-weighting $X = MW$.
+{\bf Differences from the exact projection.} The theory of \S\ref{sec:proj} is about exact fits. The kernels leave out splines that the
+good samples hardly constrain (\S\ref{sec:jd_dropped}), most of the arithmetic is float32 (\S\ref{sec:jd_numerics}), and the solver stops at a finite
+tolerance, or before (\S\ref{sec:jd_stop}). \S\ref{sec:jd_validation} says how accurate the result is.
 
 {\bf Parameters}, with the values used for CHIME:
 \begin{center}
@@ -896,107 +1061,96 @@ symbol & name in the code & meaning & CHIME \\
 \midrule
 $N_f$ & {\tt nfreq} & frequency channels & 16384 (or 1024) \\
 $N_r$ & {\tt nfreq\_coarse} & mask channels & 1024 \\
-$N_u$ & {\tt nt\_unpadded} & time samples per block & 4096 \\
+$N_u$ & {\tt nt\_unpadded} & time samples per block & 4096 (4.03 seconds) \\
 $N_p$ & {\tt nt\_postpadding} & time samples of postpadding & 1024 \\
 $h$ & {\tt nt\_node} & node spacing of the time splines, in samples & 512 \\
 $J_f$ & {\tt nfreq\_intervals} & intervals of the frequency splines & 6 \\
 \bottomrule
 \end{tabular}
 \end{center}
-
-With these values, the fit window has $N_w = 5632$ samples and $J_t = 11$ time intervals. There are $N_a = 24$ time
-coefficients per channel and $N_b = 14$ frequency coefficients per sample: at 16384 channels, $393{,}216$ and $78{,}848$
-in total.
-
-{\bf Names of the CHIME pipelines.} Results on real data in these notes are from pirate's search of CHIME data, with the
-following pipelines. The files are in {\tt configs/chimefrb}, and its {\tt README.md} describes them.
-\begin{center}
-\small
-\begin{tabular}{l l l}
-\toprule
-name & pipeline file & rfi file \\
-\midrule
-07 (chain a) & {\tt pipeline\_fake\_bonsai\_original.yml} & {\tt rfi\_21\_03\_07\_original.yml} \\
-07b (chain b) & {\tt pipeline\_fake\_bonsai\_joint\_detrender.yml} & {\tt rfi\_21\_03\_07\_nested\_box.yml} (*) \\
-07c (chain c) & {\tt pipeline\_fake\_bonsai.yml} & {\tt rfi\_21\_03\_07\_nested\_box.yml} (*) \\
-07d & {\tt pipeline\_fake\_bonsai.yml} & {\tt rfi\_21\_03\_07\_nested\_box.yml} \\
-\bottomrule
-\end{tabular}
-\end{center}
-(*) Without the four {\tt GpuNestedBoxClipper}s in this file. 07b and 07c have the joint detrender in two places: inside the RFI removal, at 1024 channels, and after it, at 16384. In 07c the
-second one is part of {\tt MaskFillingJointDetrender}. Chain a' is 07 with a postpadding of 1024 samples.
+($N_f = 1024$ is for the detrender inside the RFI removal.) With these values, the window has $N_w = 5632$ samples and $J_t = 11$ time intervals. There are $N_a = 24$ time
+coefficients per channel and $N_b = 14$ frequency coefficients per time sample: at 16384 channels, $393{,}216$ and $78{,}848$ in total.
 
 \subsection{The fit window and the persistent state}
 \label{sec:jd_window}
 
-{\bf The window.} Each launch fits, per beam, a window of $N_w = h + N_{\rm pad}$ samples: the $h$ samples before the
-block (the {\em lookback}), then the whole padded block. Window sample $t$ is block sample $t - h$. The output is
-written on all $N_{\rm pad}$ samples of the padded block; the lookback's output is discarded (except between the fits of
-\S\ref{sec:mf}, which need it). Consecutive blocks advance by
-$N_u$, so a block's postpadding is detrended again as the start of the next block, and the next block's lookback
-is this block's samples $N_u - h, \ldots, N_u - 1$: window interval $N_u/h$. For CHIME: $512 + 4096 + 1024 =
-5632$ samples, 11 intervals.
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=0.00158cm, y=1cm, font=\small]
+\def\win#1#2#3{ % start of the unpadded block, height, number of the block
+  \draw[fill=gray!25] (#1-512,#2) rectangle (#1,#2+0.5);
+  \draw[fill=blue!12] (#1,#2) rectangle (#1+4096,#2+0.5);
+  \draw[fill=gray!8] (#1+4096,#2) rectangle (#1+5120,#2+0.5);
+  \foreach \i in {-1,0,...,10} \draw[thin] (#1+512*\i,#2) -- (#1+512*\i,#2-0.09);
+  \node at (#1+2048,#2+0.25) {block #3: $N_u = 4096$};
+}
+\win{0}{1.05}{$n$}
+\win{4096}{0}{$n+1$}
+\node[above] at (-256,1.55) {lookback, $h = 512$};
+\node[above] at (4608,1.55) {postpadding, $N_p = 1024$};
+\draw[dashed, gray] (4096,1.55) -- (4096,-0.15);
+\draw[-{Stealth}] (-512,-0.4) -- (9216,-0.4) node[pos=0.5,below] {time};
+\end{tikzpicture}
+\caption{The fit windows of two consecutive blocks, with CHIME's values. The small ticks are the nodes of the time splines. The postpadding of block $n$
+is the beginning of block $n+1$, and the lookback of block $n+1$ is the end of block $n$. So two consecutive windows have 1536 samples in common.}
+\label{fig:jd_window}
+\end{figure}
 
-{\bf Why a lookback.} The start of a window is a free end of the splines, just like its end. In a 1-d test with no
-mask (exact, \texttt{spline\_detrender\_poc/prelim/chunking\_1d.py}), the variance of a 64-sample boxcar relative to
-a whole-stream fit drops to 0.27 near the start of a chunk fitted with lookahead only; it is 0.93--1.24 if the
-first node is frozen at the previous chunk's value and slope, and 0.987--1.000 with 512 samples of lookback. The
-postpadding plays the same role at the end: {\tt nt\_postpadding} $\ge h$ is required so that the last unpadded
-interval is fitted with data after it.
+{\bf The window} (Fig.\ \ref{fig:jd_window}). The data arrive in blocks of $N_u$ time samples. A transform gets a {\em padded} block: the block
+itself, then the first $N_p$ samples of the next one (the {\em postpadding}). The fit also uses the $h$ samples before the block
+(the {\em lookback}), which the transform has saved in its previous launch. So the window has $N_w = h + N_u + N_p$ samples. The output is written on
+the whole padded block. But its postpadding is not final, since these samples come again in the next block.
 
-{\bf The persistent state} (pstate: arrays in the chain's {\tt PipelineContext} that keep their contents from launch to
-launch, and are zero before the first one) is the raw lookback of the next block: per beam, this launch's {\em input} at
-the last $h$ unpadded samples, the intensity $(N_f, h)$ as float32 and the mask words $(N_r, h/32)$.
-At $(N_f, N_r, h) = (16384, 1024, 512)$ this is 33.6 MB per beam. Each launch first copies the
-old lookback to scratch and saves the new one, before anything overwrites the intensity.
+{\bf Why there are samples on both sides.} The ends of a window are free ends of the splines, where the fit is poorly constrained. In a 1-d test
+without a mask (exact), we took the variance of a sum of 64 samples, relative to a fit of the whole stream. Near the start of a window without a
+lookback, it drops to 0.27. If the value and the slope at the first node are kept from the previous fit instead, it is 0.93--1.24. With a
+lookback of 512 samples, it is 0.987--1.000. The postpadding does the same at the other end. This is why the code requires $N_p \ge h$.
 
-{\em Why not something smaller?} The data enter the fit only through the projections
+{\bf The persistent state} of a transform consists of arrays that keep their contents from launch to launch. For the fit, it has the raw data
+of the next lookback: the {\em input} of the present launch (intensity and mask) at the last $h$ samples of the unpadded block. For CHIME, this
+is 33.6 MB per beam. It is saved at the start of a launch, before anything overwrites the intensity.
+
+{\em Why the raw data?} The data enter the fit only through the sums
 \begin{equation}
 u_{fj} = \sum_t X_{ft}\, \psi_j(t)\, d_{ft} \quad (u = A_t^T X d), \qquad
-v_{tk} = \sum_f X_{ft}\, \phi_k(f)\, d_{ft} \quad (v = A_f^T X d) ,
+v_{tk} = \sum_f X_{ft}\, \phi_k(f)\, d_{ft} \quad (v = A_f^T X d) .
 \label{eq:jd_uv}
 \end{equation}
-and in the lookback interval only 4 of the functions $\psi_j$ are nonzero. So it would be enough to save the
-lookback's part of $u$ and $v$, about 100 times less. But these sums contain the weights $X$, so the
-lookback's weights could not change between two launches, and the lookback's residual, which the inner fit of
-\S\ref{sec:mf} needs, could not be computed.
+In the lookback, only 4 of the functions $\psi_j$ are nonzero. So one could save the lookback's part of $u$ and $v$, which is about 100
+times smaller. But these sums contain the weights, and the weights of a sample can be different in two launches. And if a transform makes
+several fits, then the later ones need the output of the first one on the lookback, which can't be computed from the sums.
 
-{\bf No history.} An all-zero pstate is a fully masked lookback: $\psi_0$ and $\psi_1$ (node 0) then have no
-valid sample and are dropped (\S\ref{sec:jd_numerics}), and the fit is that of the block alone. This is the right
-start of a stream. Since the lookback is the previous launch's input, the launches must be consecutive
-blocks of one stream; a transform cannot check this, and unrelated blocks give a
-meaningless but harmless lookback.
+{\bf The start of a stream.} In the beginning, the persistent state is zero, which means that the lookback is completely masked. Then the time splines at the
+first node have no good samples and are left out (\S\ref{sec:jd_dropped}), and the fit is that of the block alone. The launches must be consecutive
+blocks of one stream. A transform can't check this.
 
 \subsection{The normal equations}
 \label{sec:jd_normal}
 
-Minimizing $\sum_{ft} X_{ft}(d_{ft} - (Ac)_{ft})^2$ over the coefficients of (\ref{eq:proj_model}) gives
+Minimizing (\ref{eq:jd_chi2}) over the coefficients gives
 \begin{equation}
 \begin{pmatrix} G_a & C \\ C^T & G_b \end{pmatrix}
 \begin{pmatrix} a \\ b \end{pmatrix} =
 \begin{pmatrix} u \\ v \end{pmatrix} ,
 \label{eq:jd_normal}
 \end{equation}
-with
+with $u$ and $v$ from (\ref{eq:jd_uv}), and
 \begin{align}
 (G_a)_{f;\,ji} &= \sum_t X_{ft}\, \psi_j(t)\, \psi_i(t) && \mbox{per channel: $N_f$ blocks of $N_a \times N_a$,} \nn \\
-(G_b)_{t;\,kl} &= \sum_f X_{ft}\, \phi_k(f)\, \phi_l(f) && \mbox{per sample: $N_w$ blocks of $N_b \times N_b$,} \nn \\
+(G_b)_{t;\,kl} &= \sum_f X_{ft}\, \phi_k(f)\, \phi_l(f) && \mbox{per time sample: $N_w$ blocks of $N_b \times N_b$,} \nn \\
 C_{(f,j),(t,k)} &= X_{ft}\, \psi_j(t)\, \phi_k(f) && \mbox{the coupling.}
 \label{eq:jd_blocks}
 \end{align}
-$G_a$ is block diagonal over channels and $G_b$ over samples. Each diagonal block is banded with half-bandwidth 3
-(block tridiagonal in $2\times2$ blocks, one per node), because only the four functions of one interval overlap. Both
-are cheap to factor. The coupling $C$ is the expensive part: it connects every channel to every sample where $X_{ft}
-\ne 0$.
+In $G_a$ and $G_b$, only matrix elements within 3 of the diagonal are nonzero, because only the four functions of one interval overlap. So both
+are cheap to factor. The coupling $C$ is the expensive part: it connects every channel to every time sample where $X_{ft} \ne 0$.
 
-{\bf Two projections.} The two single-family fits of (\ref{eq:proj_tf}) are $B_X^{(t)} = A_t G_a^- A_t^T X$, the time fit
-alone (each channel separately), and $B_X^{(f)} = A_f G_b^- A_f^T X$, the frequency fit alone (each sample separately),
-where $G^-$ is the generalized inverse of \S\ref{sec:jd_numerics}. They are the $X$-orthogonal projections onto $V_t =
-{\rm range}(A_t)$ and $V_f = {\rm range}(A_f)$, and the joint fit $B_X$ is the $X$-orthogonal projection onto $V_t + V_f$.
-On a separable weighting ($X_{ft} = m_f n_t$) they commute, the joint residual is $D_X^{(f)} D_X^{(t)} d$,
-and the solver of \S\ref{sec:jd_solver} converges in one iteration. A sequential pair (a time fit,
-then a frequency fit) computes this product under any weighting, so it equals the joint fit only when the two projections
-commute.
+{\bf Two projections.} The time fit alone (each channel separately), and the frequency fit alone (each time sample separately), are the
+projections of (\ref{eq:proj_tf}),
+\begin{equation}
+B_X^{(t)} = A_t G_a^- A_t^T X , \qquad B_X^{(f)} = A_f G_b^- A_f^T X .
+\end{equation}
+Here, $G^-$ is the inverse after leaving out some splines (\S\ref{sec:jd_dropped}). With the inner product $\langle x, y \rangle_X = x^T X y$, these are the orthogonal projections onto
+$V_t = {\rm range}(A_t)$ and $V_f = {\rm range}(A_f)$, and $B_X$ is the one onto $V_t + V_f$.
 
 \subsection{The solver}
 \label{sec:jd_solver}
@@ -1007,59 +1161,51 @@ one small banded solve per channel. Substituting into the second row,
 S\, b = r_0 , \qquad S = G_b - C^T G_a^- C , \qquad r_0 = v - C^T G_a^- u .
 \label{eq:jd_schur}
 \end{equation}
-$S$ is the Schur complement. In terms of the projections, $S = A_f^T X D_X^{(t)} A_f$ and $r_0 = A_f^T X D_X^{(t)}
-d$: the frequency fit's normal equations for the time-detrended data. So $0 \preceq S \preceq G_b$.
+In terms of the projections, $S = A_f^T X D_X^{(t)} A_f$ and $r_0 = A_f^T X D_X^{(t)} d$. These are the normal equations for fitting
+the frequency splines to the data after subtracting the time fit. So $0 \preceq S \preceq G_b$.
 
-{\bf Preconditioned conjugate gradients.} The kernels solve (\ref{eq:jd_schur}) by conjugate gradients (CG) with the
-per-sample matrices $G_b$ as preconditioner, and carry $a$ along by recurrence. Per beam, in exact form:
+{\bf Preconditioned conjugate gradients.} We solve (\ref{eq:jd_schur}) by conjugate gradients (CG), with $G_b$ as preconditioner, and update $a$ along
+the way. The three tests in this list, and their constants, are explained in \S\ref{sec:jd_stop}. The quantity
+\begin{equation}
+\rho = \sqrt{r^T z / \rho_0}
+\label{eq:jd_relres}
+\end{equation}
+is the {\em relative residual}. It is 1 at the start.
 \begin{center}
-\begin{minipage}{0.9\textwidth}
+\begin{minipage}{0.92\textwidth}
 \small
 \begin{tabbing}
-xxxx\=xxxx\=xxxx\=\kill
-$a \leftarrow G_a^- u$; \quad $r \leftarrow v - C^T a$; \quad $z \leftarrow G_b^- r$; \quad $\rho_0 \leftarrow r^T z$ \\
-$b \leftarrow 0$; \quad $p \leftarrow 0$; \quad $\beta \leftarrow 0$ \\
-if $\rho_0 \le (10^{-4})^2\, v^T G_b^- v$: stop, unflagged \hspace{2em} (``nothing to solve'') \\
-for $k = 1, \ldots, 16$: \\
-\> $p \leftarrow z + \beta p$ \\
-\> $g \leftarrow C p$; \quad $y \leftarrow G_a^- g$ \hspace{2em} (forward coupling; per-channel solves) \\
-\> $q \leftarrow G_b\, p - C^T y$ \hspace{2em} (adjoint coupling; $q = Sp$) \\
-\> if not ($p^T G_b\, p > 0$ and $p^T q > 0.03\, p^T G_b\, p$): stop, flag ``guard'' \hspace{1em} (no update) \\
-\> $\alpha \leftarrow r^T z / p^T q$; \quad $b \leftarrow b + \alpha p$; \quad $a \leftarrow a - \alpha y$; \quad
-$r \leftarrow r - \alpha q$ \\
-\> $z \leftarrow G_b^- r$; \quad $\beta \leftarrow (r^T z)_{\rm new} / (r^T z)_{\rm old}$ \\
-\> if $r^T z \le (3\times10^{-5})^2\, \rho_0$: stop, converged \\
-if not converged and no flag: flag ``tol'' \hspace{2em} (slow) \\
-if $r^T z$ is negative, infinite or NaN: stop, flag ``nan'' \hspace{2em} (a NaN in $p^Tq$ fires the guard) \\
-output: $M\,(d - A_t a - A_f b)$ on the padded block
+xxxx\=xxxx\=\kill
+$a \leftarrow G_a^- u$; \quad $b \leftarrow 0$; \quad $r \leftarrow v - C^T a$; \quad $z \leftarrow G_b^- r$; \quad $\rho_0 \leftarrow r^T z$; \quad $p \leftarrow z$ \\
+if $\rho_0 \le (10^{-4})^2\, v^T G_b^- v$: \quad stop (``nothing to solve'') \\
+for $k = 1, 2, \ldots$, up to the iteration limit: \\
+\> $y \leftarrow G_a^- C p$ \hspace{3em} (one solve per channel) \\
+\> $q \leftarrow G_b\, p - C^T y$ \hspace{1.9em} ($= Sp$) \\
+\> if $p^T q \le 0.03\; p^T G_b\, p$: \quad stop (``guard''), without the next step \\
+\> $\alpha \leftarrow r^T z / p^T q$; \quad $b \leftarrow b + \alpha p$; \quad $a \leftarrow a - \alpha y$; \quad $r \leftarrow r - \alpha q$ \\
+\> $z \leftarrow G_b^- r$ \hspace{4.1em} (one solve per time sample) \\
+\> if $\rho \le 3\times10^{-5}$: \quad stop (converged) \\
+\> $p \leftarrow z + \beta p$, \ with $\beta = (r^T z)_{\rm new} / (r^T z)_{\rm old}$ \\
+the fit is $A_t a + A_f b$
 \end{tabbing}
 \end{minipage}
 \end{center}
-The recurrence keeps $a = G_a^-(u - Cb)$ at every step, so the time fit is always exact for the current $b$, and no
-extra coupling application is needed at the end: $n$ iterations cost $n$ forward and $n+1$ adjoint couplings. In
-the kernels the update of $a$ is deferred to the next iteration's per-channel kernel (or to the final kernel), and
-all 16 iterations are launched unconditionally: the kernels of a beam that has stopped return at once, so no host
-round trip is needed. ({\tt WeightedJointDetrender} has a limit of 64 iterations instead of 16. With its weights and few good
-channels, a fit can still be converging after 16. In ordinary data, the additional launches do nothing, and take 0.4 ms.)
+The updates keep $a = G_a^-(u - Cb)$ at every step. So the time fit is always exact for the present $b$. One iteration costs one multiplication by $C$
+and one by $C^T$.
 
-{\bf Relation to alternating projections.} The simplest iteration for a sum of two subspaces is backfitting, i.e.
-block Gauss--Seidel on (\ref{eq:jd_normal}): $a \leftarrow G_a^-(u - Cb)$, then $b \leftarrow G_b^-(v - C^T a)$.
-It fits the time splines to the data minus the frequency fit, then the frequency splines to the data minus the time
-fit: the residual is multiplied alternately by $D_X^{(t)}$ and $D_X^{(f)}$ (alternating projections onto
-$V_t^\perp$ and $V_f^\perp$, which converge to the projection onto their intersection, $(V_t + V_f)^\perp$: the
-joint residual). Eliminating $a$, one sweep is $b \leftarrow b + G_b^-(r_0 - Sb)$, i.e.\ Richardson's iteration on
-(\ref{eq:jd_schur}) with preconditioner $G_b$ and unit step. Preconditioned CG with the same preconditioner is its
-Krylov acceleration: each step uses the same operations (one time fit, one frequency fit, two couplings), but
-chooses the step and the direction optimally. This is the sense in which the solver is an ``alternating conjugate
-gradient''. Quantitatively:
+{\bf Relation to alternating projections.} The simplest iteration would be to alternate: fit the time splines to the data minus the frequency
+splines, then the frequency splines to the data minus the time splines, and so on. This multiplies the residual by $D_X^{(t)}$ and
+$D_X^{(f)}$ in turn, and converges to the residual of the joint fit. If one eliminates $a$, then one such step is $b \leftarrow b + G_b^-(r_0 - Sb)$. CG with the
+preconditioner $G_b$ uses the same operations (one time fit, one frequency fit, two couplings per iteration), but it chooses the step and the
+direction optimally. In detail:
 
-{\bf Proposition A (spectrum and convergence).} (a) The eigenvalues of $G_b^{-1} S$ (on the frequency modes that
+{\bf Proposition A (spectrum and convergence).} (a) The eigenvalues of $G_b^{-1} S$ (on the frequency splines that
 are kept) lie in $[0, 1]$ and are $\sin^2\theta_i$, where $\theta_i$ are the principal angles between $V_f$ and
 $V_t$ in the inner product $\langle\cdot,\cdot\rangle_X$; the eigenvalue $0$ belongs to $V_t \cap V_f$, which contains
 the products $\phi_k\psi_j$. (b) For any $b$, with $a = G_a^-(u - Cb)$, the error of the fitted baseline relative to
 the exact one is $e = D_X^{(t)} A_f (b - b_*)$, and $\|e\|_X^2 = (b - b_*)^T S\, (b - b_*) = r^T S^+ r$, where $r =
-r_0 - Sb$. (c) Let $\mu$ be the smallest nonzero eigenvalue in (a) ($\mu = \sin^2$ of the Friedrichs angle between
-$V_t$ and $V_f$). Then backfitting reduces $\|e\|_X$ by at least a factor $1 - \mu$ per sweep, and CG after $k$
+r_0 - Sb$. (c) Let $\mu$ be the smallest nonzero eigenvalue in (a), i.e.\ $\sin^2$ of the smallest nonzero angle between
+$V_t$ and $V_f$. Then the alternating iteration multiplies $\|e\|_X$ by at most $1 - \mu$ per step, and CG after $k$
 iterations has $\|e_k\|_X \le 2\big(\frac{1 - \sqrt\mu}{1 + \sqrt\mu}\big)^k \|e_0\|_X$.
 
 {\em Proof.} (a) $A_f G_b^{-1} C^T G_a^{-1} C\, b = A_f G_b^{-1} A_f^T X A_t G_a^{-1} A_t^T X A_f\, b = B_X^{(f)}
@@ -1069,89 +1215,218 @@ and positive semidefinite, with eigenvalues $\cos^2\theta_i$ by the definition o
 principal angles. Hence $G_b^{-1} S = 1 - G_b^{-1} C^T G_a^{-1} C$ has eigenvalues $1 - \cos^2\theta_i =
 \sin^2\theta_i$. (b) The baseline is $A_t a + A_f b$, and $a - a_* = -G_a^- C (b - b_*)$, so $e = (A_f - A_t G_a^-
 A_t^T X A_f)(b - b_*) = D_X^{(t)} A_f (b - b_*)$. Since $X D_X^{(t)}$ is symmetric and $D_X^{(t)}$ idempotent, $\|e\|_X^2 =
-(b - b_*)^T A_f^T X D_X^{(t)} A_f (b - b_*) = (b-b_*)^T S\, (b-b_*)$, and $r = S(b_* - b)$. (c) Backfitting's error
+(b - b_*)^T A_f^T X D_X^{(t)} A_f (b - b_*) = (b-b_*)^T S\, (b-b_*)$, and $r = S(b_* - b)$. (c) The error of the alternating iteration
 propagates by $1 - G_b^{-1}S$, whose eigenvalues on the nonzero part are $1 - \sin^2\theta_i \le 1 - \mu$; the
 components in the null space change only the coefficients, not $e$. The CG bound is the standard one for
 preconditioned CG in the energy norm, applied to a spectrum in $\{0\} \cup [\mu, 1]$ with $r_0$ in the range of $S$.
 $\square$
 
-{\bf Corollary (error bounds).} Let $\rho_0 = r_0^T G_b^- r_0 = \|B_X^{(f)} D_X^{(t)} d\|_X^2$, the squared size of the
-frequency fit to the time-detrended data. If CG stops with $r^T G_b^- r \le \tau^2 \rho_0$, the output error over the
-valid samples, measured in the $X$-norm and relative to the exact projection onto the kept modes, is at most $\|e\|_X
-\le \tau \sqrt{\rho_0/\mu}$ (with $X = M$, as in {\tt GpuJointDetrender}, this is the 2-norm over the valid samples); after
-$k$ iterations without convergence, at most $2\big(\frac{1 - \sqrt\mu}{1 + \sqrt\mu}\big)^k\sqrt{\rho_0/\mu}$.
+{\bf Corollary (error bound).} We have $\rho_0 = \|B_X^{(f)} D_X^{(t)} d\|_X^2$, the squared size of the
+frequency fit to the data after the time fit. If CG stops with the relative residual $\rho$, then the error of the output over the
+good samples is at most $\|e\|_X \le \rho \sqrt{\rho_0/\mu}$, relative to the exact projection onto the splines that are kept.
 {\em Proof.} By (b), $\|e\|_X^2 = r^T S^+ r \le r^T G_b^- r/\mu$, because $G_b^{-1/2} S G_b^{-1/2}$ has its nonzero
-eigenvalues in $[\mu, 1]$ and $r$ lies in the range of $S$; and $\|e_0\|_X^2 \le \rho_0/\mu$ likewise. $\square$
-The unit test's tolerance is built on this bound (\S\ref{sec:jd_validation}). The corollary assumes exact arithmetic;
-float32 adds its own error.
+eigenvalues in $[\mu, 1]$ and $r$ lies in the range of $S$. $\square$
 
-{\bf Corollary (no amplification in exact arithmetic).} Every CG iterate's output has $\|d - Ac_k\|_X \le
-\|d\|_X$, $c_k$ the iterate's coefficients (with $X = M$: $\|M(d - Ac_k)\|_2 \le \|Md\|_2$). {\em Proof.} $\|d - Ac_k\|_X^2
-= \|d - Ac_*\|_X^2 + \|e_k\|_X^2$ (Pythagoras: the exact residual is $X$-orthogonal to all modes). CG decreases
+So there are two reasons for a large error. CG can stop at a large $\rho$, or $\mu$ can be small. In words, $\mu$ is small if some sum of frequency splines
+is nearly equal to a sum of time splines at all good samples, but not exactly. This depends on the pattern of the good samples (\S\ref{sec:bd}).
+The bound assumes exact arithmetic. Float32 adds its own error.
+
+{\bf Corollary (no amplification in exact arithmetic).} After every iteration, the weighted size of the output is at most that of the data: $\|d - Ac_k\|_X \le
+\|d\|_X$, where $c_k$ are the coefficients after iteration $k$. {\em Proof.} $\|d - Ac_k\|_X^2
+= \|d - Ac_*\|_X^2 + \|e_k\|_X^2$ (Pythagoras: the exact residual is $X$-orthogonal to all splines). CG decreases
 $\|e_k\|_X$ monotonically, so $\|d - Ac_k\|_X^2 \le \|d - Ac_*\|_X^2 + \|e_0\|_X^2 = \|D_X^{(t)} d\|_X^2 \le \|d\|_X^2$,
-since the iterate $c_0$ is the time fit alone, an $X$-orthogonal projection. $\square$ In float32 a
-beam whose computed $S$ is indefinite has no such bound; that is how flagged beams can amplify
-(\S\ref{sec:bd_amplify}).
+since the coefficients $c_0$ are those of the time fit alone, an $X$-orthogonal projection. $\square$ In float32 this can be violated, if CG
+diverges (\S\ref{sec:jd_stop}).
 
-{\bf The null space, and why the iteration must freeze.} $S$ has at least the $N_a N_b$ null directions
-$b_{tk} = \sum_j c_{jk}\psi_j(t)$ (the products). In exact arithmetic CG never moves along them, and moving along
-them would only change the coefficients, not the baseline. In float32, once the residual is down to rounding, the
-search direction $p$ is dominated by rounding noise with components in these (near-)null directions: $p^T S p$
-collapses relative to $p^T G_b p$ (measured: from 0.3 to $10^{-6}$), the step $\alpha$ explodes, and $a$ and $b$
-acquire huge, nearly cancelling components that float32 cannot cancel. Measured without the freeze
-(\texttt{spline\_detrender\_poc/solver\_study/diverge32.log}): on a hard proof-of-concept case the output error is
-$4\times10^{-5}$ of the noise rms at iteration 6 and $1.8\times10^{-2}$ at iteration 10; on another it goes from
-$6\times10^{-5}$ to $6\times10^{-3}$ (\S\ref{sec:bd_diverge}). The divergence starts only once $\sqrt{r^Tz/\rho_0}$ is below about
-$10^{-5}$, so the stopping tolerance $3\times10^{-5}$ freezes the beam first. {\em The freeze is needed for
-correctness, not for speed}: never iterate ``a few more to be safe''.
+\subsection{The sequential fit}
+\label{sec:jd_sequential}
 
-{\bf The stopping rule.} A beam stops when $\sqrt{r^Tz/\rho_0} \le 3\times10^{-5}$ ({\tt cg\_tol}), measured in the
-preconditioned norm $r^T G_b^- r$. On the data blocks of the 19 CHIME beams of \S\ref{sec:jd_validation} the
-median is 2 iterations, 95\% need at most 3 (16384 channels) or 4 (1024 channels), 99\% at most 7. A tolerance of
-$10^{-5}$ would lower most of the remaining leaks by a factor 2--5 for 1--2 more iterations, but it lies below the
-float32 floor when the offsets are large (\S\ref{sec:bd_floor}); $3\times10^{-6}$ is too small.
-
-{\bf The guard.} The ratio $p^Tq / p^T G_b p = p^T S p / p^T G_b p$ is the Rayleigh quotient of $G_b^{-1}S$ in the
-direction $p$; in exact arithmetic it lies in $[0,1]$. A beam whose ratio is not above $0.03$ ({\tt cg\_lam\_min})
-is frozen {\em before} the step is applied, and flagged. It catches a breakdown (a computed $S$ that is indefinite
-gives negative ratios, as low as $-2900$ before the fix of \S\ref{sec:bd_hist_basis}) and stops the divergence above
-if it begins before the tolerance is reached. Genuine eigenvalues can be smaller than $0.03$ ($1.4\times10^{-4}$
-was seen with stress weights) without firing it, because $p$ is rarely dominated by one such mode: the smallest ratio
-in 3000 runs of the proof of concept on real windows was 0.13. (The iteration counts in \S\ref{sec:bd} were measured
-with a guard at $10^{-3}$.)
-
-The value $0.03$ matters in strong RFI. In the few blocks of chain 07d with less than about 35\% good samples, the exact
-fit needs 40 to more than 250 iterations, and float32 CG starts to diverge after 8--14, at residuals $\sqrt{r^Tz/\rho_0}$ of
-0.003--0.008. The ratio then falls from 0.05 to below $10^{-3}$ in about 3 iterations, while the residual grows tenfold.
-With a guard at $10^{-3}$ such a fit ended above or below the failure threshold (\ref{eq:jd_failed}), depending on the order
-of the atomic additions: identical runs differed, and 3 of 9328 blocks per pass were lost, although their fits were wrong
-by only about 1\% of the noise rms. At $0.03$ the beam freezes near its smallest residual: no failure in 4392 replays of the hard
-blocks, and 23 of 18656 fits that would have converged stop early, at residuals below 0.006. It is not a guarantee: with
-other noise in one of these blocks, 3 of 60 replays still failed. More iterations make it worse
-({\tt variance\_estimation/tasks/fit2fail/}).
-
-{\bf Nothing to solve.} If the time fit alone already explains the data's frequency content (for example, no valid
-sample at all), $r_0$ is pure rounding, and CG would iterate on it, break down, and flag a window whose output is
-right. So CG is skipped, unflagged, when $\rho_0 \le (10^{-4})^2\, v^T G_b^- v$ ({\tt cg\_nothing\_rel}): data with
-noise give a ratio of $10^{-3}$ and more, rounding about $10^{-6}$.
-
-{\bf Flagged fits and failed fits.} A beam is {\em flagged} if the guard fired, if the tolerance was not reached after
-{\tt maxiter} (16, or 64 in {\tt WeightedJointDetrender}) iterations (``slow''), or if $r^Tz$ was negative, infinite or NaN (``nan''). A flagged beam's output is
-the iterate where it stopped. Often it is fine: a solve can stall just above the tolerance, at the float32 floor
-(\S\ref{sec:bd_floor}). So a second rule decides whether the result can be used: a fit has {\em failed} if
+The start of the solver is already a useful fit: $a = G_a^- u$ is the
+time fit alone, and $z = G_b^- r_0$ is the frequency fit to what the time fit leaves. So
 \begin{equation}
-\mbox{it is flagged, and}\quad \sqrt{r^T z / \rho_0} > 10^{-2} , \qquad \mbox{or if it has the flag ``nan''.}
+d - A_t a - A_f z = D_X^{(f)} D_X^{(t)}\, d .
+\label{eq:jd_sequential}
+\end{equation}
+For a sequential fit, the kernels stop there, and use $z$ in place of $b$ in the output. Compared to the joint fit:
+\begin{itemize}
+\item It has no iterations, and cannot fail.
+\item If the weights are separable, $X_{ft} = m_f n_t$, then it is the same. ($B_X^{(t)}$ and $B_X^{(f)}$ commute, all nonzero eigenvalues in Proposition~A are 1, and CG would
+ converge in one iteration.)
+\item Otherwise, it removes time splines exactly, since $D_X^{(t)} A_t a$ is 0 at good samples, but a part of the frequency splines is left.
+\item The weighted output $X D_X^{(f)} D_X^{(t)} d$ is orthogonal to all frequency splines, at every time sample by Lemma~1(c). For example, its sum over
+ channels is 0. (One iteration of CG doesn't have this property, since it ends with an update of $a$.)
+\end{itemize}
+We use it as the last step, after a joint fit has removed the baseline and the mask has been filled. Then the weights are 1, or they change slowly in time, and all we need is
+an operation that doesn't depend on the mask.
+
+\subsection{Splines that are dropped}
+\label{sec:jd_dropped}
+
+The fit has no penalty and no prior. The only change of (\ref{eq:proj_def}) is that splines which the good samples hardly constrain are
+{\em dropped}, i.e.\ they get the coefficient 0. A spline without any good sample is always dropped: for example the time splines
+of a dead channel, or the frequency splines at a time sample that is completely masked. The others are dropped if the matrix $G_a$ of
+the channel, or $G_b$ of the time sample, is nearly singular. The result is still an exact projection, onto the splines that are kept. So most of
+\S\ref{sec:proj} applies, but a baseline in the dropped splines is not removed.
+
+{\bf Scaling.} Each matrix is factored as $\tilde G = \Sigma G \Sigma$ with $\Sigma = {\rm diag}(G_{jj}^{-1/2})$, so that $\tilde G$ has the diagonal 1.
+Then the cutoff below is relative to the size of each spline on the good samples.
+
+{\bf The rule.} The Cholesky factorization $\tilde G = \tilde L \tilde L^T$ goes through the columns $j = 0, 1, \ldots$. At column $j$, let $y$ be the vector that minimizes
+$y^T \tilde G y$, among the vectors with $y_j = 1$ that are combinations of column $j$ and the columns kept so far. (It is row $j$ of
+$\tilde L^{-1}$, up to normalization.) The minimum $c_j$ is the pivot of the factorization. If $c_j/|y|^2$ is tiny, then $y$ is a combination of splines that the good samples can't
+distinguish from 0. So:
+\begin{itemize}
+\item column $j$ is kept if $c_j > \varepsilon |y|^2$;
+\item otherwise it is skipped. And if an earlier column $m$ has $|y_m| > 1$, then the one with the largest $|y_m|$ is marked: it is the
+  column that the others can best replace;
+\item at the end, the marked columns are removed, and the factorization starts again. There are at most 3 sweeps. The last one only skips.
+\end{itemize}
+The cutoffs are $\varepsilon_a = 10^{-6}$ for $G_a$ and $\varepsilon_b = 3\times10^{-6}$ for $G_b$. They set limits for the size of the coefficients, and for the baseline that is
+left:
+
+{\bf Proposition F (what the rule guarantees).} Let $K$ be the set of kept columns of an $N \times N$ matrix, and $\tilde L$
+the factor of $\tilde G_{KK}$. Then
+\begin{itemize}
+\item[(a)] $\lambda_{\min}(\tilde G_{KK}) > \varepsilon/|K| \ge \varepsilon/N$;
+\item[(b)] the scaled coefficients of a fit, $\tilde x = \tilde G_{KK}^{-1} \tilde A_K^T X d$, obey $|\tilde x| <
+  \sqrt{N/\varepsilon}\, \|d\|_X$;
+\item[(c)] suppose that at some column $j$, only one column $m$ is dropped: $m = j$ if all $|y_{m'}| \le 1$, and otherwise the one with the largest $|y_m|$. Then
+  the scaled spline $\tilde A e_m$ (which has $X$-norm 1) differs by at most $\sqrt{N\varepsilon}$ (in the $X$-norm) from a combination of the
+  other columns in $y$. If these are kept, then a baseline with the scaled coefficient $\tilde x_m$ is removed up to $\sqrt{N\varepsilon}\,|\tilde x_m|$.
+\end{itemize}
+{\em Proof.} The rows of $\tilde L^{-1}$ are $y/\sqrt{c_j}$ for $j \in K$, with $|y|^2/c_j < 1/\varepsilon$, so
+$\|\tilde L^{-1}\|_2^2 \le \|\tilde L^{-1}\|_F^2 < |K|/\varepsilon$, and $\lambda_{\min}(\tilde G_{KK}) = 1/\|\tilde
+L^{-1}\|_2^2$: (a). For (b), $\tilde x = \tilde L^{-T} w$ with $w = \tilde L^{-1} \tilde A_K^T X d$, the coefficients
+of $d$ on the $X$-orthonormal columns of $\tilde A_K \tilde L^{-T}$, so $|w| \le \|d\|_X$ and $|\tilde x| \le
+\|\tilde L^{-1}\|_2 |w|$. For (c), $|y_m|$ is the largest of all $|y_{m'}|$ in both cases (since $y_j = 1$). So $\|\tilde A y\|_X^2 = c_j \le \varepsilon |y|^2 \le
+\varepsilon N y_m^2$, and $\tilde A y / y_m$ is $\tilde A e_m$ plus a combination of the other columns. $\square$
+
+\begin{center}
+\small
+\begin{tabular}{lllll}
+\toprule
+ & $N$ & $\varepsilon$ & lower limit of $\lambda_{\min}$ & $\sqrt{N\varepsilon}$ \\
+\midrule
+time splines, CHIME's window & $N_a = 24$ & $10^{-6}$ & $4\times10^{-8}$ & 0.5\% \\
+frequency splines, 6 intervals & $N_b = 14$ & $3\times10^{-6}$ & $2\times10^{-7}$ & 0.7\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+{\bf Why these cutoffs.} A smaller cutoff leaves less of the baseline (c), but it allows larger coefficients (b), whose sum is then less precise in float32. In
+one test, $\varepsilon_a = 10^{-12}$ left 0.9 noise rms of a baseline, instead of 0.02. For $G_b$, which is factored in float32, the pivots have errors of about $10^{-7}$, and the cutoff must
+be far above that. $G_a$ is factored in float64 (\S\ref{sec:jd_numerics}), and can have a smaller one. This helps: in a difficult case, the error of the output went from $10^{-3}$ to $6\times10^{-5}$
+of the noise rms, when we reduced $\varepsilon_a$ from $3\times10^{-6}$ to $10^{-6}$.
+
+{\bf Why the rule is not simpler.} With a cutoff on the pivot $c_j$ alone, many harmless-looking pivots can together give coefficients of
+$10^8$. And if column $j$ is dropped, instead of the one that the others can best replace, then too much of the baseline is left.
+
+{\bf What it means for the data.} Typically, a spline is dropped in a channel with 3 to 16 good samples in a node interval, next to a gap. It would mostly
+have fitted the {\em noise} of these few samples. Without it, the noise stays in the output. Both are valid projections, but at such samples the output
+can differ from the one of an exact fit by several times the noise rms (\S\ref{sec:bd_dropping}).
+
+{\bf Where the guarantee ends.} The third sweep is the last one. If there is still a violation at column $j$, then this column is skipped, even if some $|y_m|$ are much
+larger than 1. Then (c) doesn't hold. This can happen in channels with few good samples in the whole window. In a test of the kernels, 2400 mask channels had only 8 or 16 good samples, and 12 of
+them kept more than 0.05 noise rms of their baseline, up to about 3. A copy of the rule in numpy finds the same 12 channels. Without a limit on the number of sweeps, it leaves at most
+0.04. In 27 real blocks (15 of them difficult), 23 mask channels have less than 25 good samples. According to the numpy copy, none of them keeps more than 0.002.
+
+\subsection{Precision}
+\label{sec:jd_numerics}
+
+Nearly everything is float32. (On our GPUs, float64 is 64 times slower.) The exceptions are the matrices $G_a$ and their factorization:
+\begin{center}
+\small
+\begin{tabular}{l l l}
+\toprule
+quantity & kernel & precision \\
+\midrule
+tables of the splines & (on the CPU) & float64, stored in float32 \\
+$u$, $v$ & {\tt jd\_pass1} & float32 \\
+$G_a$ (per channel) & {\tt jd\_gram\_a} & a sum of two float32, about 48 bits \\
+factor of $G_a$ & {\tt jd\_factor\_a} & float64, stored in float32 \\
+$G_b$ (per time sample) and its factor & {\tt jd\_gram\_f*}, {\tt jd\_factor\_b} & float32 \\
+iterations & {\tt jd\_cg\_*} & float32 \\
+output & {\tt jd\_output} & float32 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+{\bf Why the time matrices $G_a$ need more than float32.} The pivot of a spline that is just above the cutoff is of order $\varepsilon \sim 10^{-6}$, and it is computed as 1
+minus numbers of order 1. Errors of $10^{-7}$ in $G_a$ change it by 10\% or more. Then $C^T G_a^- C$ is wrong by the same fraction in this
+direction. Where $S = G_b - C^T G_a^- C$ should be nearly 0, it becomes negative, and CG diverges. We tried this one step at a time. Both the sums in
+$G_a$ and its factorization must be precise. (Only one of them is no cure, or a partial one.) Storing the factor in float32 does no harm, and neither
+does float32 in all steps that involve the frequency splines.
+
+{\bf The frequency splines next to a node.} Just above a node, the functions $H_2$ and $H_3$ of the interval are tiny ($10^{-10}$ to $10^{-5}$), and so are $H_0$ and
+$H_1$ just below a node. They matter if nothing else in the interval is good, since they are scaled to size 1 then. So they need a small {\em relative} error. This is
+why the kernels compute every function from its own four polynomial coefficients, and never as 1 minus another one.
+
+{\bf Bad samples.} The kernels never use the data there, not even multiplied by 0, since $0 \times {\rm NaN}$ is NaN.
+
+{\bf Results are not reproducible bit for bit.} Sums over channels use atomic additions of float32, whose order varies. In ordinary blocks, two
+runs on the same data differ by $4\times10^{-7}$ to $3\times10^{-6}$ of the rms of the output. In one of the hardest blocks that we know, it is $10^{-4}$ to $4\times10^{-3}$, and the number of iterations can
+differ. So we always compare results with tolerances.
+
+\subsection{Stopping rules and failed fits}
+\label{sec:jd_stop}
+
+These are the constants of the solver, with their names in the code ({\tt JointSplineFitSettings}):
+\begin{center}
+\small
+\begin{tabular}{l l p{0.55\textwidth}}
+\toprule
+name & value & meaning \\
+\midrule
+{\tt max\_iterations} & 16 or 64 & the iteration limit. 64 in a {\tt JointDetrender} with weights and in {\tt joint\_spline\_fit()}, 16 otherwise \\
+{\tt tolerance} & $3\times10^{-5}$ & the fit has converged if $\rho$ is at most this \\
+{\tt guard} & 0.03 & CG stops if $p^T S p \,/\, p^T G_b\, p$ is at most this \\
+{\tt nothing\_to\_solve} & $10^{-4}$ & CG is skipped if $\rho_0^{1/2}$ is at most this fraction of $(v^T G_b^- v)^{1/2}$ \\
+{\tt failed\_residual} & $10^{-2}$ & a fit that has not converged is a failure if $\rho$ is above this \\
+{\tt drop\_time}, {\tt drop\_freq} & $10^{-6}$, $3\times10^{-6}$ & $\varepsilon_a$ and $\varepsilon_b$ (\S\ref{sec:jd_dropped}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+{\bf The tolerance.} $S$ has many null directions: the products $\phi_k(f)\,\psi_j(t)$, which belong to both families. In exact arithmetic, CG never moves
+along them. But in float32, $r$ consists mostly of rounding errors after some iterations, when $\rho$ is about $10^{-5}$. Then the direction $p$ has large parts in the null
+space, $p^T S p$ becomes tiny, the step $\alpha$ explodes, and $a$ and $b$ get huge parts that should cancel, but don't in float32. For example, in one hard case
+the error of the output was $4\times10^{-5}$ of the noise rms after 6 iterations, and $1.8\times10^{-2}$ after 10. So {\em CG must stop in time, not for speed, but to be
+correct}. More iterations ``to be safe'' are not safe. A tolerance of $10^{-5}$ would leave less of the baseline in some difficult cases (\S\ref{sec:bd_leaks}), but it can't be
+reached if the channels have large offsets.
+
+In real data, few iterations are needed. In 2161 blocks with the weights of the {\tt aspirational} pipeline, the median is 3, 95\% need at most 6, and the largest number is 24. In 1.9\%
+of the blocks, CG stopped before it had converged.
+
+{\bf The guard.} In exact arithmetic, the ratio $p^T S p / p^T G_b p$ is between 0 and 1 (Proposition A(a)). If it is small, the data hardly
+constrain the direction $p$, and the step is large. This happens in strong RFI. In blocks with less than about 35\% good
+samples, the exact fit needs 40 to more than 250 iterations. But float32 CG starts to diverge after 8 to 14, at $\rho = 0.003$ to $0.008$. The ratio then falls from
+0.05 to below $10^{-3}$ in about 3 iterations, while $\rho$ grows tenfold. If the guard is at 0.03, CG stops near the smallest $\rho$. With a guard at
+$10^{-3}$, it depended on rounding whether such a fit ended above or below the limit for a failure. About 3 of 9328 blocks were lost for this reason, although their
+errors were small. With 0.03, there was no failure in 4392 repeated fits of the hard blocks. The price is that 23 of 18656 fits
+which would have converged stop early, at $\rho < 0.006$. In ordinary data, the guard doesn't matter. (The smallest ratio in 3000 fits was 0.13, with an earlier version of the kernels.) More iterations are no cure: they make it worse.
+
+{\bf Nothing to solve.} If the time fit alone explains the data (for example, if no sample is good), then $r_0$ consists of rounding errors, and CG would break
+down on it, although the result is right. Data with noise have a ratio $(\rho_0 / v^T G_b^- v)^{1/2}$ of $10^{-3}$ or more, and rounding errors about $10^{-6}$. (If the offsets of
+the channels were more than 1000 times the noise rms, then the ratio would be too small, and there would be no frequency fit. We don't know real data like this.)
+
+{\bf The iteration limit.} All iterations are launched, whether they are needed or not, since the CPU doesn't wait for the GPU. The kernels of a beam
+that has stopped return at once. With the weights of the {\tt aspirational} pipeline and few good channels, a fit can still be converging after 16
+iterations. So the limit is 64 there, which costs 0.4 ms per block.
+
+{\bf Flagged fits and failed fits.} A fit is {\em flagged} if it has not converged: because of the guard or the iteration limit, or because $r^T z$ was negative, infinite
+or NaN. The result is then the one of the last iteration. Often it is fine, since CG can get stuck just above the tolerance. So there is a second rule. A fit has {\em
+failed} if
+\begin{equation}
+\mbox{it is flagged, and}\quad \rho > 10^{-2} , \qquad \mbox{or if $r^T z$ was negative, infinite or NaN.}
 \label{eq:jd_failed}
 \end{equation}
-An unflagged fit has never failed. (With nothing to solve, the residual stays at $\rho_0$, although the result is right.)
-The threshold separates harmful from harmless flags. Measured on 624,384 beams with the unit test's hard synthetic masks
-(\texttt{mask\_filling\_joint\_detrender/failure\_rule/}); the leak is that of an in-model baseline, relative to its
-largest value:
+The limit separates harmful flags from harmless ones. This was measured with 624,384 beams with small windows, and masks that were chosen to be difficult. The
+``leak'' is what is left if the data are a sum of splines, relative to their largest value:
 \begin{center}
 \small
 \begin{tabular}{lrll}
 \toprule
-$\sqrt{r^Tz/\rho_0}$ & flagged beams & $\|{\rm out}\| > \|{\rm in}\|$ & largest leak \\
+$\rho$ & flagged beams & output larger than the data (2-norm) & largest leak \\
 \midrule
 below $10^{-3}$ & 69,720 & none & 0.014 \\
 $10^{-3}$ to $10^{-2}$ & 105,954 & none & 0.11 \\
@@ -1160,525 +1435,285 @@ above 0.3 & 572 & 97 (up to 7.5 times) & 4.7 \\
 \bottomrule
 \end{tabular}
 \end{center}
-On real CHIME blocks, every flagged fit of a kind that pirate runs was below $10^{-2}$, with an error of at most 0.4\% of
-the output rms. With 07c no fit failed on real data (\S\ref{sec:mf_validation}); chain 07d masks more, and there a fit can
-fail in strong RFI (see ``The guard'').
 
-{\bf {\tt mask\_if\_unconverged} and the counters.} With this option, a failed beam's RFI mask is cleared over the whole
-padded block (the only way {\tt GpuJointDetrender} changes the mask), and so are the mask words in its pstate: the
-next block then has no history. In 07b the option is off, and a failure is only counted. Four counters, int64 per beam
-and cumulative over the object's life, record what happens: {\tt flag\_counts}, {\tt slow\_counts}, {\tt
-iteration\_counts}, and {\tt failed\_counts} (which counts failures whatever the option is).
-
-{\bf The one-pass fit.} The solver's state {\em before} its first iteration is already a useful fit: $a = G_a^- u$ is the
-time fit alone, and $z = G_b^- r_0$ is the frequency fit to the time-detrended data. So
-\begin{equation}
-d - A_t a - A_f z = D_X^{(f)} D_X^{(t)}\, d ,
-\end{equation}
-which is the sequential fit of \S\ref{sec:pipeline}. With the option {\tt one\_pass}, the kernels stop there, and
-the output is computed with $z$ in place of $b$. This is {\em not} the result of one CG iteration ({\tt maxiter = 1}): an
-iteration ends with an update of $a$, i.e.\ with a time fit, so the output is no longer orthogonal to the frequency
-modes (unless the weights are separable).
-
-\subsection{Regulators, precision and numerical safeguards}
-\label{sec:jd_numerics}
-
-{\bf No regulator.} The fit is unpenalized least squares: there is no Tikhonov term, smoothness penalty or prior.
-The only departure from (\ref{eq:proj_def}) is that the two families of small banded matrices, $G_a$ per channel and
-$G_b$ per sample, are factored by a Cholesky factorization that {\em drops} weakly constrained modes. A dropped mode
-gets coefficient 0, so the result is the exact projection onto the span of the modes that are kept: a projection
-detrender with a slightly smaller, mask-dependent basis (\S\ref{sec:proj_fill}).
-
-{\bf Unit-diagonal scaling.} Each matrix is factored as $\tilde G = \Sigma G \Sigma$ with $\Sigma = {\rm diag}(G_{jj}^{-1/2})$
-(and $0$ where $G_{jj} = 0$: a mode with no valid sample is absent). This puts every mode on the same footing --
-the time and frequency splines' norms differ greatly -- and makes the cutoff below relative to each mode's own norm.
-
-{\bf The rule for dropping modes} (\texttt{band\_factor()} for $G_b$, \texttt{jd\_factor\_a} for $G_a$). The
-factorization proceeds column by column. At column $j$ let $c_j$ be the pivot (the diagonal entry after eliminating
-the earlier columns) and $y_j$ the unnormalized $j$-th row of $\tilde L^{-1}$, with $y_j[j] = 1$ and support on
-columns $0..j$. Then $y_j$ minimizes $y^T \tilde G y$ over vectors with $y_j = 1$ supported on $0..j$, and $c_j =
-y_j^T \tilde G y_j$, so $c_j/|y_j|^2$ is the Rayleigh quotient of the most nearly null combination that column $j$
-adds. The rule:
+{\bf What happens after a failed fit.} There is one rule for all detrenders: {\em the beam has no good samples in this window}. The window has its own copy of the
+mask, and the code sets it to 0 for this beam. Everything else follows:
 \begin{itemize}
-\item keep column $j$ if $c_j > \varepsilon |y_j|^2$ (written so that a NaN fails the test);
-\item otherwise skip it (coefficient 0) and, if some earlier column $m$ has $|y_j[m]| > 1$, mark the one with the
-  largest $|y_j[m]|$: it is the column that the others can best replace;
-\item after the sweep, remove the marked columns and factor again; at most 3 sweeps, the last one only skips.
+\item the output (\ref{eq:jd_output}) is 0, or noise if there is a $V^{\rm fill}$. The sum of squares is 0;
+\item a variance estimator sees a masked block, and keeps its last value;
+\item at the end of the launch, the mask of the saved lookback is set to 0, so the next block gets no lookback;
+\item if the transform has changed the data, then the RFI mask of the block is set to 0, too, so that later transforms know about it.
 \end{itemize}
-The cutoffs are $\varepsilon_a = 10^{-6}$ for $G_a$ (factored in float64) and $\varepsilon_b = 3\times10^{-6}$
-for $G_b$ (float32). The time factorization keeps only the last three columns and a $3\times3$ matrix of inner
-products of the last three rows of $\tilde L^{-1}$, from which $|y_j|^2$ follows by recursion; the row's entries are
-recomputed by back-substitution only when the test fails. That makes the number of time coefficients a runtime
-value (up to 32).
+One NaN or infinity at a good sample is enough for a failure. Since the windows overlap, this can affect two blocks.
 
-Removing the column to blame instead of column $j$ matters: two earlier rules failed. A cutoff on the pivot alone
-let a chain of harmless-looking pivots build coefficients of $10^8$ (outputs up to 470 times the noise rms on small
-random problems), and dropping column $j$ itself was stable but leaked baseline (1.0 noise rms). One sweep is not
-enough (it leaks baseline); two give the same result as three on every full-size case of the proof of concept.
+{\bf Counters.} Each transform counts, per beam and fit: the iterations ({\tt iteration\_counts}), the flagged and the failed fits ({\tt flag\_counts}, {\tt failed\_counts}), and the
+fits that reached the iteration limit ({\tt limit\_counts}). The {\tt manifest.json} of a run lists the blocks with flagged and with failed fits. (The saved
+RFI mask is taken at the end of the RFI removal. So it doesn't show failed fits in the final detrend.)
 
-{\bf Proposition F (what the rule guarantees).} Let $K$ be the kept columns of an $N \times N$ matrix, and $\tilde L$
-the factor of $\tilde G_{KK}$. Then
-\begin{itemize}
-\item[(a)] $\lambda_{\min}(\tilde G_{KK}) > \varepsilon/|K| \ge \varepsilon/N$;
-\item[(b)] the scaled coefficients of a fit, $\tilde x = \tilde G_{KK}^{-1} \tilde A_K^T X d$, obey $|\tilde x| <
-  \sqrt{N/\varepsilon}\, \|d\|_X$;
-\item[(c)] if column $j$ is skipped while $|y_j[m]| \le 1$ for all $m$ and the columns $m < j$ are kept, the scaled
-  column $\tilde A e_j$ (unit $X$-norm) lies within $\sqrt{N\varepsilon}$ (in $X$-norm) of the span of the kept
-  columns: a baseline with scaled coefficient $\tilde x_j$ on it leaks at most $\sqrt{N\varepsilon}\,|\tilde x_j|$.
-\end{itemize}
-{\em Proof.} The rows of $\tilde L^{-1}$ are $y_j/\sqrt{c_j}$ for $j \in K$, with $|y_j|^2/c_j < 1/\varepsilon$, so
-$\|\tilde L^{-1}\|_2^2 \le \|\tilde L^{-1}\|_F^2 < |K|/\varepsilon$, and $\lambda_{\min}(\tilde G_{KK}) = 1/\|\tilde
-L^{-1}\|_2^2$: (a). For (b), $\tilde x = \tilde L^{-T} w$ with $w = \tilde L^{-1} \tilde A_K^T X d$, the coefficients
-of $d$ on the $X$-orthonormal columns of $\tilde A_K \tilde L^{-T}$, so $|w| \le \|d\|_X$ and $|\tilde x| \le
-\|\tilde L^{-1}\|_2 |w|$. For (c), $\|\tilde A y_j\|_X^2 = c_j \le \varepsilon |y_j|^2 \le \varepsilon (j+1)$, and
-$\tilde A y_j = \tilde A e_j + \sum_{m<j} y_j[m]\,\tilde A e_m$. $\square$
-
-\begin{center}
-\small
-\begin{tabular}{lllll}
-\toprule
-family & $N$ & $\varepsilon$ & $\lambda_{\min}$ bound & leak bound $\sqrt{N\varepsilon}$ \\
-\midrule
-time, CHIME window & $N_a = 24$ & $10^{-6}$ & $4\times10^{-8}$ & 0.5\% \\
-frequency, 6 intervals & $N_b = 14$ (16 slots) & $3\times10^{-6}$ & $2\times10^{-7}$ & 0.7\% \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-{\bf Where modes are dropped.} A mode is absent if it has no valid sample (a dead channel's time modes, a fully masked
-sample's frequency modes, the modes of an empty interval, node 0 under a zero pstate), and dropped by the rule
-if only a few valid samples constrain it: for example a channel with 3--16 valid samples in an interval, next to a
-gap. On the RFI-episode blocks of \S\ref{sec:bd_dropping} the rule drops up to 192 modes per window. At such samples the
-dropped mode would mostly have fitted the {\em noise} of those few samples; without it, the noise stays in the
-output. Both are valid projections. On real masks with the mask filler's weights, the proof of concept dropped no
-mode in 150 archive windows; the unit test measures leaks of at most $0.008$ of the baseline (\S\ref{sec:jd_validation}).
-The reference ({\tt ReferenceJointDetrender}) instead takes the pseudo-inverse of the {\em whole} joint Gram matrix
-(scaled to unit diagonal) from an eigendecomposition with relative cutoff $10^{-12}$ ({\tt RCOND}), so it keeps
-modes that the kernels drop; the two differ there by design.
-
-{\bf Precision.}
-\begin{center}
-\small
-\begin{tabular}{p{0.33\textwidth} l p{0.33\textwidth}}
-\toprule
-quantity & where & precision \\
-\midrule
-basis tables ($\psi$, $\phi$, cubic coefficients) & constructor & computed in float64, stored as float32 \\
-masked sums $\sum_s \psi_i\psi_j$ over mask bytes & constructor & float64, stored as double-float \\
-$u$, $v$ (pass 1) & {\tt jd\_pass1} & float32, float32 atomics \\
-$G_a$ (per channel) & {\tt jd\_gram\_a} & double-float ($hi + lo$, two float32, about 48 bits) \\
-factor of $G_a$ & {\tt jd\_factor\_a} & float64; stored as float32 (unscaled, with $1/L_{jj}$) \\
-per-channel solves $G_a^-$ & {\tt jd\_solve\_a} & float32, with the stored factor \\
-$G_b$ (per sample), its factor and solves & {\tt jd\_gram\_f*}, {\tt jd\_factor\_b} & float32 \\
-couplings $C$, $C^T$ & {\tt jd\_cg\_fwd*}, {\tt jd\_cg\_adj*} & float32 \\
-CG vectors, scalars, dot products & {\tt jd\_cg\_samp\_*} & float32; partial sums reduced in a fixed order \\
-output (pass 2) & {\tt jd\_pass2} & float32 \\
-\bottomrule
-\end{tabular}
-\end{center}
-Double-float costs about 11 float32 operations per term, against 64 for one float64 operation on an L40S (whose
-float64 rate is 1/64 of float32). The masked sums are looked up per 16-sample weight sample from a table indexed by
-the two mask bytes, so the double-float accumulation is one multiply-add per 16 samples. The float64 factorization
-uses a float32 reciprocal square root plus one Newton step (about $10^{-14}$), because float64 division and square
-root are slow software routines on the GPU.
-
-{\bf Why the time Gram matrices need more than float32.} With $G_a$ accumulated and factored in float32, the solver
-broke down on some masks (\S\ref{sec:bd_hist_f32}). A mode kept just above the cutoff has a pivot of order
-$\varepsilon$, computed as 1 minus numbers of order 1; float32 errors of order $10^{-7}$ in $G_a$ make it wrong by
-10\% or more. Then $C^T G_a^- C$ is wrong by that fraction in that direction, and where $S = G_b - C^T G_a^- C$ should
-be nearly 0 it becomes negative: CG diverges or the guard stops it unfinished. Experiments with one step at a time in
-float32 and the rest in float64 isolated the factor of $G_a$ as the only harmful step; both the accumulation and the
-factorization must be more precise (a float64 Gram with a float32 factor was worse than no change; a float64 factor
-of a float32 Gram was a partial cure). Storing the float64 factor in float32 was measured to be harmless. With the
-accurate factor the cutoff could also be lowered from $3\times10^{-6}$ to $10^{-6}$, which removed most of the
-differences from dropped modes (for example, rms error on the busiest stressed proof-of-concept case $9.9\times10^{-4}
-\to 6.1\times10^{-5}$). Everything on the frequency side was measured to be harmless in float32.
-
-{\bf The frequency basis next to the nodes.} Just above a frequency node, the functions $H_2$, $H_3$ of the
-interval above it are tiny ($10^{-10}$ to $10^{-5}$); just below the node, $H_0$, $H_1$ of the interval below it are. They
-matter when nothing else of the interval is valid, because the scaling then blows them up. The proof of concept's
-first tables truncated the cubic term and broke down on staircase masks (\S\ref{sec:bd_hist_basis}). The kernels
-evaluate every function from its own four cubic coefficients, computed in float64 by expanding $H_k(u_0 + \Delta
-\rho)$ exactly, and no function is computed as 1 minus another. The per-channel values (table {\tt Ph}) are float64
-values rounded to float32.
-
-{\bf Masked samples and NaN.} The intensity at a masked sample may be anything, NaN included. The kernels {\em
-select} ($y = {\rm valid}\ ?\ x : 0$) rather than multiply by the mask, since $0 \times {\rm NaN}$ is NaN; the output
-there is exactly 0.
-
-{\bf Atomics and reproducibility.} Sums over channels ($u$ across blocks of samples, $v$, $G_b$, the adjoint
-coupling) use float32 atomic additions, whose order varies between runs. So two runs differ at the level of float32
-rounding, and can even stop at different iterations: differences up to $0.005$ (noise rms 1) were seen at single
-samples in the proof of concept. Results are compared with tolerances, never bitwise. The dot products are reduced in
-a fixed order, by the last block to finish (an atomic counter per beam). On real data, two runs of the CHIME chain
-gave identical masks on 6 beams; in another pair of runs 48 mask samples in 2 blocks differed.
+{\bf How often does a fit fail?} Never, in the 2911 blocks of our stored test runs. But the guard is no guarantee. In the hardest block that we know, the first fit of
+{\tt CautiousDetrender} failed in 4 of 1300 runs with the same data. Rounding decides.
 
 \subsection{The GPU kernels}
 \label{sec:jd_kernels}
 
-{\bf Layout.} A {\em group} is 16 consecutive channels; a {\em weight sample} $T$ is 16 consecutive time samples,
-the kernels' tile in time (the weights $W$ are constant over it: they are given per 32 samples); a {\em mask word} is 32
-samples of one mask channel. A {\em row} is a group
-together with one frequency interval: a group that straddles a node gives two rows, and in each the channels of the
-other interval are {\em ghosts} with weight 0. So within a row the frequency basis is always the four functions of
-one interval, as cubics in the position $\rho = (2r - 15)/16$ of channel $r$ of the group. Groups with no valid sample
-in the window are left out of the row list ({\em row compaction}), so per-channel work scales with the live fraction
-(about half of CHIME's channels are dead). The row list is padded so that each interval starts at a multiple of 4
-rows, or of 32 if the interval before it has fewer than 32 rows; then no 32 consecutive rows hold more than two
-intervals, and those are adjacent, which the coupling kernels rely on.
+{\bf Layout.} A {\em group} is 16 consecutive channels. A {\em row} is a group together with one frequency
+interval. So a group that contains a frequency node gives two rows, and in each of them the channels of the
+other interval have the weight 0. Within a row, the frequency splines are always the four functions of
+one interval. Groups without a good sample in the window have no row. (About half of CHIME's channels are always masked, and cost no time in the solver.) In time, the kernels
+work with tiles of 16 samples, in which the weights are constant.
 
-{\bf The two mask tiles.} With $R_F = N_f/N_r = 16$, a group shares one mask channel, so within a {\em tile} of 16
-channels $\times$ 16 samples the weighting is a product, $X_{ft} = M_{Gt} W_{fT}$ (mask by group and sample, weight
-by channel and weight sample). The coupling then factorizes:
+{\bf Why the mask has a lower resolution.} With $R_F = 16$, a group has only one mask channel. So within a tile of 16
+channels $\times$ 16 samples, the weighting is a product, $X_{ft} = M_t W_f$, and the multiplication by $C$ factorizes:
 \begin{equation}
-(Cb)_{fj} = \sum_T W_{fT} \sum_k \phi_k(f) \Big[\sum_{t \in T} M_{Gt}\, \psi_j(t)\, b_{tk}\Big] ,
+(Cb)_{fj} = \sum_{\rm tiles} W_{f} \sum_k \phi_k(f) \Big[\sum_{t \in {\rm tile}} M_{t}\, \psi_j(t)\, b_{tk}\Big] .
 \label{eq:jd_tile}
 \end{equation}
-where the bracket is shared by the 16 channels of the group; the adjoint is the same in reverse. With $R_F = 1$ (the
-1024-channel position of the CHIME chain) every channel has its own mask, and simpler kernels loop over channels or
-samples directly.
+The bracket is shared by the 16 channels of the group. For $C^T$, it is the same in reverse. With $R_F = 1$ (inside the RFI removal,
+where there are only 1024 channels), every channel has its own mask, and there are simpler kernels that loop over channels or samples.
 
-{\bf Geometry rules} (checked by the constructor; they come from the tiling above). $R_F = N_f/N_r$ is 16 or 1, and $N_f$ is a multiple of 16. $1 \le J_f \le 7$ and $N_f \ge 16 J_f$, so
-that every group of 16 consecutive channels straddles at most one frequency node. $h$ is 32, 64 or a multiple of
-128. $N_u$ and $N_p$ are multiples of $h$, $N_p \ge h$, and the fit window has at most 15 time intervals.
+{\bf Rules for the sizes.} They come from this layout, and the code checks them. $R_F$ is 16 or 1. $N_f$ is a multiple of 16. $1 \le J_f \le 7$ and $N_f \ge 16 J_f$, so
+that a group contains at most one frequency node. $h$ is 32, 64 or a multiple of
+128. $N_u$ and $N_p$ are multiples of $h$, $N_p \ge h$, and the window has at most 15 time intervals.
 
-{\bf Channels near a frequency node.} The interval of channel $f$, $\lfloor (2f+1) J_f / (2N_f) \rfloor$, is computed in
-exact integer arithmetic, both in the reference ({\tt basis()}) and in the kernels' tables, so that every implementation
-puts each channel in the same interval. With the rules above, no channel sits exactly on a node.
-
-{\bf The launch sequence} (about 100 kernel launches per call). The lookback swap runs once per launch of the transform;
-stages 2--6 are one fit, {\tt JointSplineFit::solve()} and {\tt write\_output()}, and can be repeated with other weights:
-\begin{enumerate}
-\item {\bf Lookback swap.} {\tt jd\_window\_mask} (a warp per mask channel) builds the window's mask words -- the
-  lookback's from pstate, then the block's {\tt rfi\_mask} --, marks each mask channel ``alive'' if it has a valid
-  sample, and saves the next lookback's words in pstate. {\tt jd\_swap\_lookback} does the same for the intensity:
-  the old lookback goes from pstate to a scratch array, the new one from the block to pstate.
-\item {\bf Setup.} {\tt jd\_row\_scan} (one block per beam, a warp per frequency interval) builds the compacted,
-  padded row list and copies each row's cubic coefficients of $\phi$. First, the targets of atomic sums ($u$, $v$,
-  $G_b$, the adjoint output, the dot-product counters) are zeroed. {\tt jd\_pack} writes the weights in row
-  layout (0 at ghosts and padding) and, for $R_F = 16$, per (weight sample, row) the 16 mask bits and the interval.
-  {\tt jd\_gram\_f16} accumulates $G_b$: per (row, weight sample) it forms the 10 distinct products $\sum_r W
-  \phi_k\phi_l$ over the row's channels once, then each sample of the weight sample adds them over the rows whose mask
-  bit is set (with a fast path for rows that are all valid or all masked), flushing per interval with atomics. {\tt
-  jd\_gram\_f1} is the $R_F = 1$ version (thread = sample, a loop over channels). {\tt jd\_gram\_a} accumulates $G_a$
-  per channel and time interval in double-float: per weight sample, the masked sum of $\psi_i\psi_j$ over its 16
-  samples comes from two lookups in the byte table, times $W$; with $R_F = 16$ it is shared by the row's 16 channels.
-\item {\bf Factor.} {\tt jd\_factor\_a}: one thread per channel, the streaming float64 factorization of $G_a$ with
-  the dropping rule, stored in float32. {\tt jd\_factor\_b}: one thread per sample, the float32 factorization of
-  $G_b$ (16 slots; slots beyond $2(J_f+1)$ are empty and drop out), which also stores the assembled band of $G_b$ for
-  the products $G_b p$.
-\item {\bf Pass 1.} {\tt jd\_pass1} reads the window's intensity once (the lookback from scratch, then the block; 128-bit
-  loads, 4 samples per thread), and accumulates $u$ per channel and interval (reduced across the lanes of a warp by a transposing butterfly, then
-  across warps in shared memory, then atomics, since an interval can span thread blocks) and $v$ per sample (in
-  registers per frequency interval, flushed with atomics). Optionally it adds simulated noise to the data on the fly
-  (\S\ref{sec:mf_kernels}).
-\item {\bf Solve.} {\tt jd\_cg\_chan\_init} ($a = G_a^- u$, one thread per channel, and the beam's CG state reset),
-  the adjoint coupling ($C^T a$), and {\tt jd\_cg\_samp\_init} ($r$, $z = G_b^- r$, $\rho_0$, and the
-  nothing-to-solve test). Then each of the 16 iterations is five kernels:
-  \begin{itemize}
-  \item {\tt jd\_cg\_fwd16} / {\tt jd\_cg\_fwd1}: $g = Cp$, forming $p = z + \beta p$ on the fly. For $R_F = 16$ a
-    block is 32 rows $\times$ one time interval; per weight sample it forms the masked moments $\sum_s M_s \sigma_s^m
-    b_{tk}$ ($\sigma$ the position in the weight sample), converts them with the table {\tt Dt} ($\psi_j$ as cubics
-    in $\sigma$) and the row's cubic coefficients of $\phi$, and evaluates the result at the 16 channel positions
-    $\pm\rho$ by an even/odd split. This is (\ref{eq:jd_tile}) at a cost of order $16 \times 4 \times 4$ per tile
-    instead of $256 \times 16$.
-  \item {\tt jd\_cg\_chan}: the deferred update of $a$, then $y = G_a^- g$ per channel.
-  \item {\tt jd\_cg\_adj16} / {\tt jd\_cg\_adj1}: $C^T y$ into a per-sample accumulator. For $R_F = 16$: per row
-    and weight sample the sums over the row's channels of $W\phi_k y_j$, as cubics in $\rho$; then per sample the
-    masked sum over rows, times $\psi_j(t)$, reduced over lanes and added with atomics.
-  \item {\tt jd\_cg\_samp\_q}: stores $p$, forms $q = G_b p - C^T y$ and the dot products $p^Tq$, $p^T G_b p$; the
-    guard, or $\alpha$.
-  \item {\tt jd\_cg\_samp\_r}: $b \mathrel{+}= \alpha p$, $r \mathrel{-}= \alpha q$, $z = G_b^- r$, $r^Tz$; $\beta$,
-    and the convergence test.
-  \end{itemize}
-  Each dot product is reduced without a host round trip: every block stores its partial sum, and the last block to
-  finish (an atomic counter per beam) adds them in a fixed order and updates the beam's state. Every kernel returns
-  at once for a beam that has stopped. {\tt jd\_cg\_final} applies the pending update of $a$, converts it to the
-  per-channel layout, and sets the beam's flag.
-\item {\bf Pass 2.} {\tt jd\_pass2} reads the intensity again and writes the output in place. For {\tt GpuJointDetrender}
-  this is $d - A_t a - A_f b$ at valid samples and 0 at masked ones, on the whole padded block. Two other output forms, and
-  output on the lookback, are for \S\ref{sec:mf_kernels}. Two more are for the {\tt cautious} pipeline, and one is for {\tt
-  WeightedJointDetrender}, which multiplies the first form by $W$.
-\item {\bf Epilogue.} {\tt jd\_failure\_test} applies (\ref{eq:jd_failed}) and updates the counters. With {\tt
-  mask\_if\_unconverged}, {\tt jd\_clear\_failed} clears a failed beam's mask, in {\tt rfi\_mask} and in pstate.
-\end{enumerate}
-
-{\bf Workspace.} The per-launch arrays share one block of scratch memory, which the transform declares in the chain's {\tt
-PipelineContext}, and which other transforms of the chain use too ({\tt JointSplineFit::set\_scratch()} has the layout).
-A transform belongs to one context, i.e.\ to one stream of blocks.
+{\bf The launch sequence.} The first line runs once per launch of a transform, and the last one at its end. The others are repeated for each fit.
+\begin{center}
+\small
+\begin{tabular}{l p{0.34\textwidth} p{0.45\textwidth}}
+\toprule
+stage & kernels & what they do \\
+\midrule
+lookback & \raggedright {\tt jd\_window\_mask}, {\tt jd\_swap\_lookback} & read the lookback from the persistent state, save the next one, and put the mask of the window together \\
+setup & \raggedright {\tt jd\_find\_alive}, {\tt jd\_row\_scan}, {\tt jd\_pack}, {\tt jd\_gram\_f*}, {\tt jd\_gram\_a} & find the channels with good samples, make the list of rows, compute $G_b$ and $G_a$ \\
+factor & {\tt jd\_factor\_a}, {\tt jd\_factor\_b} & factor $G_a$ and $G_b$, and drop splines \\
+pass 1 & {\tt jd\_pass1} & read the data once, and compute $u$ and $v$. If there is simulated noise in the fit, it is made here, and never stored \\
+solve & \raggedright {\tt jd\_cg\_chan\_init}, {\tt jd\_cg\_adj*}, {\tt jd\_cg\_samp\_init} & the start of CG. A sequential fit ends here \\
+ & \raggedright {\tt jd\_cg\_fwd*}, {\tt jd\_cg\_chan}, {\tt jd\_cg\_adj*}, {\tt jd\_cg\_samp\_q}, {\tt jd\_cg\_samp\_r} & one iteration: $Cp$; the solves with $G_a$; $C^T y$; then $q$ and $\alpha$; then $r$, $z$ and $\beta$ \\
+ & {\tt jd\_cg\_final}, {\tt jd\_failure\_test} & the last update of $a$; the counters; clear the window's mask if the fit has failed \\
+output & {\tt jd\_output} & read the data again, and write the output in place, or compute the sum of squares \\
+finish & {\tt jd\_clear\_failed} & after a failed fit: clear the mask of the saved lookback, and the RFI mask \\
+\bottomrule
+\end{tabular}
+\end{center}
+Nothing waits for the GPU. The scalar products are added up on the GPU, by the last thread block that finishes. The comments in {\tt JointSplineFitKernels.cu} say more about
+each kernel. The work arrays need about 108 MB per beam. This memory is shared with the other transforms of a pipeline.
 
 \subsection{Cost}
 \label{sec:jd_cost}
 
-Per launch (one beam, one CHIME block: a 5632-sample window), idle L40S, medians of 20 on 12 real blocks:
+These times are for one beam and one CHIME block of 4 seconds, on an L40S. The data are simulated noise. The mask has 10\% dead
+channels, and 90\% good samples in the others. Every joint fit needs 3 iterations.
 \begin{center}
 \small
-\begin{tabular}{l l p{0.4\textwidth}}
+\begin{tabular}{l l l}
 \toprule
-position & total (ms) & stages (ms) \\
+class & channels & ms \\
 \midrule
-16384 channels, $R_F = 16$ & 2.26--2.67 (median 2.37) & pass 1 0.63, pass 2 1.03, setup + factor 0.28, solve 0.30--0.68 \\
-1024 channels, $R_F = 1$ & 0.90--1.71 (median 1.10) & mostly the solve, about 0.13 per CG iteration \\
+{\tt JointDetrender}, no weights & 16384 & 2.61 \\
+{\tt JointDetrender}, no weights & 1024 & 1.06 \\
+{\tt JointDetrender}, with weights & 16384 & 3.04 \\
+{\tt CautiousVarianceEstimator} & 16384 & 2.05 \\
+{\tt CautiousDetrender} & 16384 & 5.03 \\
+{\tt MaskFillingJointDetrender} & 16384 & 8.01 \\
 \bottomrule
 \end{tabular}
 \end{center}
-At 16384 channels the two passes dominate and are close to memory bandwidth: pass 1 reads 335 MB (369 MB
-with the raw lookback), pass 2 reads and
-writes 670 MB. A CG iteration costs about 0.05 ms there; at 1024 channels the simpler $R_F = 1$ kernels cost more per
-iteration. The float64 work on $G_a$ is inside the 0.28 ms of setup and factorization. These times are from before the raw
-lookback, which adds 0.14 ms at 16384 channels (2.30 $\to$ 2.44 ms on synthetic data that need one iteration) and nothing
-measurable at 1024.
+The first line consists of: lookback 0.23, setup 0.24, factor 0.07, pass 1 0.63, solve 0.42, output 1.02.
+\begin{itemize}
+\item At 16384 channels, reading and writing the data takes most of the time. This part depends neither on the weights nor on the number of iterations.
+\item An additional iteration takes 0.06 ms at 16384 channels, and 0.15 ms at 1024 channels, where the kernels are simpler.
+\item A fit with weights is not slower than one without. (Without weights, the same kernels run with weights 1. A special version would gain nothing.) The
+ third line is slower than the first one because of the limit of 64 iterations.
+\item CHORD's size (32768 channels, blocks of 2 seconds) was only tried with an earlier version of the kernels. It took 1.8 to 2.1 ms per beam and block, which would be 5 to 6\% of a GPU for 60
+ beams.
+\end{itemize}
 
-In the whole CHIME chain ({\tt pirate\_frb cfrb time\_pipeline}, one GPU, per 4.03-s chunk), chain b (07b) takes 9.1,
-36.1 and 86.0 ms at 1, 4 and 8 beams, against 7.2, 29.2 and 70.1 ms for the original chain a (07 without postpadding)
-and 8.8, 37.4 and 88.6 ms for a' (07 with $N_p = 1024$). So the joint detrender costs about what CHIME's two detrender
-pairs cost on the same padded blocks; b's 23--26\% over a is the postpadding. (On another machine, chain b took 9.9 ms per
-beam and chunk before the raw lookback and 10.0 ms after. For chain c see \S\ref{sec:mf_cost}.) At CHORD size (32768 channels,
-2048-ms chunks) the proof of concept took 1.8--2.1 ms per beam and chunk on realistic masks (5--6\% of a GPU at 60
-beams).
-
-\subsection{Validation}
+\subsection{Accuracy}
 \label{sec:jd_validation}
 
-{\bf The reference.} {\tt ReferenceJointDetrender} forms the whole Gram matrix in float64 and takes its
-pseudo-inverse; it is checked against an independent dense projection ({\tt test\_reference\_joint\_detrender}).
+{\bf Reference versions.} The same fit exists in numpy, in float64, in {\tt ReferenceJointSplineFit.py}. The function {\tt joint\_detrend()} is an exact projection. It takes
+the pseudo-inverse of the whole matrix, so it only works for small windows. For larger ones, there is {\tt joint\_detrend\_cg()}, which is CG in float64. Both have a cutoff of $10^{-12}$ for
+singular matrices, and drop much less than the kernels. So they can differ from them at single samples (\S\ref{sec:jd_dropped}).
 
-{\bf The kernels against the reference} ({\tt test\_joint\_detrender\_kernels}, in {\tt python -m pirate\_frb
-test --cfrb}). Random chains of 3 blocks within the compiled sizes (up to 128 channels, small windows, $h$ =
-32, 64 or 128), with the kernels' pstate against the reference on the explicit window. On {\em
-well-constrained} windows (no mode below $10^{-5}$ of its scale, so the kernels drop none) the 2-norm of the
-difference must be within
-\begin{equation}
-2 \cdot c_{\rm cg}\sqrt{\rho_0/\mu} \;+\; \epsilon_{32}\, d_{\max} \sqrt{n_{\rm valid}}/\lambda_{\rm spec} ,
-\end{equation}
-where $c_{\rm cg} = 3\times10^{-5}$ for an unflagged beam (Corollary of Proposition~A), $c_{\rm cg} = 2(\frac{1 -
-\sqrt\mu}{1 + \sqrt\mu})^k$ for a flagged one, $\epsilon_{32}$ is float32's epsilon, $d_{\max}$ the largest valid
-input, and $\lambda_{\rm spec}$ the smallest eigenvalue of the per-channel and per-sample scaled Gram matrices (the
-float32 factors). Calibrated with the kernels' algorithm run in float64: the stopping part reaches 0.96 of its
-exact-arithmetic bound (never more), and the whole error at most 0.30 of the tolerance. A well-constrained window that
-CG provably solves within 16 iterations, with the float32 term small, must not be flagged. The failure rule
-(\ref{eq:jd_failed}) is checked against the same CG run in float64. On {\em hard} masks (dead
-channels, long gaps, staircases, diagonal bands, few valid samples, linked halves), unflagged beams must remove an
-in-model baseline (leak $\le 0.05$ of its largest value; measured $\le 0.008$), must not amplify ($\|{\rm out}\| \le
-\|{\rm in}\|$; measured $\le 0.94$; this one is checked for every beam that has not failed), must have per-sample variance $\le 1$ (Monte Carlo over 256 noise beams, Chernoff
-bound), and must be nearly idempotent (measured $\le 2.4\times10^{-3}$). Otherwise flagged beams are checked only for
-finite output, zeros at masked samples and the mask rule.
+{\bf Unit tests} ({\tt pirate\_frb test --cfrb}) compare the kernels with these references, in random windows. If no spline is near a cutoff, then the error must be
+below twice the bound of the first corollary in \S\ref{sec:jd_solver}, plus a term for float32. The largest error was 0.37 times this limit. With difficult masks (dead channels, long gaps, staircases, few good
+samples), a fit that has not failed must not amplify the data. And if it has converged, then at most 5\% of a baseline may be left. The largest value was 0.8\%.
 
-{\bf Large windows} ({\tt test\_joint\_detrender\_large}). The kernels split their work into blocks of 512 samples, so some
-errors cannot show in small windows. This test runs windows of 1536--2560 samples with 272--1040 channels and $h$ = 256, 384
-or 512. The dense reference is too slow there; {\tt joint\_detrend\_cg()}, a float64 CG solver, takes its place (it agrees with
-the dense one to $2.3\times10^{-11}$ on small windows).
+{\bf Real data.} In ordinary blocks, the output differs from that of an exact fit by $3\times10^{-6}$ (rms, relative to the rms of the output) at 16384 channels,
+and by $2\times10^{-5}$ at 1024. We also ran a complete pipeline with a float64 solver, on 5.7 hours of data from 19 CHIME beams. One in a million samples of the RFI mask changed, and the
+SNRs changed by $3\times10^{-4}$ (rms).
 
-{\bf Real data.} On 19 CHIME beams (5.74 hours, both dedisperser configurations), chain b on the kernels reproduces
-chain b on a float64 solver (since deleted) far inside every floor: $10^{-6}$ of the mask samples flip, against
-$9.6\times10^{-4}$ for the detrender's own effect (chain a' versus b); triggers differ by $3\times10^{-4}$ (rms per
-cell, against a noise-seed floor of 0.085); 6 of 2160 events unmatched. Against the original chain, the RFI mask
-differs in 0.75\% of its samples (masked fraction 47.81\% $\to$ 47.87\%), mostly because of the postpadding.
-Flags: 19 of 17,528 launches (\S\ref{sec:bd}). Differences from the exact projection on real blocks:
-median rms $3\times10^{-6}$ (16384 channels) and $2\times10^{-5}$ (1024 channels) of the output rms, except the
-RFI-episode blocks of \S\ref{sec:bd_dropping}.
-
-{\bf At CHORD size} (proof of concept, simulated noise on CHIME masks stacked to 32768 channels): rms error
-$3\times10^{-6}$ to $2\times10^{-4}$ of the noise rms on realistic masks with any weights; largest leak of a pure
-in-model baseline 0.033 on 1000 random archive windows (no beam flagged, at most 12 iterations); with uniform
-weights and noise of uniform variance, no output sample with variance above the noise variance in 4000 noise draws.
+{\bf Difficult blocks.} With few good samples, and with some unusual masks, the errors are much larger, and not every such case is flagged. This is the subject of
+\S\ref{sec:bd}. The command {\tt pirate\_frb cfrb fit\_cases} runs a list of these cases, and prints how large the errors are.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-\section{The mask-filling joint detrender (MaskFillingJointDetrender)}
+\section{The detrenders}
+\label{sec:det}
+
+Four classes use the joint spline fit. (They have a common base class, {\tt JointFitTransform}.) This section says what each one computes, with one page or less per class. \S\ref{sec:pipeline} says why the pipelines are made in this way, and has the
+formulas for the choices that are not about fits. The following is the same for all four:
+\begin{itemize}
+\item The input is the raw intensity $I$ and the RFI mask $M$. The output $x$ is written over $I$. In the equations, all arrays cover the fit window (\S\ref{sec:jd_window}).
+\item The splines are given by {\tt nt\_node} and {\tt nfreq\_intervals}. They must be the same for all transforms in a pipeline file, also those that compute the snrmap
+ weights, which would be wrong otherwise. The code checks this. (The detrender inside the RFI removal is separate.)
+\item The persistent state always includes the raw lookback, and the rule of \S\ref{sec:jd_stop} applies after a failed fit. Below, we say what comes in addition, and
+ what the rule means for each class.
+\item ``Global arrays'' are shared by the transforms of a pipeline. They have one value per channel and segment of 32 samples. In the postpadding,
+ $V$, $N_{\rm out}$ and the $W$ of the mask filler repeat their last value in the block, since these samples come again.
+\item For each class, there is a reference version in numpy (such as {\tt ReferenceCautiousDetrender}), which defines the operation, with exact fits.
+\end{itemize}
+
+\subsection{JointDetrender}
+\label{sec:det_joint}
+
+{\bf Purpose.} The simplest detrender: subtract a joint fit. It is used in two places. Without weights, it runs in the middle of the RFI removal in all three pipelines (at 1024
+channels), where only the clippers see its output. With the weights $W$, it is the final detrend of the {\tt aspirational} pipeline (\S\ref{ssec:aspirational}).
+(And one of the pipelines for comparisons uses it without weights, at 16384 channels, see \S\ref{ssec:fake_bonsai}.)
+
+{\bf What it computes.}
+\begin{equation}
+x = M W D_{MW}\, I .
+\label{eq:det_joint}
+\end{equation}
+Without weights, $W = 1$.
+
+{\bf Fits.} One joint fit with weights $MW$. The output has the scale $s = W$, and bad samples are 0.
+
+{\bf Global arrays.} It reads $W$, if there are weights. (In a pipeline file, {\tt weights} is the name of the array, or {\tt null}.) This array covers the whole window, so it
+starts $h$ samples before the block.
+
+{\bf Persistent state.} Only the raw lookback. The weights of the lookback come from the global array. They can be different from those in the previous launch.
+
+{\bf After a failed fit.} The output is 0, and the RFI mask of the block is cleared. In the {\tt aspirational} pipeline, the snrmap weights then
+know that the block is empty. Inside the RFI removal, it means that all later transforms see a block that is completely masked.
+
+{\bf What is special.}
+\begin{itemize}
+\item The weights in the fit are the ones that multiply the residual. So $\sum_f \phi_k(f)\, x_{ft} = 0$ for every frequency spline and every $t$ (Lemma~1(c)). If they were different, a part of
+ the baseline could be left in the sum over the band.
+\item It works for any weights, and knows nothing about noise variances. They can jump from one segment to the next.
+\end{itemize}
+
+\subsection{CautiousVarianceEstimator}
+\label{sec:det_cve}
+
+{\bf Purpose.} The first step of the {\tt cautious} pipeline (\S\ref{ssec:cautious}): it estimates the noise variance $V$ of every channel. It doesn't change the data.
+
+{\bf What it computes.} The running average of the squared residual, over the good samples of the past. If ${\cal S}_1, \ldots, {\cal S}_n$ are the segments so far, then
+\begin{equation}
+V_f = \gamma\; \frac{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} \big( M D_M I \big)_{ft}^2}{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} M_{ft}} ,
+\qquad \gamma = 1.0044 , \quad \lambda = 0.00925 .
+\label{eq:det_cve}
+\end{equation}
+So the average is over about $1/\lambda$ segments, or 3.4 seconds. A channel that is masked keeps its last value. This is the estimator of bonsai (\cfnotes{The mask filler}),
+apart from the factor $\gamma$ (see below).
+
+{\bf Fits.} One joint fit with weights $M$. Instead of an output, there is the sum of squares in every segment.
+
+{\bf Global arrays.} It creates $V$, which starts at the block. $V = 0$ means that there is no estimate yet.
+
+{\bf Persistent state.} $V$, and the denominator in (\ref{eq:det_cve}), for every channel.
+
+{\bf After a failed fit.} $V$ keeps its last value. The RFI mask doesn't change, since the data haven't changed. Later transforms have their own fits.
+
+{\bf What is special.} The factor $\gamma$ makes up for the noise that the fit removes together with the baseline. It was measured in 12 beams, for {\tt nt\_node} = 512 and 6
+frequency intervals, and must be measured again if these change. It also depends a little on the data, mainly on the number of good channels.
+
+\subsection{CautiousDetrender}
+\label{sec:det_cautious}
+
+{\bf Purpose.} The final detrend of the {\tt cautious} pipeline (\S\ref{ssec:cautious}). It fills the mask with noise, and gives each channel a variance $N_{\rm out}$ that changes slowly. The
+variance of the dedispersion output then follows from $N_{\rm out}$ alone.
+
+{\bf What it computes.}
+\begin{equation}
+x = D_1^{(f)} D_1^{(t)}\, \left( \frac{N_{\rm out}}{\hat N} \right)^{\!1/2} \hat z , \qquad
+\hat z = M \big( I - B_{M \hat N^{-1}} (I + n'') \big) + (1-M)\, n' .
+\label{eq:det_cautious}
+\end{equation}
+This is the mask fill of \S\ref{app:reg}: $\hat N$ is $V$ with a lower limit, Eq.\ (\ref{eq:proj_floor}), and the simulated noise has the variances ${\rm Var}(n') = V$ and
+${\rm Var}(n'') = 2\hat N - V$. The formula for $N_{\rm out}$ is in \S\ref{ssec:cautious}.
+
+{\bf Fits.} (1) A joint fit with weights $M \hat N^{-1}$ and the noise $n''$. The output has the scale $(N_{\rm out}/\hat N)^{1/2}$, and bad samples get noise of variance $V$. (2) A
+sequential fit with weights 1 to all samples.
+
+{\bf Global arrays.} It reads $V$, and creates $N_{\rm out}$.
+
+{\bf Persistent state.} The two running averages in $N_{\rm out}$, for every channel. And on the lookback: $V$, and the factor $(N_{\rm out}/\hat N)^{1/2}$. The factor
+can't be computed again in the next launch, since $\hat N$ depends on the median over channels, which is different for every block. But a sample must be multiplied by the same factor in both
+launches that contain it.
+
+{\bf After a failed fit.} The block consists of simulated noise, detrended like the data, and the RFI mask is cleared. In the running averages, the good fraction $g$ is 0 for the whole block. So
+$N_{\rm out}$ decreases as if all channels had been masked, by a factor of 0.37 in a block of 4 seconds.
+
+{\bf What is special.}
+\begin{itemize}
+\item In the second fit, {\em every} sample must count, including the dead channels, which are 0 there. If they were left out, then the operation would depend on the mask, and
+ the prediction of the variance would be wrong.
+\item In the few channels where $V < \hat N$, the variance after the scaling is not $N_{\rm out}$. It is $N_{\rm out} V/\hat N$ at bad samples, and $N_{\rm out} \big( V/\hat N + 2 P_{ii} (1 -
+ V/\hat N) \big)$ at good ones (Proposition~R(b)). Here, $P_{ii}$ is the influence of a sample on its own fit: small in ordinary data, and never above 1. So the variance is never more than twice $N_{\rm out}$. With
+ $V$ in place of $\hat N$ in the scale, there would be no such limit.
+\end{itemize}
+
+\subsection{MaskFillingJointDetrender}
 \label{sec:mf}
 
-{\tt MaskFillingJointDetrender} is a chimefrb transform (a {\tt GpuTransform}). It carries out the posterior-sample
-fill of \S\ref{sec:proj_fill}, with the regularized noise model of Appendix~\ref{app:reg} and the outer operator of
-\S\ref{sec:pipeline}, using the joint spline fit of \S\ref{sec:jd} three times. In pirate's CHIME pipelines, it comes right
-after the RFI removal: {\tt configs/chimefrb/pipeline\_fake\_bonsai.yml} has it in place of the pair {\tt GpuJointDetrender} + {\tt
-BonsaiMaskFiller} of {\tt pipeline\_fake\_bonsai\_joint\_detrender.yml}. These notes call the pipelines 07, 07b, 07c and 07d
-(see the table in \S\ref{sec:jd_overview}). The code of the class:
-\begin{center}
-\small
-\begin{tabular}{l p{0.37\textwidth}}
-\toprule
-file & contents \\
-\midrule
-{\tt include/pirate/chimefrb/MaskFillingJointDetrender.hpp} & the class, with a description of the algorithm \\
-{\tt src\_lib/chimefrb/MaskFillingJointDetrender.cu} & host code, and the kernels that run between the fits \\
-{\tt JointSplineFit.hpp}, {\tt JointSplineFit.cu} (same directories) & the fits, shared with {\tt GpuJointDetrender} \\
-{\tt include/pirate/chimefrb/bonsai\_device.hpp} & bonsai's variance update and the random numbers, shared with
-{\tt BonsaiMaskFillingKernel} \\
-{\tt pirate\_frb/chimefrb/ReferenceMaskFillingJointDetrender.py} & the numpy reference, which {\em defines} the operation \\
-{\tt pirate\_frb/chimefrb/test\_mask\_filling\_joint\_detrender.py} & unit tests ({\tt python -m pirate\_frb test --cfrb}) \\
-\bottomrule
-\end{tabular}
-\end{center}
+{\bf Purpose.} Variance estimation and final detrend of the {\tt fake-bonsai} pipeline, in one class (\S\ref{ssec:fake_bonsai}). The goal is {\em data with slowly varying weights}: the
+mask is irregular, but nothing after this transform needs it. The dedisperser gets data with weights $W$, which take at least 400 seconds to change by 1. Then the variance of the
+dedispersion output changes slowly, and can be measured from the previous blocks. Anything that makes $W$ jump would be an error of the design.
 
-\subsection{Inputs, outputs, and the central design goal}
-\label{sec:mf_intro}
+{\bf What it computes.}
+\begin{equation}
+x = W D_W^{(f)} D_W^{(t)}\, \hat z , \qquad \mbox{with $\hat z$ as in (\ref{eq:det_cautious}).}
+\label{eq:det_mf}
+\end{equation}
+$V$ and $W$ are bonsai's running estimates (\cfnotes{The mask filler}). $V$ is (\ref{eq:det_cve}), without the factor $\gamma$. $W$ follows the good fraction of the
+channel, but it moves by at most $7.9\times10^{-5}$ per segment.
 
-{\bf Inputs} (per beam and block, through {\tt launch()}):
+{\bf Fits.} (1) A joint fit with weights $M$. Its residual takes the place of the data, and $V$ and $W$ are computed from it. (2) A joint fit with weights
+$M\hat N^{-1}$ and the noise $n''$. Bad samples get noise of variance $V$. (3) A sequential fit with weights $W$ to all samples. The output has the scale $s = W$.
+
+{\bf Global arrays.} It creates $V$ and $W$. {\tt BonsaiSnrmapWeights} uses them.
+
+{\bf Persistent state.} $V$, its denominator, and $W$ for every channel, and their values on the lookback.
+
+{\bf After a failed fit.} The output is simulated noise, with the same detrending and the same weights as the data. So its variance is as expected, and $W$ still changes slowly. (If the output were 0, then
+the effective weights would jump to 0 for one block, and the snrmap weights wouldn't know.) After a failure in fit 1, $V$ keeps its value, and $W$ falls by 0.01 at most. After a
+failure in fit 2, $V$ and $W$ have already been updated, and are kept. The RFI mask is cleared.
+
+{\bf What is special.}
 \begin{itemize}
-\item the intensity $d$ on the padded block ({\tt nt\_unpadded} + {\tt nt\_postpadding} samples), which is replaced
-  in place;
-\item the RFI mask $M$, bit-packed at the mask resolution, as made by the {\tt RfiMaskPipeline};
-\item from the previous launch, in the transform's own persistent arrays (pstate): the running variance-estimate state
-  $(V_f, D_f, W_f)$ of each channel, where $V_f$ is the variance, $W_f$ follows the unmasked
-  fraction at a limited rate, and $D_f$ is the estimator's denominator (\cfnotes{The mask filler}); the raw lookback
-  (\S\ref{sec:jd_window}); and $V$ and $W$ on the lookback's 32-sample segments;
-\item the beam ids and {\tt t0} (from the {\tt PipelineContext}) and the pipeline file's {\tt seed}, which key the counter-based random numbers, and
-  {\tt dt\_sample}, from the dedispersion config;
-\item yaml parameters:
-  \begin{itemize}
-  \item the spline geometry: {\tt nt\_node}, {\tt nfreq\_intervals} (512 and 6 in 07c);
-  \item bonsai's timescales: {\tt variance\_timescale}, {\tt reweighting\_timescale}, {\tt prelude\_timescale} (200, 400
-    and 400 s);
-  \item the variance floor {\tt mask\_fill\_variance\_floor}: $f_{\rm floor}$ of (\ref{eq:proj_floor}) (0.02);
-  \item {\tt mask\_if\_unconverged} (true; \S\ref{sec:mf_failed}).
-  \end{itemize}
+\item Fit 2 works on the residual of fit 1. This makes no difference (``Detrending twice'' in \S\ref{sec:proj_fill}), except if fit 1 removes a spline that fit 2 drops (\S\ref{sec:bd_mismatch}).
+\item Fit 3 is sequential because it must not fail. It has no mask, and $W$ is nearly constant in time. So it is nearly the same as a joint fit.
+\item In channels at the lower limit, the variance of $\hat z$ is not exactly $V$. The weight 0 would avoid this, but then $W$ would jump. The error is confined to
+ these channels (Proposition~R(b)). In a small example (64 channels, one or two nearly dead), it was at most 0.4\% of the variance of a sum over 8 channels.
+\item The simulated noise is a function of (seed, beam, channel, time). So a sample gets the same noise in both launches that contain it. (This is also true in {\tt CautiousDetrender}.)
 \end{itemize}
 
-{\bf Outputs:}
-\begin{itemize}
-\item the intensity, replaced by $x = {\cal O} z$ on the padded block (the unpadded part goes on to dedispersion): data
-  whose only weights are the slowly varying $W_{ft}$, and whose statistics do not depend on the mask (Theorem E,
-  Proposition R);
-\item the global arrays {\tt V} and {\tt W}, i.e.\ $V_f$ and $W_f$ in each 32-sample segment, from which {\tt BonsaiSnrmapWeights}
-  computes the variance record $W^2 V$ that the trigger normalization uses (bonsai's normalization, unchanged);
-\item the RFI mask, unchanged except after a failed fit;
-\item the pstate for the next block.
-\end{itemize}
-
-{\bf The central design goal: $W$ varies slowly.} The purpose of the mask filler is to turn irregularly masked data
-into data with {\em slowly varying weights}. The irregular mask is absorbed inside the transform, by the inner fit's
-weights and by the simulated noise. What leaves the transform carries only $W_{ft}$, which moves by
-at most $32\, {\tt dt\_sample} / {\tt reweighting\_timescale} \approx 7.9\times10^{-5}$ per 32-sample segment (at
-least 400 s to change by 1). Dedispersion, peak finding and the trigger normalization then never need the mask. A
-mechanism that makes $W$ jump is therefore a design error, even where the theorems would allow it. This goal drives
-several decisions:
-\begin{itemize}
-\item {\em An outer operator that cannot fail:} one pass instead of the iterated joint fit (\S\ref{sec:pipeline}).
-\item {\em A failed fit masks the block; it does not set $W$ to 0} (\S\ref{sec:mf_failed}).
-\item {\em No zeroing where the floor binds.} Setting $W = 0$ where $\hat N \ne N$ would make the output exact
-  (Appendix~\ref{app:reg}), but it would switch channels in and out segment by segment. So $W = W_{ft}$ there too, and the
-  error stays confined to the statistics that involve floored samples (Proposition R(b)).
-  In a dense check (\texttt{mask\_filling\_joint\_detrender/w\_on\_floored\_check.py}: the joint spline basis,
-  64 channels, one or two nearly dead channels floored) the relative error of boxcar variances is at most 0.4\% for
-  an 8-channel subband containing a floored channel, and at most 0.16\% for any other single channel.
-\item {\em Weights per 32-sample segment.} $\hat N$ and $W$ follow bonsai's 32-sample updates instead of being
-  held constant over a block, which would make $W$ step at every block boundary.
-\item {\em No mask in the outer fit} (\S\ref{sec:pipeline}).
-\item {\em Dead channels} need no separate step: as in bonsai, a channel that stays masked has its $W_{ft}$ decay to
-  0 at the same slow rate, and a channel that has never been valid has $W = 0$.
-\end{itemize}
-
-\subsection{One launch, step by step}
-\label{sec:mf_launch}
-
-The fit window is the lookback followed by the padded block, as in \S\ref{sec:jd_window}. For one beam:
-\begin{enumerate}
-\item {\em Lookback swap.} The raw lookback of this block comes from pstate, and the next block's goes there, before
-  anything overwrites the intensity.
-\item {\em Fit 1}, weights $M$, on $d$. It replaces the data by the residual $r = M D_M d$, on the whole window, lookback
-  included. Its only purpose is the next step.
-\item {\em Variance estimation}, with bonsai's logic, on $r$ over the unpadded block: the running $V_{ft}$ and $W_{ft}$,
-  updated every 32 samples. Over the postpadding they are held at their block-end values; over the lookback they
-  are the stored ones.
-\item {\em Noise model}: the median $\bar V$, then $\hat N_{ft}$ by (\ref{eq:proj_floor}).
-\item {\em Fit 2}, the inner fit, weights $M \hat N^{-1}$, on $r + n''$, then the fill:
-  \begin{equation}
-  z = M D_{M\hat N^{-1}}(r + n'') - M n'' + (1-M)\, n' , \qquad
-  {\rm Var}(n') = V , \quad {\rm Var}(n'') = 2\hat N - V .
-  \end{equation}
-  The variances are those of Proposition~R(b), with $V$ in the role of $N$. Fitting $r$ instead of $d$ makes no
-  difference, except in one rare case (Eq.\ (\ref{eq:proj_twice}), \S\ref{sec:bd_mismatch}).
-\item {\em Fit 3}, the outer detrender, weights $W = W_{ft}$, no mask, one pass: $x = W D_W^{(f)} D_W^{(t)} z$.
-\item {\em Epilogue}: $V$ and $W$ of the next lookback go to pstate.
-\end{enumerate}
-After fits 1 and 2, the failure rule (\ref{eq:jd_failed}) is applied. Everything runs on the GPU, without a round trip to
-the host.
-
-\subsection{Failed fits}
-\label{sec:mf_failed}
-
-Fits 1 and 2 are iterative and can fail. If one of them does, {\em the beam's block is treated as fully masked}: $M = 0$
-over the whole window. Then $\hat P = 0$ and $z = n'$, so the output is $x = {\cal O} n'$, whose covariance is ${\cal O} N
-{\cal O}^T$, as for every other mask. The block's signal is lost, but the statistics of the output and the variance
-record stay right, and $W$ keeps varying slowly. In detail:
-\begin{itemize}
-\item If fit 1 failed, the variance estimator sees a fully masked block: $V$ is frozen, and $W$ falls by at most 1\%.
-  If only fit 2 failed, $V$ and $W$ have already been updated with the real mask, and keep those values.
-\item Fit 3 runs as usual, on $n'$ over the whole window, so nothing from the failed fit reaches the output. Fit 3 itself
-  cannot fail.
-\item The RFI mask of the padded block is cleared, so that it reports what the fill did.
-\item The next block gets no lookback, so a pathological block cannot disturb the next fit.
-\end{itemize}
-This is what {\tt mask\_if\_unconverged: true} does. With {\tt false}, a failure is counted, but the result is used as it
-is. A numerical breakdown (the flag ``nan'') is always treated as above, since one NaN would stay in a channel's running
-$V$ for good.
-
-The obvious alternative, setting the output to 0, would leave a 4-s hole in the effective weights ($W$ jumping to 0 and
-back) that the variance record does not see. And $W n'$ without the outer detrender is not an option either: it would lack
-the outer detrender's suppression of the variance (\S\ref{sec:pipeline}).
-
-\subsection{Implementation notes}
-\label{sec:mf_kernels}
-
-\begin{itemize}
-\item {\em Three uses of one fit.} {\tt JointSplineFit} runs three times on the same workspace. What changes is the
-  weights, the simulated noise in the fit's input, the form of the output (the residual; $z$; or $W$ times the
-  residual), and whether the lookback is written too. Before fit 3, the window's mask is overwritten by ones.
-\item {\em $n''$ is never stored.} At a valid sample, $z = (r + n'' - {\rm fit}) - n'' = r - {\rm fit}$. So $n''$ is only
-  needed inside the sums $u$ and $v$ of fit 2, and {\tt jd\_pass1} generates it there. This saves two passes over the
-  data, and a rounding error.
-\item {\em The random numbers} are uniform, from one counter-based field that is a function of (seed, beam id, channel,
-  absolute sample index). It is the field of {\tt BonsaiMaskFiller}, so 07b and 07c with the same seed fill masked samples
-  from the same numbers. A lookback sample gets the same numbers in both launches that contain it.
-\item {\em The estimator} shares its arithmetic with {\tt BonsaiMaskFillingKernel}, and agreed with it bit for bit in 800 of
-  800 random tests. One addition: a segment whose sum of squares is not finite counts as masked.
-\item {\em The median} $\bar V$ is exact: a radix select on the bits of the floats, in four passes. (With an even number of
-  channels, it is the lower of the two middle values.)
-\item {\em Failures} are per-beam flags in GPU memory, which the later kernels test themselves.
-\item {\em Memory}, per beam at 16384 channels: pstate 35.9 MB, almost all of it the raw lookback; scratch 154 MB, of
-  which the fit's workspace is about 108 MB.
-\item {\em Counters}: {\tt flag\_counts}, {\tt iteration\_counts} and {\tt failed\_counts}, with a column each for fits 1
-  and 2, and {\tt floored\_counts}, the number of channels at the variance floor at the block end.
-\item {\em The saved RFI mask does not show failed blocks}: {\tt RfiMaskExtractor} sits inside the {\tt RfiMaskPipeline},
-  before this transform. The counters do.
-\end{itemize}
-
-\subsection{Validation}
+\subsection{Measurements of the mask filling}
 \label{sec:mf_validation}
 
-(Scripts and logs: \texttt{mask\_filling\_joint\_detrender/impl/}, step S6 of {\tt IMPL\_LOG.md}.)
+Does the mask really leave no trace in the dedispersed data? The theorems are about a single fit, with the right variances. So this was measured with {\tt MaskFillingJointDetrender}.
 
-{\bf Unit tests.} The numpy reference is checked against the theory: for random masks, $V$ and $W$, the exact covariances of
-$z$ and $x$ are compared with Proposition~R(b) and Theorem~E. The GPU code is compared with the reference stage by
-stage, over chains of three blocks, at small sizes and at up to 1040 channels and windows of 2560 samples. Failures are
-planted per beam and fit. A Monte Carlo test compares the output variance with and without a mask. More than 20 planted
-faults in the kernels (wrong noise variances, a masked outer fit, the two outer fits in the wrong order, a wrong
-lookback, ...) each make a test fail.
-
-{\bf Is the mask invisible after dedispersion, across blocks?} Simulated noise with the $V_f$ and $W_f$ of real beams went
-through the transform twice, with a real mask and with none, over several blocks, and was then dedispersed. $R$ is the ratio
-of the two variances, for DM 1--300 and widths of 1--192 samples:
+{\bf In simulations across several blocks.} Simulated noise, with the $V$ and $W$ of real beams, went through the transform twice: with a real mask, and with none. Then it was dedispersed. Let $R$ be
+the ratio of the two variances of the output, for DM 1--300 and widths of 1--192 samples:
 \begin{itemize}
-\item In three stretches of real mask (1.7\%, 3.4\% and 27\% of the live samples masked), no DM or width deviates
-  significantly from $R = 1$. The errors are 0.003--0.17\%.
-\item Within 32 samples of a block boundary, there is one significant deviation: $+0.40 \pm 0.08\%$, at DM 1 and 192
-  samples, in the stretch with 27\% masked.
-\item For comparison, 07b's pair on that same stretch gives $R - 1$ = 49\% at DM 1 (1 sample wide), 34\% at DM 10 (8
-  samples), 101\% at DM 30 and 18\% at DM 100 (48 samples), and $R$ = 5 to 60 at DM 1--10 for widths of 48 and 192 samples.
+\item In three stretches of real masks (1.7\%, 3.4\% and 27\% of the samples of live channels masked), $R$ is 1 within the errors at every DM and width. (The errors are 0.003--0.17\%.)
+\item Within 32 samples of a block boundary, there is one significant deviation: $R - 1 = 0.40 \pm 0.08\%$, at DM 1 and 192 samples, with 27\% masked.
+\item For comparison: if the noise is put under the mask {\em after} detrending, then in the same stretch $R - 1$ is 49\% at DM 1 (width 1 sample), 34\% at DM 10 (8
+ samples), 101\% at DM 30 and 18\% at DM 100 (48 samples). At DM 1--10 and widths of 48 and 192 samples, $R$ is between 5 and 60. The reason is that this noise has
+ slow fluctuations, which the detrender has removed from the other samples.
 \end{itemize}
 
-{\bf Real data, 07c against 07b.} On six CHIME beams (4882 launches), no fit failed, and at most 2 per beam and fit were
-flagged. The RFI masks and $W_f$ are identical, and $V_f$ agrees to float32 roundoff. Three beams with the hardest known blocks and
-RFI episodes had no failed fit either. The variance of the SNR (1 if the normalization is right) now stays the same when a block is heavily
-masked (medians over 1298 blocks of 7 beams; ``extra masking'' is the masked fraction in excess of the channels' recent
-average, $1 - W_f$):
+{\bf In real data,} the variance of the SNR is 1 if its normalization is right. The table has medians over blocks of 7 CHIME beams. ``Extra masking'' is
+the masked fraction, minus the recent average of the channels ($1-W$). With {\tt MaskFillingJointDetrender}, the
+variance doesn't change if a block is heavily masked:
 \begin{center}
 \small
 \begin{tabular}{lllll}
 \toprule
  & \multicolumn{2}{l}{DM $< 13$} & \multicolumn{2}{l}{DM 13--52} \\
-extra masking & 07b & 07c & 07b & 07c \\
+extra masking & detrend, then fill & {\tt MaskFilling...} & detrend, then fill & {\tt MaskFilling...} \\
 \midrule
 less than 1\% (232 blocks) & 0.407 & 0.379 & 0.856 & 0.847 \\
 6--12\% (102 blocks) & 0.475 & 0.374 & 0.875 & 0.841 \\
@@ -1686,46 +1721,24 @@ more than 25\% (22 blocks) & 0.740 & 0.370 & 1.010 & 0.860 \\
 \bottomrule
 \end{tabular}
 \end{center}
+That the values at DM $< 13$ are far below 1 has nothing to do with the mask. It comes from the snrmap weights of the {\tt fake-bonsai} pipeline, which don't know how much noise the detrender
+removes.
 
-{\bf The normalization at low DM.} Both chains are far from 1 at DM $< 13$. This is not the mask. Bonsai's prediction of the
-variance does not know about the detrender. Its running estimator then multiplies the prediction by the recent median ratio
-of measured to predicted variance, so a suppression that is common to all DMs of a bin cancels. What remains is the
-variation within a bin, and the first bin is wide: DM 1.6 to 208. The outer detrender barely changes this (0.41 $\to$ 0.38;
-\texttt{mask\_filling\_joint\_detrender/lowdm\_norm/}).
+{\bf The signal is not lost.} Of 624 injected pulses, 379 were found with both methods. Their SNR is higher by a factor of $1.0030 \pm 0.0004$ with {\tt MaskFillingJointDetrender}, and there
+is no loss at any DM or width.
 
-{\bf Signals.} The pulses of B0458+46 have the same SNR in both chains (median ratio 07c/07b 1.007 and 1.004 in two beams).
-Of 624 injected pulses, 379 were recovered in both; the mean ratio of the SNRs is $1.0030 \pm 0.0004$, with no loss at any DM
-or width. The {\em true} SNR of low-DM and wide pulses improves much more, because 07b's fill was never detrended: in an
-ordinary block, by factors of 1.02, 1.37, 3.0 and 5.1 at DM 1.6 for widths of 1, 8, 48 and 192 samples, by 1.20 at DM 13 and 48
-samples, and by 1\% at DM 100 and 48 samples (exact). The reported SNR does not show this, since the normalization is shared by a
-whole DM bin.
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-\subsection{Cost}
-\label{sec:mf_cost}
-
-7.94 ms per beam and CHIME block (16384 channels, L40S, synthetic mask, 3 iterations each in fits 1 and 2):
-\begin{center}
-\small
-\begin{tabular}{llllll}
-\toprule
-fit 1 & estimator & noise model & fit 2 and fill & fit 3 & epilogue \\
-\midrule
-2.68 & 0.48 & 0.04 & 2.66 & 2.06 & 0.02 \\
-\bottomrule
-\end{tabular}
-\end{center}
-In the whole CHIME chain, chain c takes 14.4 ms per beam and 4.03-s chunk, against 10.0 ms for chain b on the same machine.
-
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-
-\section{Known numerical breakdowns and open issues}
+\section{Numerical pitfalls}
 \label{sec:bd}
 
-This section lists every known case where the numerics of the joint fit break down, or where the output of {\tt
-GpuJointDetrender} or {\tt MaskFillingJointDetrender} departs noticeably from the theory, with a recipe to reproduce each.
-All recipes were run on 2026-12-21 (cf06, two idle L40S) at pirate's commit dad35fe0; the numbers below are from those runs,
-with the original numbers in parentheses where they differ. The recipes that use pirate's kernels were run again on
-2026-12-22 (cf00) at 90dde5fd, with the raw lookback and the failure rule, and gave the same results.
+{\bf This section will be rewritten.} It is about an earlier state of the code, but most of it still applies. Some names have changed: {\tt GpuJointDetrender} is now
+{\tt JointDetrender} without weights, ``valid'' samples are good samples, and ``modes'' are splines. ``Chain b'' and ``07b'' are an earlier version of the pipeline {\tt
+pipeline\_fake\_bonsai\_joint\_detrender.yml}, whose ``inner'' detrender is the one inside the RFI removal. ``K2'' to ``K6'' are the steps in which the kernels were written.
+The guard was at $10^{-3}$ (it is 0.03 now, \S\ref{sec:jd_stop}).
+
+The section lists cases where the numerics of the joint fit break down, or where the output of a detrender departs noticeably from the theory, with a recipe to reproduce each. All
+recipes were run on 2026-12-21, at pirate's commit dad35fe0, or later. Older numbers are in parentheses where they differ.
 
 \begin{center}
 \small
@@ -1741,8 +1754,6 @@ with the original numbers in parentheses where they differ. The recipes that use
 \ref{sec:bd_dropping} & dropped modes against the exact projection & no & RFI-episode blocks & up to 4 at single samples \\
 \ref{sec:bd_mismatch} & fit 2 drops a mode that fit 1 removed: the mask is visible & no & synthetic & variance $\times$ 0.6--1.7 at single samples \\
 \ref{sec:bd_diverge} & divergence when CG is not frozen & -- & prevented by the freeze & $10^{-5} \to 10^{-2}$ \\
-\ref{sec:bd_weights} & output variance above the noise variance: inner weights not $\propto N^{-1}$ & no & exact operator & 1.04--1.30$\times$ (and more) \\
-\ref{sec:bd_phase} & variance depends on the phase relative to the nodes & no & exact operator & $\pm 5$--6\% (64 samples) \\
 \ref{sec:bd_hist_f32} & FIXED: float32 time Gram matrices and factor & -- & synthetic & was up to 17 \\
 \ref{sec:bd_hist_basis} & FIXED: frequency basis next to the nodes & -- & synthetic & was up to 62 \\
 \bottomrule
@@ -1818,8 +1829,9 @@ run-to-run noise), all draws flagged.
 \label{sec:bd_leaks}
 
 {\bf What happens.} Some masks converge too slowly for the tolerance to remove every bit of baseline, yet reach it
-within 16 iterations, so the beam is {\em not} flagged and the flag cannot catch the leak. All these leaks fall below
-$10^{-3}$ when float64 CG is run to convergence, so they are the stopping tolerance, not rounding. The masks: {\tt
+within 16 iterations, so the beam is {\em not} flagged and the flag cannot catch the leak. The leaks of the first two masks below fall below
+$10^{-3}$ when float64 CG is run to convergence, so they come from the stopping tolerance, not from rounding. With pirate's kernels, the leak of the third one ({\tt
+sparse}) has another reason: the rule for dropping splines, in channels with few good samples (\S\ref{sec:jd_dropped}). The masks: {\tt
 two\_blocks\_linked}, two blocks of channels valid in different halves of the window, joined by 20 samples in each of
 two mask channels; {\tt edge\_groups\_busy}, a busy real mask plus, below each frequency node, 3 mask channels valid
 2\% of the time and the next 57 dead; {\tt sparse}, channels with only a few valid samples.
@@ -1852,7 +1864,7 @@ $4.6\times10^{-3}$. Not tried in the solver.
 beam has stopped on a float32 iterate that may not be. The unit test's calibration on extreme small masks found
 flagged beams whose output 2-norm is up to 3.2 times that of the input (70 of 219,000 flagged beams above 1), and
 single samples up to 4.5 times the baseline. A later run with more seeds found ratios up to 7.5
-(the table in \S\ref{sec:jd_solver}). On real data no flagged output at 16384 channels was abnormal (\S\ref{sec:bd_real}).
+(the table in \S\ref{sec:jd_stop}). On real data no flagged output at 16384 channels was abnormal (\S\ref{sec:bd_real}).
 
 {\bf Recipe.} The calibration run (deterministic; reproduces K3's log line by line):
 \begin{footnotesize}
@@ -1877,9 +1889,7 @@ not to one noise draw. (K3's notes describe the mask as ``6--7 intervals over 7-
 worst draw, ratio 2.37.)
 
 {\bf What is done about it.} The failure rule (\ref{eq:jd_failed}): on 624,384 beams with such masks, every beam that
-amplified had a relative residual above 0.4, far above the threshold of $10^{-2}$. {\tt MaskFillingJointDetrender} with {\tt
-mask\_if\_unconverged} then treats the block as masked (\S\ref{sec:mf_failed}). 07b's {\tt GpuJointDetrender} runs without the
-option: such an output would go downstream, and only be counted in {\tt failed\_counts}.
+amplified had a relative residual above 0.4, far above the threshold of $10^{-2}$. The block then counts as masked (\S\ref{sec:jd_stop}).
 
 \subsection{Slow launches on real data}
 \label{sec:bd_real}
@@ -1950,7 +1960,7 @@ rms $2.9\times10^{-5}$ of the output rms.
 {\bf What happens.} On block 87 of B0458+46 beams 0123, 2123 and 3123 (an RFI episode), the kernels' output differs
 from the exact projection by up to 4 noise rms at single samples (rms up to $6.9\times10^{-3}$). This is the
 kernels' {\em algorithm}, not a bug: the kernels in float32 agree with their own algorithm run in float64 to rms
-$2\times10^{-5}$. The difference is mode dropping (\S\ref{sec:jd_numerics}): the pivot rule with $\varepsilon_a =
+$2\times10^{-5}$. The difference is mode dropping (\S\ref{sec:jd_dropped}): the pivot rule with $\varepsilon_a =
 10^{-6}$ drops time modes in channels with only 3--16 valid samples in an interval, where an exact projection fits
 (and removes) those few samples' noise. Both are valid projections; at the differing samples the kernels keep the
 noise, so their output variance there is at most 1, and baselines are still removed (leaks of $10^{-5}$ to
@@ -1968,7 +1978,7 @@ $5\times10^{-3}$; CUDA minus near-exact on block 87, e.g.\ beam 0123 at 1024 cha
 3123 at 16384 channels $2.3\times10^{-3}$ / 3.97; modes dropped by the kernels' rule 12--192 per launch. The
 near-exact solve is not independent of the kernels' algorithm (same basis code and CG), but it keeps the weakly
 constrained modes. {\em No exact float64 projection exists for pirate's geometry at full size}: {\tt
-ReferenceJointDetrender} is dense (472,000 unknowns at 16384 channels), and the proof of concept's independent
+joint\_detrend()} is dense (472,000 unknowns at 16384 channels), and the proof of concept's independent
 references are hard-wired to its own geometry. (The original comparison used a float64 solver that was deleted with
 the port's last step.)
 
@@ -1999,7 +2009,7 @@ factor 3 of the cutoff (\texttt{mask\_filling\_joint\_detrender/impl/step6/mode\
 \subsection{Divergence when CG is not frozen}
 \label{sec:bd_diverge}
 
-{\bf What happens.} \S\ref{sec:jd_solver}: once the residual is at rounding level, further float32 iterations
+{\bf What happens.} \S\ref{sec:jd_stop}: once the residual is at rounding level, further float32 iterations
 diverge. The freeze at $3\times10^{-5}$ prevents it, and the guard is a second line of defence.
 
 {\bf Recipe} (proof of concept, 5.6 s):
@@ -2012,69 +2022,6 @@ Expected: {\tt median\_stress} output error rms $4.1\times10^{-5}$ at iteration 
 (Rayleigh quotient $p^TSp/p^TG_bp = 1.1\times10^{-7}$: $p$ entirely in the null space); {\tt slow}
 $6.3\times10^{-5}$ at iteration 3, $6.1\times10^{-3}$ at iteration 7. (It uses the proof of concept's cached test
 data in {\tt /scratch/kmsmith/spline\_detrender\_poc/}, and cutoffs $\varepsilon_a = \varepsilon_b = 10^{-6}$.)
-
-\subsection{Output variance above the noise variance}
-\label{sec:bd_weights}
-
-{\bf What happens.} With inverse-variance weights the masked output has per-sample variance $(MN - PN)_{ii} \le N_{ii}$,
-since $PN$ is positive semidefinite (Lemma~2). With weights that are not proportional to $N^{-1}$, the masked output $M D_X d$ is
-an oblique projection in the relevant inner product and can exceed $N_{ii}$ at samples of small weight: such a sample
-barely constrains the fit, so its output is its own noise plus the variance of the baseline predicted there from the
-other samples. In the proof of concept, with noise of uniform variance, the exact operator reached 1.04 times the
-noise variance with the mask filler's weights and 1.30 with stress weights, at samples of weight 0.002--0.03, and the
-GPU agreed within the Monte Carlo error. {\tt GpuJointDetrender}'s weights
-are 1, so its output can exceed $N_{ii}$ where the noise variance is not uniform. {\tt MaskFillingJointDetrender}'s inner fit is
-inverse-variance weighted, except in channels at the variance floor.
-
-{\bf Recipe} (exact, CPU, 22 s; small problems through {\tt ReferenceJointDetrender}'s basis and pseudo-inverse):
-\begin{footnotesize}
-\begin{verbatim}
-cd $ALT; $PY -I $R/exact/variance_weights.py          # seeds 1 2 3
-\end{verbatim}
-\end{footnotesize}
-32 channels $\times$ 256 samples, $h = 64$, 3 frequency intervals, a random mask, noise of uniform variance, so
-the inverse-variance weights are $W = 1$. Expected largest per-sample variance, in units of the noise variance:
-$W = 1$, 0.81 (never above 1); $W$ uniform in $[0.5, 1]$, 0.94; $W$ uniform in $[0,1]$ with 5\% of the samples at
-$10^{-6}$--$10^{-2}$, 132--431 at the tiny-weight samples, with about 27\% of the valid samples above 1.
-This shows the mechanism; it does not reproduce the proof of concept's weight distributions.
-
-\subsection{Phase dependence of the variance}
-\label{sec:bd_phase}
-
-{\bf What happens.} A local projection cannot be stationary (the only stationary orthogonal projections are ideal band
-filters), so even with no mask the output variance after a peak-finding kernel depends on the kernel's position
-relative to the spline nodes. One channel, white noise of uniform variance, nodes every 512 samples, whole stream (exact), variance
-divided by its average over the phase:
-\begin{center}
-\small
-\begin{tabular}{l l l p{0.3\textwidth}}
-\toprule
-kernel & $1 - \bar V$ (suppression) & min -- max of $V/\bar V$ & $7\sigma$ false positives if normalized by $\bar V$: mean (worst phase) \\
-\midrule
-1 sample & 0.004 & 0.999 -- 1.001 & 1.00 (1.02) \\
-8-sample boxcar & 0.031 & 0.994 -- 1.007 & 1.005 (1.19) \\
-32-sample boxcar & 0.124 & 0.974 -- 1.031 & 1.11 (2.10) \\
-64 samples, tapered & 0.222 & 0.949 -- 1.060 & 1.45 (4.15) \\
-\bottomrule
-\end{tabular}
-\end{center}
-The minimum is at phase 0.2 and 0.8 of a node interval, the maximum midway. The $C^2$ B-spline with knots every 258
-samples gives nearly the same numbers; CHIME's polynomial on 1024-sample chunks is far worse (0.43--1.12 for the
-64-sample kernel). After dedispersion the effect averages out over channels except at low DM (for the full CHORD band,
-down to about 1/8 at DM 10; narrow subbands need DM 100--250). pirate's block geometry adds a second
-non-stationarity of period $N_u$: the first node interval of each block, with only one interval of lookback, has a
-5\% higher cutoff (\S\ref{sec:proj_splines}). In simulations through {\tt MaskFillingJointDetrender} without a mask, the
-variance after dedispersion varies by at most 1.5\% (maximum over minimum, statistical errors included) with the position in
-the block, for DM $\le 10$ and widths up to 48 samples (\texttt{mask\_filling\_joint\_detrender/impl/step6/seam\_analyze.log}). The cure for both is a
-normalization by a fixed table of $U$ against the phase, which Theorem~E makes independent of the mask.
-
-{\bf Recipe} (proof of concept, CPU, 35 s; writes {\tt V.npz} into the current directory):
-\begin{footnotesize}
-\begin{verbatim}
-cd $R/phase; $PY -I -B $POC/phase_dependence/main_table.py > main_table.log
-\end{verbatim}
-\end{footnotesize}
-Expected: table (1a), kernel {\tt w64}: min/mean 0.94883, max/mean 1.06039 (identical to the original log).
 
 \subsection{Fixed: the float32 time Gram matrices and factor}
 \label{sec:bd_hist_f32}
@@ -2123,160 +2070,61 @@ Expected: {\tt poly\_cpu.py} (the old truncated basis against the exact one) rel
 channels 0, 9362, 14043, 18724, 23405, 32767; {\tt straddle.py} (current kernels) relative error of $G_b$'s diagonal
 at most $1.9\times10^{-7}$ on all 12 sides of the nodes and zero leak (before the fix: up to $6.2\times10^{-2}$).
 
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 \appendix
-
-\section{A regularized noise model}
-\label{app:reg}
-
-The fit of \S\ref{sec:proj_fill} has weights $MN^{-1}$, which is a problem at samples where the noise variance $N$ is
-zero or very small. We are currently leaning toward {\em masking} such samples. This appendix describes an alternative,
-``clipping'' the noise variance from below. It is preserved in case we decide to resurrect the idea. ({\tt
-MaskFillingJointDetrender}, \S\ref{sec:mf}, currently clips.)
-
-In practice $N$ comes from a running estimate of each channel's variance, and some estimates can be zero or nearly
-so: a channel that has never been valid has no estimate, and an unmasked channel of zeros (or of constant data) has
-an estimate that decays toward 0. Inner weights $MN^{-1}$ would then be infinite, or span a huge range. One infinite
-or NaN weight spoils the whole beam, since the frequency modes of \S\ref{sec:jd} couple all channels; a large but
-finite range strains the float32 frequency Gram matrices and the solver (\S\ref{sec:jd_numerics}). So the inner fit
-uses a {\em regularized} model $\hat N$: diagonal, equal to $N$ at most samples, and larger where $N$ is too
-small: a floor, $\hat N = \max(N, N_{\rm min})$. This appendix says how the simulated noise must then be
-drawn, and which floor pirate uses.
-
-{\bf Setting.} $\hat N$ is diagonal and positive, and $\Delta = \hat N - N$ (diagonal; $\Delta \ge 0$ for a floor).
-The inner fit is weighted by $M \hat N^{-1}$:
-\begin{equation}
-\hat P = M B_{M\hat N^{-1}} , \qquad
-\hat z = M D_{M\hat N^{-1}}\, d - M B_{M\hat N^{-1}}\, n'' + (1-M)\, n' ,
-\label{eq:proj_zhat}
-\end{equation}
-where $n'$ and $n''$ are independent of each other and of $\eta$, with mean 0 and diagonal covariances $C'$ and $C''$
-that need not be $N$. Lemma~2 holds with $\hat N$ in place of $N$, since its proof uses only that the covariance is
-diagonal and positive: $\hat P^2 = \hat P$, $M \hat P = \hat P M = \hat P$, and $\hat P \hat N$ is symmetric. Let
-${\cal F} = \{ i : M_i = 1,\ \Delta_i \ne 0 \}$ be the valid samples at which the model differs from $N$.
-
-{\bf Proposition R (a regularized inner fit).} Let $B$ be a projection detrender with modes $A$, $M$ any mask, $N$
-and $\hat N$ diagonal and positive, and $d = Ac + \eta$ with ${\rm Cov}(\eta) = N$. Then
-\begin{itemize}
-\item[(a)] ${\rm Cov}(\hat z) - N = \hat P\, (C'' - N - 2\Delta)\, \hat P^T + (M \Delta \hat P^T + \hat P \Delta M) +
-  (1-M)(C' - N)(1-M)$;
-\item[(b)] with $C' = N$ and $C'' = N + 2\Delta = 2\hat N - N$ (a covariance if $\hat N \ge N/2$ at valid samples,
-  which a floor satisfies),
-  \begin{equation}
-  {\rm Cov}(\hat z) = N + M \Delta \hat P^T + \hat P \Delta M ,
-  \label{eq:proj_reg}
-  \end{equation}
-  so ${\rm Cov}(\hat z)_{ij} = N_{ij}$ whenever neither $i$ nor $j$ is in ${\cal F}$: the error is confined to the
-  rows and columns of the samples where the model is wrong.
-\end{itemize}
-
-{\em Proof.} By Lemma~1(b), $M D_{M\hat N^{-1}} A = 0$, so the three terms of $\hat z$ are $(M - \hat P)\eta$, $-\hat P
-n''$ and $(1-M)n'$, which are independent. As in the proof of Theorem~E (with $\hat N$), $(M - \hat P)\hat N(M - \hat
-P)^T = M\hat N - \hat P \hat N$ and $\hat P \hat N = \hat P \hat N \hat P^T$. With $N = \hat N - \Delta$ and $M\Delta M
-= M\Delta$,
-\begin{align*}
-(M - \hat P)\, N\, (M - \hat P)^T &= M\hat N - \hat P\hat N - (M - \hat P)\,\Delta\,(M - \hat P)^T \\
-&= MN - \hat P (N + 2\Delta) \hat P^T + M\Delta \hat P^T + \hat P \Delta M .
-\end{align*}
-Adding $\hat P C'' \hat P^T$ and $(1-M)C'(1-M)$, and subtracting $N = MN + (1-M)N(1-M)$, gives (a), and (b) follows
-by substitution. In (\ref{eq:proj_reg}), $(M\Delta\hat P^T)_{ij} = M_i \Delta_i \hat P_{ji}$ vanishes unless $i \in
-{\cal F}$, and $(\hat P \Delta M)_{ij}$ unless $j \in {\cal F}$. $\square$
-
-{\bf Remarks.}
-\begin{itemize}
-\item {\em The two draws are chosen separately.} $n'$ enters only at masked samples, and $n''$ only through $\hat P
-  n''$, which reads only valid samples ($\hat P = \hat P M$). So $C'$ matters only at masked samples and $C''$ only
-  at valid ones. One field still supplies both, with variance $N$ at masked samples and $2\hat N - N$ at valid ones.
-\item {\em Other draws are worse.} By (a), with $C' = N$: drawing $n''$ from $N$ adds $-2\hat P \Delta \hat P^T$ to
-  (\ref{eq:proj_reg}), and drawing it from $\hat N$ adds $-\hat P \Delta \hat P^T$. Both reach every sample that the
-  fit couples to ${\cal F}$. Drawing $n'$ from $\hat N$ gives the masked samples of a channel whose variance is nearly
-  zero the variance of the floor instead. {\em Exact}, from \texttt{detrending\_notes/regularized\_n\_check.py}, with
-  a floor at $1/100$ of the median variance: the largest $|{\rm Cov}(\hat z) - N|_{ij}/\sqrt{N_{ii}N_{jj}}$ over
-  samples outside ${\cal F}$ is $6.5\times10^{-3}$ ($n''$ from $N$), $3.2\times10^{-3}$ (from $\hat N$) and
-  $2\times10^{-8}$, roundoff (from $2\hat N - N$) on the joint spline basis (8 channels $\times$ 64 samples, two
-  nearly dead channels and one quiet one); on random 40-sample problems with 7 modes and three floored samples,
-  $0.21$, $0.11$ and $4\times10^{-14}$. The same script checks (a) and (b) on 300 random problems (rank-deficient bases
-  and fully masked modes included) to $8\times10^{-13}$, and on the joint spline basis to $4\times10^{-9}$.
-\item {\em Baseline removal does not depend on $\hat N$} (Lemma~1(b) holds for every weighting).
-\item {\em Exactness could be restored downstream.} If ${\cal L}$ ignores the samples of ${\cal F}$ (${\cal L} M \Delta
-  = 0$, for example by outer weights that are 0 there), both error terms of (\ref{eq:proj_reg}) drop out, and
-  ${\rm Cov}({\cal L}\hat z) = {\cal L} N {\cal L}^T$. pirate does not do this, because the outer weights would then
-  jump (\S\ref{sec:mf_intro}); the error is small enough without it.
-\item {\em $N$ is itself an estimate.} The weights and the draws then use the estimate $N_{\rm est}$: weights $M\hat
-  N^{-1}$, $n'$ of variance $N_{\rm est}$, $n''$ of variance $2\hat N - N_{\rm est}$. Formula (a) still applies with
-  the true $N$: the estimate's error appears as $\hat P (N - N_{\rm est}) \hat P^T + (1-M)(N_{\rm est} - N)(1-M)$,
-  and $\Delta = \hat N - N$ is then nonzero wherever the estimate is off.
-\end{itemize}
-
-{\bf The choice in pirate.} In {\tt MaskFillingJointDetrender} (\S\ref{sec:mf}), the noise variance is bonsai's running
-estimate $V_{ft}$, one value per channel and 32 samples, and
-\begin{equation}
-\hat N_{ft} = \max\!\big(V_{ft},\ f_{\rm floor}\, \bar V\big) \quad \mbox{if } V_{ft} > 0 , \qquad
-\hat N_{ft} = \bar V \quad \mbox{if } V_{ft} = 0 , \qquad f_{\rm floor} = 0.02 .
-\label{eq:proj_floor}
-\end{equation}
-Here $\bar V$ is the median of the block-end estimates $V_f$ over the channels that have one ($V_f > 0$). The reasons:
-\begin{itemize}
-\item {\em Most samples keep $\hat N = N$}, so that ${\cal F}$ is small. On six CHIME beams, 0--41 of the 16384
-  channels were at the floor in a launch (on average 26 in the worst beam, none in the best).
-\item {\em The weights stay in a range that float32 can handle.} No channel's weight is more than $1/f_{\rm floor} =
-  50$ times that of a channel with the median variance. Factors of 30 and 100 were tested on real data without new
-  solver problems; with a factor of 300 or more, some fits of a heavily masked block need more than 16 iterations
-  (\texttt{kappa\_test/}).
-\item {\em $\hat N \ge N$}, so $2\hat N - N$ is a variance.
-\item {\em A channel without an estimate} ($V_{ft} = 0$) can have valid samples, if its first ones are in the
-  postpadding. It gets a typical weight. The floor would give this unknown channel the {\em largest} weight.
-\item {\em The median is robust}, and a single number per beam is simple. If no channel has an estimate yet (the start
-  of a stream), the output is 0.
-\end{itemize}
 
 \section{Summary of notation}
 \label{app:notation}
 
 \begin{center}
-\small
+\footnotesize
 \begin{tabular}{l p{0.6\textwidth} l}
 \toprule
 Symbol & Meaning & \S \\
 \midrule
-$d$, $d_{ft}$ & one beam's intensity, as a vector or as an array (channel $f$, sample $t$) & \ref{sec:proj_notation} \\
+\multicolumn{3}{l}{\em Data and theory} \\[2pt]
+$d$, $d_{ft}$ & one beam's data, as a vector or as an array (channel $f$, time sample $t$); $I$ in the pipelines & \ref{sec:proj_notation} \\
 $\eta$, $N$ & the noise of $d$; its covariance, diagonal and positive & \ref{sec:proj_notation} \\
-$M$, $M_{ft}$ & RFI mask, diagonal; 1 valid, 0 masked & \ref{sec:proj_notation} \\
-$X$ & a weighting, diagonal: for example $MN^{-1}$ (inner fit), $W$ (outer fit), $MW$ (the kernels) & \ref{sec:proj_notation} \\
-$W$ & weights, diagonal, $W \ge 0$: data weights in \S\ref{sec:pipeline}, the kernels' weight array in \S\ref{sec:jd} & \ref{sec:pipeline}, \ref{sec:jd_overview} \\
-${\cal L}$ & any fixed linear map applied to $z$ & \ref{sec:proj_fill} \\
-${\cal O}$ & the outer operator, applied after the mask fill: $W D_W$ or $W D_W^{(f)} D_W^{(t)}$ & \ref{sec:pipeline} \\
+$M$, $M_{ft}$ & RFI mask, diagonal; 1 = kept, 0 = masked & \ref{sec:proj_notation} \\
+$W$ & weights, $W \ge 0$, one value per channel and 32 samples & \ref{sec:jd_overview} \\
+$X$ & weighting of a fit, diagonal: $M W$ in general, for example $MN^{-1}$. Good samples have $X > 0$ & \ref{sec:proj_notation} \\
+$A = (A_t, A_f)$, $G_X$ & modes (columns), time and frequency; weighted Gram matrix $A^T X A$ & \ref{sec:proj_def} \\
 $B_X$, $D_X$ & baseline operator; detrending operator $1 - B_X$ & \ref{sec:proj_notation} \\
 $B_X^{(t)}$, $D_X^{(t)}$; $B_X^{(f)}$, $D_X^{(f)}$ & the same for the time fit alone; for the frequency fit alone & \ref{sec:proj_def} \\
-$A = (A_t, A_f)$, $G_X$ & modes (columns), time and frequency; weighted Gram matrix $A^T X A$ & \ref{sec:proj_def} \\
-$P$ & $M B_{MN^{-1}}$, the $N^{-1}$-orthogonal projector onto the modes seen on valid samples & \ref{sec:proj_def} \\
-$n'$, $n''$, $\epsilon$ & simulated noise of covariance $N$ (fill; posterior sample); one field for both; with a regularized model, variances $N$ and $2\hat N - N$ & \ref{sec:proj_fill}, \ref{app:reg} \\
-$N_{\rm out}$, $g$ & variance that the {\tt cautious} pipeline gives to each channel; good fraction of a vbin & \ref{ssec:cautious} \\
-$V_{f\bar t}$, $W_{f\bar t}$, $\sigma$ & {\tt aspirational} pipeline: noise variance and data weight of a vbin; relative error of $V$ & \ref{ssec:aspirational} \\
-$v_f$, $Y_\beta$, $q_\beta$ & {\tt aspirational} pipeline: variance of $MWI$; its sum along the sweep; share that survives the detrender & \ref{ssec:aspirational} \\
-$V_{ft}$, $W_{ft}$ & bonsai's running variance estimate and weight, per channel and 32-sample segment & \ref{sec:mf_intro} \\
-$f_{\rm floor}$, $\bar V$ & {\tt mask\_fill\_variance\_floor}; the median of the block-end $V_f$ & \ref{app:reg} \\
-$\hat N$, $\Delta$ & regularized noise model of the inner weights (a floor); $\hat N - N$ & \ref{app:reg} \\
-$\hat P$, $\hat z$, ${\cal F}$ & $M B_{M\hat N^{-1}}$; the fill with weights $M\hat N^{-1}$; valid samples with $\Delta \ne 0$ & \ref{app:reg} \\
+$P$ & $M B_{MN^{-1}}$, the $N^{-1}$-orthogonal projector onto the modes seen on good samples & \ref{sec:proj_def} \\
+$n'$, $n''$, $\epsilon$ & simulated noise: at masked samples; in the fit; one field for both & \ref{sec:proj_fill}, \ref{app:reg} \\
+$z$, $\hat z$ & the data after the mask fill; the same with $\hat N$ & \ref{sec:proj_fill}, \ref{app:reg} \\
+$\hat N$, $\Delta$, $\hat P$, ${\cal F}$ & noise model with a lower limit; $\hat N - N$; $M B_{M\hat N^{-1}}$; good samples with $\Delta \ne 0$ & \ref{app:reg} \\
 $C'$, $C''$ & covariances of $n'$ and $n''$ in Proposition~R & \ref{app:reg} \\
-$z$ & the vector of the posterior-sample fill, covariance $N$ & \ref{sec:proj_fill} \\
-$U$, $V$, $R$ & peak-finder variance for pure noise, and with the mask and the recipe; $R = V/U$ & \ref{sec:proj_fill} \\
+$f_{\rm floor}$, $\bar V$ & {\tt mask\_fill\_variance\_floor}; the median of $V$ over channels & \ref{app:reg} \\
+${\cal L}$ & any fixed linear map applied to $z$ & \ref{sec:proj_fill} \\
+${\cal O}$ & the outer operator, applied after the mask fill & \ref{sec:pipeline} \\
+$R$ & variance of an output of ${\cal L}$, divided by its value without a mask & \ref{sec:proj_fill} \\[4pt]
+\multicolumn{3}{l}{\em Pipelines} \\[2pt]
+$V_{ft}$ & estimated noise variance, one value per channel and 32 samples & \ref{sec:pipeline}, \ref{sec:det} \\
+$N_{\rm out}$, $g$ & variance that the {\tt cautious} pipeline gives to each channel; good fraction of 32 samples & \ref{ssec:cautious} \\
+$\sigma$, $v_f$, $Y_\beta$, $q_\beta$ & {\tt aspirational} pipeline: relative error of $V$; variance of $MWI$; its sum along the sweep; share that survives the detrender & \ref{ssec:aspirational} \\[4pt]
+\multicolumn{3}{l}{\em Splines and window} \\[2pt]
 $H_0..H_3$ & cubic Hermite functions & \ref{sec:proj_splines} \\
-$\psi_j(t)$, $\phi_k(f)$ & time and frequency spline basis functions & \ref{sec:proj_splines} \\
-$h$, $J_t$, $N_a$ & time node spacing ({\tt nt\_node}); time intervals of the window; $2(J_t+1)$ & \ref{sec:proj_splines} \\
+$\psi_j(t)$, $\phi_k(f)$ & time and frequency splines (basis functions) & \ref{sec:proj_splines} \\
+$a_{fj}$, $b_{tk}$ & time coefficients per channel; frequency coefficients per time sample & \ref{sec:proj_splines} \\
+$h$, $J_t$, $N_a$ & time samples between two nodes ({\tt nt\_node}); time intervals of the window; $2(J_t+1)$ & \ref{sec:proj_splines} \\
 $J_f$, $h_f$, $N_b$ & frequency intervals ({\tt nfreq\_intervals}); $N_f/J_f$; $2(J_f+1)$ & \ref{sec:proj_splines} \\
-$N_f$, $N_r$, $R_F$ & channels, mask channels, $N_f/N_r \in \{1, 16\}$ & \ref{sec:jd_overview} \\
-$N_u$, $N_p$, $N_{\rm pad}$, $N_w$ & unpadded block, postpadding, padded block, window ($h + N_{\rm pad}$) & \ref{sec:jd_overview} \\
-$a_{fj}$, $b_{tk}$ & time coefficients per channel; frequency coefficients per sample & \ref{sec:proj_splines} \\
+$N_f$, $N_r$, $R_F$ & channels, mask channels, $N_f/N_r$ (16 or 1) & \ref{sec:jd_overview} \\
+$N_u$, $N_p$, $N_w$ & samples of the block, of the postpadding, and of the window ($h + N_u + N_p$) & \ref{sec:jd_window} \\
+$s$, $V^{\rm fill}$ & scale of the output; variance of the noise at bad samples & \ref{sec:jd_overview} \\[4pt]
+\multicolumn{3}{l}{\em Solver} \\[2pt]
 $u$, $v$ & $A_t^T X d$, $A_f^T X d$ & \ref{sec:jd_window} \\
-$G_a$, $G_b$, $C$ & per-channel and per-sample Gram matrices; coupling & \ref{sec:jd_normal} \\
-$V_t$, $V_f$ & the ranges of $A_t$ and $A_f$ (in \S\ref{sec:mf} and Appendix~\ref{app:reg}, $V_f$ is channel $f$'s variance estimate) & \ref{sec:jd_normal} \\
-$S$, $r_0$ & Schur complement $G_b - C^TG_a^-C$; its right-hand side & \ref{sec:jd_solver} \\
-$r$, $z$, $p$, $q$, $\alpha$, $\beta$, $\rho_0$ & CG residual, preconditioned residual, direction, $Sp$, step, update, $r_0^TG_b^-r_0$ & \ref{sec:jd_solver} \\
+$G_a$, $G_b$, $C$ & Gram matrices per channel and per time sample; coupling & \ref{sec:jd_normal} \\
+$G^-$ & inverse after dropping some splines & \ref{sec:jd_normal} \\
+$V_t$, $V_f$ & the ranges of $A_t$ and $A_f$ & \ref{sec:jd_normal} \\
+$S$, $r_0$ & $G_b - C^TG_a^-C$, the matrix of the equations for $b$; their right-hand side & \ref{sec:jd_solver} \\
+$r$, $z$, $p$, $q$, $\alpha$, $\beta$ & CG (only in \S\ref{sec:jd}): residual, $G_b^- r$, direction, $Sp$, step, update & \ref{sec:jd_solver} \\
+$\rho$, $\rho_0$ & relative residual $(r^Tz/\rho_0)^{1/2}$; $r^T z$ at the start & \ref{sec:jd_solver} \\
 $\mu$, $\theta_i$ & smallest nonzero eigenvalue of $G_b^{-1}S$; principal angles & \ref{sec:jd_solver} \\
-$\varepsilon_a$, $\varepsilon_b$ & mode-dropping cutoffs, $10^{-6}$ and $3\times10^{-6}$ & \ref{sec:jd_numerics} \\
-$c_j$, $y_j$ & pivot of column $j$; unnormalized row $j$ of $\tilde L^{-1}$ & \ref{sec:jd_numerics} \\
+$\varepsilon_a$, $\varepsilon_b$ & cutoffs for dropping splines, $10^{-6}$ and $3\times10^{-6}$ & \ref{sec:jd_dropped} \\
+$\Sigma$, $\tilde G$, $\tilde L$, $y$, $c_j$ & scaling to unit diagonal; scaled matrix, its factor; row $j$ of $\tilde L^{-1}$ before normalization; pivot & \ref{sec:jd_dropped} \\
 \bottomrule
 \end{tabular}
 \end{center}
