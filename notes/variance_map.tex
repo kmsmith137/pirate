@@ -53,7 +53,7 @@
 \label{sec:variance_map}
 
 This section defines the variance map, and explains how it is computed if there is no detrender: the noise goes straight into
-the dedisperser. \S\ref{sec:lr_varmap} puts a detrender in front.
+the dedisperser. \S\ref{sec:lr_varmap} puts a detrender in front. Appendix~\ref{app:notation} collects the notation.
 
 \subsection{Setup}
 \label{ssec:variance_map_setup}
@@ -3803,5 +3803,199 @@ $d_m = 2^l d_{\rm hi} + d_{\rm lo}$, which is the convention of
 sets, and (\ref{eq:bitwise_property}) becomes bitwise monotonicity with respect to the
 reversed bit labelling (the subset order is preserved by any relabelling of the bits, so the
 theorem is convention-independent; only its ``dyadic block'' phrasing is not).
+
+\clearpage
+
+\section{Summary of notation}
+\label{app:notation}
+
+Symbols used only within a single proof or subsection are usually not listed.
+See also \ddnotes{Summary of notation}.
+Some letters have different meanings in different sections; the last table lists these.
+
+% \notationtable{title}{rows}. The minipage keeps the title on the same page as its table.
+\newcommand{\notationtable}[2]{%
+\par\bigskip\noindent
+\begin{minipage}{\textwidth}
+{\bf #1}
+\begin{center}
+\small
+\begin{tabular}{p{0.16\textwidth} p{0.65\textwidth} p{0.08\textwidth}}
+\toprule
+Symbol & Meaning & \S \\
+\midrule
+#2
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}}
+
+\notationtable{Trees, subbands and kernels.}{
+$F$, $N_{\rm freq}$ & frequency channel, $0 \le F < N_{\rm freq}$ & \ref{ssec:variance_map_setup} \\
+$f$ & tree-freq channel, where $f=0$ is the highest radio frequency & \ref{sec:avar_statement} \\
+$w_{fF}$ & tree gridding weights, with $\sum_f w_{fF} = 1$ & \ref{sec:avar_statement} \\
+$r$, $r_{\rm top}$ & rank of a tree; rank of the config's toplevel tree & \ref{ssec:variance_map_setup}, \ref{ssec:lr_overview} \\
+$N_{\rm tree}$ & $2^{r_{\rm top}}$, number of tree-freq channels in the full band & \ref{ssec:lr_overview} \\
+$(\gamma, e)$ & a tree: downsampling level (or primary tree index), and early trigger level & \ref{ssec:df_rowtables}, \ref{ssec:lr_overview} \\
+$R$; $M$, $m$ & {\tt pf\_rank}; number of multiplets, multiplet index & \ref{ssec:variance_map_setup} \\
+$N$, $n$ & number of subbands; subband index & \ref{ssec:variance_map_setup}, \ref{ssec:avar_map_indices} \\
+$l_n$, $c_n$ & level of subband $n$; subband $n$ has $2^{c_n}$ tree-freq channels ($c_n = r-R+l_n$ in the base tree) & \ref{ssec:avar_map_indices} \\
+$m_{\rm base}(n)$ & first multiplet of subband $n$ & \ref{ssec:avar_map_indices} \\
+$P$, $P_\gamma$, $p$ & number of peak-finding kernels (in the trees with downsampling level $\gamma$); kernel index & \ref{ssec:variance_map_setup}, \ref{ssec:lr_overview} \\
+$h_p$, $\|h_p\|^2$ & peak-finding kernel; sum of its squares & \ref{sec:avar_statement} \\
+$A_p[\delta]$ & autocorrelation of $h_p$ at lag $\delta$ & \ref{sec:avar_convolver} \\
+$W_{\rm max}$, $T_{\rm max}$ & maximum kernel width (config parameter); $T_{\rm max} = 2 W_{\rm max}$, maximum kernel length & \ref{sec:avar_convolver} \\
+$L_r(f,d)$ & lag function of rank-$r$ tree dedispersion with delay $d$ & \ref{sec:avar_statement} \\
+$\Omega_n$ & coefficients in $L_r$: $2^n$ for $n \ge 0$, 1 for $n=-1$, 0 for $n<-1$ & \ref{sec:avar_dbits} \\
+}
+
+\notationtable{The variance map.}{
+$v_F$ & input variance of channel $F$ (with a detrender: the variance at the detrender's input in \S\ref{sec:lr_varmap}, but $W_F^2 V_F$ in Appendix \ref{sec:detrended_weights}) & \ref{ssec:variance_map_setup} \\
+$L$ & the dedisperser as a linear operator, without normalization or coarse-graining & \ref{ssec:variance_map_setup} \\
+$\alpha$, $y_\alpha$ & fine output index $(d,m,p)$, where $d$ is a coarse DM; output variance & \ref{ssec:variance_map_setup} \\
+$A_{\alpha F}$ & variance map, defined by $y_\alpha = \sum_F A_{\alpha F} v_F$ (in \S\ref{sec:lr_varmap}, it includes the detrender) & \ref{ssec:variance_map_setup} \\
+$\beta$, $d_c$ & index of the peak-finder's weights array, $\beta = (d_c, n, p)$; its DM cell & \ref{ssec:variance_map_setup}, \ref{ssec:df_rowtables} \\
+$\bar A_{\beta F}$ & coarse-grained variance map, $\max_{\alpha \in \beta} A_{\alpha F}$ & \ref{ssec:variance_map_setup} \\
+$A_0$ & variance map of the base tree, $(\gamma,e) = (0,0)$ & \ref{ssec:df_rows} \\
+$A^{(\gamma,e)}$ & variance map of the tree $(\gamma,e)$ & \ref{sec:tree_restrictions} \\
+}
+
+\notationtable{Computing the map without a detrender (\S\ref{sec:variance_map}).}{
+$G_{Fd}[t]$ & impulse response: output at delay $d$, for a one-hot input in channel $F$ & \ref{sec:avar_statement} \\
+${\mathcal S}_F$, $f_0(F)$, $f_1(F)$ & gridding footprint of channel $F$: the tree-freq channels $f_0(F) \le f < f_1(F)$ & \ref{sec:avar_statement} \\
+$\rho_g[\delta]$ & autocorrelation of a time series $g$ & \ref{sec:avar_convolver} \\
+$i_0(F)$ & highest bit in which two tree-freq channels of the footprint differ & \ref{sec:avar_dbits} \\
+{\tt dbits}, $|{\tt dbits}|$ & bitmask of the delay bits that matter; number of such bits & \ref{sec:avar_dbits} \\
+$d|_{\tt dbits}$ & the selected bits of $d$, packed into an index & \ref{sec:avar_sparsetile} \\
+$n_f$, $n_t$ & size of a {\tt SparseTile} in coarse-freq and time & \ref{sec:avar_sparsetile} \\
+$T(d)$, $t_0$, $\tau_i$ & time shift of a tile's delay row $d$; its constant part, and the shift per delay bit & \ref{sec:avar_sparsetile} \\
+$d_{\rm full}$ & level-$r$ delay index of an output & \ref{ssec:avar_map_indices} \\
+\raggedright $I_{\rm lo}(n)$, $I_{\rm mid}(n)$, $I_{\rm hi}(n)$ & beginning, midpoint and end of subband $n$, in tree-freq channels & \ref{ssec:df_groups} \\
+{\tt sbits}, {\tt sdbits} & bitmask of the subbands served by an entry; key of a group, which packs {\tt dbits} and {\tt sbits} & \ref{ssec:df_groups} \\
+$S_g$, $n_g$, $D_g$ & stored rows of group $g$, an $(n_g, D_g P)$ array; number of entries; number of stored delay rows & \ref{ssec:df_passes}, \ref{ssec:df_rows} \\
+${\rm lift}_g$ & linear map from a stored row of group $g$ to the rows of $A_0$ & \ref{ssec:df_rows} \\
+$Q$, $s$, $W$ & factorization $A \approx Q \, {\rm diag}(s) \, W^T$ & \ref{ssec:df_factorize} \\
+$K_0$, $K$ & rank of the factorization before and after minimizing it & \ref{ssec:df_factorize} \\
+}
+
+\notationtable{The map with a detrender (\S\ref{sec:lr_varmap}): detrender and exact variance.}{
+$N_h$, $N_u$, $N_p$ & time samples per spline interval, per chunk, and of postpadding & \ref{ssec:lr_detrender} \\
+$\hat\psi_q(t)$, $\hat\phi_k(F)$ & orthonormal time splines ($0 \le q < 24$) and frequency splines ($0 \le k < 14$) & \ref{ssec:lr_detrender} \\
+$D_{tt'}$, $\Pi_{FF'}$ & matrix of the time fit (data minus fit); projection onto the frequency splines & \ref{ssec:lr_detrender} \\
+$b$, $t_b$ & chunk; start of its fit window & \ref{ssec:lr_detrender} \\
+$\tilde a_t$ & $\sum_{t'} a_{t'} D_{t't}$: the filter $a$, combined with the time fit & \ref{ssec:lr_detrender} \\
+$L_{Ft}$ & response of one output to the input sample $(F,t)$ & \ref{ssec:lr_exact} \\
+$\lambda_f$ & lag of tree-freq channel $f$ in tree dedispersion & \ref{ssec:lr_exact} \\
+$\Xi_{FF'}$ & overlap of the responses to channels $F$ and $F'$ & \ref{ssec:lr_exact} \\
+$T^{\rm own}$, $T^{\rm cross}$, $T^{\rm fit}$ & the three terms of the exact variance & \ref{ssec:lr_exact} \\
+$T^{\rm free}$, $T^{\rm sub}$ & variance without a detrender; what the detrender subtracts from it & \ref{ssec:lr_local}, \ref{ssec:lr_sub} \\
+$\Theta_\gamma(\ell)$, $\theta_0$ & autocorrelation of white noise after the time fit; $\theta_0 = \Theta_0(0) = 0.996$ & \ref{ssec:lr_exact} \\
+$\tilde A_{\gamma p}(\ell)$ & autocorrelation of the kernel $h_p$ after the time fit & \ref{ssec:lr_exact} \\
+$\tilde A^{(-1)}_{\gamma p}$, $\tilde A^{(-2)}_{\gamma p}$ & its first and second antiderivatives & \ref{ssec:lr_sub} \\
+$\langle \tilde A_{\gamma p} \rangle_j$, $\langle \tilde A_{\gamma p} \rangle_{jj'}$ & averages of $\tilde A_{\gamma p}$ over the lags to a group, and between two groups & \ref{ssec:lr_sub} \\
+}
+
+\notationtable{The map with a detrender (\S\ref{sec:lr_varmap}): tables and noise state.}{
+$\delta$ & delay across the full band, in samples of the tree & \ref{ssec:lr_overview} \\
+$j$ & group of neighboring tree-freq channels, $0 \le j < 256$ & \ref{ssec:lr_overview} \\
+$i$, $\delta_i$ & delay node, and its delay & \ref{ssec:lr_overview} \\
+$g_{jF}$, $\bar g_j$ & share of channel $F$ in group $j$; number of channels in group $j$ & \ref{ssec:lr_overview} \\
+$\bar\phi_{jk}$ & sum of the frequency spline $\hat\phi_k$ over group $j$ & \ref{ssec:lr_sub} \\
+$\hat y$ & approximate output variance, which is computed from the tables & \ref{ssec:lr_overview} \\
+$C^{\rm free}$, $C^{\rm sub}$, $C^{\rm out}$ & contribution of a group per unit of $v_F$: without a detrender; subtracted by the detrender; from outside the subband & \ref{ssec:lr_overview} \\
+$\Delta C^{\rm free}$, $\Delta C^{\rm sub}$ & guard: how much a single channel can deviate from $C^{\rm free}$ and $C^{\rm sub}$ & \ref{ssec:lr_overview} \\
+$C^{\rm low}$ & exact table for the lowest DMs, which replaces the others & \ref{ssec:lr_overview}, \ref{ssec:lr_low} \\
+$C^{\rm loc}_{\gamma p}$ & constant which is subtracted by the time fit alone & \ref{ssec:lr_local} \\
+${\cal V}_j$, ${\cal Q}_j$ & noise state: sums of $v_F$ and $v_F^2$ over group $j$ & \ref{ssec:lr_overview} \\
+$N_{\rm eff}$ & effective number of live channels in a subband & \ref{ssec:lr_apply} \\
+$\rho_F$, ${\cal K}_j$ & correlation coefficient of channels $F$ and $F+16$; its sum in the noise state & \ref{ssec:lr_corr} \\
+$s_{d_c n p}$ & factor by which these correlations raise the variance & \ref{ssec:lr_corr} \\
+$\tau_j$, $\bar\tau_n$, $\tau_0$ & time from the pulse crossing group $j$ (or the middle of subband $n$) to the output time; the part of it which is due to the kernels & \ref{ssec:lr_lowrank} \\
+}
+
+\notationtable{Output weights (Appendix \ref{sec:detrended_weights}): detrender and noise state.
+{\rm (\S\ref{ssec:dw_review} translates to the notation of {\em detrending.pdf}.)}}{
+$I_{Ft}$, ${\cal M}_{Ft}$ & intensity before the mask fill; RFI mask (1 = valid) & \ref{ssec:dw_review} \\
+$V_F$, $W_F$ & noise variance per sample; input weight & \ref{ssec:dw_review} \\
+$z_{Ft}$, $x_{Ft}$ & output of the mask fill; input of the dedisperser & \ref{ssec:dw_review} \\
+${\cal O}$ & outer operator of the detrender, $x = {\cal O} z$ & \ref{ssec:dw_review} \\
+$\psi_j(t)$, $\phi_F$ & time splines; values of the 14 frequency splines at channel $F$ & \ref{ssec:dw_review} \\
+$N_w$, ${\cal W}_b$ & samples per fit window; fit window of chunk $b$ & \ref{ssec:dw_review} \\
+$\Pi$ & projection onto the time splines of one window & \ref{ssec:dw_exact} \\
+$G$, $B$ & sums of $\phi_F \phi_F^T$ over channels, with weights $W_F$ and $v_F$ & \ref{ssec:dw_exact} \\
+$\eta_t$, $\zeta_t$ & sums of $\phi_F L_{Ft}$ over channels, with weights $W_F$ and $v_F$ & \ref{ssec:dw_exact} \\
+$i$, $g_{iF}$ & segment of the tree-freq axis, $0 \le i < 16$; share of channel $F$ in segment $i$ & \ref{ssec:dw_tables} \\
+$\Lambda_k(F)$, $N_\Lambda$ & triangular functions of frequency, $0 \le k < N_\Lambda = 144$ & \ref{ssec:dw_tables} \\
+$\kappa_{\alpha k}$, $S_{\alpha,kk'}$, $\kappa^0_{\alpha k}$ & fixed tables, one set per output $\alpha$ & \ref{ssec:dw_tables}, \ref{ssec:dw_q} \\
+$\nu_k$, $Z_{kk'}$ & noise state, built from $W_F$ and $V_F$ & \ref{ssec:dw_tables} \\
+$X_k$, $Y_k$ & sums of $\Lambda_k(F) \phi_F$ over channels, with weights $W_F$ and $v_F$ & \ref{ssec:dw_tables} \\
+$\nu^x_k$ & like $\nu_k$, with $\langle x_F^2 \rangle$ in place of $v_F$ & \ref{ssec:dw_q} \\
+}
+
+\notationtable{Output weights (Appendix \ref{sec:detrended_weights}): the weights.}{
+$w_\beta$ & output weight, 1/(standard deviation of the output) & \ref{ssec:dw_intro} \\
+$q_\alpha$, $q^x_\alpha$, $q^x_\beta$ & fraction of the variance that survives the detrender; the same, relative to the power of $x$; its maximum over $\alpha \in \beta$ & \ref{ssec:dw_q} \\
+$\Delta$, $\delta$ & delay across the tree's band, in input samples; the same in samples of the tree, $\delta = \Delta/2^\gamma$ & \ref{ssec:dw_transport} \\
+$\tau_F$, $\tau_j(\Delta)$ & time from the pulse crossing channel $F$ (or group $j$) to the output time & \ref{ssec:dw_transport} \\
+$r_p(\delta, F)$ & factor by which smearing inside channel $F$ reduces the variance & \ref{ssec:dw_transport} \\
+\raggedright $U_a(\delta,p)$, $E_a(F)$, $\hat U_{\beta a}$ & factors in the three-term approximation of $r_p$, $1 \le a \le 3$; the first factor, with its normalization & \ref{ssec:dw_transport} \\
+${\cal P}_F(\bar t)$, $N_s$ & measured power of $x$ in the time step $\bar t$; samples per time step & \ref{ssec:dw_transport} \\
+${\cal C}_{aj}(\bar t)$, $N_J$ & the same, summed over group $j$ with weights $E_a(F)$; number of groups & \ref{ssec:dw_transport} \\
+${\cal T}_{an}(\Delta,t)$ & sum of ${\cal C}_{aj}$ along the dispersion track & \ref{ssec:dw_transport} \\
+$y^x_\beta$ & power of $x$, summed along the track with the weights of the variance map & \ref{ssec:dw_transport} \\
+$s_\beta$ & factor by which correlations between channels raise the variance & \ref{ssec:dw_s} \\
+$q_{\beta i}$ & version of $q^x_\beta$ for each segment $i$ & \ref{ssec:dw_perblock} \\
+}
+
+\notationtable{Appendices \ref{sec:variance_map_bruteforce}, \ref{sec:tree_restrictions} and \ref{sec:dyadic_block}.}{
+$L_{\alpha t, F t'}$ & matrix elements of the operator $L$ & \ref{sec:variance_map_bruteforce} \\
+$e^{(F,t_0)}$ & one-hot input array & \ref{sec:variance_map_bruteforce} \\
+$\Delta_{\rm dd}$ & maximum spread of the impulse response in tree dedispersion & \ref{ssec:bf_sizing} \\
+$\hat r$, $R_e$ & $r_{\rm top}-e$, rank of the dedispersion that the tree performs; $R-e$, its {\tt pf\_rank} & \ref{ssec:restriction_inputs} \\
+$D_\gamma$ & number of coarse DMs in the trees with downsampling level $\gamma$ & \ref{ssec:restriction_inputs}, \ref{ssec:restriction_bookkeeping} \\
+${\mathcal B}(\gamma,e)$, $b$ & set of frequency bands searched by the tree; one band & \ref{ssec:restriction_inputs} \\
+$K$, $a$ & a band or subband consists of the tree-freq channels $a \le f < a+2^K$ & \ref{ssec:restriction_inputs}, \ref{ssec:dyadic_setup} \\
+$\sigma_\gamma$ & 0 for $\gamma=0$, and 1 for $\gamma>0$ & \ref{ssec:restriction_inputs} \\
+$\Phi_{b,p,F}(x)$ & closed form of the variance map, as a function of the delay $x$ across the band & \ref{ssec:restriction_inputs} \\
+$d_m$ & delay across the subband, $2^l d_{\rm hi} + d_{\rm lo}$ (in \S\ref{ssec:dyadic_lag}, bit $m$ of $d$) & \ref{sec:dyadic_block} \\
+$d \subseteq d'$ & every bit which is set in $d$ is also set in $d'$ & \ref{sec:dyadic_block} \\
+$w_u$ & gridding weights $w_{(a+u)F}$ of a fixed channel $F$ & \ref{ssec:dyadic_setup} \\
+$c^{(m)}(d)$, $\lambda_b(f)$ & coefficients of the lag function, as a sum over bits of $f$; as a sum over bits of $d$ & \ref{ssec:dyadic_lag} \\
+$\Delta_{uv}(d)$ & lag difference $L_K(u,d) - L_K(v,d)$ & \ref{ssec:dyadic_lag} \\
+}
+
+\par\bigskip\noindent
+\begin{minipage}{\textwidth}
+{\bf Letters with more than one meaning.}
+\begin{center}
+\small
+\begin{tabular}{p{0.05\textwidth} p{0.86\textwidth}}
+\toprule
+$a$ & first tree-freq channel of a subband; term in the three-term approximation of $r_p$ (Appendix \ref{sec:detrended_weights}) \\
+$b$ & chunk (\S\ref{sec:lr_varmap}, Appendix \ref{sec:detrended_weights}); band (Appendix \ref{sec:tree_restrictions}); bit number (Appendix \ref{sec:dyadic_block}) \\
+$d$ & coarse DM, $0 \le d < 2^{r-R}$, in $\alpha = (d,m,p)$; but the delay across $2^r$ tree-freq channels in $L_r(f,d)$ and \S\ref{sec:avar_statement}--\ref{sec:avar_sparsetile} \\
+$D$ & number of stored delay rows $D_g$ (\S\ref{sec:variance_map}); matrix $D_{tt'}$ of the time fit (\S\ref{sec:lr_varmap}, Appendix \ref{sec:detrended_weights}); number of coarse DMs $D_\gamma$ (Appendix \ref{sec:tree_restrictions}) \\
+$\delta$ & lag in $A_p[\delta]$ and $\rho_g[\delta]$; but a delay across the band in \S\ref{sec:lr_varmap} (where lags are denoted $\ell$) and Appendix \ref{sec:detrended_weights} \\
+$\Delta$ & delay in input samples (Appendix \ref{sec:detrended_weights}); lag difference $\Delta_{uv}$ (Appendix \ref{sec:dyadic_block}); part of a name in $\Delta C$, $\Delta T^{\rm cross}$, $\Delta_{\rm dd}$ \\
+$e$ & early trigger level; fine DM index within a subband (\S\ref{ssec:avar_map_indices}--\ref{ssec:df_rowtables}); a DM index (Appendix \ref{sec:dyadic_block}) \\
+$g$ & time series (\S\ref{sec:avar_convolver}); group of entries (\S\ref{ssec:df_groups}--\ref{ssec:df_factorize}); share of a channel, if it has two indices \\
+$i$ & delay node (\S\ref{sec:lr_varmap}); segment (Appendix \ref{sec:detrended_weights}); otherwise a bit number \\
+$j$ & group of tree-freq channels; time spline $\psi_j$ (Appendix \ref{sec:detrended_weights}); part of a DM index (Appendices \ref{sec:tree_restrictions}, \ref{sec:dyadic_block}) \\
+$k$ & frequency spline (\S\ref{sec:lr_varmap}); triangular function (Appendix \ref{sec:detrended_weights}); number of dedispersion steps (\S\ref{sec:avar_sparsetile}) \\
+$K$ & rank of a factorization (\S\ref{ssec:df_factorize}); $\log_2$ of a subband's width, the same as $c_n$ (Appendices \ref{sec:tree_restrictions}, \ref{sec:dyadic_block}) \\
+$L$ & the operator; the response $L_{Ft}$; the lag function $L_r(f,d)$; $\log_2({\tt wt\_dm\_downsampling})$ in \S\ref{ssec:variance_map_setup} and \S\ref{ssec:df_rowtables} \\
+$\lambda$ & peak-finding level, in $p = 3\lambda+q$; lag $\lambda_f$ (\S\ref{sec:lr_varmap}); coefficients $\lambda_b(f)$ (Appendix \ref{sec:dyadic_block}) \\
+$\Pi$ & projection onto frequency splines (\S\ref{sec:lr_varmap}); onto time splines (Appendix \ref{sec:detrended_weights}) \\
+$q$ & kernel shape, in $p = 3\lambda+q$; time spline (\S\ref{sec:lr_varmap}); surviving fraction (Appendix \ref{sec:detrended_weights}) \\
+$\rho$ & autocorrelation $\rho_g$ (\S\ref{sec:avar_convolver}); correlation coefficient of two channels, $\rho_F$ or $\rho_{FF'}$ \\
+$s$ & scalar multiplier of a tile (\S\ref{sec:avar_sparsetile}); singular values (\S\ref{ssec:df_factorize}); factor for correlated channels, if it has indices $d_c n p$ or $\beta$ \\
+$S$ & footprint ${\mathcal S}_F$, stored rows $S_g$, set of rows (\S\ref{sec:variance_map}); table $S_{kk'}$ (Appendix \ref{sec:detrended_weights}) \\
+$T$ & time shift $T(d)$ of a tile (\S\ref{sec:avar_sparsetile}); term of the variance, if it has a superscript (\S\ref{sec:lr_varmap}) \\
+$\tau$ & time shift per delay bit (\S\ref{sec:avar_sparsetile}); lag along the dispersion track (\S\ref{ssec:lr_lowrank}, Appendix \ref{sec:detrended_weights}) \\
+$W$ & factor in $Q \, {\rm diag}(s) \, W^T$ (\S\ref{ssec:df_factorize}); input weights $W_F$ (Appendix \ref{sec:detrended_weights}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}
 
 \end{document}
