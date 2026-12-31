@@ -7,7 +7,7 @@ beam, paired by name. Any pair works: the old pipeline against pirate, pirate ag
 the readers' common accessors, so nothing depends on which code made a run, or on its config.
 
 Two runs of the same files can differ in length: a run of a pirate pipeline with
-postpadding (nt_postpadding in the pipeline file) does not process the last block of the files, so it
+postpadding (nt_postpadding in the pipeline file) does not process the last chunk of the files, so it
 has one chunk fewer than a run without. Such runs are compared over the chunks both have
 (check_pair()), and the report says how many were left out.
 
@@ -556,14 +556,14 @@ def frontend_beam(ra, rb):
         ret['masks'] = {'missing': [], 'shapes': (ma.shape, mb.shape)}
         touched_rows = None
     else:
-        fpc = ma.shape[0] // nchunks
+        fpch = ma.shape[0] // nchunks
         nrfi = ma.shape[1]
         counts = np.zeros(4, dtype=np.int64)            # A and B unmasked, A only, B only, both masked
         per_chunk = np.zeros(nchunks, dtype=np.int64)    # mask samples that differ
         touched_rows = np.zeros((nchunks, nrfi), dtype=bool)   # True from a row's first difference on
         t = np.zeros(nrfi, dtype=bool)
         for k in range(nchunks):
-            (a, b) = (np.asarray(ma[k * fpc:(k + 1) * fpc]), np.asarray(mb[k * fpc:(k + 1) * fpc]))
+            (a, b) = (np.asarray(ma[k * fpch:(k + 1) * fpch]), np.asarray(mb[k * fpch:(k + 1) * fpch]))
             (na, nb, n11) = (int(np.bitwise_count(a).sum()), int(np.bitwise_count(b).sum()), int(np.bitwise_count(a & b).sum()))
             counts += [n11, na - n11, nb - n11, a.size * 8 - na - nb + n11]
             per_chunk[k] = na + nb - 2 * n11

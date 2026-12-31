@@ -611,7 +611,7 @@ void GpuSplineDetrender::time_selected()
     // The two shapes the production RFI chain runs this detrender at (nbins = 6,
     // epsilon = 3e-4 in both): the 16x-downsampled sub-pipelines, and the full band. The mask
     // has 1024 channels in both.
-    // 8 beams and 1024-sample chunks, as the other chimefrb timing functions use.
+    // 8 beams and 1024 samples per launch, as the other chimefrb timing functions use.
     struct TimingConfig { long nfreq; long nbins; const char *what; };
     const vector<TimingConfig> configs = {
         { 1024,  6, "sub-pipeline instances (16x downsampled)" },

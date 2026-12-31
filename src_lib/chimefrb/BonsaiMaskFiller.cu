@@ -49,9 +49,9 @@ void BonsaiMaskFiller::check_timescales(const string &class_name, const Params &
 
 double BonsaiMaskFiller::checked_var_weight(const string &class_name, double dt_sample, double variance_timescale)
 {
-    const double dt_block = 32 * dt_sample;
+    const double dt_vbin = 32 * dt_sample;
     const double variance_estimation_timescale = pow(variance_timescale, 2.0/3.0) * pow(dt_sample, 1.0/3.0);
-    const double var_weight = dt_block / variance_estimation_timescale;
+    const double var_weight = dt_vbin / variance_estimation_timescale;
 
     // The kernel's own rule (BonsaiMaskFillingKernel's constructor), checked here so that the
     // message can say which timescale is at fault.
@@ -67,8 +67,8 @@ double BonsaiMaskFiller::checked_var_weight(const string &class_name, double dt_
 
 double BonsaiMaskFiller::w_clamp_from_timescale(double dt_sample, double reweighting_timescale)
 {
-    const double dt_block = 32 * dt_sample;
-    return dt_block / reweighting_timescale;
+    const double dt_vbin = 32 * dt_sample;
+    return dt_vbin / reweighting_timescale;
 }
 
 
@@ -109,7 +109,7 @@ void BonsaiMaskFiller::check_beam_ids_and_t0(const string &class_name, const vec
     if (beam_ids.empty() || (t0 < 0))
         ss << "expected known PipelineContext.beam_ids and PipelineContext.t0, got " << beam_ids.size() << " beam_ids"
            << " and t0=" << t0 << " (-1 is unknown): the fill noise is a function of the beam id and the absolute time"
-           << " sample, and a default would repeat the same noise in every block";
+           << " sample, and a default would repeat the same noise in every chunk";
     else if (t0 % 128)
         ss << "expected PipelineContext.t0 to be a multiple of 128 (the samples that share one call of the random number"
            << " generator), got t0=" << t0;
@@ -130,9 +130,9 @@ void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_
     Array<float> V = ctx[pa_V];
     Array<float> W = ctx[pa_W];
 
-    // Beam b: the kernel runs in place on the unpadded part of the beam's intensity, a column window
-    // whose frequency stride is nt_padded, with the corresponding window of the mask. The postpadding
-    // is the start of the next block (see the class comment).
+    // Beam b: the kernel runs in place on the chunk, i.e. on a column window of the beam's intensity, whose
+    // frequency stride is nt_padded, with the corresponding window of the mask. The postpadding is the start
+    // of the next chunk (see the class comment).
     for (long b = 0; b < nbeams; b++) {
         Array<float> x = intensity.slice(0, b).slice(1, 0, nt_unpadded);
         Array<uint> m = rfi_mask.slice(0, b).slice(1, 0, nt_unpadded / 32);

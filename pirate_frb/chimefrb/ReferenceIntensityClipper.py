@@ -22,7 +22,7 @@ from .ReferenceWrmsKernel import ReferenceWrmsKernel
 # include/pirate/chimefrb/ClipperAxis.hpp). The old code spells them 'AXIS_FREQ' and so on,
 # and numbers them 0, 1, 2; that numbering survives only where a spot-check driver casts an
 # integer to rf_kernels::axis_type, and the old spelling only in
-# chimefrb.utils.axis_from_json().
+# pipeline_yaml_from_legacy_json.py.
 
 
 def wrms_view(arr, axis):
@@ -120,21 +120,21 @@ class ReferenceIntensityClipper:
     ``iter_sigma`` is used inside the statistic's refinements. In the production chain
     they are 5 and 3 in the downsampled clippers, and both 5 in the others.
 
-    This class implements ``T = N*nt_chunk``, which GpuIntensityClipper does not (it
-    requires exactly one chunk). The definition is the one that removes all ambiguity:
-    ``apply()`` on a (B, F, N*nt_chunk) array returns exactly what N separate calls on
-    the (B, F, nt_chunk) sub-arrays would return, concatenated along the time axis. That
+    This class implements ``T = N*nt_window``, which GpuIntensityClipper does not (it
+    requires exactly one window). The definition is the one that removes all ambiguity:
+    ``apply()`` on a (B, F, N*nt_window) array returns exactly what N separate calls on
+    the (B, F, nt_window) sub-arrays would return, concatenated along the time axis. That
     is what the old pipeline does -- rf_pipelines hands intensity_clipper::clip() one
-    nt_chunk block at a time -- and the sub-chunks are completely independent, so there
+    window at a time -- and the windows are completely independent, so there
     is no ordering or carry-over question to resolve.
 
     Two consequences of that, since a reader will wonder:
 
-    * For ``axis = 'freq'`` the answer does not depend on ``nt_chunk`` at all. Each
-      time column is its own statistic, so chunking the time axis changes nothing. Only
+    * For ``axis = 'freq'`` the answer does not depend on ``nt_window`` at all. Each
+      time column is its own statistic, so dividing the time axis changes nothing. Only
       'time' and 'none' see the boundaries.
-    * ``nt_chunk`` must be a multiple of ``Dt``, so that a downsampled cell cannot
-      straddle a boundary, and ``T`` must be a multiple of ``nt_chunk``.
+    * ``nt_window`` must be a multiple of ``Dt``, so that a downsampled cell cannot
+      straddle a boundary, and ``T`` must be a multiple of ``nt_window``.
 
     Unlike ReferenceWrmsKernel there is no ``dtype`` argument: this reference is float64
     throughout, because its job is to be more accurate than the kernel it checks. The
@@ -143,7 +143,7 @@ class ReferenceIntensityClipper:
     """
 
     def __init__(self, axis, sigma, Df, Dt, niter, iter_sigma, two_pass,
-                 nt_chunk=None, eps_multiplier=1.0):
+                 nt_window=None, eps_multiplier=1.0):
         assert axis in ('freq', 'time', 'none')
         assert Df >= 1 and Dt >= 1
         assert niter >= 1
@@ -156,7 +156,7 @@ class ReferenceIntensityClipper:
         self.niter = int(niter)
         self.iter_sigma = float(iter_sigma)
         self.two_pass = bool(two_pass)
-        self.nt_chunk = None if (nt_chunk is None) else int(nt_chunk)
+        self.nt_window = None if (nt_window is None) else int(nt_window)
         self.eps_multiplier = float(eps_multiplier)
 
     def apply(self, in_i, in_w):
@@ -166,22 +166,22 @@ class ReferenceIntensityClipper:
         assert in_i.ndim == 3
 
         (B, F, T) = in_i.shape
-        nt = T if (self.nt_chunk is None) else self.nt_chunk
+        nt = T if (self.nt_window is None) else self.nt_window
 
-        assert T % nt == 0, 'T must be a multiple of nt_chunk'
+        assert T % nt == 0, 'T must be a multiple of nt_window'
         assert F % self.Df == 0
-        assert nt % self.Dt == 0, 'a downsampled cell must not straddle a chunk boundary'
+        assert nt % self.Dt == 0, 'a downsampled cell must not straddle a window boundary'
 
         out = np.empty((B, F, T), dtype=np.float64)
 
         for s in range(T // nt):
             sl = slice(s * nt, (s+1) * nt)
-            out[:, :, sl] = self._apply_chunk(in_i[:, :, sl], in_w[:, :, sl])
+            out[:, :, sl] = self._apply_window(in_i[:, :, sl], in_w[:, :, sl])
 
         return out
 
-    def _apply_chunk(self, in_i, in_w):
-        """One nt_chunk block: downsample, compute the statistic, clip."""
+    def _apply_window(self, in_i, in_w):
+        """One window: downsample, compute the statistic, clip."""
 
         I = np.asarray(in_i, dtype=np.float64)
         W = np.asarray(in_w, dtype=np.float64)

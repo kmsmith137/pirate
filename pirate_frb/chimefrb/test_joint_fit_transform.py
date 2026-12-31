@@ -36,8 +36,8 @@ from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, transform_from_yaml_dict, yam
 #   args      what the constructor needs, besides the geometry, the splines and settings: its own arguments, and arguments of make_params()
 #   nfits     number of joint fits per launch
 #   limit     the default limit on the solver's iterations
-#   reads     the names of the globals that the transform reads. They have one value per channel and 32 samples. (W starts nt_node samples
-#             before the block.)
+#   reads     the names of the globals that the transform reads. They have one value per channel and vbin (32 samples). (W starts nt_node samples
+#             before the chunk.)
 #   creates   the names of the globals that it creates
 #   prelude   its prelude_timescale (missing: 0)
 #   refused   (argument, value) for its own arguments: values that the constructor must refuse
@@ -63,7 +63,7 @@ TRANSFORMS = {
 def _make(name, geometry, nt_node, nfreq_intervals, **kwargs):
     """The transform ``name`` of TRANSFORMS. ``kwargs`` replaces some of its arguments there, or is ``settings``.
 
-    From the geometry, it only gets the length of the block. The rest is for make_plan()."""
+    From the geometry, it only gets the lengths of the chunk and its postpadding. The rest is for make_plan()."""
     return make_transform(TRANSFORMS[name]['cls'], geometry, nt_node=nt_node, nfreq_intervals=nfreq_intervals, **{**TRANSFORMS[name]['args'], **kwargs})[0]
 
 
@@ -215,7 +215,7 @@ SAME_LAUNCH_TOL = 1.0e-3
 
 
 def _check_launches(rng, name):
-    """launch(), launch_timed() and launch_for_test() give the same output and the same counts, for two blocks. And which stages are timed."""
+    """launch(), launch_timed() and launch_for_test() give the same output and the same counts, for two chunks. And which stages are timed."""
     import cupy as cp
 
     (nt_node, nf, B) = (32 * int(rng.integers(1, 3)), int(rng.integers(1, 4)), int(rng.integers(1, 4)))
@@ -233,7 +233,7 @@ def _check_launches(rng, name):
     for k in range(2):
         x0 = cp.asarray(rng.normal(size=(B, F, U + P)) + rng.uniform(-5, 5, size=(B, F, 1)), dtype=cp.float32)
         m0 = cp.asarray(pack_rfi_mask(rng.uniform(size=(B, g[2], U + P)) < 0.9))
-        where = f'{name}: block {k}, {g}, nt_node={nt_node}, nfreq_intervals={nf}'
+        where = f'{name}: chunk {k}, {g}, nt_node={nt_node}, nfreq_intervals={nf}'
         for (method, t, source, ctx) in runs:
             (x, m) = (x0.copy(), m0.copy())
             ctx.t0 = k * U
@@ -259,7 +259,7 @@ def _check_launches(rng, name):
 
 
 def _check_refused_launches(rng, name):
-    """For a transform that makes simulated noise: a launch that is refused, since the context doesn't say which block it is, changes neither its
+    """For a transform that makes simulated noise: a launch that is refused, since the context doesn't say which chunk it is, changes neither its
     arguments nor the state."""
     import cupy as cp
 
@@ -285,7 +285,7 @@ def _check_refused_launches(rng, name):
             out.append((x, m))
         ((x, m), (x2, m2)) = out
         err = float(cp.abs(x - x2).max() / cp.abs(x2).max())
-        assert (m == m2).all() and (err < 1.0e-4), f'{name}: refused launches have changed the state: block {k} is off by {err:.3g}, {g}'
+        assert (m == m2).all() and (err < 1.0e-4), f'{name}: refused launches have changed the state: chunk {k} is off by {err:.3g}, {g}'
 
 
 def test_joint_fit_transform(iteration=0, rng=None):

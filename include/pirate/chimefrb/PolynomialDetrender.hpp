@@ -17,23 +17,23 @@ namespace chimefrb {
 // axis -- the only axis the old CHIME FRB search's production RFI chain ran it on -- with
 // rf_kernels::polynomial_detrender as the kernel underneath.
 //
-// Per (beam, channel, chunk of nt_chunk samples), independently: fit a polynomial of
+// Per (beam, channel, window of nt_window samples), independently: fit a polynomial of
 // degree 'polydeg' in time to the good samples of the intensity by least squares, and subtract
-// it at every sample of the chunk, masked or not. There is no regularization. Before the
+// it at every sample of the window, masked or not. There is no regularization. Before the
 // solve, a CONDITIONING GATE decides whether the row is fit at all: the normal matrix is
 // Cholesky-factored pivot by pivot, in the Legendre basis on the old code's sample grid,
 // and the row passes only if at every pivot the Schur complement exceeds 'epsilon' times
-// the diagonal entry. If the gate fails, the chunk is masked entirely and the intensity is left
+// the diagonal entry. If the gate fails, the window is masked entirely and the intensity is left
 // untouched. That is this transform's only effect on the RFI mask.
 //
-// The gate depends on the mask alone, so it is evaluated once per (beam, MASK channel, chunk).
+// The gate depends on the mask alone, so it is evaluated once per (beam, MASK channel, window).
 // If the mask is coarser than the intensity (nfreq_coarse < nfreq), all channels that share a mask
 // channel pass or fail together.
 //
 // The gate is not a corner case. At the production setting (degree 4, epsilon 0.01,
-// 1024-sample chunks) a channel whose good samples form one contiguous run shorter
-// than about half the chunk fails it: a channel that drops out for the second half of a
-// chunk is erased for the whole chunk. Isolated flagged samples, however many, never trip
+// 1024-sample windows) a channel whose good samples form one contiguous run shorter
+// than about half the window fails it: a channel that drops out for the second half of a
+// window is erased for the whole window. Isolated flagged samples, however many, never trip
 // it, and an interior gap with data on both sides rarely does; the gate measures how
 // collinear the basis functions are on the good samples, not how many there are.
 //
@@ -48,7 +48,7 @@ namespace chimefrb {
 // which also implements the old code's AXIS_FREQ variant; misc/chimefrb/spot_checks/rfi_polynomial_detrender/
 // is the spot check against the old code itself.
 //
-// STATELESS: nothing is kept from one block to the next.
+// STATELESS: nothing is kept from one chunk to the next.
 //
 // IMPLEMENTATION: two kernels, the gate and then the fit; see the .cu file.
 //
@@ -58,11 +58,11 @@ namespace chimefrb {
 struct GpuPolynomialDetrender : public PipelineTransform
 {
     // (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) is the geometry of the arrays
-    // launch() will be given, as in PipelineTransform, with nt_padded a multiple of nt_chunk: one fit
-    // per (beam, channel, chunk), over all nt_padded samples.
+    // launch() will be given, as in PipelineTransform, with nt_padded a multiple of nt_window: one fit
+    // per (beam, channel, window), over all nt_padded samples.
     //
-    // Throws on whatever PipelineTransform throws on, polydeg outside 0..8, epsilon <= 0, nt_chunk not a
-    // positive multiple of 64, nt_padded not a multiple of nt_chunk, or
+    // Throws on whatever PipelineTransform throws on, polydeg outside 0..8, epsilon <= 0, nt_window not a
+    // positive multiple of 64, nt_padded not a multiple of nt_window, or
     // warps_per_block not one of 4, 8, 16.
     //
     // polydeg <= 8 follows the old code's own tests (float32 fails above that). The
@@ -72,17 +72,17 @@ struct GpuPolynomialDetrender : public PipelineTransform
     // test asserts bitwise agreement across settings); 32 is not offered because the fit's
     // registers would not fit a 1024-thread block. On an L40S at 16384 channels, the three
     // settings are within 3% of each other, see time_selected().
-    GpuPolynomialDetrender(const Params &params, long polydeg, double epsilon, long nt_chunk,
+    GpuPolynomialDetrender(const Params &params, long polydeg, double epsilon, long nt_window,
                            long warps_per_block = 16);
 
     // Inherited from PipelineTransform: nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding,
-    // nt_padded (the array geometry; nt_padded a multiple of nt_chunk), and launch().
+    // nt_padded (the array geometry; nt_padded a multiple of nt_window), and launch().
     const long polydeg;                // degree; the fit has polydeg+1 coefficients
     const double epsilon;              // gate threshold (the production chain uses 0.01)
-    const long nt_chunk;               // samples per independent fit; positive multiple of 64
+    const long nt_window;              // samples per independent fit; positive multiple of 64
     const long warps_per_block;        // 4, 8 or 16
 
-    // Scratch array of shape (nbeams, nfreq_coarse, nt_padded/nt_chunk, nrec), where nrec is the size of what
+    // Scratch array of shape (nbeams, nfreq_coarse, nt_padded/nt_window, nrec), where nrec is the size of what
     // the first kernel computes for the second (see the .cu file).
     PipelineArray<float> pa_records;
 
@@ -92,12 +92,12 @@ struct GpuPolynomialDetrender : public PipelineTransform
     // the stream. Called by PipelineTransform::launch(), which checks the arguments first.
     //
     //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. One fit
-    //               per (beam, channel, chunk). The fitted polynomial is subtracted in place
+    //               per (beam, channel, window). The fitted polynomial is subtracted in place
     //               at every sample of a row that passes the gate; a row that fails is left
     //               untouched.
     //
     //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
-    //               PLACE: if the gate fails for a (beam, mask channel, chunk), its nt_chunk bits
+    //               PLACE: if the gate fails for a (beam, mask channel, window), its nt_window bits
     //               are cleared. No other bit changes.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;

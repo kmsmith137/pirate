@@ -12,10 +12,10 @@ two old entry points are one template.
 
 WHAT IS COMPARED, starting from a zero state, at the production parameters and at random ones:
 
-  - the state (V, D, W) after every block of 32 samples (or every fourth block, on the GPU),
+  - the state (V, D, W) after every vbin of 32 samples (or every fourth vbin, on the GPU),
     to roundoff. The old code and the GPU are float32 and the reference is float64, so the
     tolerances are those of the unit test (pirate_frb/chimefrb/test_bonsai_mask_filling_kernel.py).
-    For weights 0 and 1, the block average of the weights has no rounding. Then the old code
+    For weights 0 and 1, the average of the weights over a vbin has no rounding. Then the old code
     and the GPU do the same float32 operations on W, and W is compared exactly. If w_clamp is
     also a power of two, then W has no rounding anywhere, and the old code is compared with
     the reference exactly.
@@ -50,7 +50,7 @@ from pirate_frb.chimefrb.utils import pack_rfi_mask
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 137
 (F, T) = (64, 4096)
-NB = T // 32
+NVBIN = T // 32
 
 # The old config: dt = 0.98304 ms, variance_timescale = 200 s, reweighting_timescale = 400 s.
 DT = 0.00098304
@@ -69,14 +69,14 @@ def run_gpu(cp, Gpu, intensity, weights, params, seed, beam_id):
     """Runs BonsaiMaskFillingKernel 128 samples at a time, from a zero state, with the RFI mask that
     has a good sample where the weight is 1 (the weights must be 0 or 1). 'params' is
     (var_weight, w_clamp). Returns (out, hist), where 'hist' is the state after every fourth
-    block, (3, F, NB/4)."""
+    vbin, (3, F, NVBIN/4)."""
     assert np.all((weights == 0) | (weights == 1))
     k = Gpu(F, F, 128, *params, seed)
     state = k.make_state()
     (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(weights > 0)))
     out = cp.empty((F, T), dtype=cp.float32)
-    hist = np.empty((3, F, NB//4))
-    for b in range(NB//4):
+    hist = np.empty((3, F, NVBIN//4))
+    for b in range(NVBIN//4):
         s = slice(128*b, 128*(b+1))
         k.launch(out[:, s], state, gi[:, s], gm[:, 4*b:4*(b+1)], beam_id, 128*b)
         hist[:, :, b] = cp.asnumpy(state)
@@ -85,13 +85,13 @@ def run_gpu(cp, Gpu, intensity, weights, params, seed, beam_id):
 
 def check_state(t, label, got, want, weights, w_clamp, nfloat32, exact_w):
     """Compare two state histories, (3, F, n), in which the k-th entry is the state after
-    block (k+1)*NB/n, starting from zero. 'nfloat32' is the number of them that were computed
+    (k+1)*NVBIN/n vbins, starting from zero. 'nfloat32' is the number of them that were computed
     in float32: 1 or 2."""
 
     n = got.shape[2]
     tol = np.empty((3, F, n))
     for k in range(n):
-        nt = 32 * (k+1) * (NB // n)
+        nt = 32 * (k+1) * (NVBIN // n)
         tol[:, :, k] = state_tolerance(weights[:, :nt], np.zeros((3, F)), want[:, :, k], w_clamp)
 
     # In a channel that has never been unmasked, the tolerance is zero: both codes must give
@@ -117,8 +117,8 @@ def check_fill(t, label, u, filled):
     n = int(filled.sum())
     umax = float(np.abs(u[filled]).max())
     t.check_allclose(f'max |u| <= 1, {label}', [max(umax, 1.0)], [1.0], rtol=0.0,
-                     atol=(1 + NB) * EPS / W_FLOOR,
-                     why='|u| <= 1 up to roundoff: eps per block, relative to the largest W;'
+                     atol=(1 + NVBIN) * EPS / W_FLOOR,
+                     why='|u| <= 1 up to roundoff: eps per vbin, relative to the largest W;'
                          ' %d samples, max |u| = %.6f' % (n, umax))
     s = uniform_sigmas(np.where(filled, u, 0.0), filled)
     t.check_allclose(f'uniform u, {label}', list(s.values()), [0.0] * len(s), rtol=0.0, atol=6.0,

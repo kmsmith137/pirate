@@ -3,26 +3,15 @@
 # noise). The peak finder's weights are not measured but predicted from the variances.
 # notes/detrending.tex, section 1, compares our pipelines.
 #
-#   pirate_frb cfrb run_acq configs/chimefrb/pipeline_aspirational.yml ACQDIR --outdir OUTDIR
+#   pirate_frb cfrb run_acq configs/chimefrb/pipeline_aspirational.yml ACQDIR --outdir OUTDIR \
+#       --dedispersion configs/chimefrb/dedisperser_sb2_et_wt16.yml
 #
+# The search itself (dedispersion trees, frequency subbands, sample length) is not described here, but in the file given by --dedispersion.
 # README.md in this directory explains the format, and says what must be changed together.
 
-class_name: ChimePipeline
+class_name: Pipeline
 
-# A pipeline is described by three files: this one, and the two below. The filenames here are defaults, relative to the
-# directory of this file.
-#
-#   rfi           The transforms that find the bad samples: the "transforms" of the RfiMaskPipeline below.
-#                 To use another file: --rfi FILE.
-#
-#   dedispersion  The search: dedispersion trees, frequency subbands, and the length of a time sample. It is not included
-#                 anywhere below. The transforms that need it, such as ChimeDedisperser, get it automatically.
-#                 To use another file: --dedispersion FILE.
-default_files:
-  rfi: rfi_21_03_07_nested_box.yml
-  dedispersion: dedisperser_sb2_et_wt16.yml
-
-# Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the block that
+# Samples per chunk (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the chunk that
 # the chain also sees: at least detrender_nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
 nt_unpadded: 4096
 nt_postpadding: 1024
@@ -35,8 +24,8 @@ detrender_nfreq_intervals: 6            # intervals of the splines in frequency
 # (There is no seed: no transform draws random numbers.)
 transforms:
 
-# Finds the bad samples, and masks them. Its transforms are in the rfi file: default_files.rfi above, or --rfi FILE.
-- class_name: RfiMaskPipeline
+# Finds the bad samples, and masks them. This file has an RfiMaskPipeline with a long list of transforms.
+- include: rfi_21_03_07_nested_box.yml
 
 # Estimates the noise variance V, and the weights W = (f/f_mid)^alpha / V. W = 0 where V is not reliable. Changes neither the
 # data nor the mask. Creates V and W.
@@ -57,9 +46,7 @@ transforms:
   # The noise in the channels F and F+16 is correlated, because of CHIME's channelizer. The coefficients depend on the position
   # of F in its coarse channel, F mod 16 = 0, ..., 15. F=0 is the highest frequency.
   channel_correlation: [0.187, 0.115, 0.048, 0.015, 0.003, 0.001, 0, 0, 0, 0, 0.001, 0.003, 0.012, 0.042, 0.105, 0.181]
-  # Two files in pirate_frb/chimefrb/data/:
-  typical_noise: chime_typical_noise.npz                # the noise of an ordinary beam
-  loss_correction: chime_sb2_et_loss_correction.npz     # small corrections, for these trees and this detrender only. null = none
+  typical_noise: chime_typical_noise.npz                # the noise of an ordinary beam: a file in pirate_frb/chimefrb/data/
 
 # Dedispersion and peak finding, as described by the dedispersion file.
 - class_name: ChimeDedisperser

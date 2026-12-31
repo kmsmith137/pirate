@@ -107,7 +107,7 @@ def random_config(rng):
 
 
 def random_geometry(rng, axis, Df, Dt):
-    """Draw (B, F, nt_chunk) satisfying F % (32*Df) == 0 and nt_chunk % (32*Dt) == 0.
+    """Draw (B, F, nt_window) satisfying F % (32*Df) == 0 and nt_window % (32*Dt) == 0.
 
     Writing F_ds = 32*a and T_ds = 32*b, the statistic's row length L is 32*b for
     'time', 32*a for 'freq', and 1024*a*b for 'none'. Only the last can reach
@@ -280,7 +280,7 @@ def _sigma_bracket(L, two_pass, sigma, mean, var):
 
 
 def _reference_bracket(axis, sigma, Df, Dt, niter, iter_sigma, two_pass, I, W,
-                       sigma_bracket, nt_chunk=None):
+                       sigma_bracket, nt_window=None):
     """The float64 reference, clipping as hard as possible and as softly as possible.
 
     Both sharp decisions move in the same direction: a smaller sigma clips more, and a
@@ -290,7 +290,7 @@ def _reference_bracket(axis, sigma, Df, Dt, niter, iter_sigma, two_pass, I, W,
 
     def run(s, eps):
         return ReferenceIntensityClipper(axis, s, Df, Dt, niter, iter_sigma, two_pass,
-                                         nt_chunk=nt_chunk, eps_multiplier=eps).apply(I, W)
+                                         nt_window=nt_window, eps_multiplier=eps).apply(I, W)
 
     return (run(sigma * (1.0 - sigma_bracket), EPS_HI),
             run(sigma * (1.0 + sigma_bracket), EPS_LO))
@@ -432,9 +432,9 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
             w_b = _run_gpu(cp, ic1b, ctx1b, in_i[b:b+1], good[b:b+1])
             assert np.array_equal(w_b[0], w_gpu[b]), f'beam {b} depends on the other beams'
 
-    # Structural check 8: the reference's T = N*nt_chunk really is N independent calls.
+    # Structural check 8: the reference's T = N*nt_window really is N independent calls.
     # This is what pins down the semantics of the generalization GpuIntensityClipper has
-    # not implemented (see the chunking note in IntensityClipper.hpp), so that extending
+    # not implemented (see "THE WINDOW" in IntensityClipper.hpp), so that extending
     # the GPU side later means matching a tested reference rather than re-deriving the
     # answer. Run on a fraction of draws: it costs two more float64 reference runs on
     # twice the data.
@@ -449,8 +449,8 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
 
         (c_lo, c_hi) = _reference_bracket(axis, sigma, Df, Dt, 1, iter_sigma, two_pass,
                                           big_i.astype(np.float64), big_w.astype(np.float64),
-                                          sb2, nt_chunk=T)
-        _sandwich('chunked reference vs 2 GPU calls', np.concatenate([w1, w2], axis=2),
+                                          sb2, nt_window=T)
+        _sandwich('reference with 2 windows vs 2 GPU calls', np.concatenate([w1, w2], axis=2),
                   c_lo, c_hi)
 
     if verbose:

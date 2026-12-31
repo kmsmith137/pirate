@@ -2,19 +2,19 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
-The oracle is ``AssembledChunk.decode_intensity()`` / ``decode_weights()`` with
+The oracle is ``MsgpackFile.decode_intensity()`` / ``decode_weights()`` with
 ``apply_rfimask=False`` -- the CPU implementation of the same decode -- and the comparison is
 BITWISE, with no tolerance. That is not optimism: the intensity is one fused multiply-add on both
 sides (AVX2's ``_mm256_fmadd_ps`` and the GPU's FFMA both round once), preceded on both sides by
 the same two float32 products with ``scale`` (drawn at random here, including the production
 1e-4). The RFI mask must be the one in which a coarse channel is masked if any of its fine
 channels has weight 0 (data 0 or 255): here that rule is applied in numpy, to the CPU's weights.
-The chunks are drawn so that none, one, some or all of the fine channels are missing, each an
+The files are drawn so that none, one, some or all of the fine channels are missing, each an
 order-one fraction of the time. The intensity of a missing sample is its decoded value, which the
 bitwise comparison checks too.
 
 Both outputs are windows of larger arrays, at random positions, and nothing outside the windows
-may be written: a chunk is decoded into a quarter of a pipeline block's time axis.
+may be written: a file is decoded into a quarter of a chunk's time axis.
 
 The one way bit-exactness could fail legitimately is a denormal intensity: the GPU build
 uses --use_fast_math, which flushes denormals to zero, and the CPU does not. It takes
@@ -22,15 +22,15 @@ uses --use_fast_math, which flushes denormals to zero, and the CPU does not. It 
 
 WHAT THIS FILE CANNOT ESTABLISH: that the CPU decode itself is right. That is
 misc/chimefrb/spot_checks/assembled_chunk_decode, which runs the real ch_frb_io decode, and
-test_assembled_chunk.py, which compares the CPU decode with an independent numpy reference
+test_msgpack_file.py, which compares the CPU decode with an independent numpy reference
 every iteration. This test inherits both.
 """
 
 import numpy as np
 
-from . import AssembledChunk, ChimeDequantizationKernel
+from . import MsgpackFile, ChimeDequantizationKernel
 from ..utils import atomic_print
-from .test_assembled_chunk import (TempChunkFile, _expect_raise, make_random_chunk, random_scale)
+from .test_msgpack_file import (TempMsgpackFile, _expect_raise, make_random_file, random_scale)
 from .testutils import assert_same_bits, default_rng as _default_rng
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
@@ -38,15 +38,15 @@ from .utils import pack_rfi_mask, unpack_rfi_mask
 WARP_COUNTS = [4, 8, 16, 32]
 
 
-def _read_chunk(chunk, rng):
-    """Write 'chunk' to a scratch file and read it back as an AssembledChunk.
+def _read_file(file, rng):
+    """Write 'file' (a FileContents) to a scratch file, and read it back as a MsgpackFile.
 
-    The round trip through the file is what supplies the oracle: the AssembledChunk carries
+    The round trip through the file is what supplies the oracle: the MsgpackFile carries
     both the arrays the kernel consumes and the decode methods it is compared against.
     """
 
-    with TempChunkFile(chunk.to_msgpack(rng=rng)) as fn:
-        return AssembledChunk.from_msgpack(fn)
+    with TempMsgpackFile(file.to_msgpack(rng=rng)) as fn:
+        return MsgpackFile.read(fn)
 
 
 def _gpu_inputs(cp, c):
@@ -172,11 +172,11 @@ def test_chime_dequantization_kernel(iteration=0, rng=None, verbose=False):
 
         # The production CHIME geometry (16384 x 1024, nupfreq = 16), once: the random draws
         # below are small, and this is the shape the kernel will actually run on. Costs a
-        # 17 MB file and 70 MB of GPU output, the same reason test_assembled_chunk() gates
+        # 17 MB file and 70 MB of GPU output, the same reason test_msgpack_file() gates
         # its own full-size draw on iteration 0.
-        big = _read_chunk(make_random_chunk(full_size=True, coarse_missing=True), rng)
+        big = _read_file(make_random_file(full_size=True, coarse_missing=True), rng)
         _check_kernel(cp, rng, big, verbose, warp_counts=[32])
         atomic_print('    test_chime_dequantization_kernel: full-size (16384 x 1024) draw passed')
 
-    c = _read_chunk(make_random_chunk(coarse_missing=True), rng)
+    c = _read_file(make_random_file(coarse_missing=True), rng)
     _check_kernel(cp, rng, c, verbose)

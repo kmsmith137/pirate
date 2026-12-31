@@ -31,7 +31,7 @@ namespace chimefrb {
 //
 // Three things are worth knowing before calling it:
 //
-//   - If at most ONE row of a beam has a usable variance, the whole beam's chunk is
+//   - If at most ONE row of a beam has a usable variance, the beam's whole window is
 //     masked -- including, when exactly one channel has data, that channel. This is the
 //     old code's behaviour, reproduced deliberately.
 //
@@ -40,9 +40,9 @@ namespace chimefrb {
 //     clips none, and this class and the old code round differently. Real data cannot
 //     produce it (it needs bit-identical variances); it is documented rather than fixed.
 //
-//   - CHUNKING: the statistics cover the whole block, all nt_padded samples, as for every
-//     GpuClipperBase; see the chunking note in ClipperBase.hpp. ReferenceStdDevClipper
-//     implements nt_padded = N*nt_chunk.
+//   - THE WINDOW: the statistics cover all nt_padded samples, the chunk and its postpadding, as for
+//     every GpuClipperBase; see "THE WINDOW" in ClipperBase.hpp. ReferenceStdDevClipper
+//     implements nt_padded = N*nt_window.
 //
 // ClipperAxis::NONE is not supported: the old code does not implement it, and the chain does not
 // use it. Nothing here is stateful across chunks.

@@ -1,14 +1,14 @@
 """class DetrenderLossTable: how much noise a weighted detrender removes from each output of the dedisperser.
 
 DetrendedVarianceMap.py answers this question for a detrender with equal weights in all channels, which is a fixed
-operator. Here the weights W_F of the detrender's fit can be different in each channel, and can change from block to
-block. The answer depends on the weights, so it can't be computed in advance. This file splits it into a table that
+operator. Here the weights W_F of the detrender's fit can be different in each channel, and can change from chunk to
+chunk. The answer depends on the weights, so it can't be computed in advance. This file splits it into a table that
 depends on the config only, and a small amount of work for each set of weights.
 
 THE FORMULA. The detrender computes x = W * (z - baseline). The baseline is a sum of smooth splines in time and in
 frequency (the same as in DetrendedResponse.py), fitted to z with the weights W_F. If z is independent noise, let v_F be
 the variance of W_F z_F, i.e. the variance of x if nothing were subtracted. Then an output of the dedisperser has the
-variance (averaged over the position of the output in the detrender's block)
+variance (averaged over the position of the output in the detrender's chunk)
 
   y  =  sum_F Xi_FF v_F  -  sum_FF' Xi_FF' [ 2 (v phi)_F G^-1 (W phi)_F'  -  (W phi)_F G^-1 B G^-1 (W phi)_F' ]
 
@@ -55,6 +55,38 @@ _NSTEPS_PER_CELL = 4
 # constrained by any channel with W > 0.
 _RIDGE = 1.0e-9
 
+# A subband has no noise if the variance of an output, without the detrender, is less than this times the largest one of the tree.
+_MIN_FREE_VARIANCE = 1.0e-7
+
+# correction_factors() makes no correction where q is smaller than this.
+_MIN_Q_CORRECTED = 1.0e-4
+
+
+def _fft_length(acf, delta):
+    """A transform length for lags up to 'delta', and autocorrelations acf[p,lag]. See _kernel_spectra().
+
+    It is long enough that no lag difference (at most delta) is confused with another one where the autocorrelation is nonzero. It is a power
+    of 2, because each new length costs several milliseconds (for cuFFT's plan), more than the longer transform."""
+
+    nfft = 64
+    while nfft < delta + min(delta, acf.shape[1]):
+        nfft *= 2
+    return nfft
+
+
+def _kernel_spectra(acf, nfft):
+    """The Fourier transforms of the autocorrelations acf[p,lag], where lag = 0, 1, ..., shape (nprofiles, nfft//2 + 1).
+
+    The normalization is such that sum_tt' x_t acf_p(t-t') y_t' = sum_k spectrum[p,k] Re(X_k^* Y_k), where X, Y = rfft(x), rfft(y)."""
+
+    nlag = min(nfft//2 + 1, acf.shape[1])
+    kernel = np.zeros((len(acf), nfft))
+    kernel[:, :nlag] = acf[:, :nlag]
+    kernel[:, nfft-nlag+1:] = acf[:, nlag-1:0:-1]
+    out = scipy.fft.rfft(kernel, axis=1).real / nfft
+    out[:, 1:nfft//2] *= 2                                           # frequencies that also stand for their negatives
+    return out
+
 
 class DetrenderLossTable:
     """The share q of the output noise that survives a detrender, for any weights of the detrender's fit.
@@ -68,13 +100,17 @@ class DetrenderLossTable:
         q = t.surviving_share(gamma, state)       # at the delay nodes: (nnodes[gamma], nprofiles[gamma], nstates)
         q = t.max_over_cells(itree, q, 16)        # largest value in each cell of 16 trial DMs: (ncells, N, P, nstates)
 
+        # Optional, for a better accuracy with noise similar to (W0, v0):
+        c = t.correction_factors(W0, v0)          # W0 and v0 have shape (nfreq,)
+        q = t.surviving_share(gamma, state, c[gamma])
+
     Here ``v_F`` is the noise variance of channel F after the multiplication by ``W_F``, but before the fit is
     subtracted. ``nstates`` is the number of different cases to be computed at once. The first method is for all trees,
     and the other two are for one tree, where ``gamma`` is its ``primary_tree_index``. A tree with early triggers has the
     same outputs as the tree without them (in fewer subbands), so there is one table per gamma.
 
     ``W`` and ``v`` are constant in time, and there is no mask. If the weight or the mask changes within the detrender's
-    block, use the mean of (mask * weight), and the mean of the variance.
+    chunk, use the mean of (mask * weight), and the mean of the variance.
 
     The arrays of the class are numpy arrays in host memory, and the arguments must be too. To work on the GPU, use
     :meth:`to_cupy`.
@@ -82,7 +118,8 @@ class DetrenderLossTable:
     **Accuracy** at CHIME's size, for the noise of 16 real beams, with weights that are proportional to the inverse of the
     noise variance: compared with the exact q at the delay nodes, 1/sqrt(q) is between 2% too low and 0.5% too high in
     90% of the cases, and between 7% too low and 2% too high in all cases. If large parts of the band have no
-    noise, it can be 25% too low, but not more than 4% too high.
+    noise, it can be 25% too low, but not more than 4% too high. With the correction factors of one beam, the errors for that beam are 0
+    at the delay nodes.
 
     Attributes (read-only). ``[gamma]`` means a list with one element per primary tree:
 
@@ -282,22 +319,12 @@ class DetrenderLossTable:
         import cupy as cp
         import cupyx
 
-        # The sum is computed in Fourier space. The transform is long enough that no lag difference (at most delta) is
-        # confused with another one where the autocorrelation is nonzero. The lengths are powers of 2, because each new length costs
-        # several milliseconds (for cuFFT's plan), more than the longer transform. Short transforms are done in double precision,
-        # since at low DM the detrender removes almost everything.
-        nfft = 64
-        while nfft < delta + min(delta, acf.shape[1]):
-            nfft *= 2
+        # The sum is computed in Fourier space. Short transforms are done in double precision, since at low DM the detrender removes
+        # almost everything.
+        nfft = _fft_length(acf, delta)
         dtype = cp.float64 if (nfft <= 1024) else cp.float32
         if nfft not in spectra:
-            nlag = min(nfft//2 + 1, acf.shape[1])
-            kernel = np.zeros((len(acf), nfft))
-            kernel[:, :nlag] = acf[:, :nlag]
-            kernel[:, nfft-nlag+1:] = acf[:, nlag-1:0:-1]
-            x = scipy.fft.rfft(kernel, axis=1).real / nfft
-            x[:, 1:nfft//2] *= 2                                     # frequencies that also stand for their negatives
-            spectra[nfft] = cp.asarray(np.tile(x, 2), dtype=dtype)
+            spectra[nfft] = cp.asarray(np.tile(_kernel_spectra(acf, nfft), 2), dtype=dtype)
 
         eta = cp.zeros((delta + 1, H_tree.shape[1]))
         cupyx.scatter_add(eta, lags, H_tree)
@@ -363,8 +390,8 @@ class DetrenderLossTable:
         q is not negative, and can be larger than 1: the detrender carries noise from other channels into a subband. It
         is 1 where the subband has no noise.
 
-        'correction' is an optional array of shape (nnodes, nprofiles). If the errors of the approximations in this class are known, then
-        they can be corrected by multiplying q by these factors (except where the subband has no noise)."""
+        'correction' is an optional array of shape (nnodes, nprofiles), from :meth:`correction_factors`. It multiplies q, except
+        where the subband has no noise."""
 
         xp = self._xp
         S = self.S[gamma]
@@ -383,11 +410,89 @@ class DetrenderLossTable:
         # rounding errors. But the second is only approximate, and can come out much too small if the noise is distributed
         # unevenly inside the intervals of the triangular functions. So it has a lower limit: half of its share for equal noise.
         rest = xp.maximum(total - resolved_before_fit, 0.5 * self.unresolved[gamma][:, :, None] * total)
-        good = (free > 1.0e-7 * free.max(axis=(0, 1)))
+        good = (free > _MIN_FREE_VARIANCE * free.max(axis=(0, 1)))
         q = (xp.maximum(resolved, 0) + rest) / xp.where(good, free, 1)
         if correction is not None:
             q = q * correction[:, :, None]
         return xp.where(good, q, 1)
+
+
+    def exact_share(self, W, v):
+        """The exact q at the delay nodes, for one noise state. It takes two seconds at CHIME's size, on the current GPU.
+
+        W and v are numpy arrays of shape (nfreq,), otherwise as in :meth:`noise_state`. Returns a list with one numpy array of shape
+        (nnodes[gamma], nprofiles[gamma]) per primary tree. q is 1 where the subband has no noise."""
+
+        import cupy as cp
+        import cupyx
+
+        r = self.response
+        (W, v) = (np.asarray(x, dtype=np.float64) for x in (W, v))
+        if (W.shape != (r.nfreq,)) or (v.shape != W.shape):
+            raise ValueError(f'DetrenderLossTable.exact_share: expected two arrays of shape ({r.nfreq},), got {W.shape}, {v.shape}')
+        W = W / max(W.max(), 1.0e-300)                               # all channels can have W = 0
+        v = v / max(v.sum(), 1.0e-300)
+
+        # The frequency fit replaces x (which is W times the data) by x - fit @ phi^T @ x.
+        phi = r.phi_hat
+        G = (phi.T * W) @ phi
+        fit = (W[:, None] * phi) @ np.linalg.inv(G + (_RIDGE * np.trace(G) + 1.0e-30) * np.eye(len(G)))
+        B = cp.asarray((phi.T * v) @ phi)
+        (fit_tree, v_phi_tree) = (cp.asarray(r.w @ x) for x in (fit, v[:, None] * phi))         # on the tree-freq axis
+        (f1, f2, F, ww) = r.pairs
+        out = []
+
+        for (gamma, nprofiles) in enumerate(r.nprofiles):
+            acf = r.a_tilde(gamma)
+            spectra = {}
+            (own, free, removed) = ([], [], [])
+
+            for (n, delta) in zip(self.node_subband[gamma], self.node_delay[gamma]):
+                (flo, fhi) = (r.flo[n], r.fhi[n])
+                lags = lag_function(int(r.c[n]), np.arange(fhi - flo), int(delta))
+
+                # sum_F Xi_FF v_F, with and without the time fit. See _compute_table().
+                in_band = (f1 >= flo) & (f1 < fhi) & (f2 >= flo) & (f2 < fhi)
+                dlag = np.abs(lags[f1[in_band] - flo] - lags[f2[in_band] - flo])
+                weight = np.bincount(dlag, ww[in_band] * v[F[in_band]])
+                own.append(acf[:, :len(weight)] @ weight[:acf.shape[1]])
+                free.append(r.A[:nprofiles, :len(weight)] @ weight[:r.A.shape[1]])
+
+                # What the frequency fit removes, in Fourier space. Double precision is needed at low DM, where almost nothing is left.
+                nfft = _fft_length(acf, int(delta))
+                if nfft not in spectra:
+                    spectra[nfft] = cp.asarray(_kernel_spectra(acf, nfft))
+                (x, y) = (cp.zeros((nfft, phi.shape[1])) for _ in range(2))
+                lags = cp.asarray(lags)
+                cupyx.scatter_add(x, lags, fit_tree[flo:fhi])
+                cupyx.scatter_add(y, lags, v_phi_tree[flo:fhi])
+                (x, y) = (cp.fft.rfft(a, axis=0) for a in (x, y))
+                power = cp.sum((x.conj() * (2*y - x @ B)).real, axis=1)
+                removed.append(spectra[nfft] @ power)
+
+            (own, free, removed) = (np.array(own), np.array(free), cp.stack(removed).get())
+            good = (free > _MIN_FREE_VARIANCE * free.max())
+            out.append(np.where(good, (own - removed) / np.where(good, free, 1), 1))
+
+        return out
+
+
+    def correction_factors(self, W, v):
+        """The ratio (exact q) / (q from :meth:`surviving_share`) for one noise state, to be used for others that are similar.
+
+        The arguments are as in :meth:`exact_share`. Returns a list with one float32 array of shape (nnodes[gamma], nprofiles[gamma]) per primary
+        tree, for the argument ``correction`` of :meth:`surviving_share`. The factor is 1 where q is less than 0.0001, since a ratio of
+        two such numbers says little about other noise."""
+
+        (W, v) = (np.asarray(x, dtype=np.float64) for x in (W, v))
+        exact = self.exact_share(W, v)
+        state = self.noise_state(W[:, None], v[:, None])
+        out = []
+        for (gamma, q) in enumerate(exact):
+            q0 = self.surviving_share(gamma, state)[:, :, 0]
+            good = (q > _MIN_Q_CORRECTED) & (q0 > _MIN_Q_CORRECTED)
+            out.append(np.where(good, q / np.where(good, q0, 1), 1).astype(np.float32))
+        return out
 
 
     def max_over_cells(self, itree, q, ndm_cell):

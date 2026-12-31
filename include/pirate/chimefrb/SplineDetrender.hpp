@@ -50,7 +50,7 @@ namespace chimefrb {
 // The implementation (three cuda kernels, and the tables that they read) is described at the top
 // of the .cu file.
 //
-// STATELESS: nothing is kept from one block to the next.
+// STATELESS: nothing is kept from one chunk to the next.
 //
 // See PipelineTransform in PipelineTransform.hpp for launch(), and notes/chimefrb.md for the porting rules this
 // class follows.

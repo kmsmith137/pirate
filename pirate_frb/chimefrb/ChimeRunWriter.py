@@ -10,6 +10,7 @@ import numpy as np
 from ..SnrMapFile import SnrMapWriter
 from .BonsaiSnrmapWeights import BonsaiSnrmapWeights
 from .ChimeDedisperser import normalized_mean_square
+from .utils import yaml_string
 
 
 class ChimeRunWriter:
@@ -24,7 +25,7 @@ class ChimeRunWriter:
       :class:`BonsaiSnrmapWeights`.
     - If the chain has a :class:`BonsaiSnrmapWeights`, its other diagnostics: ``filler.npy``, ``record.npy`` and
       ``weights_tree<i>.npy``; and ``omega_tree<i>.npy``, ``m_tree<i>.npy`` and ``vhat_tree<i>.npy``, which are known one
-      block later (:meth:`write_estimator`).
+      chunk later (:meth:`write_estimator`).
     - ``group_sums.npy``, if a transform of the chain has a method ``group_sums(ctx)``, as :class:`CautiousSnrmapWeights`
       has; and with it ``v_nout.npy``, from the globals ``V`` and ``N_out``.
 
@@ -51,9 +52,9 @@ class ChimeRunWriter:
 
     """
 
-    FORMAT_VERSION = 3
+    FORMAT_VERSION = 4
 
-    def __init__(self, rundir, config, nchunks, chain, ctx, *, beam_id, ichunk_first, seq_per_frb_time_sample,
+    def __init__(self, rundir, nchunks, chain, ctx, *, beam_id, ichunk_first, seq_per_frb_time_sample,
                  dt_ns_per_seq, unix_ns_at_seq_0, input_path):
         """Create the per-chunk files in 'rundir'.
 
@@ -61,12 +62,10 @@ class ChimeRunWriter:
         ----------
         rundir : str
             An existing directory.
-        config : ChimePipelineConfig
-            Its dedispersion config fixes the shapes. The three texts go into ``snrmap.asdf``.
         nchunks : int
             Chunks to be written.
         chain : Pipeline
-            The chain that is run.
+            The chain that is run. Its dedispersion config fixes the shapes. The yaml forms of both go into ``snrmap.asdf``.
         ctx : PipelineContext
             The chain's. The two must have passed :meth:`check_globals`.
         beam_id, ichunk_first, seq_per_frb_time_sample, dt_ns_per_seq, unix_ns_at_seq_0, input_path
@@ -76,7 +75,7 @@ class ChimeRunWriter:
         """
         self.rundir = rundir
         self.nchunks = int(nchunks)
-        dd_config = config.dedispersion_config
+        dd_config = chain.dedispersion_plan.config
         self._nt_chunk = chain.nt_unpadded
         self.trees = chain.dedispersion_plan.trees
         bonsai = [t for t in chain.transforms if isinstance(t, BonsaiSnrmapWeights)]
@@ -115,7 +114,7 @@ class ChimeRunWriter:
                                     beam_id=beam_id, ichunk_first=ichunk_first, ichunk_producer_start=ichunk_first,
                                     seq_per_frb_time_sample=seq_per_frb_time_sample, dt_ns_per_seq=dt_ns_per_seq,
                                     unix_ns_at_seq_0=unix_ns_at_seq_0, xengine_metadata_yaml=None,
-                                    input_path=input_path, pipeline_yaml=config.pipeline_yaml, rfi_yaml=config.rfi_yaml)
+                                    input_path=input_path, pipeline_yaml=yaml_string(chain.to_yaml_dict()))
 
     def _create(self, name, dtype, shape):
         """Creates the file 'name'.npy, for arrays of this shape and dtype, one per chunk."""
@@ -199,7 +198,7 @@ class ChimeRunWriter:
             for (itree, mask) in enumerate(get('trigger_mask')):
                 a[f'mask_tree{itree}'][ichunk] = mask[0].get()
 
-        # The last segment of the unpadded part, in the globals with a value for every 32 samples.
+        # The last vbin of the chunk, in the globals with a value for every vbin (32 samples).
         s = self._nt_chunk // 32 - 1
 
         if self.cautious is not None:
@@ -225,14 +224,14 @@ class ChimeRunWriter:
             (weights, variances) = (get('snrmap_weights'), get('output_variance'))
             for (itree, tree) in enumerate(self.trees):
                 a[f'nmsq_tree{itree}'][ichunk] = normalized_mean_square(tree, variances[itree], weights[itree]).get()
-                # BonsaiSnrmapWeights gives all times of the block the same weights.
+                # BonsaiSnrmapWeights gives all times of the chunk the same weights.
                 a[f'weights_tree{itree}'][ichunk] = weights[itree][0, :, 0].get()
 
     def write_estimator(self, ichunk):
         """Copy the results of the BonsaiSnrmapWeights for chunk 'ichunk' to the files.
 
-        They are Omega, m and vhat. The transform's last finished block must be this chunk. That is the case
-        after the launch for the next chunk, or after :meth:`BonsaiSnrmapWeights.finish_block`."""
+        They are Omega, m and vhat. The transform's last finished chunk must be this one. That is the case
+        after the launch for the next chunk, or after :meth:`BonsaiSnrmapWeights.finish_chunk`."""
         for (itree, est) in enumerate(self.bonsai.estimators):
             self._arrays[f'omega_tree{itree}'][ichunk] = est.omega
             self._arrays[f'm_tree{itree}'][ichunk] = self.bonsai.m[itree]

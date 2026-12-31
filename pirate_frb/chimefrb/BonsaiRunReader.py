@@ -347,7 +347,7 @@ class BonsaiRunReader:
 
         Uint8, memory-mapped, shape (nfiles, nrfifreq, nt_file // 8), with nfiles = 4 * nchunks: for
         each file, the mask the L1 server would have saved in it, bit-packed the same way (bit i of
-        byte j of a row is sample 8j+i, set where unmasked). So a file's ``AssembledChunk.rfi_mask``
+        byte j of a row is sample 8j+i, set where unmasked). So a file's ``MsgpackFile.rfi_mask``
         and its row here can be compared byte for byte, as can :meth:`ChimeRunReader.rfimask`.
         """
         return self._load('rfimask.npy')

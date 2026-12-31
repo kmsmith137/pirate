@@ -64,7 +64,7 @@ __global__ void __launch_bounds__(256) mf_median(const float *V, const long beam
 }
 
 
-// Elementwise over (beam, channel, segment); 'n' is the number of (channel, segment) pairs. A channel without an
+// Elementwise over (beam, channel, vbin); 'n' is the number of (channel, vbin) pairs. A channel without an
 // estimate (V = 0) gets Nhat = vbar, not the floor, which would give it the largest weight in the fit.
 __global__ void __launch_bounds__(128) mf_noise_model(const long n, const float *V, const float *vbar_, const float variance_floor,
                                                       float *w2, float *amp)
@@ -107,7 +107,7 @@ void mf_launch_median(const float *V, long beam_stride, long channel_stride, lon
 void mf_launch_noise_model(const FitGeometry &g, const float *V, const float *vbar, float variance_floor, float *w2, float *amp,
                            cudaStream_t stream)
 {
-    const long n = (long)g.nfreq * g.nseg_window;
+    const long n = (long)g.nfreq * g.nvbin_window;
     const int nblocks = int(std::min((n + 127) / 128, 65536L));
     mf_noise_model<<< dim3(nblocks, g.nbeams), 128, 0, stream >>> (n, V, vbar, variance_floor, w2, amp);
     CUDA_PEEK("mf_noise_model");

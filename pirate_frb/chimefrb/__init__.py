@@ -2,7 +2,7 @@
 
 They are combined into pipelines that search CHIME's saved data.
 
-A pipeline is a chain of transforms, launched on one block of data after another:
+A pipeline is a chain of transforms, launched on one chunk of data after another:
 
 - *RFI removal*: GPU ports of the transforms of the old search, and new ones, inside an ``RfiMaskPipeline``.
 - *Detrending*, which also estimates the noise variance of every channel. Some pipelines also fill the RFI mask with noise.
@@ -10,12 +10,12 @@ A pipeline is a chain of transforms, launched on one block of data after another
   (``BonsaiSnrmapWeights``), or predicted from the noise of the channels.
 - *Dedispersion and peak finding*: ``ChimeDedisperser``.
 
-Three yaml files describe a pipeline (``ChimePipelineConfig``). Those of our pipelines are in ``configs/chimefrb/``, with a
-README that says which transforms each one has, and when to use it. ``docs/source/classes/chimefrb/index.md`` has a list of
+A yaml file describes a pipeline (``Pipeline``), and a second one, a ``DedispersionConfig``, says which search it is for. Those of our
+pipelines are in ``configs/chimefrb/``, with a README that says which transforms each one has, and when to use it. ``docs/source/classes/chimefrb/index.md`` has a list of
 all classes.
 
-Around the pipelines: a reader for CHIME's msgpack data files (``AssembledChunk`` for one,
-``AssembledChunkReader`` for a list); ``ChimePipeline``, which runs a chain on a stream of these; and
+Around the pipelines: a reader for CHIME's msgpack data files (``MsgpackFile`` for one,
+``MsgpackReader`` for a list); ``ChimePipelineRunner``, which runs a chain on a stream of these; and
 ``ChimeOfflineDedisperser`` (``pirate_frb cfrb run_acq``), which searches saved data and writes a run directory per
 beam (``ChimeRunWriter``, ``ChimeRunReader``). ``BonsaiRunReader`` reads the old pipeline's run
 directories, with the accessors ``ChimeRunReader`` has too. ``show_run.py`` reports on a run of
@@ -30,15 +30,15 @@ subclasses ``PipelineContainerBase``, as ``Pipeline`` and ``RfiMaskPipeline`` do
 Where things live: the ported transforms and kernels are C++, bound with pybind11, and
 their python side (the method injections) is in ``cpp_transforms.py``, except for the three
 classes imported below from files of their own; each has a numpy reference in its own
-``Reference<ClassName>.py``; and ``utils.py`` holds the class-name lookup, the legacy-json
-tables, and the yaml/json file functions.
+``Reference<ClassName>.py``; ``utils.py`` holds the class-name lookup and the yaml file functions; and
+``pipeline_yaml_from_legacy_json.py`` converts an RFI chain of the old search.
 
 See ``notes/chimefrb.md`` for the porting rules this subpackage follows, and for how the parts work together.
 """
 
 # The two pybind11 classes with no method injections. Every other one comes from
 # cpp_transforms below.
-from ..pirate_pybind11 import AssembledChunk, GpuClipperBase
+from ..pirate_pybind11 import MsgpackFile, GpuClipperBase
 
 # cpp_transforms.py holds the python side of every OTHER pybind11 class in this subpackage.
 # It applies the injections as an import side effect and re-exports the classes, so it is
@@ -51,10 +51,10 @@ from .cpp_transforms import (PipelineTransform, PipelineTransformParams, GpuBadC
                              PipelineArray, PipelineContext)
 
 # Three more classes with injections in files of their own, none of them a transform. The reader
-# (iteration, the context manager) and the kernel that turns a chunk into the (intensity,
+# (iteration, the context manager) and the kernel that turns a file into the (intensity,
 # rfi_mask) pair a chain runs on are steps before a chain; the kernel that fills the masked
 # samples with noise is what the transform BonsaiMaskFiller (above) runs.
-from .AssembledChunkReader import AssembledChunkReader
+from .MsgpackReader import MsgpackReader
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from .BonsaiMaskFillingKernel import BonsaiMaskFillingKernel
 
@@ -81,7 +81,7 @@ from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper
 
 # The numpy references of the new detrenders and variance estimators. What those with a joint spline fit share (the splines, the exact
-# fits, and one block of a transform) is in ReferenceJointSplineFit.py, and is not re-exported either.
+# fits, and one chunk of a transform) is in ReferenceJointSplineFit.py, and is not re-exported either.
 from .ReferenceJointDetrender import ReferenceJointDetrender
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
@@ -92,19 +92,16 @@ from .ReferenceAspirationalVarianceEstimator import ReferenceAspirationalVarianc
 # PythonTransform).
 from .RfiMaskExtractor import RfiMaskExtractor
 
-# The two pipeline classes that run transforms. Nothing from utils.py is re-exported either
+# The two pipeline classes that run transforms. A Pipeline is constructed from a yaml file. Nothing from utils.py is re-exported either
 # (read_yaml, transform_from_yaml_dict, YAML_WIDTH, ...): import from pirate_frb.chimefrb.utils.
 from .ExamplePythonTransform import ExamplePythonTransform
 from .PipelineContainerBase import PipelineContainerBase
 from .Pipeline import Pipeline
 from .RfiMaskPipeline import RfiMaskPipeline
 
-# The driver: runs a chain on a stream of AssembledChunks. The results are the chain's globals, and
-# one RFI mask per chunk. Not a transform.
-from .ChimePipeline import ChimePipeline
-
-# The description of a pipeline (three yaml files), and the chain that it describes.
-from .ChimePipelineConfig import ChimePipelineConfig
+# The driver: runs a chain on a stream of MsgpackFiles. The results are the chain's globals, and
+# one RFI mask per file. Not a transform.
+from .ChimePipelineRunner import ChimePipelineRunner
 
 # Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host
 # only): the beam's variance record, and one estimator per tree. The record's entries are
@@ -127,9 +124,9 @@ from .ChimeTreeAdapter import ChimeTreeAdapter
 # pirate_frb.chimefrb.ChimeDedisperser.
 from .ChimeDedisperser import ChimeDedisperser
 
-# The running estimator as a transform, before the dedisperser: it computes a block's weights and trigger mask
-# before the block is dedispersed, and reads the variance that the dedisperser measured in the
-# previous block. The reference does the same outside of a chain, for tests.
+# The running estimator as a transform, before the dedisperser: it computes a chunk's weights and trigger mask
+# before the chunk is dedispersed, and reads the variance that the dedisperser measured in the
+# previous chunk. The reference does the same outside of a chain, for tests.
 from .BonsaiSnrmapWeights import BonsaiSnrmapWeights
 from .ReferenceBonsaiSnrmapWeights import ReferenceBonsaiSnrmapWeights
 

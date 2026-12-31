@@ -1,7 +1,5 @@
 """Randomized unit tests for RfiMaskExtractor.
 
-They also cover the legacy json rule that turns a chain's last mask_counter into an extractor.
-
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
 The oracle re-implements nothing: the extractor copies the RFI mask that it sees, and in a chain
@@ -12,14 +10,14 @@ RfiMaskPipeline, whose transforms work on the caller's mask, at the resolution o
 expected bytes come from numpy's packbits(), not from utils.pack_rfi_mask().
 
 Half of the draws have a postpadding (nt_postpadding > 0, see PipelineTransform): the toys then act on
-all nt_padded samples, and the extractor must copy the unpadded part of the mask only.
+all nt_padded samples, and the extractor must copy the mask of the chunk only.
 """
 
 import numpy as np
 
 from . import PythonTransform, Pipeline, PipelineContext, RfiMaskExtractor, RfiMaskPipeline
 from ..utils import atomic_print
-from .utils import LEGACY_EXTRACT_KEY, legacy_chain_from_json, pack_rfi_mask, unpack_rfi_mask
+from .utils import pack_rfi_mask, unpack_rfi_mask
 from .testutils import default_rng as _default_rng, make_context, random_good_samples, random_nt_postpadding, make_params, make_plan
 
 
@@ -236,7 +234,7 @@ def _check_yaml():
     assert d['transforms'][0]['transforms'][0] == {'class_name': 'RfiMaskExtractor', 'array_name': 'before'}, d
     assert d['transforms'][0]['transforms'][-1] == {'class_name': 'RfiMaskExtractor'}, d
 
-    p2 = Pipeline.from_yaml_dict(d, make_params(T, P), classes=[ToyClipper, ToyMaskEveryOther])
+    p2 = Pipeline.from_yaml_dict(d, classes=[ToyClipper, ToyMaskEveryOther])
     assert p2.to_yaml_dict() == d
     PipelineContext(p2, make_plan(B, F, C, T))
     (e1, _, e2) = p2.transforms[0].transforms
@@ -250,62 +248,6 @@ def _check_yaml():
         _expect_raise(ValueError, RfiMaskExtractor.from_yaml_dict, bad, make_params(T, P))
 
 
-def _legacy_clipper():
-    return {'class_name': 'std_dev_clipper', 'nt_chunk': 1024, 'axis': 'AXIS_TIME',
-            'sigma': 3.0, 'Df': 1, 'Dt': 1, 'two_pass': True}
-
-
-def _legacy_counter(where):
-    return {'class_name': 'mask_counter', 'nt_chunk': 1024, 'where': where}
-
-
-def _legacy_sub(elements):
-    return {'class_name': 'wi_sub_pipeline', 'Df': 2, 'Dt': 0, 'nfreq_out': 0, 'nds_out': 1,
-            'w_cutoff': 0.0, 'sub_pipeline': {'class_name': 'pipeline', 'name': 'p', 'elements': elements}}
-
-
-def _check_legacy_json():
-    """Checks the legacy json rule for mask counters.
-
-    The last mask_counter in document order becomes the extractor, at its own level; the
-    others are skipped; a chain without one has no extractor; the caller's dict is untouched."""
-
-    (B, F, C, T) = (1, 64, 32, 1024)     # T == the legacy clippers' nt_chunk, which the json reader requires
-    G = (F, C, T, 0)
-    plan = make_plan(B, F, C, T)
-
-    # The production shape: a counter at the head of the inner chain and one at its tail.
-    j = {'class_name': 'pipeline', 'name': 'p',
-         'elements': [_legacy_sub([_legacy_counter('before'), _legacy_clipper(), _legacy_counter('after')])]}
-    before = repr(j)
-    chain = legacy_chain_from_json(j, *G)
-    ctx = PipelineContext(chain, plan)
-    assert repr(j) == before, 'legacy_chain_from_json modified its argument'
-    sub = chain.transforms[0]
-    assert isinstance(sub, RfiMaskPipeline)
-    assert len(sub.transforms) == 2, 'the leading mask_counter should have been skipped'
-    ext = sub.transforms[-1]
-    assert isinstance(ext, RfiMaskExtractor) and (ext.nbeams, ext.nfreq, ext.nfreq_coarse, ext.nt_unpadded) == (B, C, C, T)
-    assert ctx.has_global('extracted_rfi_mask')
-    assert LEGACY_EXTRACT_KEY not in j['elements'][0]['sub_pipeline']['elements'][-1]
-
-    # The last one at the top level, after the sub-pipeline: full geometry.
-    j = {'class_name': 'pipeline', 'name': 'p',
-         'elements': [_legacy_sub([_legacy_clipper(), _legacy_counter('inner')]), _legacy_counter('outer')]}
-    chain = legacy_chain_from_json(j, *G)
-    PipelineContext(chain, plan)
-    ext = chain.transforms[-1]
-    assert isinstance(ext, RfiMaskExtractor) and (ext.nbeams, ext.nfreq, ext.nfreq_coarse, ext.nt_unpadded) == (B, F, C, T)
-    assert not any(isinstance(t, RfiMaskExtractor) for t in chain.transforms[0].transforms)
-
-    # None at all.
-    j = {'class_name': 'pipeline', 'name': 'p', 'elements': [_legacy_sub([_legacy_clipper()])]}
-    assert not PipelineContext(legacy_chain_from_json(j, *G), plan).has_global('extracted_rfi_mask')
-
-    # A lone mask_counter at the top level is the whole chain.
-    assert isinstance(legacy_chain_from_json(_legacy_counter('x'), *G), RfiMaskExtractor)
-
-
 # -------------------------------------------------------------------------------------------------
 
 
@@ -313,7 +255,7 @@ def test_rfi_mask_extractor(iteration=0, rng=None, verbose=False):
     """Tests extractors at random geometry, against the known mask at their position.
 
     There is an extractor in a plain Pipeline, and several with an RfiMaskPipeline. On iteration 0, also
-    the names, the yaml form, and the legacy json rule."""
+    the names and the yaml form."""
 
     try:
         import cupy as cp
@@ -331,4 +273,3 @@ def test_rfi_mask_extractor(iteration=0, rng=None, verbose=False):
     if iteration == 0:
         _check_names()
         _check_yaml()
-        _check_legacy_json()

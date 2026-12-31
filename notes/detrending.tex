@@ -214,8 +214,8 @@ Indeed, this is the hardest problem that we need to solve!
 I'd say we have some promising candidates for algorithms, but I wouldn't say we've 
 conclusively solved this problem yet.
 Our different prototype pipelines use different approaches.
-The {\tt fake-bonsai} pipeline measures the variance of the dedispersion output in the previous chunks, and compares it with
-a prediction. The {\tt cautious} pipeline only predicts it, from $N_{\rm out}$ and the variance map. The {\tt aspirational}
+The {\tt fake-bonsai} pipeline measures the variance of the dedispersion output in the previous chunks (4 seconds of data each), and
+compares it with a prediction. The {\tt cautious} pipeline only predicts it, from $N_{\rm out}$ and the variance map. The {\tt aspirational}
 pipeline also only predicts it, from $M$, $V$ and $W$.
 Some general considerations follow.
 
@@ -415,7 +415,7 @@ x = M W D_{MW} I .
 \end{equation}
 The weights in the fit are the ones that multiply the residual. So $\sum_f \phi(f)\, x_{ft} = 0$ for every frequency spline $\phi$ and
 every $t$, whatever $W$ is (Lemma 1(c) in \S\ref{sec:proj_def}). In particular, the sum of $x$ over the band is 0. With other
-weights, a part of the baseline could be left in this sum. If the fit fails, then the whole block counts as masked: $x = 0$, and the
+weights, a part of the baseline could be left in this sum. If the fit fails, then the whole chunk counts as masked: $x = 0$, and the
 snrmap weights know about it (\S\ref{sec:jd_stop}).
 
 {\bf Snrmap weights.} {\tt AspirationalSnrmapWeights} predicts the variance of every dedispersed output. Let $g$ be the good
@@ -437,7 +437,7 @@ with equal steps of delay. The constant $c_\beta$ (1.00 to 1.08) accounts for th
 
 The factor $q_\beta$ is the share of the noise that survives the detrender. For long pulses at low DM, it is much smaller than
 1. It depends on $W$, so we can't use a fixed variance map with a detrender, as in the {\tt cautious} pipeline. But the fast changes
-of the noise are already in $Y_\beta$. So we compute $q_\beta$ only once per block, as if $W$ and the noise were constant in time, and
+of the noise are already in $Y_\beta$. So we compute $q_\beta$ only once per chunk, as if $W$ and the noise were constant in time, and
 nothing were masked:
 \begin{equation}
 q_\beta = \frac{\big( L\, \bar W D_{\bar W}\, \bar N\, D_{\bar W}^T \bar W L^T \big)_{\beta\beta}}
@@ -446,7 +446,7 @@ q_\beta = \frac{\big( L\, \bar W D_{\bar W}\, \bar N\, D_{\bar W}^T \bar W L^T \
 \bar W^2 \bar N = \langle v \rangle .
 \label{eq:asp_q}
 \end{equation}
-Here, $L$ is the dedispersion transform, and $\langle\cdot\rangle$ is the average over the block. With weights that are constant in
+Here, $L$ is the dedispersion transform, and $\langle\cdot\rangle$ is the average over the chunk. With weights that are constant in
 time, the joint fit is just a time fit followed by a frequency fit, and $q_\beta$ follows from tables that only depend on the
 configuration. (The source file of the class {\tt DetrenderLossTable} has the formulas.) We only do this in the trees that start at DM 0,
 where we also don't let $q_\beta$ fall below half of its value for an ordinary beam. In the other trees, $q_\beta$ is closer to 1, and
@@ -658,7 +658,7 @@ $G^+$ is. $M D_{MN^{-1}} = M - MB_{MN^{-1}} = M - P$; $(M-P)^2 = M - MP - PM + P
 M - P$; and $(M - P)N = MN - PN$ is symmetric. $\square$
 
 {\bf Which detrenders are projections.} Our joint spline fit (\S\ref{sec:jd}) is a projection, and so is CHIME's time detrender (a
-degree-4 polynomial per 1024-sample chunk; it drops some chunks of a channel completely, which is the same as masking them). Not
+degree-4 polynomial per 1024-sample window; it drops some windows of a channel completely, which is the same as masking them). Not
 projections: a fit with a penalty, such as CHIME's frequency spline (its {\tt epsilon} is a penalty on the slope), a moving
 local fit, and any composition of two detrenders with general weights, such as CHIME's sequential
 pair $D_M^{(f)} D_M^{(t)}$ (time, then frequency).
@@ -726,14 +726,14 @@ subtracted from the frequency splines without changing the baseline. So $G_X = A
 $N_a N_b$ null directions. The coefficients $a_{fj}$, $b_{tk}$ are not unique, but the fitted baseline is unique at every
 good sample.
 
-{\bf Matching spline parameters to CHIME.} The old CHIME search fits a degree-4 polynomial in time, on chunks of 1024
+{\bf Matching spline parameters to CHIME.} The old CHIME search fits a degree-4 polynomial in time, on windows of 1024
 samples, and then a 6-bin cubic spline in frequency (\cfnotes{Back to 16K: applying the mask, and detrending}). The choice
 $h = 512$, $J_f = 6$ removes nearly the same modes:
 \begin{itemize}
 \item {\em Time.} We compare half-power frequencies: the angular frequency at which a detrender without a mask keeps half
   of the power of a sinusoid, averaged over time samples. It is $0.0122$ rad/sample for CHIME's polynomials, and 1\% higher
-  for our splines, averaged over a block of 4096 samples. In the first node interval of a block it is 5\% higher, because the
-  fit window starts only one node interval before the block (\S\ref{sec:jd_window}).
+  for our splines, averaged over a chunk of 4096 samples. In the first node interval of a chunk it is 5\% higher, because the
+  fit window starts only one node interval before the chunk (\S\ref{sec:jd_window}).
 \item {\em Frequency.} The splines with $J_f = 6$ span exactly the same functions of frequency as CHIME's 6-bin spline. The
   only difference is that CHIME's fit has a small penalty on the slope.
 \end{itemize}
@@ -830,9 +830,9 @@ since $n''$ is only needed at good samples and $n'$ at masked ones: $n'' = M\eps
   Lemma~1(b).) So $N$ can be estimated from the residual of a first fit with other weights, and the fit with weights
   $MN^{-1}$ can then run on that residual. This assumes that both fits use the same modes. If the solver drops different
   modes in the two fits, there can be a small error (\S\ref{sec:bd_dropped}).
-\item {\em Block boundaries.} Theorem~E is about a single fit. In a real-time search, each time block has its own fit, and a
-  dispersion track can cross several blocks. Then the variance can depend on the mask near a block boundary. The effect
-  is a few tenths of a percent or less, if the fits of consecutive blocks overlap as in \S\ref{sec:jd_window}
+\item {\em Chunk boundaries.} Theorem~E is about a single fit. In a real-time search, each chunk has its own fit, and a
+  dispersion track can cross several chunks. Then the variance can depend on the mask near a chunk boundary. The effect
+  is a few tenths of a percent or less, if the fits of consecutive chunks overlap as in \S\ref{sec:jd_window}
   (measurements in \S\ref{sec:mf_validation}).
 \end{itemize}
 
@@ -901,20 +901,20 @@ by substitution. In (\ref{eq:proj_reg}), $(M\Delta\hat P^T)_{ij} = M_i \Delta_i 
 \end{itemize}
 
 {\bf The lower limit in pirate.} {\tt CautiousDetrender} and {\tt MaskFillingJointDetrender} have an estimate $V_{ft}$ of the noise variance, one
-value per channel and 32 samples, and use
+value per channel and vbin, and use
 \begin{equation}
 \hat N_{ft} = \max\!\big(V_{ft},\ f_{\rm floor}\, \bar V\big) \quad \mbox{if } V_{ft} > 0 , \qquad
 \hat N_{ft} = \bar V \quad \mbox{if } V_{ft} = 0 , \qquad f_{\rm floor} = 0.02 .
 \label{eq:proj_floor}
 \end{equation}
-Here $\bar V$ is the median over channels of the estimates at the end of the block. (Only channels that have one, $V > 0$.) The parameter $f_{\rm
+Here $\bar V$ is the median over channels of the estimates at the end of the chunk. (Only channels that have one, $V > 0$.) The parameter $f_{\rm
 floor}$ is called {\tt mask\_fill\_variance\_floor} in the pipeline files. The reasons:
 \begin{itemize}
 \item {\em Most samples keep $\hat N = V$}, so that ${\cal F}$ is small. In six CHIME beams, 0--41 of the 16384
-  channels were below the limit in a block (on average 26 in the worst beam, none in the best).
+  channels were below the limit in a chunk (on average 26 in the worst beam, none in the best).
 \item {\em The weights stay in a range that float32 can handle.} No channel's weight is more than $1/f_{\rm floor} =
   50$ times that of a channel with the median variance. Factors of 30 and 100 were tested on real data, without new problems for the
-  solver. With a factor of 300 or more, some fits of a heavily masked block need more than 16 iterations.
+  solver. With a factor of 300 or more, some fits of a heavily masked chunk need more than 16 iterations.
 \item {\em $\hat N \ge V$}, so $2\hat N - V$ is positive, and can be the variance of $n''$.
 \item {\em A channel without an estimate} ($V_{ft} = 0$) can have good samples, if its first ones are in the
   postpadding. It gets a typical weight. The lower limit would give this unknown channel the {\em largest} weight.
@@ -970,14 +970,14 @@ kernel & variance removed by the fit (average) & min -- max of $U/\bar U$ & $7\s
 \bottomrule
 \end{tabular}
 \end{center}
-The minimum is at 0.2 and 0.8 of a node interval, the maximum midway. This is not special to our splines. CHIME's polynomials on 1024-sample chunks
+The minimum is at 0.2 and 0.8 of a node interval, the maximum midway. This is not special to our splines. CHIME's polynomials on 1024-sample windows
 are far worse (0.43--1.12 for the 64-sample kernel).
 
 After dedispersion, the effect averages out over channels, except at low DM. (For the full CHORD band, about 1/8 of it
-is left at DM 10. Narrow subbands need DM 100--250.) Our blocks add a second effect, with the period
-$N_u$ of the blocks: in the first node interval of each block, the fit removes a little more (\S\ref{sec:proj_splines}). In simulations
+is left at DM 10. Narrow subbands need DM 100--250.) Our chunks add a second effect, with the period
+$N_u$ of the chunks: in the first node interval of each chunk, the fit removes a little more (\S\ref{sec:proj_splines}). In simulations
 with {\tt MaskFillingJointDetrender} and no mask, the variance after dedispersion varies by at most 1.5\% (maximum over minimum, statistical errors
-included) with the position in the block, for DM $\le 10$ and widths up to 48 samples. If this ever matters, one can divide by $U$, from a table of $U$
+included) with the position in the chunk, for DM $\le 10$ and widths up to 48 samples. If this ever matters, one can divide by $U$, from a table of $U$
 against the position. By Theorem~E, such a table does not depend on the mask.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -999,7 +999,7 @@ and its GPU kernels are in {\tt JointSplineFitKernels.cu}. The function {\tt joi
 \item the RFI mask $M_{ft}$, which is 1 at the samples that are kept, and 0 at the others. It has a lower resolution in frequency: there are $N_r$
  mask channels, and each one covers $R_F = N_f/N_r$ consecutive frequency channels. ($R_F$ is 16 or 1.) In the equations, $M_{ft}$ is
  the mask after expanding it to $N_f$ channels;
-\item the weights $W_{ft} \ge 0$, one value for each channel and {\em segment} of 32 time samples. They are optional. Without weights, $W = 1$.
+\item the weights $W_{ft} \ge 0$, one value for each channel and vbin (32 time samples). They are optional. Without weights, $W = 1$.
 \end{itemize}
 
 {\bf The fit} is that of \S\ref{sec:proj_splines}, with $X = MW$. So it finds the coefficients $a_{fj}$ and $b_{tk}$ of the splines that minimize
@@ -1019,12 +1019,12 @@ x_{ft} = s_{ft} \times \begin{cases} d_{ft} - \mbox{fit}_{ft} & \mbox{at good sa
 \mbox{simulated noise of variance $V^{\rm fill}_{ft}$} & \mbox{at bad samples} \end{cases}
 \label{eq:jd_output}
 \end{equation}
-where ``fit'' is the sum of the splines. The scale $s$ and the variance $V^{\rm fill}$ have one value per channel and segment. If they are not given, then
+where ``fit'' is the sum of the splines. The scale $s$ and the variance $V^{\rm fill}$ have one value per channel and vbin. If they are not given, then
 $s = 1$ and $V^{\rm fill} = 0$. For example, $s = W$ gives $x = MW D_{MW}\, d$. There are two more options:
 \begin{itemize}
 \item {\em Noise in the fit.} The splines can be fitted to $d + n''$, where $n''$ is simulated noise with a given variance. The output is
  still $d$ minus the fit, without $n''$. This is what the mask filling needs, see Eq.\ (\ref{eq:proj_z2}).
-\item {\em Sum of squares.} The data don't change. Instead, $(d_{ft} - \mbox{fit}_{ft})^2$ is summed over the good samples of each segment.
+\item {\em Sum of squares.} The data don't change. Instead, $(d_{ft} - \mbox{fit}_{ft})^2$ is summed over the good samples of each vbin.
 \end{itemize}
 
 {\bf The fits that we make.} A detrender makes one to three fits, one after the other. Each fit works on the output of the one before. After the mask
@@ -1061,7 +1061,7 @@ symbol & name in the code & meaning & CHIME \\
 \midrule
 $N_f$ & {\tt nfreq} & frequency channels & 16384 (or 1024) \\
 $N_r$ & {\tt nfreq\_coarse} & mask channels & 1024 \\
-$N_u$ & {\tt nt\_unpadded} & time samples per block & 4096 (4.03 seconds) \\
+$N_u$ & {\tt nt\_unpadded} & time samples per chunk & 4096 (4.03 seconds) \\
 $N_p$ & {\tt nt\_postpadding} & time samples of postpadding & 1024 \\
 $h$ & {\tt nt\_node} & node spacing of the time splines, in samples & 512 \\
 $J_f$ & {\tt nfreq\_intervals} & intervals of the frequency splines & 6 \\
@@ -1077,12 +1077,12 @@ coefficients per channel and $N_b = 14$ frequency coefficients per time sample: 
 \begin{figure}[ht]
 \centering
 \begin{tikzpicture}[x=0.00158cm, y=1cm, font=\small]
-\def\win#1#2#3{ % start of the unpadded block, height, number of the block
+\def\win#1#2#3{ % start of the chunk, height, number of the chunk
   \draw[fill=gray!25] (#1-512,#2) rectangle (#1,#2+0.5);
   \draw[fill=blue!12] (#1,#2) rectangle (#1+4096,#2+0.5);
   \draw[fill=gray!8] (#1+4096,#2) rectangle (#1+5120,#2+0.5);
   \foreach \i in {-1,0,...,10} \draw[thin] (#1+512*\i,#2) -- (#1+512*\i,#2-0.09);
-  \node at (#1+2048,#2+0.25) {block #3: $N_u = 4096$};
+  \node at (#1+2048,#2+0.25) {chunk #3: $N_u = 4096$};
 }
 \win{0}{1.05}{$n$}
 \win{4096}{0}{$n+1$}
@@ -1091,15 +1091,15 @@ coefficients per channel and $N_b = 14$ frequency coefficients per time sample: 
 \draw[dashed, gray] (4096,1.55) -- (4096,-0.15);
 \draw[-{Stealth}] (-512,-0.4) -- (9216,-0.4) node[pos=0.5,below] {time};
 \end{tikzpicture}
-\caption{The fit windows of two consecutive blocks, with CHIME's values. The small ticks are the nodes of the time splines. The postpadding of block $n$
-is the beginning of block $n+1$, and the lookback of block $n+1$ is the end of block $n$. So two consecutive windows have 1536 samples in common.}
+\caption{The fit windows of two consecutive chunks, with CHIME's values. The small ticks are the nodes of the time splines. The postpadding of chunk $n$
+is the beginning of chunk $n+1$, and the lookback of chunk $n+1$ is the end of chunk $n$. So two consecutive windows have 1536 samples in common.}
 \label{fig:jd_window}
 \end{figure}
 
-{\bf The window} (Fig.\ \ref{fig:jd_window}). The data arrive in blocks of $N_u$ time samples. A transform gets a {\em padded} block: the block
-itself, then the first $N_p$ samples of the next one (the {\em postpadding}). The fit also uses the $h$ samples before the block
+{\bf The window} (Fig.\ \ref{fig:jd_window}). The data arrive in chunks of $N_u$ time samples. A transform gets a {\em padded} array: the chunk
+itself, then the first $N_p$ samples of the next one (the {\em postpadding}). The fit also uses the $h$ samples before the chunk
 (the {\em lookback}), which the transform has saved in its previous launch. So the window has $N_w = h + N_u + N_p$ samples. The output is written on
-the whole padded block. But its postpadding is not final, since these samples come again in the next block.
+the whole padded array. But its postpadding is not final, since these samples come again in the next chunk.
 
 {\bf Why there are samples on both sides.} The ends of a window are free ends of the splines, where the fit is poorly constrained. In a 1-d test
 without a mask (exact), we took the variance of a sum of 64 samples, relative to a fit of the whole stream. Near the start of a window without a
@@ -1107,7 +1107,7 @@ lookback, it drops to 0.27. If the value and the slope at the first node are kep
 lookback of 512 samples, it is 0.987--1.000. The postpadding does the same at the other end. This is why the code requires $N_p \ge h$.
 
 {\bf The persistent state} of a transform consists of arrays that keep their contents from launch to launch. For the fit, it has the raw data
-of the next lookback: the {\em input} of the present launch (intensity and mask) at the last $h$ samples of the unpadded block. For CHIME, this
+of the next lookback: the {\em input} of the present launch (intensity and mask) at the last $h$ samples of the chunk. For CHIME, this
 is 33.6 MB per beam. It is saved at the start of a launch, before anything overwrites the intensity.
 
 {\em Why the raw data?} The data enter the fit only through the sums
@@ -1121,8 +1121,8 @@ times smaller. But these sums contain the weights, and the weights of a sample c
 several fits, then the later ones need the output of the first one on the lookback, which can't be computed from the sums.
 
 {\bf The start of a stream.} In the beginning, the persistent state is zero, which means that the lookback is completely masked. Then the time splines at the
-first node have no good samples and are left out (\S\ref{sec:jd_dropped}), and the fit is that of the block alone. The launches must be consecutive
-blocks of one stream. A transform can't check this.
+first node have no good samples and are left out (\S\ref{sec:jd_dropped}), and the fit is that of the chunk and its postpadding alone. The launches must be consecutive
+chunks of one stream. A transform can't check this.
 
 \subsection{The normal equations}
 \label{sec:jd_normal}
@@ -1362,8 +1362,8 @@ why the kernels compute every function from its own four polynomial coefficients
 
 {\bf Bad samples.} The kernels never use the data there, not even multiplied by 0, since $0 \times {\rm NaN}$ is NaN.
 
-{\bf Results are not reproducible bit for bit.} Sums over channels use atomic additions of float32, whose order varies. In ordinary blocks, two
-runs on the same data differ by $4\times10^{-7}$ to $3\times10^{-6}$ of the rms of the output. In one of the hardest blocks that we know, it is $10^{-4}$ to $4\times10^{-3}$, and the number of iterations can
+{\bf Results are not reproducible bit for bit.} Sums over channels use atomic additions of float32, whose order varies. In ordinary chunks, two
+runs on the same data differ by $4\times10^{-7}$ to $3\times10^{-6}$ of the rms of the output. In one of the hardest chunks that we know, it is $10^{-4}$ to $4\times10^{-3}$, and the number of iterations can
 differ. So we always compare results with tolerances.
 
 \subsection{Stopping rules and failed fits}
@@ -1394,9 +1394,9 @@ correct}. More iterations ``to be safe'' are not safe. A tolerance of $10^{-5}$ 
 reached if the channels have large offsets. In ordinary data, 2 to 4 iterations are enough (\S\ref{sec:bd_early}).
 
 {\bf The guard.} In exact arithmetic, the ratio $p^T S p / p^T G_b p$ is between 0 and 1 (Proposition A(a)). If it is small, the data hardly
-constrain the direction $p$, and the step is large. With few good samples, this is the first sign that CG diverges (\S\ref{sec:bd_early}). In the blocks for which we chose the guard, the ratio fell from
+constrain the direction $p$, and the step is large. With few good samples, this is the first sign that CG diverges (\S\ref{sec:bd_early}). In the chunks for which we chose the guard, the ratio fell from
 0.05 to below $10^{-3}$ in about 3 iterations, while $\rho$ grew tenfold. With a guard at $10^{-3}$, it depended on rounding whether such a fit ended above or below the limit for a failure. About 3 of 9328
-blocks were lost for this reason, although their errors were small. With 0.03, there was no failure in 4392 repeated fits of these blocks. The price is that some fits stop earlier than necessary. In ordinary data, the guard doesn't matter.
+chunks were lost for this reason, although their errors were small. With 0.03, there was no failure in 4392 repeated fits of these chunks. The price is that some fits stop earlier than necessary. In ordinary data, the guard doesn't matter.
 
 {\bf Nothing to solve.} If the time fit alone explains the data (for example, if no sample is good), then $r_0$ consists of rounding errors, and CG would break
 down on it, although the result is right. Data with noise have a ratio $(\rho_0 / v^T G_b^- v)^{1/2}$ of $10^{-3}$ or more, and rounding errors about $10^{-6}$. (This is
@@ -1404,7 +1404,7 @@ not true if the channels have huge offsets, see \S\ref{sec:bd_rounding}.)
 
 {\bf The iteration limit.} All iterations are launched, whether they are needed or not, since the CPU doesn't wait for the GPU. The kernels of a beam
 that has stopped return at once. With the weights of the {\tt aspirational} pipeline and few good channels, a fit can still be converging after 16
-iterations. So the limit is 64 there, which costs 0.4 ms per block.
+iterations. So the limit is 64 there, which costs 0.4 ms per chunk.
 
 {\bf Flagged fits and failed fits.} A fit is {\em flagged} if it has not converged: because of the guard or the iteration limit, or because $r^T z$ was negative, infinite
 or NaN. The result is then the one of the last iteration. Often it is fine, since CG can get stuck just above the tolerance. So there is a second rule. A fit has {\em
@@ -1433,17 +1433,17 @@ above 0.3 & 572 & 97 (up to 7.5 times) & 4.7 \\
 mask, and the code sets it to 0 for this beam. Everything else follows:
 \begin{itemize}
 \item the output (\ref{eq:jd_output}) is 0, or noise if there is a $V^{\rm fill}$. The sum of squares is 0;
-\item a variance estimator sees a masked block, and keeps its last value;
-\item at the end of the launch, the mask of the saved lookback is set to 0, so the next block gets no lookback;
-\item if the transform has changed the data, then the RFI mask of the block is set to 0, too, so that later transforms know about it.
+\item a variance estimator sees a masked chunk, and keeps its last value;
+\item at the end of the launch, the mask of the saved lookback is set to 0, so the next chunk gets no lookback;
+\item if the transform has changed the data, then the RFI mask of the chunk and its postpadding is set to 0, too, so that later transforms know about it.
 \end{itemize}
-One NaN or infinity at a good sample is enough for a failure. Since the windows overlap, this can affect two blocks.
+One NaN or infinity at a good sample is enough for a failure. Since the windows overlap, this can affect two chunks.
 
 {\bf Counters.} Each transform counts, per beam and fit: the iterations ({\tt iteration\_counts}), the flagged and the failed fits ({\tt flag\_counts}, {\tt failed\_counts}), and the
-fits that reached the iteration limit ({\tt limit\_counts}). The {\tt manifest.json} of a run lists the blocks with flagged and with failed fits. (The saved
+fits that reached the iteration limit ({\tt limit\_counts}). The {\tt manifest.json} of a run lists the chunks with flagged and with failed fits. (The saved
 RFI mask is taken at the end of the RFI removal. So it doesn't show failed fits in the final detrend.)
 
-{\bf How often does a fit fail?} Never, in the 2911 blocks of our stored test runs. But the guard is no guarantee. In the hardest block that we know, the first fit of
+{\bf How often does a fit fail?} Never, in the 2911 chunks of our stored test runs. But the guard is no guarantee. In the hardest chunk that we know, the first fit of
 {\tt CautiousDetrender} failed in 4 of 1300 runs with the same data. Rounding decides.
 
 \subsection{The GPU kernels}
@@ -1493,7 +1493,7 @@ each kernel. The work arrays need about 108 MB per beam. This memory is shared w
 \subsection{Cost}
 \label{sec:jd_cost}
 
-These times are for one beam and one CHIME block of 4 seconds, on an L40S. The data are simulated noise. The mask has 10\% dead
+These times are for one beam and one CHIME chunk of 4 seconds, on an L40S. The data are simulated noise. The mask has 10\% dead
 channels, and 90\% good samples in the others. Every joint fit needs 3 iterations.
 \begin{center}
 \small
@@ -1516,7 +1516,7 @@ The first line consists of: lookback 0.23, setup 0.24, factor 0.07, pass 1 0.63,
 \item An additional iteration takes 0.06 ms at 16384 channels, and 0.15 ms at 1024 channels, where the kernels are simpler.
 \item A fit with weights is not slower than one without. (Without weights, the same kernels run with weights 1. A special version would gain nothing.) The
  third line is slower than the first one because of the limit of 64 iterations.
-\item CHORD's size (32768 channels, blocks of 2 seconds) was only tried with an earlier version of the kernels. It took 1.8 to 2.1 ms per beam and block, which would be 5 to 6\% of a GPU for 60
+\item CHORD's size (32768 channels, chunks of 2 seconds) was only tried with an earlier version of the kernels. It took 1.8 to 2.1 ms per beam and chunk, which would be 5 to 6\% of a GPU for 60
  beams.
 \end{itemize}
 
@@ -1531,11 +1531,11 @@ singular matrices, and drop much less than the kernels. So they can differ from 
 below twice the bound of the first corollary in \S\ref{sec:jd_solver}, plus a term for float32. The largest error was 0.37 times this limit. With difficult masks (dead channels, long gaps, staircases, few good
 samples), a fit that has not failed must not amplify the data. And if it has converged, then at most 5\% of a baseline may be left. The largest value was 0.8\%.
 
-{\bf Real data.} In ordinary blocks, the output differs from that of an exact fit by $3\times10^{-6}$ (rms, relative to the rms of the output) at 16384 channels,
+{\bf Real data.} In ordinary chunks, the output differs from that of an exact fit by $3\times10^{-6}$ (rms, relative to the rms of the output) at 16384 channels,
 and by $2\times10^{-5}$ at 1024. We also ran a complete pipeline with a float64 solver, on 5.7 hours of data from 19 CHIME beams. One in a million samples of the RFI mask changed, and the
 SNRs changed by $3\times10^{-4}$ (rms).
 
-{\bf Difficult blocks.} With few good samples, and with some unusual masks, the errors are much larger, and not every such case is flagged. This is the subject of
+{\bf Difficult chunks.} With few good samples, and with some unusual masks, the errors are much larger, and not every such case is flagged. This is the subject of
 \S\ref{sec:bd}.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -1551,8 +1551,8 @@ formulas for the choices that are not about fits. The following is the same for 
  weights, which would be wrong otherwise. The code checks this. (The detrender inside the RFI removal is separate.)
 \item The persistent state always includes the raw lookback, and the rule of \S\ref{sec:jd_stop} applies after a failed fit. Below, we say what comes in addition, and
  what the rule means for each class.
-\item ``Global arrays'' are shared by the transforms of a pipeline. They have one value per channel and segment of 32 samples. In the postpadding,
- $V$, $N_{\rm out}$ and the $W$ of the mask filler repeat their last value in the block, since these samples come again.
+\item ``Global arrays'' are shared by the transforms of a pipeline. They have one value per channel and vbin of 32 samples. In the postpadding,
+ $V$, $N_{\rm out}$ and the $W$ of the mask filler repeat their last value in the chunk, since these samples come again.
 \item For each class, there is a reference version in numpy (such as {\tt ReferenceCautiousDetrender}), which defines the operation, with exact fits.
 \end{itemize}
 
@@ -1573,18 +1573,18 @@ Without weights, $W = 1$.
 {\bf Fits.} One joint fit with weights $MW$. The output has the scale $s = W$, and bad samples are 0.
 
 {\bf Global arrays.} It reads $W$, if there are weights. (In a pipeline file, {\tt weights} is the name of the array, or {\tt null}.) This array covers the whole window, so it
-starts $h$ samples before the block.
+starts $h$ samples before the chunk.
 
 {\bf Persistent state.} Only the raw lookback. The weights of the lookback come from the global array. They can be different from those in the previous launch.
 
-{\bf After a failed fit.} The output is 0, and the RFI mask of the block is cleared. In the {\tt aspirational} pipeline, the snrmap weights then
-know that the block is empty. Inside the RFI removal, it means that all later transforms see a block that is completely masked.
+{\bf After a failed fit.} The output is 0, and the RFI mask is cleared. In the {\tt aspirational} pipeline, the snrmap weights then
+know that the chunk is empty. Inside the RFI removal, it means that all later transforms see a chunk that is completely masked.
 
 {\bf What is special.}
 \begin{itemize}
 \item The weights in the fit are the ones that multiply the residual. So $\sum_f \phi_k(f)\, x_{ft} = 0$ for every frequency spline and every $t$ (Lemma~1(c)). If they were different, a part of
  the baseline could be left in the sum over the band.
-\item It works for any weights, and knows nothing about noise variances. They can jump from one segment to the next.
+\item It works for any weights, and knows nothing about noise variances. They can jump from one vbin to the next.
 \end{itemize}
 
 \subsection{CautiousVarianceEstimator}
@@ -1592,18 +1592,18 @@ know that the block is empty. Inside the RFI removal, it means that all later tr
 
 {\bf Purpose.} The first step of the {\tt cautious} pipeline (\S\ref{ssec:cautious}): it estimates the noise variance $V$ of every channel. It doesn't change the data.
 
-{\bf What it computes.} The running average of the squared residual, over the good samples of the past. If ${\cal S}_1, \ldots, {\cal S}_n$ are the segments so far, then
+{\bf What it computes.} The running average of the squared residual, over the good samples of the past. If ${\cal S}_1, \ldots, {\cal S}_n$ are the vbins so far, then
 \begin{equation}
 V_f = \gamma\; \frac{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} \big( M D_M I \big)_{ft}^2}{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} M_{ft}} ,
 \qquad \gamma = 1.0044 , \quad \lambda = 0.00925 .
 \label{eq:det_cve}
 \end{equation}
-So the average is over about $1/\lambda$ segments, or 3.4 seconds. A channel that is masked keeps its last value. This is the estimator of bonsai (\cfnotes{The mask filler}),
+So the average is over about $1/\lambda$ vbins, or 3.4 seconds. A channel that is masked keeps its last value. This is the estimator of bonsai (\cfnotes{The mask filler}),
 apart from the factor $\gamma$ (see below).
 
-{\bf Fits.} One joint fit with weights $M$. Instead of an output, there is the sum of squares in every segment.
+{\bf Fits.} One joint fit with weights $M$. Instead of an output, there is the sum of squares in every vbin.
 
-{\bf Global arrays.} It creates $V$, which starts at the block. $V = 0$ means that there is no estimate yet.
+{\bf Global arrays.} It creates $V$, which starts with the chunk. $V = 0$ means that there is no estimate yet.
 
 {\bf Persistent state.} $V$, and the denominator in (\ref{eq:det_cve}), for every channel.
 
@@ -1633,11 +1633,11 @@ sequential fit with weights 1 to all samples.
 {\bf Global arrays.} It reads $V$, and creates $N_{\rm out}$.
 
 {\bf Persistent state.} The two running averages in $N_{\rm out}$, for every channel. And on the lookback: $V$, and the factor $(N_{\rm out}/\hat N)^{1/2}$. The factor
-can't be computed again in the next launch, since $\hat N$ depends on the median over channels, which is different for every block. But a sample must be multiplied by the same factor in both
+can't be computed again in the next launch, since $\hat N$ depends on the median over channels, which is different for every chunk. But a sample must be multiplied by the same factor in both
 launches that contain it.
 
-{\bf After a failed fit.} The block consists of simulated noise, detrended like the data, and the RFI mask is cleared. In the running averages, the good fraction $g$ is 0 for the whole block. So
-$N_{\rm out}$ decreases as if all channels had been masked, by a factor of 0.37 in a block of 4 seconds.
+{\bf After a failed fit.} The output consists of simulated noise, detrended like the data, and the RFI mask is cleared. In the running averages, the good fraction $g$ is 0 for the whole chunk. So
+$N_{\rm out}$ decreases as if all channels had been masked, by a factor of 0.37 in a chunk of 4 seconds.
 
 {\bf What is special.}
 \begin{itemize}
@@ -1653,7 +1653,7 @@ $N_{\rm out}$ decreases as if all channels had been masked, by a factor of 0.37 
 
 {\bf Purpose.} Variance estimation and final detrend of the {\tt fake-bonsai} pipeline, in one class (\S\ref{ssec:fake_bonsai}). The goal is {\em data with slowly varying weights}: the
 mask is irregular, but nothing after this transform needs it. The dedisperser gets data with weights $W$, which take at least 400 seconds to change by 1. Then the variance of the
-dedispersion output changes slowly, and can be measured from the previous blocks. Anything that makes $W$ jump would be an error of the design.
+dedispersion output changes slowly, and can be measured from the previous chunks. Anything that makes $W$ jump would be an error of the design.
 
 {\bf What it computes.}
 \begin{equation}
@@ -1661,7 +1661,7 @@ x = W D_W^{(f)} D_W^{(t)}\, \hat z , \qquad \mbox{with $\hat z$ as in (\ref{eq:d
 \label{eq:det_mf}
 \end{equation}
 $V$ and $W$ are bonsai's running estimates (\cfnotes{The mask filler}). $V$ is (\ref{eq:det_cve}), without the factor $\gamma$. $W$ follows the good fraction of the
-channel, but it moves by at most $7.9\times10^{-5}$ per segment.
+channel, but it moves by at most $7.9\times10^{-5}$ per vbin.
 
 {\bf Fits.} (1) A joint fit with weights $M$. Its residual takes the place of the data, and $V$ and $W$ are computed from it. (2) A joint fit with weights
 $M\hat N^{-1}$ and the noise $n''$. Bad samples get noise of variance $V$. (3) A sequential fit with weights $W$ to all samples. The output has the scale $s = W$.
@@ -1671,7 +1671,7 @@ $M\hat N^{-1}$ and the noise $n''$. Bad samples get noise of variance $V$. (3) A
 {\bf Persistent state.} $V$, its denominator, and $W$ for every channel, and their values on the lookback.
 
 {\bf After a failed fit.} The output is simulated noise, with the same detrending and the same weights as the data. So its variance is as expected, and $W$ still changes slowly. (If the output were 0, then
-the effective weights would jump to 0 for one block, and the snrmap weights wouldn't know.) After a failure in fit 1, $V$ keeps its value, and $W$ falls by 0.01 at most. After a
+the effective weights would jump to 0 for one chunk, and the snrmap weights wouldn't know.) After a failure in fit 1, $V$ keeps its value, and $W$ falls by 0.01 at most. After a
 failure in fit 2, $V$ and $W$ have already been updated, and are kept. The RFI mask is cleared.
 
 {\bf What is special.}
@@ -1688,19 +1688,19 @@ failure in fit 2, $V$ and $W$ have already been updated, and are kept. The RFI m
 
 Does the mask really leave no trace in the dedispersed data? The theorems are about a single fit, with the right variances. So this was measured with {\tt MaskFillingJointDetrender}.
 
-{\bf In simulations across several blocks.} Simulated noise, with the $V$ and $W$ of real beams, went through the transform twice: with a real mask, and with none. Then it was dedispersed. Let $R$ be
+{\bf In simulations across several chunks.} Simulated noise, with the $V$ and $W$ of real beams, went through the transform twice: with a real mask, and with none. Then it was dedispersed. Let $R$ be
 the ratio of the two variances of the output, for DM 1--300 and widths of 1--192 samples:
 \begin{itemize}
 \item In three stretches of real masks (1.7\%, 3.4\% and 27\% of the samples of live channels masked), $R$ is 1 within the errors at every DM and width. (The errors are 0.003--0.17\%.)
-\item Within 32 samples of a block boundary, there is one significant deviation: $R - 1 = 0.40 \pm 0.08\%$, at DM 1 and 192 samples, with 27\% masked.
+\item Within 32 samples of a chunk boundary, there is one significant deviation: $R - 1 = 0.40 \pm 0.08\%$, at DM 1 and 192 samples, with 27\% masked.
 \item For comparison: if the noise is put under the mask {\em after} detrending, then in the same stretch $R - 1$ is 49\% at DM 1 (width 1 sample), 34\% at DM 10 (8
  samples), 101\% at DM 30 and 18\% at DM 100 (48 samples). At DM 1--10 and widths of 48 and 192 samples, $R$ is between 5 and 60. The reason is that this noise has
  slow fluctuations, which the detrender has removed from the other samples.
 \end{itemize}
 
-{\bf In real data,} the variance of the SNR is 1 if its normalization is right. The table has medians over blocks of 7 CHIME beams. ``Extra masking'' is
+{\bf In real data,} the variance of the SNR is 1 if its normalization is right. The table has medians over chunks of 7 CHIME beams. ``Extra masking'' is
 the masked fraction, minus the recent average of the channels ($1-W$). With {\tt MaskFillingJointDetrender}, the
-variance doesn't change if a block is heavily masked:
+variance doesn't change if a chunk is heavily masked:
 \begin{center}
 \small
 \begin{tabular}{lllll}
@@ -1708,9 +1708,9 @@ variance doesn't change if a block is heavily masked:
  & \multicolumn{2}{l}{DM $< 13$} & \multicolumn{2}{l}{DM 13--52} \\
 extra masking & detrend, then fill & {\tt MaskFilling...} & detrend, then fill & {\tt MaskFilling...} \\
 \midrule
-less than 1\% (232 blocks) & 0.407 & 0.379 & 0.856 & 0.847 \\
-6--12\% (102 blocks) & 0.475 & 0.374 & 0.875 & 0.841 \\
-more than 25\% (22 blocks) & 0.740 & 0.370 & 1.010 & 0.860 \\
+less than 1\% (232 chunks) & 0.407 & 0.379 & 0.856 & 0.847 \\
+6--12\% (102 chunks) & 0.475 & 0.374 & 0.875 & 0.841 \\
+more than 25\% (22 chunks) & 0.740 & 0.370 & 1.010 & 0.860 \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -1742,8 +1742,8 @@ worse.
 \end{center}
 
 {\bf Test cases.} Names in typewriter are cases of the command {\tt pirate\_frb cfrb fit\_cases}. It runs our kernels on simulated data of CHIME's size, and prints a
-table. The masks {\tt few\_good\_samples\_1} to {\tt \_6} are final RFI masks of difficult blocks, and the others are synthetic. (The source file {\tt fit\_cases.py} says how they are made.) We also use
-real data: three ordinary blocks, six difficult ones, and eight blocks with a simulated bright source or with artificial gaps. The weights are inverse noise variances (nearly, in the real blocks).
+table. The masks {\tt few\_good\_samples\_1} to {\tt \_6} are final RFI masks of difficult chunks, and the others are synthetic. (The source file {\tt fit\_cases.py} says how they are made.) We also use
+real data: three ordinary chunks, six difficult ones, and eight chunks with a simulated bright source or with artificial gaps. The weights are inverse noise variances (nearly, in the real chunks).
 
 {\bf Two kinds of error.} We compare three fits: that of the kernels; the exact one, in float64; and a fit in float64 that drops the same splines as the kernels. The difference between the
 first and the third is the error of the {\em solver}. The difference between the third and the exact fit is the effect of the {\em dropped} splines.
@@ -1780,20 +1780,20 @@ $10^{-4}$, or that no spline is dropped.
 \label{sec:bd_early}
 
 {\bf What happens.} If few samples are good, or if they form an unusual pattern, then the two families of splines are nearly parallel on the good samples ($\mu$ in Proposition~A is tiny), and
-CG converges slowly. In float64, the difficult real blocks need between 24 and more than 400 iterations. In float32, CG can't go on for so long, since the rounding errors
+CG converges slowly. In float64, the difficult real chunks need between 24 and more than 400 iterations. In float32, CG can't go on for so long, since the rounding errors
 grow. An example is {\tt few\_good\_samples\_4}. Without the guard, float32 follows float64 for about 24 iterations, down to $\rho = 3\times10^{-5}$. Then
 $\rho$ rises again, to $10^{-2}$ after 36. The guard has to stop CG before this happens, and it stops this fit after 14.
 
-{\bf How large it is.} In the difficult real blocks, the error of the solver is 0.0025 (rms) and 0.3 at the worst sample. But neighboring samples have similar errors. So it
-averages out less than the noise: for sums over 1/8 of the band and 64 samples, it is up to 2\% of the noise, and up to 6\% in the blocks with artificial gaps. After the detrending, there is less noise in such a sum. Compared to
-what is left of it, the error in a subband of our search is 7\% in the hardest real block, and up to 24\% with artificial gaps. The sum over the full band is better, with an error of at most 2\% of the noise.
+{\bf How large it is.} In the difficult real chunks, the error of the solver is 0.0025 (rms) and 0.3 at the worst sample. But neighboring samples have similar errors. So it
+averages out less than the noise: for sums over 1/8 of the band and 64 samples, it is up to 2\% of the noise, and up to 6\% in the chunks with artificial gaps. After the detrending, there is less noise in such a sum. Compared to
+what is left of it, the error in a subband of our search is 7\% in the hardest real chunk, and up to 24\% with artificial gaps. The sum over the full band is better, with an error of at most 2\% of the noise.
 
-{\bf On which data.} What matters most is how many samples are good. (About 52\% is normal for CHIME.) In 2161 blocks of real data, with the weights of the {\tt aspirational} pipeline:
+{\bf On which data.} What matters most is how many samples are good. (About 52\% is normal for CHIME.) In 2161 chunks of real data, with the weights of the {\tt aspirational} pipeline:
 \begin{center}
 \small
 \begin{tabular}{l r r r r}
 \toprule
-good samples & blocks & iterations: median & largest & stopped before convergence \\
+good samples & chunks & iterations: median & largest & stopped before convergence \\
 \midrule
 more than 50\% & 1859 & 3 & 9 & none \\
 40 to 50\% & 250 & 4.5 & 18 & 1\% \\
@@ -1804,13 +1804,13 @@ less than 35\% & 35 & 15 & 24 & 86\% \\
 \end{center}
 So this is rare in our data, but in strong RFI it is the rule.
 
-{\bf What protects us.} The guard keeps the errors from growing further. If $\rho > 0.01$ in the end, then the fit has failed, and the block is masked (\S\ref{sec:jd_stop}).
-Otherwise, the result is used as it is. The fit is flagged, and {\tt manifest.json} has a list of these blocks.
+{\bf What protects us.} The guard keeps the errors from growing further. If $\rho > 0.01$ in the end, then the fit has failed, and the chunk is masked (\S\ref{sec:jd_stop}).
+Otherwise, the result is used as it is. The fit is flagged, and {\tt manifest.json} has a list of these chunks.
 
 {\bf How to reproduce it.} {\tt few\_good\_samples\_1} to {\tt \_6}, {\tt staircase}, {\tt coarse\_staircase}, {\tt diagonal\_band}. For other masks and real data, there is the option {\tt --window FILE}.
 
-{\bf Ideas for a cure.} We tried two. (1) A guard of 0.003 instead of 0.03. This is much better in some blocks: one of them (whose mask is {\tt few\_good\_samples\_6}) then converges
-after 63 iterations. In others, it is worse: the hardest real block failed in 34 of 40 runs. (2) A second fit, to the output of the first one. Here, it gains little, mostly less than a factor of 2. We haven't tried
+{\bf Ideas for a cure.} We tried two. (1) A guard of 0.003 instead of 0.03. This is much better in some chunks: one of them (whose mask is {\tt few\_good\_samples\_6}) then converges
+after 63 iterations. In others, it is worse: the hardest real chunk failed in 34 of 40 runs. (2) A second fit, to the output of the first one. Here, it gains little, mostly less than a factor of 2. We haven't tried
 float64 in a part of the iteration, a better preconditioner, or to go back to the iteration with the smallest $\rho$ if CG diverges.
 
 \subsection{The solver has converged, but not well enough}
@@ -1821,14 +1821,14 @@ baseline is left, although the fit has converged after a few iterations. {\em No
 
 {\bf How large it is.} 0.04 noise rms are left of a baseline of about 10. It is proportional to the size of the baseline.
 
-{\bf On which data.} In the ordinary real blocks, at most 0.008 is left of the same baseline. In the difficult blocks in which all fits had converged, it is up to 0.14.
+{\bf On which data.} In the ordinary real chunks, at most 0.008 is left of the same baseline. In the difficult chunks in which all fits had converged, it is up to 0.14.
 
 {\bf What protects us.} Only the tolerance.
 
 {\bf How to reproduce it.} {\tt linked\_blocks} and {\tt interval\_edges}, column ``leak''.
 
 {\bf Ideas for a cure.} We tried two. (1) A tolerance of $10^{-5}$ reduces the leak by a factor of 4 to 20, for at most one more iteration. But rounding errors are of this size, so more fits are flagged without a reason. (2) A second fit, to
-the output of the first one, is much better: the leak falls to 0.001 in {\tt interval\_edges} and to 0.0002 in {\tt linked\_blocks}, and in ordinary real blocks the error of the solver becomes 10 times smaller. In exact
+the output of the first one, is much better: the leak falls to 0.001 in {\tt interval\_edges} and to 0.0002 in {\tt linked\_blocks}, and in ordinary real chunks the error of the solver becomes 10 times smaller. In exact
 arithmetic, it would change nothing (``Detrending twice'' in \S\ref{sec:proj_fill}). It would cost about as much time as the first fit.
 
 \subsection{Splines that are dropped, by design}
@@ -1837,15 +1837,15 @@ arithmetic, it would change nothing (``Detrending twice'' in \S\ref{sec:proj_fil
 {\bf What happens.} The kernels leave out splines that only a few good samples constrain (\S\ref{sec:jd_dropped}). The exact fit keeps them, and mostly uses them to fit the noise of
 these samples. Both are valid projections. With fewer splines, a little more noise is left.
 
-{\bf How large it is.} Where this happens, it is the largest difference from the exact fit at single samples: 1 to 3 noise rms in the test cases, and up to 2 in the difficult blocks. In {\tt interval\_edges}, one part
+{\bf How large it is.} Where this happens, it is the largest difference from the exact fit at single samples: 1 to 3 noise rms in the test cases, and up to 2 in the difficult chunks. In {\tt interval\_edges}, one part
 of the band has only a few good samples, and even the sum over this part changes by 0.33 of its noise.
 
 {\bf Two fits can drop different splines.} {\tt MaskFillingJointDetrender} makes two fits with different weights. If the first one removes a spline that the second one drops, then the noise in this spline is
 not replaced correctly, and the variance depends on the mask. In a small example (64 channels, of which only 16 are good for 16 samples), the variance of single channels was between 0.56 and 1.71 times the right value at these samples. The opposite case
 does no harm.
 
-{\bf On which data.} In the ordinary blocks, no spline is dropped (except those without any good sample). In the hardest real block (8\% good samples), it happens to frequency splines at a third of all time samples. At 1\% of the time samples, two fits with the weights $M$ and
-$M\hat N^{-1}$ would drop different ones. In five other difficult real blocks, there was no such sample.
+{\bf On which data.} In the ordinary chunks, no spline is dropped (except those without any good sample). In the hardest real chunk (8\% good samples), it happens to frequency splines at a third of all time samples. At 1\% of the time samples, two fits with the weights $M$ and
+$M\hat N^{-1}$ would drop different ones. In five other difficult real chunks, there was no such sample.
 
 {\bf What protects us.} Proposition~F limits what is left of the baseline. Nothing prevents that two fits drop different splines, but this only affects the time samples where it happens.
 
@@ -1905,7 +1905,7 @@ Symbol & Meaning & \S \\
 $d$, $d_{ft}$ & one beam's data, as a vector or as an array (channel $f$, time sample $t$); $I$ in the pipelines & \ref{sec:proj_notation} \\
 $\eta$, $N$ & the noise of $d$; its covariance, diagonal and positive & \ref{sec:proj_notation} \\
 $M$, $M_{ft}$ & RFI mask, diagonal; 1 = kept, 0 = masked & \ref{sec:proj_notation} \\
-$W$ & weights, $W \ge 0$, one value per channel and 32 samples & \ref{sec:jd_overview} \\
+$W$ & weights, $W \ge 0$, one value per channel and vbin (32 samples) & \ref{sec:jd_overview} \\
 $X$ & weighting of a fit, diagonal: $M W$ in general, for example $MN^{-1}$. Good samples have $X > 0$ & \ref{sec:proj_notation} \\
 $A = (A_t, A_f)$, $G_X$ & modes (columns), time and frequency; weighted Gram matrix $A^T X A$ & \ref{sec:proj_def} \\
 $B_X$, $D_X$ & baseline operator; detrending operator $1 - B_X$ & \ref{sec:proj_notation} \\
@@ -1920,8 +1920,8 @@ ${\cal L}$ & any fixed linear map applied to $z$ & \ref{sec:proj_fill} \\
 ${\cal O}$ & the outer operator, applied after the mask fill & \ref{sec:pipeline} \\
 $R$ & variance of an output of ${\cal L}$, divided by its value without a mask & \ref{sec:proj_fill} \\[4pt]
 \multicolumn{3}{l}{\em Pipelines} \\[2pt]
-$V_{ft}$ & estimated noise variance, one value per channel and 32 samples & \ref{sec:pipeline}, \ref{sec:det} \\
-$N_{\rm out}$, $g$ & variance that the {\tt cautious} pipeline gives to each channel; good fraction of 32 samples & \ref{ssec:cautious} \\
+$V_{ft}$ & estimated noise variance, one value per channel and vbin & \ref{sec:pipeline}, \ref{sec:det} \\
+$N_{\rm out}$, $g$ & variance that the {\tt cautious} pipeline gives to each channel; good fraction of a vbin & \ref{ssec:cautious} \\
 $\sigma$, $v_f$, $Y_\beta$, $q_\beta$ & {\tt aspirational} pipeline: relative error of $V$; variance of $MWI$; its sum along the sweep; share that survives the detrender & \ref{ssec:aspirational} \\[4pt]
 \multicolumn{3}{l}{\em Splines and window} \\[2pt]
 $H_0..H_3$ & cubic Hermite functions & \ref{sec:proj_splines} \\
@@ -1930,7 +1930,7 @@ $a_{fj}$, $b_{tk}$ & time coefficients per channel; frequency coefficients per t
 $h$, $J_t$, $N_a$ & time samples between two nodes ({\tt nt\_node}); time intervals of the window; $2(J_t+1)$ & \ref{sec:proj_splines} \\
 $J_f$, $h_f$, $N_b$ & frequency intervals ({\tt nfreq\_intervals}); $N_f/J_f$; $2(J_f+1)$ & \ref{sec:proj_splines} \\
 $N_f$, $N_r$, $R_F$ & channels, mask channels, $N_f/N_r$ (16 or 1) & \ref{sec:jd_overview} \\
-$N_u$, $N_p$, $N_w$ & samples of the block, of the postpadding, and of the window ($h + N_u + N_p$) & \ref{sec:jd_window} \\
+$N_u$, $N_p$, $N_w$ & samples of the chunk, of the postpadding, and of the window ($h + N_u + N_p$) & \ref{sec:jd_window} \\
 $s$, $V^{\rm fill}$ & scale of the output; variance of the noise at bad samples & \ref{sec:jd_overview} \\[4pt]
 \multicolumn{3}{l}{\em Solver} \\[2pt]
 $u$, $v$ & $A_t^T X d$, $A_f^T X d$ & \ref{sec:jd_window} \\

@@ -12,9 +12,9 @@ good sample and 0 at a masked one, repeated over the r channels.
 
 The transform's main behaviour is its conditioning GATE (see the reference's class
 docstring): at the production setting it masks any row whose good samples form a contiguous
-run shorter than about half the chunk, and leaves that row's intensity alone. The gate depends
+run shorter than about half the window, and leaves that row's intensity alone. The gate depends
 on the mask alone, so it is decided once per row of the mask. So the masks drawn here are
-dominated by contiguous good runs of 30-90% of the chunk, which straddle the gate for every
+dominated by contiguous good runs of 30-90% of the window, which straddle the gate for every
 degree, and the gate decision is checked first, as a sandwich: a row the float64 reference
 puts clearly on one side must land there on the GPU, and only rows within a roundoff band of
 the threshold may go either way (GATE_BAND). In half of the draws, epsilon is the smallest
@@ -25,7 +25,7 @@ Beyond the float comparison, several properties hold BITWISE and are asserted as
 run-to-run reproducibility; ``warps_per_block`` is a pure occupancy knob; the r channels that
 share a mask channel are fit exactly as if each had a mask channel of its own (the same
 transform at r = 1 with the mask repeated), which pins down the rows near the threshold too;
-rows are independent of each other and of which chunk they sit in; and the intensity at a
+rows are independent of each other and of which window they sit in; and the intensity at a
 masked sample (NaN, infinities, large numbers) changes nothing at a good sample.
 
 WHAT THIS FILE CANNOT ESTABLISH: a misreading of the old kernel would pass every check
@@ -45,7 +45,7 @@ from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
 # The production chain's three instances are one configuration, (polydeg, epsilon,
-# nt_chunk). The port sees it with a {0,1} mask. The old code saw it with count-valued weights
+# nt_window). The port sees it with a {0,1} mask. The old code saw it with count-valued weights
 # in the 16x-downsampled sub-pipelines, and the spot check draws those too. Drawn often, so a
 # run spends its iterations where the port will.
 PRODUCTION_CONFIGS = [(4, 0.01, 1024, 'counts'), (4, 0.01, 1024, 'binary')]
@@ -85,7 +85,7 @@ WARP_COUNTS = [4, 8, 16]
 # float32 and unequilibrated, to the same bracket. At the production configuration, for the
 # deciding pivot of a live run near the crossing, the second term is 1e-4 to a few 1e-3
 # against a first term of 2e-4: a live run lands in the band when its length is within a few
-# samples of the crossing (a few tens for a run at an end of the chunk). At small epsilon and
+# samples of the crossing (a few tens for a run at an end of the window). At small epsilon and
 # high degree, where float32 cannot decide, half of a draw's rows can. The coverage report
 # tracks the band fraction. Same construction as stage2_bracket() in test_std_dev_clipper.py:
 # a bracket, because the old code is float32 too.
@@ -140,32 +140,32 @@ TOL_ALL = 64.0
 
 
 def random_config(rng, binary=False):
-    """Draw (polydeg, epsilon, nt_chunk, weight kind, warps_per_block).
+    """Draw (polydeg, epsilon, nt_window, weight kind, warps_per_block).
 
     Production values 40% of the time; otherwise polydeg 0..8, epsilon log-uniform over
-    1e-4..0.3, nt_chunk a multiple of 64 from 64 to 1024 (log-uniform, so short chunks --
+    1e-4..0.3, nt_window a multiple of 64 from 64 to 1024 (log-uniform, so short windows --
     where a warp's lanes hold two or four samples each -- are common). A weight kind of
     None means "mix the patterns per row" (random_weights()); the production draws pin
     their own, which is 'binary' if 'binary' is True (the weights an RFI mask can express).
     """
     W = int(rng.choice(WARP_COUNTS))
     if rng.uniform() < 0.4:
-        (polydeg, epsilon, nt_chunk, kind) = PRODUCTION_CONFIGS[rng.integers(len(PRODUCTION_CONFIGS))]
-        return (polydeg, epsilon, nt_chunk, ('binary' if binary else kind), W)
+        (polydeg, epsilon, nt_window, kind) = PRODUCTION_CONFIGS[rng.integers(len(PRODUCTION_CONFIGS))]
+        return (polydeg, epsilon, nt_window, ('binary' if binary else kind), W)
 
     polydeg = int(rng.integers(0, 9))
     epsilon = float(10.0 ** rng.uniform(-4.0, np.log10(0.3)))
-    nt_chunk = 64 * int(np.exp(rng.uniform(0.0, np.log(16.0))) + 0.5)
-    nt_chunk = int(np.clip(nt_chunk, 64, 1024))
-    return (polydeg, epsilon, nt_chunk, None, W)
+    nt_window = 64 * int(np.exp(rng.uniform(0.0, np.log(16.0))) + 0.5)
+    nt_window = int(np.clip(nt_window, 64, 1024))
+    return (polydeg, epsilon, nt_window, None, W)
 
 
 def random_geometry(rng):
-    """Draw (M, nfreq, nchunk): rows are independent, so nfreq stays small."""
+    """Draw (M, nfreq, nwindow): rows are independent, so nfreq stays small."""
     M = int(rng.integers(1, 4))
     nfreq = int(rng.integers(1, 49))
-    nchunk = int(rng.integers(1, 4))
-    return (M, nfreq, nchunk)
+    nwindow = int(rng.integers(1, 4))
+    return (M, nfreq, nwindow)
 
 
 def weight_row(rng, n, N, kind, base=None, binary=False):
@@ -179,7 +179,7 @@ def weight_row(rng, n, N, kind, base=None, binary=False):
       live_run     one of the above with all weight OUTSIDE a contiguous run of length
                    0.3-0.9 n set to zero, so the weighted samples ARE that run: the
                    production mask geometry, and the pattern that straddles the gate (a
-                   run of about half the chunk at degree 4)
+                   run of about half the window at degree 4)
       gap          ones or binary with an interior zero gap of 0.3-0.8 n and data on both
                    sides: usually passes the gate, and makes the fit extrapolate
       sparse       k isolated weighted samples, k in 1..N+3: exactly singular for k <= N-1
@@ -330,10 +330,10 @@ def _run_gpu(cp, det, ctx, intensity, good):
 
 
 def random_geometry_r(rng):
-    """Draw (M, nfreq, nfreq_coarse, nchunk), with r = nfreq/nfreq_coarse in {1, 2, 3, 16}."""
-    (M, nfreq_coarse, nchunk) = random_geometry(rng)
+    """Draw (M, nfreq, nfreq_coarse, nwindow), with r = nfreq/nfreq_coarse in {1, 2, 3, 16}."""
+    (M, nfreq_coarse, nwindow) = random_geometry(rng)
     r = int(rng.choice([1, 2, 3, 16]))
-    return (M, r * nfreq_coarse, nfreq_coarse, nchunk)
+    return (M, r * nfreq_coarse, nfreq_coarse, nwindow)
 
 
 def epsilon_at_threshold(rng, ref, good):
@@ -358,11 +358,11 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
 
     rng = _default_rng(rng)
 
-    (polydeg, epsilon, nt_chunk, kind, W) = random_config(rng, binary=True)
-    (M, nfreq, nfreq_coarse, nchunk) = random_geometry_r(rng)
+    (polydeg, epsilon, nt_window, kind, W) = random_config(rng, binary=True)
+    (M, nfreq, nfreq_coarse, nwindow) = random_geometry_r(rng)
     r = nfreq // nfreq_coarse
-    T = nchunk * nt_chunk
-    ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_chunk)
+    T = nwindow * nt_window
+    ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_window)
 
     # A mask from the reference's patterns. In a quarter of the draws, it is also ANDed with
     # testutils.random_good_samples(): the first draw picks half of the draws, and in half of
@@ -375,34 +375,34 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     if at_threshold:
         e = epsilon_at_threshold(rng, ref, good)
         (epsilon, at_threshold) = (epsilon, False) if (e is None) else (e, True)
-        ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_chunk)
+        ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_window)
 
     fine = np.repeat(good, r, axis=1)                       # the mask at the intensity's resolution
     noise = random_noise_level(rng)
     clean = random_intensity(rng, ref, (M, nfreq, T), noise)
     (intensity, junk, rows_nan) = inject_nans(rng, ref, clean, fine)
-    tag = (f'(polydeg={polydeg}, epsilon={epsilon:.6g}, nt_chunk={nt_chunk}, kind={kind}, W={W},'
-           f' M={M}, nfreq={nfreq}, nfreq_coarse={nfreq_coarse}, nchunk={nchunk}, at_threshold={at_threshold})')
+    tag = (f'(polydeg={polydeg}, epsilon={epsilon:.6g}, nt_window={nt_window}, kind={kind}, W={W},'
+           f' M={M}, nfreq={nfreq}, nfreq_coarse={nfreq_coarse}, nwindow={nwindow}, at_threshold={at_threshold})')
 
-    det = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_chunk, W)
+    det = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_window, W)
     ctx = make_context(det, make_plan(M, nfreq, nfreq_coarse, T))
     assert ctx.scratch_nbytes > 0
     (gi, good_out) = _run_gpu(cp, det, ctx, intensity, good)
 
     def rows(a):
-        return a.reshape(a.shape[0], a.shape[1], nchunk, nt_chunk)
+        return a.reshape(a.shape[0], a.shape[1], nwindow, nt_window)
 
     # ---- The gate, as a sandwich (see GATE_BAND), per row of the mask.
     (surely_masked, surely_passed, in_band) = gate_bracket(ref, good.astype(np.float32))
 
-    gpu_masked = ~rows(good_out).any(axis=3)                            # (M, nfreq_coarse, nchunk)
+    gpu_masked = ~rows(good_out).any(axis=3)                            # (M, nfreq_coarse, nwindow)
     gpu_same = (rows(good_out) == rows(good)).all(axis=3)
-    i_same = _same(rows(gi), rows(intensity)).all(axis=3)              # (M, nfreq, nchunk)
-    i_same_all = i_same.reshape(M, nfreq_coarse, r, nchunk).all(axis=2)
+    i_same = _same(rows(gi), rows(intensity)).all(axis=3)              # (M, nfreq, nwindow)
+    i_same_all = i_same.reshape(M, nfreq_coarse, r, nwindow).all(axis=2)
 
     assert not (good_out & ~good).any(), f'a masked sample became good {tag}'
     assert (gpu_masked | gpu_same).all(), f'a row of the mask is neither cleanly masked nor unchanged {tag}'
-    assert i_same_all[gpu_masked & good.reshape(M, nfreq_coarse, nchunk, nt_chunk).any(axis=3)].all(), \
+    assert i_same_all[gpu_masked & good.reshape(M, nfreq_coarse, nwindow, nt_window).any(axis=3)].all(), \
         f'the intensity of a row that the gate masked was modified {tag}'
     assert gpu_masked[surely_masked].all(), f'a row the gate must fail was not masked {tag}'
     assert gpu_same[surely_passed].all(), f'a row the gate must pass was masked {tag}'
@@ -410,14 +410,14 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     # ---- The fit, on rows both sides let through, excluding the row with a NaN at a good
     # sample. The reference gets the mask as weights, at the intensity's resolution.
     weights = fine.astype(np.float32)
-    passed = np.repeat(surely_passed, r, axis=1) & ~rows_nan            # (M, nfreq, nchunk)
+    passed = np.repeat(surely_passed, r, axis=1) & ~rows_nan            # (M, nfreq, nwindow)
     (rmin, lmin) = (np.repeat(x, r, axis=1) for x in ref.conditioning(good.astype(np.float32)))
     # (The reference multiplies an infinity at a masked sample by zero before it selects, and a
     # junk sample of a fitted row is junk minus the fit: harmless warnings, silenced here.)
     with np.errstate(invalid='ignore', over='ignore'):
         model = ref.fit(intensity, weights)
         resid = intensity.astype(np.float64) - model
-        diff = np.abs(rows(gi).astype(np.float64) - rows(resid))       # (M, nfreq, nchunk, n)
+        diff = np.abs(rows(gi).astype(np.float64) - rows(resid))       # (M, nfreq, nwindow, n)
     eps32 = np.finfo(np.float32).eps
     err_w = err_a = 0.0
     if passed.any():
@@ -446,7 +446,7 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     (gi2, good2) = _run_gpu(cp, det, ctx, intensity, good)
     assert _same(gi2, gi).all() and np.array_equal(good2, good_out), f'not reproducible {tag}'
     W2 = WARP_COUNTS[(WARP_COUNTS.index(W) + 1 + int(rng.integers(3))) % len(WARP_COUNTS)]
-    det2 = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_chunk, W2)
+    det2 = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_window, W2)
     ctx2 = make_context(det2, make_plan(M, nfreq, nfreq_coarse, T))
     (gi2, good2) = _run_gpu(cp, det2, ctx2, intensity, good)
     assert _same(gi2, gi).all() and np.array_equal(good2, good_out), f'warps_per_block {W} vs {W2} differ {tag}'
@@ -454,7 +454,7 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     # ---- The r channels that share a mask channel are fit exactly as if each had a mask channel
     # of its own. This holds bit for bit, near the threshold of the gate too.
     if r > 1:
-        det1 = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_chunk, W)
+        det1 = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_window, W)
         ctx1 = make_context(det1, make_plan(M, nfreq, nfreq, T))
         (gi2, good2) = _run_gpu(cp, det1, ctx1, intensity, fine)
         assert _same(gi2, gi).all(), f'the intensity at r={r} differs from r=1 with the mask repeated {tag}'
@@ -467,20 +467,20 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     fperm = (r * perm[:, None] + np.arange(r)).reshape(-1)
     flat_i = np.ascontiguousarray(intensity.reshape(M * nfreq, T)[fperm][None])
     flat_g = np.ascontiguousarray(good.reshape(M * nfreq_coarse, T)[perm][None])
-    det_flat = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_chunk, W)
+    det_flat = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_window, W)
     ctx_flat = make_context(det_flat, make_plan(1, M * nfreq, M * nfreq_coarse, T))
     (gi2, good2) = _run_gpu(cp, det_flat, ctx_flat, flat_i, flat_g)
     assert _same(gi2[0], gi.reshape(M * nfreq, T)[fperm]).all() and \
         np.array_equal(good2[0], good_out.reshape(M * nfreq_coarse, T)[perm]), f'rows are not independent {tag}'
 
-    # ---- Chunks are independent: the first chunk alone gives the same answer.
-    if nchunk > 1:
-        det_c0 = GpuPolynomialDetrender(make_params(nt_chunk, 0), polydeg, epsilon, nt_chunk, W)
-        ctx_c0 = make_context(det_c0, make_plan(M, nfreq, nfreq_coarse, nt_chunk))
-        (gi2, good2) = _run_gpu(cp, det_c0, ctx_c0, np.ascontiguousarray(intensity[:, :, :nt_chunk]),
-                                np.ascontiguousarray(good[:, :, :nt_chunk]))
-        assert _same(gi2, gi[:, :, :nt_chunk]).all() and np.array_equal(good2, good_out[:, :, :nt_chunk]), \
-            f'chunk 0 alone differs from chunk 0 of the full launch {tag}'
+    # ---- Windows are independent: the first window alone gives the same answer.
+    if nwindow > 1:
+        det_w0 = GpuPolynomialDetrender(make_params(nt_window, 0), polydeg, epsilon, nt_window, W)
+        ctx_w0 = make_context(det_w0, make_plan(M, nfreq, nfreq_coarse, nt_window))
+        (gi2, good2) = _run_gpu(cp, det_w0, ctx_w0, np.ascontiguousarray(intensity[:, :, :nt_window]),
+                                np.ascontiguousarray(good[:, :, :nt_window]))
+        assert _same(gi2, gi[:, :, :nt_window]).all() and np.array_equal(good2, good_out[:, :, :nt_window]), \
+            f'window 0 alone differs from window 0 of the full launch {tag}'
 
     # ---- The intensity at a masked sample changes nothing at a good sample (the deliberate
     # departure from the old code): put zeros there instead, and compare at the good samples.

@@ -20,23 +20,23 @@ namespace chimefrb {
 // also makes the simulated noise, and multiplies by the factor sqrt(N_out/Nhat). The noise model of the first fit is in
 // MaskFillKernels.cu. The only kernel here computes N_out, and the factor.
 //
-// A "segment" is 32 samples: V, N_out and the factor have one value per channel and segment.
+// A "vbin" is 32 samples in time: V, N_out and the factor have one value per channel and vbin.
 
 
-// Warp = one channel of one beam. Runs the two averages over the unpadded block, and writes N_out, and on the padded block
-// the factor sqrt(N_out/Nhat). Also counts the channels at the variance floor at the end of the block. After a failed fit, the
-// window's mask is 0, so that g is 0 in the whole block.
+// Warp = one channel of one beam. Runs the two averages over the chunk, and writes N_out, and on the chunk and its
+// postpadding the factor sqrt(N_out/Nhat). Also counts the channels at the variance floor at the end of the chunk. After a
+// failed fit, the window's mask is 0, so that g is 0 in the whole chunk.
 //
-//   mask              (nbeams, nfreq_coarse, nseg_window): the window's mask
-//   V, w2, scale      (nbeams, nfreq, nseg_window): V, the weights of the first fit, and the factor
+//   mask              (nbeams, nfreq_coarse, nvbin_window): the window's mask
+//   V, w2, scale      (nbeams, nfreq, nvbin_window): V, the weights of the first fit, and the factor
 //   vbar              (nbeams,)
 //   spectral_factor   (nfreq,)
 //   averages          (nbeams, 2, nfreq): of g and g/Nhat
-//   N_out             (nbeams, nfreq, nseg_padded)
+//   N_out             (nbeams, nfreq, nvbin_padded)
 //   floored_counts    (nbeams,)
 //
-// 1/Nhat is taken from the weights of the first fit, w2 = Vbar/Nhat. The loop over segments is sequential, and all lanes
-// do it. But memory is read and written 32 segments at a time: lane i has segment i of each group of 32.
+// 1/Nhat is taken from the weights of the first fit, w2 = Vbar/Nhat. The loop over vbins is sequential, and all lanes
+// do it. But memory is read and written 32 vbins at a time: lane i has vbin i of each group of 32.
 __global__ void __launch_bounds__(128) cd_output_variance(const FitGeometry g, const uint *mask, const float *V, const float *w2, const float *vbar_,
                                                           const float *spectral_factor_, const float kappa, const float variance_floor,
                                                           float *averages, float *scale, float *N_out, long *floored_counts)
@@ -45,18 +45,18 @@ __global__ void __launch_bounds__(128) cd_output_variance(const FitGeometry g, c
     if (f >= g.nfreq)
         return;
 
-    const int nl = g.nseg_look, nu = g.nseg_unpadded, np = g.nseg_padded;
+    const int nl = g.nvbin_look, nu = g.nvbin_unpadded, np = g.nvbin_padded;
     const int rf = g.nfreq / g.nfreq_coarse;
     const float vbar = vbar_[ib];
     const float inv_vbar = (vbar > 0.0f) ? (1.0f / vbar) : 0.0f;       // (w2 is 0 if vbar is)
     const float spectral_factor = spectral_factor_[f];
 
-    // Per-warp offsets: one row of each array, from the first segment of the block.
+    // Per-warp offsets: one row of each array, from the first vbin of the chunk.
     const long row = (long)ib * g.nfreq + f;
-    mask += ((long)ib * g.nfreq_coarse + f/rf) * g.nseg_window + nl;
-    V += row * g.nseg_window + nl;
-    w2 += row * g.nseg_window + nl;
-    scale += row * g.nseg_window + nl;
+    mask += ((long)ib * g.nfreq_coarse + f/rf) * g.nvbin_window + nl;
+    V += row * g.nvbin_window + nl;
+    w2 += row * g.nvbin_window + nl;
+    scale += row * g.nvbin_window + nl;
     N_out += row * np;
     averages += (long)ib * 2 * g.nfreq + f;
 
@@ -65,7 +65,7 @@ __global__ void __launch_bounds__(128) cd_output_variance(const FitGeometry g, c
     for (int s0 = 0; s0 < nu; s0 += 32) {
         const int s = s0 + lane;
 
-        // This lane's segment: the good fraction g ('good'), g/Nhat ('h') and 1/Nhat. A segment without a variance estimate (V = 0)
+        // This lane's vbin: the good fraction g ('good'), g/Nhat ('h') and 1/Nhat. A vbin without a variance estimate (V = 0)
         // counts as masked, although w2 is not 0 there (see mf_launch_noise_model()).
         float good = 0.0f, h = 0.0f, inv_nhat = 0.0f;
         if ((s < nu) && (V[s] > 0.0f)) {
@@ -74,7 +74,7 @@ __global__ void __launch_bounds__(128) cd_output_variance(const FitGeometry g, c
             h = good * inv_nhat;
         }
 
-        float N = 0.0f;            // N_out after this lane's segment
+        float N = 0.0f;            // N_out after this lane's vbin
         for (int i = 0; i < min(32, nu - s0); i++) {
             fbar += kappa * (__shfl_sync(~0u, good, i) - fbar);
             hbar += kappa * (__shfl_sync(~0u, h, i) - hbar);
@@ -148,7 +148,7 @@ CautiousDetrender::CautiousDetrender(
 
 void CautiousDetrender::initialize_checked(PipelineContext &ctx)
 {
-    const long nseg_look = nt_node/32, nseg_padded = nt_padded/32, nseg_window = nt_window/32;
+    const long nvbin_look = nt_node/32, nvbin_padded = nt_padded/32, nvbin_window = nt_window/32;
 
     JointFitTransform::initialize_checked(ctx);
 
@@ -165,16 +165,16 @@ void CautiousDetrender::initialize_checked(PipelineContext &ctx)
     _spectral_factor = factor.to_gpu();
 
     pa_averages = add_pstate<float> (ctx, "averages", {nbeams, 2, nfreq});
-    pa_saved_V = add_pstate<float> (ctx, "saved_V", {nbeams, nfreq, nseg_look});
-    pa_saved_scale = add_pstate<float> (ctx, "saved_scale", {nbeams, nfreq, nseg_look});
+    pa_saved_V = add_pstate<float> (ctx, "saved_V", {nbeams, nfreq, nvbin_look});
+    pa_saved_scale = add_pstate<float> (ctx, "saved_scale", {nbeams, nfreq, nvbin_look});
 
-    pa_V = attach_global<float> (ctx, "V", vector<long> {nbeams, nfreq, nseg_padded});
-    pa_N_out = create_global<float> (ctx, "N_out", {nbeams, nfreq, nseg_padded});
+    pa_V = attach_global<float> (ctx, "V", vector<long> {nbeams, nfreq, nvbin_padded});
+    pa_N_out = create_global<float> (ctx, "N_out", {nbeams, nfreq, nvbin_padded});
 
-    pa_window_V = add_scratch<float> (ctx, "window_V", {nbeams, nfreq, nseg_window});
-    pa_scale = add_scratch<float> (ctx, "scale", {nbeams, nfreq, nseg_window});
-    pa_w2 = add_scratch<float> (ctx, "w2", {nbeams, nfreq, nseg_window});
-    pa_amp = add_scratch<float> (ctx, "amp", {nbeams, nfreq, nseg_window});
+    pa_window_V = add_scratch<float> (ctx, "window_V", {nbeams, nfreq, nvbin_window});
+    pa_scale = add_scratch<float> (ctx, "scale", {nbeams, nfreq, nvbin_window});
+    pa_w2 = add_scratch<float> (ctx, "w2", {nbeams, nfreq, nvbin_window});
+    pa_amp = add_scratch<float> (ctx, "amp", {nbeams, nfreq, nvbin_window});
     pa_vbar = add_scratch<float> (ctx, "vbar", {nbeams});
 }
 
@@ -182,7 +182,7 @@ void CautiousDetrender::initialize_checked(PipelineContext &ctx)
 void CautiousDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) const
 {
     const FitGeometry &g = w.geometry;
-    const long nl = g.nseg_look, nu = g.nseg_unpadded, np = g.nseg_padded, nw = g.nseg_window;
+    const long nl = g.nvbin_look, nu = g.nvbin_unpadded, np = g.nvbin_padded, nw = g.nvbin_window;
     const Array<float> V = ctx[pa_V], window_V = ctx[pa_window_V], scale = ctx[pa_scale];
     const Array<float> saved_V = ctx[pa_saved_V], saved_scale = ctx[pa_saved_scale];
     const Array<float> w2 = ctx[pa_w2], amp = ctx[pa_amp], vbar = ctx[pa_vbar];
@@ -191,7 +191,7 @@ void CautiousDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) const
     // V on the window, and the noise model of the fit.
     mf_launch_copy_rows(g, window_V.data, nw, saved_V.data, nl, nl, w.stream);
     mf_launch_copy_rows(g, window_V.data + nl, nw, V.data, np, np, w.stream);
-    mf_launch_median(V.data + nu - 1, nfreq * np, np, nbeams, nfreq, vbar.data, w.stream);        // V at the end of the unpadded block
+    mf_launch_median(V.data + nu - 1, nfreq * np, np, nbeams, nfreq, vbar.data, w.stream);        // V at the end of the chunk
     mf_launch_noise_model(g, window_V.data, vbar.data, floor, w2.data, amp.data, w.stream);
     w.mark("noise_model");
     w.fit(w2, amp);

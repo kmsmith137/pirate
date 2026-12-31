@@ -1,5 +1,5 @@
 # Dedispersion config for ChimeDedisperser (pirate_frb.chimefrb), with 16 frequency subbands and
-# early triggers. The default of the aspirational pipeline (pipeline_aspirational.yml).
+# early triggers. For the aspirational pipeline (pipeline_aspirational.yml).
 #
 # The trees and subbands are those of configs/dedispersion/chime_sb2_et.yml. Each field that
 # differs from that file has a comment saying why. For documentation on the file format, see
@@ -18,7 +18,7 @@ time_sample_ms: 0.98304
 # ChimeDedisperser runs GpuSbDedispersionKernel, which is float32-only (chime_sb2_et.yml: float16).
 dtype: float32
 
-# The block of the RFI removal, 4096 samples (4.03 s) (chime_sb2_et.yml: 2048).
+# The chunk of the RFI removal, 4096 samples (4.03 s) (chime_sb2_et.yml: 2048).
 time_samples_per_chunk: 4096
 
 frequency_subband_counts: [0,5,7,3,1]

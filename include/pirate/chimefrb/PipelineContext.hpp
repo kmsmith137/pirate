@@ -77,8 +77,12 @@ struct PipelineArray
 //
 // A global can also be read by a transform that comes BEFORE its creator, if it asks for the values of the
 // previous launch (PipelineTransform::attach_global() with previous_launch=true). This is for feedback from a late
-// step of the chain to an early step of the next block. Such a global is in the memory of the pstate arrays
+// step of the chain to an early step of the next chunk. Such a global is in the memory of the pstate arrays
 // (its 'kind' is pstate), so it is zero in the first launch, and keeps its values until its creator runs.
+//
+// The chain is launched once per chunk. A "chunk" is the pipeline's unit of time: nt_unpadded new samples, which is
+// time_samples_per_chunk of the dedispersion file. The arrays also have the postpadding, which is not a part of the
+// chunk (see PipelineTransform.hpp).
 //
 // How to use it:
 //
@@ -86,14 +90,14 @@ struct PipelineArray
 //   PipelineContext ctx(chain, plan);     // initializes all transforms, in order: PipelineTransform::initialize(plan)
 //   ctx.allocate();
 //
-//   for (...) {                     // blocks of data, in time order
+//   for (...) {                     // chunks of data, in time order
 //       ctx.beam_ids = ...;
-//       ctx.t0 = ...;               // and is_prelude, iblock
+//       ctx.t0 = ...;               // and is_prelude, ichunk
 //       chain.launch(intensity, rfi_mask, ctx, stream);
 //       Array<float> a = ctx.get_global<float> ("name");    // valid on 'stream', until the next launch
 //   }
 //
-// A transform can only be used in one context, and a context for one stream of blocks: to start again
+// A transform can only be used in one context, and a context for one stream of chunks: to start again
 // from "no history", make a new chain and a new context. Launches must be in time order, and one thread
 // at a time may use the context. If a launch throws an exception, then the context can't be used again.
 
@@ -133,15 +137,15 @@ struct PipelineContext
 
     bool has_global(const std::string &name) const;
 
-    // What the transforms are told about the block, besides the data. Set by the caller before each launch.
+    // What the transforms are told about the chunk, besides the data. Set by the caller before each launch.
     long t0 = -1;                  // absolute index (counted from FPGA count 0) of time sample intensity[:,:,0]. -1 = unknown
     std::vector<long> beam_ids;    // length nbeams. Empty = unknown
 
     // A prelude is data that a stream starts with only to let slow transforms settle, before the data that
-    // are searched. In a prelude block, a transform that works on the chain's result (such as the SNR-map
+    // are searched. In a prelude chunk, a transform that works on the chain's result (such as the SNR-map
     // weights) does nothing, and does not write its globals.
     bool is_prelude = false;
-    long iblock = -1;              // blocks since the first one that is not prelude: 0, 1, 2, ... -1 = prelude, or unknown
+    long ichunk = -1;              // chunks since the first one that is not prelude: 0, 1, 2, ... -1 = prelude, or unknown
 
     // The rest is for initialize_checked() of a transform that runs other transforms, such as Pipeline and
     // RfiMaskPipeline in python.

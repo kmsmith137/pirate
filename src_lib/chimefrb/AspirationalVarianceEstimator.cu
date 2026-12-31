@@ -22,16 +22,16 @@ namespace chimefrb {
 
 // The algorithm is described in AspirationalVarianceEstimator.hpp. One kernel per step:
 //
-//   1. ave_powers    S and nu of every vbin
+//   1. ave_powers    S and nu of every channel and vbin
 //   2. ave_line      V, from a straight line in time
 //   3. ave_local_median, and for the medians of the band mf_launch_median()
 //   4. ave_weights   W
 //
 // Array lengths in the kernels are in vbins:
 //
-//   nu_block = nt_unpadded/32, np_block = nt_padded/32   the block
-//   nsaved                                               vbins in pstate, before the block
-//   nout                                                 vbins of V and W
+//   nvbin_unpadded = nt_unpadded/32, nvbin_padded = nt_padded/32   the chunk, without and with its postpadding
+//   nsaved                                                         vbins in pstate, before the chunk
+//   nout                                                           vbins of V and W
 
 
 // Is x positive, finite, and not denormal? The test is on the bits, since -use_fast_math is on.
@@ -52,7 +52,7 @@ __device__ __forceinline__ bool positive_and_finite(float x)
 
 __global__ void __launch_bounds__(128)
 ave_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, float *saved_S, float *saved_nu,
-           const int nfreq, const int nfreq_coarse, const int nu_block, const int np_block, const int nsaved)
+           const int nfreq, const int nfreq_coarse, const int nvbin_unpadded, const int nvbin_padded, const int nsaved)
 {
     const int ib = blockIdx.y, f = 4*blockIdx.x + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (f >= nfreq)
@@ -60,10 +60,10 @@ ave_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, fl
 
     // Per-warp offsets: one channel of each array.
     const long row = (long)ib * nfreq + f;
-    intensity += row * np_block * 32;
-    rfi_mask += ((long)ib * nfreq_coarse + f / (nfreq/nfreq_coarse)) * np_block;
-    S += row * (nsaved + np_block);
-    nu += row * (nsaved + np_block);
+    intensity += row * nvbin_padded * 32;
+    rfi_mask += ((long)ib * nfreq_coarse + f / (nfreq/nfreq_coarse)) * nvbin_padded;
+    S += row * (nsaved + nvbin_padded);
+    nu += row * (nsaved + nvbin_padded);
     saved_S += row * nsaved;
     saved_nu += row * nsaved;
 
@@ -75,15 +75,15 @@ ave_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, fl
     // Every lane has read the saved values, which are replaced below.
     __syncwarp();
 
-    // Now S and nu start at the block.
+    // Now S and nu start at the chunk.
     S += nsaved;
     nu += nsaved;
 
     // Memory is written 32 vbins at a time: lane i has vbin i of each group of 32.
-    for (int i0 = 0; i0 < np_block; i0 += 32) {
+    for (int i0 = 0; i0 < nvbin_padded; i0 += 32) {
         float lane_S = 0.0f, lane_nu = 0.0f;
 
-        for (int i = i0; i < min(i0+32, np_block); i++) {
+        for (int i = i0; i < min(i0+32, nvbin_padded); i++) {
             const uint word = rfi_mask[i];
             const bool good = (word >> lane) & 1u;
             const int n = __popc(word);
@@ -103,13 +103,13 @@ ave_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, fl
         }
 
         const int i = i0 + lane;
-        if (i < np_block) {
+        if (i < nvbin_padded) {
             S[i] = lane_S;
             nu[i] = lane_nu;
         }
 
-        // The last vbins of the unpadded block are the saved vbins of the next launch.
-        const int j = i - (nu_block - nsaved);
+        // The last vbins of the chunk are the saved vbins of the next launch.
+        const int j = i - (nvbin_unpadded - nsaved);
         if ((j >= 0) && (j < nsaved)) {
             saved_S[j] = lane_S;
             saved_nu[j] = lane_nu;
@@ -128,7 +128,7 @@ ave_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, fl
 
 
 __global__ void __launch_bounds__(128)
-ave_line(const float *S, const float *nu, float *V, const int nfreq, const int nsaved, const int np_block, const int nout,
+ave_line(const float *S, const float *nu, float *V, const int nfreq, const int nsaved, const int nvbin_padded, const int nout,
          const int halfwidth, const float dz, const float max_sigma2)
 {
     const int warps_per_channel = (nout + 31) / 32;
@@ -139,7 +139,7 @@ ave_line(const float *S, const float *nu, float *V, const int nfreq, const int n
         return;
 
     // Per-warp offsets: one channel of each array.
-    const int nin = nsaved + np_block;
+    const int nin = nsaved + nvbin_padded;
     const long row = (long)blockIdx.y * nfreq + f;
     S += row * nin;
     nu += row * nin;
@@ -375,8 +375,8 @@ void AspirationalVarianceEstimator::initialize_checked(PipelineContext &ctx)
         throw runtime_error(ss.str());
     }
     if (32 * nvbin_saved > nt_unpadded) {
-        ss << "the unpadded block is too short: the variance at a sample depends on the data within " << (32 * line_halfwidth)
-           << " samples (0.4/max_drift), and V starts nt_lookback samples before the block. So expected nt_lookback + "
+        ss << "the chunk is too short: the variance at a sample depends on the data within " << (32 * line_halfwidth)
+           << " samples (0.4/max_drift), and V starts nt_lookback samples before the chunk. So expected nt_lookback + "
            << (32 * line_halfwidth) << " <= nt_unpadded, got nt_lookback=" << nt_lookback << ", max_drift=" << max_drift
            << ", nt_unpadded=" << nt_unpadded;
         throw runtime_error(ss.str());
@@ -417,16 +417,16 @@ void AspirationalVarianceEstimator::launch_checked(Array<float> &intensity, Arra
     float *local_median = ctx[pa_local_median].data, *band_median = ctx[pa_band_median].data;
 
     const int B = nbeams, F = nfreq, G = nfreq_per_group;
-    const int nsaved = nvbin_saved, nout = nvbin_out, np_block = nt_padded/32;
+    const int nsaved = nvbin_saved, nout = nvbin_out, nvbin_padded = nt_padded/32;
     const dim3 grid((F + 3) / 4, B);
     const int warps_per_channel = (nout + 31) / 32;       // in ave_line
 
     ave_powers<<< grid, 128, 0, stream >>>
-        (intensity.data, rfi_mask.data, S, nu, ctx[pa_saved_S].data, ctx[pa_saved_nu].data, F, nfreq_coarse, nt_unpadded/32, np_block, nsaved);
+        (intensity.data, rfi_mask.data, S, nu, ctx[pa_saved_S].data, ctx[pa_saved_nu].data, F, nfreq_coarse, nt_unpadded/32, nvbin_padded, nsaved);
     CUDA_PEEK("ave_powers");
 
     ave_line<<< dim3((F * warps_per_channel + 3) / 4, B), 128, 0, stream >>>
-        (S, nu, V, F, nsaved, np_block, nout, line_halfwidth, float(max_drift * 32.0 * dt_sample), float(max_sigma * max_sigma));
+        (S, nu, V, F, nsaved, nvbin_padded, nout, line_halfwidth, float(max_drift * 32.0 * dt_sample), float(max_sigma * max_sigma));
     CUDA_PEEK("ave_line");
 
     ave_local_median<<< dim3((nout + 7) / 8, F/G, B), 128, 0, stream >>> (V, local_median, F, nout, G, nfreq_local);

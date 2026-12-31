@@ -22,8 +22,9 @@ namespace chimefrb {
 // specific to it. The numpy reference pirate_frb.chimefrb.ReferenceCautiousDetrender defines the operation. Theory:
 // notes/detrending.tex, sections "Introduction" and "Mask filling".
 //
-// Below, g is the good fraction of 32 samples. Nhat = max(V, floor * Vbar) is the variance that the first fit assumes, where Vbar
-// is the median of V over channels. Before the last detrend, the data are multiplied by the factor sqrt(N_out/Nhat).
+// Below, a "vbin" is 32 samples in time, and g is the good fraction of a vbin. Nhat = max(V, floor * Vbar) is the variance that the
+// first fit assumes, where Vbar is the median of V over channels. Before the last detrend, the data are multiplied by the factor
+// sqrt(N_out/Nhat).
 
 struct CautiousDetrender : public JointFitTransform
 {
@@ -43,20 +44,20 @@ struct CautiousDetrender : public JointFitTransform
     double kappa = 0.0;           // rate of the running averages: 1 - exp(-32 dt_sample / n_out_timescale)
 
     // A counter besides those of JointFitTransform, shape (nbeams,), on the GPU: channels with 0 < V < floor * Vbar at the end of
-    // the unpadded block, summed over launches.
+    // the chunk, summed over launches.
     ksgpu::Array<long> floored_counts;
 
     // Pstate.
     PipelineArray<float> pa_averages;       // (nbeams, 2, nfreq): the running averages of g and g/Nhat
     PipelineArray<float> pa_saved_V;        // (nbeams, nfreq, nt_node/32): V on the lookback
-    PipelineArray<float> pa_saved_scale;    // same, for the factor. It is kept, not computed again: Vbar changes from block to block, but a
+    PipelineArray<float> pa_saved_scale;    // same, for the factor. It is kept, not computed again: Vbar changes from chunk to chunk, but a
                                             // sample must get the same factor in both launches that contain it
 
     // Globals.
     PipelineArray<float> pa_V;              // (nbeams, nfreq, nt_padded/32): from an earlier transform
     PipelineArray<float> pa_N_out;          // (nbeams, nfreq, nt_padded/32)
 
-    // Scratch. The arrays on the window have one value per 32 samples, lookback included.
+    // Scratch. The arrays on the window have one value per vbin, lookback included.
     PipelineArray<float> pa_window_V;       // (nbeams, nfreq, nt_window/32)
     PipelineArray<float> pa_scale;          // same: the factor
     PipelineArray<float> pa_w2, pa_amp;     // same: see mf_launch_noise_model() in MaskFillKernels.hpp

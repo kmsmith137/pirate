@@ -21,7 +21,7 @@ import numpy as np
 
 from . import GpuWiDownsamplingKernel, ReferenceWiDownsamplingKernel
 from ..utils import atomic_print
-from .test_assembled_chunk import _expect_raise
+from .test_msgpack_file import _expect_raise
 from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples,
                         random_good_samples)
 from .utils import pack_rfi_mask, unpack_rfi_mask
@@ -146,9 +146,9 @@ def test_wi_downsampling_kernel(iteration=0, rng=None, verbose=False):
 
     (ref_i, ref_w) = ReferenceWiDownsamplingKernel(Df, Dt, transpose).apply(in_i, in_w)
 
-    # Tolerance: the two sum a (Df,Dt) block in different orders, and the reference sums
+    # Tolerance: the two sum a (Df,Dt) cell in different orders, and the reference sums
     # in float64. The relative error is at the float32 roundoff level times sqrt(Df*Dt),
-    # so 1e-5 has several orders of margin at the block sizes we use, and is still tight
+    # so 1e-5 has several orders of margin at the cell sizes we use, and is still tight
     # enough that a real indexing error cannot slip through.
     scale = max(float(np.max(np.abs(ref_i))), 1.0)
     err_i = float(np.max(np.abs(gpu_i - ref_i))) / scale

@@ -645,7 +645,7 @@ def _explicit_detrended_row(config, detrender, gamma, flo, fhi, delta, h, W=None
 
     (Nh, Nu, Np) = (detrender['nt_node'], detrender['nt_unpadded'], detrender['nt_postpadding'])
     nfreq = int(config.get_total_nfreq())
-    ds, Nb = 1 << gamma, Nu >> gamma                        # Nb: tree samples per block
+    ds, Nb = 1 << gamma, Nu >> gamma                        # Nb: tree samples per chunk of the detrender (nt_unpadded)
 
     # Impulse response: resp[F,s] is the output at tree sample s, if the input is 1 in channel F and tree sample 0.
     cmap = np.asarray(config.make_channel_map())
@@ -659,8 +659,8 @@ def _explicit_detrended_row(config, detrender, gamma, flo, fhi, delta, h, W=None
     if detrender['input_freq_descending']:
         resp = resp[::-1]
 
-    # The outputs at all times t0 in block 0, as linear functionals of the detrender's output: L[t0,F,t],
-    # where t runs over the blocks -B, ..., 0.
+    # The outputs at all times t0 in the detrender's chunk 0, as linear functionals of the detrender's output: L[t0,F,t],
+    # where t runs over its chunks -B, ..., 0.
     B = -(-(resp.shape[1] - 1) // Nb)
     L = np.zeros((Nb, nfreq, (B+1) * Nb))
     for t0 in range(Nb):
@@ -668,7 +668,7 @@ def _explicit_detrended_row(config, detrender, gamma, flo, fhi, delta, h, W=None
             L[t0, :, B*Nb + t0 - s] = resp[:, s]
     L = np.repeat(L, ds, axis=2) / ds**0.5
 
-    # The detrender's output in a block is W times a projection of its window. This is a symmetric matrix, since the
+    # The detrender's output in a chunk is W times a projection of its window. This is a symmetric matrix, since the
     # projection is orthogonal with respect to the weights W. So the adjoint is easy.
     W = np.ones(nfreq) if (W is None) else W
     adj = np.zeros((Nb, nfreq, (B+1)*Nu + Nh + Np))

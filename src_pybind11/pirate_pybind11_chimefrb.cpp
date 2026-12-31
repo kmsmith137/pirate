@@ -5,10 +5,10 @@
 // Most classes get a few more methods in python ("injections", see notes/pybind11.md): launch() with a default stream, the yaml
 // methods of the transforms, conversions of arguments. For the transforms, and most kernels, they are in
 // pirate_frb/chimefrb/cpp_transforms.py. Three classes that are not transforms have a file of their own in pirate_frb/chimefrb/:
-// AssembledChunkReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel. The function joint_spline_fit() has a python wrapper, in
+// MsgpackReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel. The function joint_spline_fit() has a python wrapper, in
 // JointSplineFit.py.
 //
-// Class docstrings are here (option 1 in notes/docstrings.md), except for those of PipelineTransform and AssembledChunkReader, which
+// Class docstrings are here (option 1 in notes/docstrings.md), except for those of PipelineTransform and MsgpackReader, which
 // are in python (option 2).
 //
 // The numpy reference of a transform or kernel is in pirate_frb/chimefrb/Reference<ClassName>.py.
@@ -24,8 +24,6 @@
 #include <ksgpu/pybind11.hpp>
 
 #include "../include/pirate/chimefrb/AspirationalVarianceEstimator.hpp"
-#include "../include/pirate/chimefrb/AssembledChunk.hpp"
-#include "../include/pirate/chimefrb/AssembledChunkReader.hpp"
 #include "../include/pirate/chimefrb/BadChannelMask.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
@@ -39,6 +37,8 @@
 #include "../include/pirate/chimefrb/JointFitTransform.hpp"
 #include "../include/pirate/chimefrb/JointSplineFit.hpp"
 #include "../include/pirate/chimefrb/MaskFillingJointDetrender.hpp"
+#include "../include/pirate/chimefrb/MsgpackFile.hpp"
+#include "../include/pirate/chimefrb/MsgpackReader.hpp"
 #include "../include/pirate/chimefrb/NestedBoxClipper.hpp"
 #include "../include/pirate/chimefrb/PipelineContext.hpp"
 #include "../include/pirate/chimefrb/PolynomialDetrender.hpp"
@@ -100,14 +100,14 @@ struct type_caster<pirate::chimefrb::ClipperAxis>
 namespace pirate {
 
 
-// Guard for the four array attributes, which are empty on a metadata-only chunk. Left as
+// Guard for the four array attributes, which are empty after a metadata-only read. Left as
 // plain def_readonly, such an attribute would fail inside the ksgpu caster, whose message
 // ("Converting zero-dimensional C++ arrays to python is currently not allowed") names
 // neither the attribute nor the flag that explains it.
-static void _check_arrays_read(const AssembledChunk &self, const char *name)
+static void _check_arrays_read(const MsgpackFile &self, const char *name)
 {
     if (self.metadata_only)
-        throw std::runtime_error("AssembledChunk." + std::string(name) + ": this chunk was read"
+        throw std::runtime_error("MsgpackFile." + std::string(name) + ": this file was read"
                                  " with metadata_only=True, so it has the scalar metadata but"
                                  " none of the arrays. Re-read the file with metadata_only=False"
                                  " (the default) if you need them.");
@@ -116,7 +116,7 @@ static void _check_arrays_read(const AssembledChunk &self, const char *name)
 
 // Helper for the two decode bindings: use the caller's 'out' array if there is one,
 // otherwise allocate a fresh (nfreq, nt) float32 array.
-static Array<float> _decode_dst(const AssembledChunk &self, optional<Array<float>> &out)
+static Array<float> _decode_dst(const MsgpackFile &self, optional<Array<float>> &out)
 {
     if (out)
         return *out;
@@ -192,30 +192,30 @@ struct PyPipelineTransform : public PipelineTransform
 
 void register_chimefrb_bindings(pybind11::module &m)
 {
-    py::class_<AssembledChunk, std::shared_ptr<AssembledChunk>>(m, "AssembledChunk",
+    py::class_<MsgpackFile, std::shared_ptr<MsgpackFile>>(m, "MsgpackFile",
         "One data file written by the old CHIME FRB search, in the format ch_frb_io calls\n"
         "\"assembled_chunk in msgpack format\".\n"
         "\n"
-        "Read one with :meth:`from_msgpack`, then call :meth:`decode_intensity` to get\n"
+        "Read one with :meth:`read`, then call :meth:`decode_intensity` to get\n"
         "physical units::\n"
         "\n"
-        "    chunk = chimefrb.AssembledChunk.from_msgpack('chunk_01060317.msg')\n"
-        "    intensity = chunk.decode_intensity(apply_rfimask=False)   # (nfreq, nt) float32\n"
+        "    file = chimefrb.MsgpackFile.read('chunk_01060317.msg')\n"
+        "    intensity = file.decode_intensity(apply_rfimask=False)   # (nfreq, nt) float32\n"
         "\n"
         "Only uncompressed, format-version-2 files are supported; anything else raises.\n"
         "\n"
         "The ``data``, ``scales``, ``offsets`` and ``rfi_mask`` attributes are zero-copy\n"
-        "numpy views into one buffer owned by the chunk. They stay valid for as long as the\n"
+        "numpy views into one buffer owned by the MsgpackFile. They stay valid for as long as the\n"
         "arrays themselves are alive -- no context manager is needed.\n"
         "\n"
-        "A chunk read with ``metadata_only=True`` has every scalar attribute but none of the\n"
+        "A file read with ``metadata_only=True`` has every scalar attribute but none of the\n"
         "arrays: those four attributes raise, as do :meth:`decode_intensity` and\n"
         ":meth:`decode_weights`. Such a read is ~30x cheaper (four small reads instead of\n"
         "17 MB) and validates the file just as thoroughly, which makes it the cheap way to\n"
-        "survey an acquisition. :meth:`from_msgpack` releases the GIL, so a\n"
+        "survey an acquisition. :meth:`read` releases the GIL, so a\n"
         "``concurrent.futures.ThreadPoolExecutor`` parallelizes such a scan.")
 
-        .def_static("from_msgpack", &AssembledChunk::from_msgpack,
+        .def_static("read", &MsgpackFile::read,
             py::arg("filename"), py::arg("metadata_only") = false,
             py::arg("allocator") = std::shared_ptr<SlabAllocator>(),
             py::call_guard<py::gil_scoped_release>(),
@@ -226,7 +226,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "docstring), and 'allocator' goes unused -- in particular such a read does not fix\n"
             "a fresh SlabAllocator's slab size, so it can be used to choose that size.\n"
             "\n"
-            "If 'allocator' is given, the chunk's buffer comes from it. Note a SlabAllocator\n"
+            "If 'allocator' is given, the MsgpackFile's buffer comes from it. Note a SlabAllocator\n"
             "serves a single slab size, so all files sharing one allocator must have identical\n"
             "parameters. Without one, the buffer is UNPINNED host memory, so a copy of the\n"
             "arrays to the GPU is staged by the CUDA runtime; the simplest way to get pinned\n"
@@ -235,62 +235,62 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         // A docstring even though the meaning is obvious: sphinx autoclass uses ':members:'
         // without ':undoc-members:', so an undocumented property does not appear in the docs.
-        .def_readonly("filename", &AssembledChunk::filename,
-            "The file this chunk was read from, as passed to from_msgpack().")
-        .def_readonly("metadata_only", &AssembledChunk::metadata_only,
-            "True if this chunk was read with from_msgpack(metadata_only=True), so it has the\n"
+        .def_readonly("filename", &MsgpackFile::filename,
+            "The name of the file, as passed to read().")
+        .def_readonly("metadata_only", &MsgpackFile::metadata_only,
+            "True if this file was read with read(metadata_only=True), so it has the\n"
             "scalar metadata but none of the arrays.")
 
-        .def_readonly("version", &AssembledChunk::version, "msgpack format version (always 2).")
-        .def_readonly("compression", &AssembledChunk::compression,
+        .def_readonly("version", &MsgpackFile::version, "msgpack format version (always 2).")
+        .def_readonly("compression", &MsgpackFile::compression,
             "Compression flag from the file header (always 0; compressed files are rejected).")
-        .def_readonly("beam_id", &AssembledChunk::beam_id)
-        .def_readonly("binning", &AssembledChunk::binning,
+        .def_readonly("beam_id", &MsgpackFile::beam_id)
+        .def_readonly("binning", &MsgpackFile::binning,
             "Downsampling level in the telescoping ring buffer: 1, 2, 4, ...")
-        .def_readonly("nupfreq", &AssembledChunk::nupfreq,
+        .def_readonly("nupfreq", &MsgpackFile::nupfreq,
             "Upchannelization factor: fine frequency channels per coarse channel.")
-        .def_readonly("nt_per_packet", &AssembledChunk::nt_per_packet,
+        .def_readonly("nt_per_packet", &MsgpackFile::nt_per_packet,
             "Time samples sharing one (scale, offset) pair.")
-        .def_readonly("fpga_counts_per_sample", &AssembledChunk::fpga_counts_per_sample)
-        .def_readonly("nt_coarse", &AssembledChunk::nt_coarse)
-        .def_readonly("nscales", &AssembledChunk::nscales)
-        .def_readonly("ndata", &AssembledChunk::ndata)
-        .def_readonly("nrfifreq", &AssembledChunk::nrfifreq,
+        .def_readonly("fpga_counts_per_sample", &MsgpackFile::fpga_counts_per_sample)
+        .def_readonly("nt_coarse", &MsgpackFile::nt_coarse)
+        .def_readonly("nscales", &MsgpackFile::nscales)
+        .def_readonly("ndata", &MsgpackFile::ndata)
+        .def_readonly("nrfifreq", &MsgpackFile::nrfifreq,
             "Frequency resolution of the RFI chain, which is coarser than nfreq. Zero if the\n"
             "file carries no RFI mask.")
-        .def_readonly("fpga_begin", &AssembledChunk::fpga_begin)
-        .def_readonly("fpga_end", &AssembledChunk::fpga_end)
-        .def_readonly("frame0_nano", &AssembledChunk::frame0_nano,
+        .def_readonly("fpga_begin", &MsgpackFile::fpga_begin)
+        .def_readonly("fpga_end", &MsgpackFile::fpga_end)
+        .def_readonly("frame0_nano", &MsgpackFile::frame0_nano,
             "ctime in nanoseconds of FPGA count zero.")
-        .def_readonly("has_rfi_mask", &AssembledChunk::has_rfi_mask)
-        .def_readonly("nfreq_coarse", &AssembledChunk::nfreq_coarse,
+        .def_readonly("has_rfi_mask", &MsgpackFile::has_rfi_mask)
+        .def_readonly("nfreq_coarse", &MsgpackFile::nfreq_coarse,
             "Coarse frequency channels. Not stored in the file: derived as nscales/nt_coarse.")
-        .def_readonly("nt_per_chunk", &AssembledChunk::nt_per_chunk,
-            "Time samples in the chunk. Not stored in the file: derived as\n"
+        .def_readonly("nt_per_file", &MsgpackFile::nt_per_file,
+            "Time samples per file. This number is not stored in the file: it is derived as\n"
             "nt_coarse*nt_per_packet.")
 
-        .def_property_readonly("nfreq", &AssembledChunk::nfreq,
+        .def_property_readonly("nfreq", &MsgpackFile::nfreq,
             "Fine frequency channels, nfreq_coarse*nupfreq. Channel 0 is the HIGHEST radio\n"
             "frequency (800 MHz), decreasing to 400 MHz. This is the opposite of pirate's\n"
             "convention outside pirate_frb.chimefrb (e.g. in AssembledFrame).")
-        .def_property_readonly("nt", &AssembledChunk::nt, "Time samples; same as nt_per_chunk.")
+        .def_property_readonly("nt", &MsgpackFile::nt, "Time samples; same as nt_per_file.")
 
         // The four arrays go through _check_arrays_read() (see its comment), so that a
-        // metadata-only chunk raises a message that says so.
+        // metadata-only MsgpackFile raises a message that says so.
         .def_property_readonly("data",
-            [](const AssembledChunk &self) {
+            [](const MsgpackFile &self) {
                 _check_arrays_read(self, "data");
                 return self.data;
             },
             "Raw uint8 data, shape (nfreq, nt). Most callers want decode_intensity() instead.")
         .def_property_readonly("scales",
-            [](const AssembledChunk &self) {
+            [](const MsgpackFile &self) {
                 _check_arrays_read(self, "scales");
                 return self.scales;
             },
             "float32 array of shape (nfreq_coarse, nt_coarse).")
         .def_property_readonly("offsets",
-            [](const AssembledChunk &self) {
+            [](const MsgpackFile &self) {
                 _check_arrays_read(self, "offsets");
                 return self.offsets;
             },
@@ -298,7 +298,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         // Returns None rather than an empty array when the file carried no mask: ksgpu's
         // type_caster has no numpy representation for a null-pointer Array.
         .def_property_readonly("rfi_mask",
-            [](const AssembledChunk &self) -> py::object {
+            [](const MsgpackFile &self) -> py::object {
                 _check_arrays_read(self, "rfi_mask");
                 if (!self.has_rfi_mask || (self.rfi_mask.size == 0))
                     return py::none();
@@ -312,7 +312,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "fine channels. None if has_rfi_mask is False.")
 
         .def("decode_intensity",
-            [](const AssembledChunk &self, bool apply_rfimask, optional<Array<float>> out, float scale) {
+            [](const MsgpackFile &self, bool apply_rfimask, optional<Array<float>> out, float scale) {
                 Array<float> dst = _decode_dst(self, out);
                 self.decode_intensity(dst, apply_rfimask, scale);
                 return dst;
@@ -337,7 +337,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "allocated. Requires nt_per_packet == 16.")
 
         .def("decode_weights",
-            [](const AssembledChunk &self, bool apply_rfimask, optional<Array<float>> out) {
+            [](const MsgpackFile &self, bool apply_rfimask, optional<Array<float>> out) {
                 Array<float> dst = _decode_dst(self, out);
                 self.decode_weights(dst, apply_rfimask);
                 return dst;
@@ -351,72 +351,72 @@ void register_chimefrb_bindings(pybind11::module &m)
             "exactly, which is what a comparison against the old pipeline needs. See\n"
             "decode_intensity() for the apply_rfimask semantics.")
 
-        .def("time_reversed", &AssembledChunk::time_reversed, py::arg("fpga_begin"),
+        .def("time_reversed", &MsgpackFile::time_reversed, py::arg("fpga_begin"),
             py::call_guard<py::gil_scoped_release>(),
-            "A new chunk: this one with time reversed, starting at 'fpga_begin'. A way to play\n"
+            "A new MsgpackFile: this one with time reversed, starting at 'fpga_begin'. A way to play\n"
             "data backwards through code that only goes forwards (ChimeOfflineDedisperser's\n"
             "prelude).\n"
             "\n"
             "data and the bit-packed rfi_mask are reversed along time, and so are scales and\n"
             "offsets along theirs (a packet's samples share one scale and offset), so decoding\n"
-            "the new chunk gives this one's decoding reversed in time, bit for bit. fpga_begin\n"
+            "the new object gives this one's decoding reversed in time, bit for bit. fpga_begin\n"
             "is the argument, which must be a multiple of fpga_counts_per_sample, and\n"
             "fpga_end - fpga_begin is unchanged. is_time_reversed is flipped, so that reversing\n"
             "twice, with the original fpga_begin, gives back the original. Everything else is\n"
             "copied, including filename, so that an error message names the real file.\n"
             "\n"
-            "The new chunk has its own buffer, in unpinned host memory. Raises for a chunk read\n"
-            "with metadata_only=True.")
-        .def_readonly("is_time_reversed", &AssembledChunk::is_time_reversed,
-            "True for a chunk made by time_reversed() (from a chunk that was not itself\n"
+            "The new object has its own buffer, in unpinned host memory. Raises if this one was\n"
+            "read with metadata_only=True.")
+        .def_readonly("is_time_reversed", &MsgpackFile::is_time_reversed,
+            "True for an object made by time_reversed() (from one that was not itself\n"
             "reversed): its arrays run backwards in time relative to the file.")
 
-        // Names the file and whether its arrays were read -- the chunk's other attributes
+        // Names the file and whether its arrays were read -- the other attributes
         // say nothing about either -- and whether it was reversed, which would otherwise
         // look like the file itself.
         .def("__repr__",
-            [](const AssembledChunk &self) {
-                return "AssembledChunk('" + self.filename + "', metadata_only="
+            [](const MsgpackFile &self) {
+                return "MsgpackFile('" + self.filename + "', metadata_only="
                        + (self.metadata_only ? "True" : "False")
                        + (self.is_time_reversed ? ", time_reversed=True" : "") + ")";
             })
         ;
 
-    // AssembledChunkReader: no class docstring here -- it lives in the injector,
-    // pirate_frb/chimefrb/AssembledChunkReader.py (option 2 in notes/docstrings.md), next
+    // MsgpackReader: no class docstring here -- it lives in the injector,
+    // pirate_frb/chimefrb/MsgpackReader.py (option 2 in notes/docstrings.md), next
     // to the __iter__ and context-manager methods that are how python callers use this.
     // shared_ptr holder: it is a stoppable class (notes/stoppable_class.md).
-    py::class_<AssembledChunkReader, std::shared_ptr<AssembledChunkReader>>(m, "AssembledChunkReader")
+    py::class_<MsgpackReader, std::shared_ptr<MsgpackReader>>(m, "MsgpackReader")
         .def(py::init<const std::vector<std::string> &, long, const std::shared_ptr<SlabAllocator> &>(),
             py::arg("filename_list"), py::arg("nthreads") = 4,
             py::arg("allocator") = std::shared_ptr<SlabAllocator>(),
             py::call_guard<py::gil_scoped_release>())
 
-        .def_readonly("filenames", &AssembledChunkReader::filenames)
-        .def_readonly("nfiles", &AssembledChunkReader::nfiles)
-        .def_readonly("nthreads", &AssembledChunkReader::nthreads)
-        .def_readonly("allocator", &AssembledChunkReader::allocator)
+        .def_readonly("filenames", &MsgpackReader::filenames)
+        .def_readonly("nfiles", &MsgpackReader::nfiles)
+        .def_readonly("nthreads", &MsgpackReader::nthreads)
+        .def_readonly("allocator", &MsgpackReader::allocator)
 
         // is_stopped is lock-protected, so it goes through the lock-taking getter rather
         // than def_readonly (notes/stoppable_class.md, "pybind11 bindings").
-        .def_property_readonly("is_stopped", &AssembledChunkReader::get_is_stopped)
+        .def_property_readonly("is_stopped", &MsgpackReader::get_is_stopped)
 
         // Releases the GIL: this blocks on the worker threads for as long as a file read
         // takes, and must not stall the caller's other python threads meanwhile.
-        .def("get_chunk", &AssembledChunkReader::get_chunk,
+        .def("get_file", &MsgpackReader::get_file,
             py::call_guard<py::gil_scoped_release>(),
-            "The next file in ``filenames``, as an :class:`AssembledChunk`. Blocks until it\n"
+            "The next file in ``filenames``, as a :class:`MsgpackFile`. Blocks until it\n"
             "has been read. Returns None at the end of the list, and after a clean stop().\n"
             "\n"
-            "Raises whatever from_msgpack() raised on that file, if it failed -- so the files\n"
+            "Raises whatever MsgpackFile.read() raised on that file, if it failed -- so the files\n"
             "before it are still delivered first, exactly as a serial loop would. The reader\n"
             "is stopped once that happens, and every later call raises the same error.")
 
         // A no-argument lambda, as everywhere else in the codebase: python has no way to
         // make a std::exception_ptr, so the only stop it can ask for is a clean one.
-        .def("stop", [](const AssembledChunkReader &self) { self.stop(); },
+        .def("stop", [](const MsgpackReader &self) { self.stop(); },
             py::call_guard<py::gil_scoped_release>(),
-            "Stop the reader, cleanly: get_chunk() returns None from now on, even if chunks\n"
+            "Stop the reader, cleanly: get_file() returns None from now on, even if files\n"
             "have already been read, and the worker threads exit. Also stops 'allocator', if\n"
             "one was given. Idempotent, and safe to call from any thread.")
         ;
@@ -694,10 +694,14 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "A global can also be read by a transform that comes *before* its creator, if it asks for the values of\n"
         "the previous launch: ``attach_global(..., previous_launch=True)``. This is for feedback from a late step\n"
-        "of the chain to an early step of the next block. Such a global is in the memory of the pstate arrays, so\n"
+        "of the chain to an early step of the next chunk. Such a global is in the memory of the pstate arrays, so\n"
         "it is zero in the first launch, and keeps its values until its creator runs.\n"
         "\n"
         "Each transform declares its arrays in ``initialize_checked()`` (see :class:`PythonTransform`).\n"
+        "\n"
+        "The chain is launched once per *chunk*, the pipeline's unit of time: ``nt_unpadded`` new samples, which is\n"
+        "``time_samples_per_chunk`` of the dedispersion config. The arrays also have the postpadding, which is not a part\n"
+        "of the chunk (see :class:`PipelineTransform`).\n"
         "\n"
         "Usage::\n"
         "\n"
@@ -705,32 +709,32 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    ctx = PipelineContext(chain, plan)  # initializes all transforms, in order\n"
         "    ctx.allocate()\n"
         "\n"
-        "    for (...):                          # blocks of data, in time order\n"
+        "    for (...):                          # chunks of data, in time order\n"
         "        ctx.beam_ids = [...]\n"
-        "        ctx.t0 = ...                    # and is_prelude, iblock\n"
+        "        ctx.t0 = ...                    # and is_prelude, ichunk\n"
         "        chain.launch(intensity, rfi_mask, ctx)\n"
         "        a = ctx.get_global('name')      # valid on the launch stream, until the next launch\n"
         "\n"
         "The :class:`~pirate_frb.DedispersionPlan` ``plan`` also says what the data look like, see :class:`PipelineTransform`.\n"
         "\n"
-        "A transform can only be used in one context, and a context for one stream of blocks: to start again\n"
+        "A transform can only be used in one context, and a context for one stream of chunks: to start again\n"
         "from \"no history\", make a new chain and a new context. One thread at a time may use the context. If\n"
         "a launch raises an exception, then the context can't be used again.\n"
         "\n"
         "``ctx[a]`` is the array that the :class:`PipelineArray` ``a`` describes: a cupy array which is a view of\n"
         "the context's memory.\n"
         "\n"
-        "Attributes that are set before each launch, to tell the transforms about the block:\n"
+        "Attributes that are set before each launch, to tell the transforms about the chunk:\n"
         "\n"
         "- ``t0`` (int) -- absolute index (counted from FPGA count 0) of the time sample ``intensity[:,:,0]``;\n"
         "  -1 (the default) means unknown.\n"
         "- ``beam_ids`` (list of int) -- one per beam; empty (the default) means unknown. Assign a new list:\n"
         "  ``ctx.beam_ids.append(...)`` has no effect, since python gets a copy.\n"
-        "- ``is_prelude`` (bool, default False) -- whether the block is part of a prelude: data that a stream\n"
+        "- ``is_prelude`` (bool, default False) -- whether the chunk is part of a prelude: data that a stream\n"
         "  starts with only to let slow transforms settle, before the data that are searched. In a prelude\n"
-        "  block, a transform that works on the chain's result (such as the SNR-map weights) does nothing, and\n"
+        "  chunk, a transform that works on the chain's result (such as the SNR-map weights) does nothing, and\n"
         "  does not write its globals.\n"
-        "- ``iblock`` (int) -- blocks since the first one that is not prelude: 0, 1, 2, ...; -1 (the default) in\n"
+        "- ``ichunk`` (int) -- chunks since the first one that is not prelude: 0, 1, 2, ...; -1 (the default) in\n"
         "  the prelude, or if unknown.\n"
         "\n"
         "For ``initialize_checked()`` of a container, i.e. a transform that runs others (:class:`PipelineContainerBase`):\n"
@@ -778,7 +782,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readwrite("t0", &PipelineContext::t0)
         .def_readwrite("beam_ids", &PipelineContext::beam_ids)
         .def_readwrite("is_prelude", &PipelineContext::is_prelude)
-        .def_readwrite("iblock", &PipelineContext::iblock)
+        .def_readwrite("ichunk", &PipelineContext::ichunk)
         .def_readwrite("scratch_pos", &PipelineContext::scratch_pos)
         .def_readonly("cuda_device_id", &PipelineContext::cuda_device_id)
         .def_property_readonly("is_allocated", &PipelineContext::is_allocated)
@@ -799,19 +803,19 @@ void register_chimefrb_bindings(pybind11::module &m)
         "If each had its own parameters, then a mismatch would give wrong weights. A parameter that only one\n"
         "transform needs is an ordinary constructor argument.\n"
         "\n"
-        "Usually constructed by :meth:`ChimePipelineConfig.build_chain`, from the yaml files. By hand (all\n"
+        "Usually constructed by :meth:`Pipeline.read_yaml_file`, from the root of a pipeline file. By hand (all\n"
         "arguments are keyword-only)::\n"
         "\n"
         "    params = PipelineTransformParams(nt_unpadded=4096, nt_postpadding=1024, detrender_nt_node=512,\n"
-        "                                detrender_nfreq_intervals=6, seed=137)\n"
+        "                                     detrender_nfreq_intervals=6, seed=137)\n"
         "\n"
         "All transforms of a chain get the same parameters. What is known later (the number of beams, the frequency channels, the\n"
         "length of a time sample, the dedispersion plan) is an argument of :meth:`PipelineTransform.initialize`.\n"
         "\n"
         "**Required parameters:**\n"
         "\n"
-        "- ``nt_unpadded``, ``nt_postpadding`` (int) -- time samples of the block, and samples after it that the chain also\n"
-        "  sees. Multiples of 32. The second one can be 0.\n"
+        "- ``nt_unpadded``, ``nt_postpadding`` (int) -- time samples of a chunk, and samples after it that the chain also\n"
+        "  sees (the postpadding). Multiples of 32. The second one can be 0.\n"
         "\n"
         "**Optional parameters.** A transform that needs one of them raises an exception in its constructor if it is\n"
         "missing:\n"
@@ -954,8 +958,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "pipeline, and shape and dtype can't be omitted.")
         ;
 
-    // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml and
-    // legacy-json methods; see the top of this file).
+    // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml
+    // methods; see the top of this file).
     py::class_<GpuSplineDetrender, PipelineTransform>(m, "GpuSplineDetrender",
         "A port of rf_kernels::spline_detrender, the frequency-direction detrender of the\n"
         "old CHIME FRB search's RFI chain.\n"
@@ -979,7 +983,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "is no mask expansion and no conditioning statistic. Validated against\n"
         ":class:`ReferenceSplineDetrender`, a transcription of the old code's own reference.\n"
         "\n"
-        "Stateless: nothing is kept from one block to the next.\n"
+        "Stateless: nothing is kept from one chunk to the next.\n"
         "\n"
         "launch() modifies ``intensity`` only; ``rfi_mask`` is read.\n"
         "\n"
@@ -1100,7 +1104,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     // JointFitTransform: Python injections in cpp_transforms.py (the yaml methods, launch_timed() and launch_for_test()).
     py::class_<JointFitTransform, PipelineTransform>(m, "JointFitTransform",
         "Base class of the transforms that fit splines in time and in frequency together. It has what they share: the\n"
-        "splines, the data before the block, the counters, and simulated noise. It can't be constructed on its own.\n"
+        "splines, the data before the chunk, the counters, and simulated noise. It can't be constructed on its own.\n"
         "\n"
         "**The fit.** The splines are cubic, with a continuous slope: in time, one for every channel, with a node every\n"
         "``nt_node`` samples; in frequency, one for every time sample, with ``nfreq_intervals`` equal intervals over the band. It is\n"
@@ -1109,14 +1113,14 @@ void register_chimefrb_bindings(pybind11::module &m)
         "is solved iteratively, and mostly in float32, so it is not exact. :func:`joint_spline_fit` makes the same fit for any array.\n"
         "The theory is in ``notes/detrending.tex``.\n"
         "\n"
-        "**The window** of the fit is the ``nt_node`` samples before the block (the \"lookback\"), then the block with its\n"
+        "**The window** of the fit is the ``nt_node`` samples before the chunk (the \"lookback\"), then the chunk and its\n"
         "postpadding. The lookback is the raw input of the previous launch, which is kept in pstate. So launches must be\n"
-        "consecutive blocks of one stream (this can't be checked). At the start of a stream, the lookback counts as masked.\n"
+        "consecutive chunks of one stream (this can't be checked). At the start of a stream, the lookback counts as masked.\n"
         "\n"
         "**Failed fits.** A fit that the solver stops before it has converged is *flagged*. That is often harmless. It has *failed*\n"
         "if it is still far from the solution (``failed_residual`` in :class:`JointSplineFitSettings`), or if there is a NaN or an\n"
-        "overflow. Then the whole block counts as masked in this beam, and the next block gets no lookback. What the output is\n"
-        "depends on the subclass. If the transform changes the intensity, then it also clears the RFI mask, so that later\n"
+        "overflow. Then the chunk and its postpadding count as masked in this beam, and the next chunk gets no lookback. What the\n"
+        "output is depends on the subclass. If the transform changes the intensity, then it also clears the RFI mask, so that later\n"
         "transforms know about it. (Nothing else changes the RFI mask.)\n"
         "\n"
         "**Simulated noise.** Some subclasses use random numbers. They have a ``seed``, and then ``launch()`` needs\n"
@@ -1181,7 +1185,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     py::class_<JointDetrender, JointFitTransform>(m, "JointDetrender",
         "Subtracts a smooth baseline, a sum of splines in time and in frequency that are fitted together. It can use weights W.\n"
         ":class:`JointFitTransform` describes the fit, the state that it needs, and failed fits. It is usually an element of a\n"
-        "pipeline file, and constructed by :class:`ChimePipelineConfig`.\n"
+        "pipeline file, and constructed by :class:`Pipeline`.\n"
         "\n"
         "**Without weights,** all good samples count the same in the fit. The output is the data minus the fit at good samples, and\n"
         "0 at the others. The noise under the mask can then be filled in by another transform.\n"
@@ -1201,8 +1205,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**The global with the weights** comes from an earlier transform, for example :class:`AspirationalVarianceEstimator`. The\n"
         "argument ``weights`` is its name, or None. It has shape (nbeams, nfreq, (nt_node + nt_padded)//32), float32, finite and\n"
-        ">= 0. It starts ``nt_node`` samples BEFORE the block, since the fit needs weights there: element [b,f,i] is for the samples\n"
-        "``32*i - nt_node`` to ``32*i - nt_node + 31`` of the block. If it has another length, then the pipeline can't be\n"
+        ">= 0. It starts ``nt_node`` samples BEFORE the chunk, since the fit needs weights there: element [b,f,i] is for the samples\n"
+        "``32*i - nt_node`` to ``32*i - nt_node + 31`` of the intensity. If it has another length, then the pipeline can't be\n"
         "built. W doesn't need to contain the RFI mask. A sample with W = 0 counts as masked, and can be NaN.\n"
         "\n"
         "**Few good channels.** The fit is less exact at times when only a small part of the band is good, or if many\n"
@@ -1233,9 +1237,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "(called via 'python -m pirate_frb test --cfrb')");
 
     py::class_<MaskFillingJointDetrender, JointFitTransform>(m, "MaskFillingJointDetrender",
-        "Detrends a block and fills its RFI mask with noise, so that the statistics of the output do not depend on the mask.\n"
+        "Detrends the data and fills the RFI mask with noise, so that the statistics of the output do not depend on the mask.\n"
         "It takes the place of a detrender and a :class:`BonsaiMaskFiller`, before the dedisperser. It is usually an element of a\n"
-        "pipeline file, and constructed by :class:`ChimePipelineConfig`. :class:`JointFitTransform` describes the spline fits, the\n"
+        "pipeline file, and constructed by :class:`Pipeline`. :class:`JointFitTransform` describes the spline fits, the\n"
         "state that they need, and failed fits.\n"
         "\n"
         "**Why one transform for both.** Noise that is put under the mask after detrending has not gone through the detrender. So the\n"
@@ -1254,7 +1258,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "slowly varying weights W, never the mask.\n"
         "\n"
         "**The globals** ``V`` and ``W`` are as in :class:`BonsaiMaskFiller`: shape (nbeams, nfreq, nt_padded//32), with the values\n"
-        "after each 32 samples of the block. ``W**2 * V`` is the predicted variance of each channel, without what fit 3 removes.\n"
+        "after each 32 samples of the intensity. ``W**2 * V`` is the predicted variance of each channel, without what fit 3 removes.\n"
         "\n"
         "**Start of a stream.** The output is 0 until a channel has an estimate, and W rises from 0 over ``reweighting_timescale``.\n"
         "\n"
@@ -1268,7 +1272,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**Arguments.** The two timescales (in seconds) are those of BonsaiMaskFiller. The floor\n"
         "``mask_fill_variance_floor``, in (0, 1], keeps a channel with very little noise from dominating fit 2. Below\n"
-        "about 0.003, some fits of heavily masked blocks need more than 16 iterations, and are flagged.\n"
+        "about 0.003, some fits of heavily masked chunks need more than 16 iterations, and are flagged.\n"
         "\n"
         "The constructor argument ``params`` must have the splines and the seed. In a yaml file, every key is required::\n"
         "\n"
@@ -1284,8 +1288,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``var_weight``, ``w_clamp`` -- the rates of step 2 (BonsaiMaskFiller has the formulas), known after the initialization.\n"
         "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 3, nfreq) with the state of step 2: V, its\n"
         "  denominator D, and W.\n"
-        "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end of the unpadded\n"
-        "  block, summed over launches.\n")
+        "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end of the chunk,\n"
+        "  summed over launches.\n")
 
         .def(py::init<const PipelineTransform::Params &, double, double, double, const JointSplineFitSettings &>(),
             py::arg("params"), py::arg("variance_timescale"), py::arg("reweighting_timescale"),
@@ -1303,13 +1307,13 @@ void register_chimefrb_bindings(pybind11::module &m)
     py::class_<CautiousVarianceEstimator, JointFitTransform>(m, "CautiousVarianceEstimator",
         "Estimates the noise variance V of every channel, every 32 samples, for a later transform that detrends the data.\n"
         "It creates the global ``V``, and doesn't change the intensity or the RFI mask. It is usually an element of a pipeline\n"
-        "file, and constructed by :class:`ChimePipelineConfig`. :class:`JointFitTransform` describes the spline fit, and the state\n"
+        "file, and constructed by :class:`Pipeline`. :class:`JointFitTransform` describes the spline fit, and the state\n"
         "that it needs. (:class:`ChimeVarianceEstimator` is something else: it is about the variance of the dedisperser's output.)\n"
         "\n"
         "Per beam:\n"
         "\n"
         "1. A joint spline fit, with weight 1 at good samples. It removes the baseline, which is much larger than the noise.\n"
-        "2. The mean square of the residual over the good samples, for every channel and 32 samples of the unpadded block,\n"
+        "2. The mean square of the residual over the good samples, for every channel and 32 samples of the chunk,\n"
         "   times ``variance_correction``.\n"
         "3. Bonsai's running mean of these, V (:class:`BonsaiMaskFillingKernel` has the formulas). A channel keeps its V\n"
         "   while it is masked. V = 0 means that there is no estimate yet.\n"
@@ -1317,7 +1321,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         ":class:`~pirate_frb.chimefrb.ReferenceCautiousVarianceEstimator` defines the operation.\n"
         "\n"
         "**The global** ``V`` has shape (nbeams, nfreq, nt_padded//32), float32. Element [b,f,s] is the value after samples 32*s to\n"
-        "32*s+31 of the block, and the last value of the unpadded part is repeated in the postpadding. Other transforms\n"
+        "32*s+31 of the intensity, and the last value of the chunk is repeated in the postpadding. Other transforms\n"
         "also create a global ``V`` (the mask fillers, :class:`AspirationalVarianceEstimator`), so a chain can have only one of them.\n"
         "\n"
         "**variance_correction.** The fit removes a little noise together with the baseline, so the mean square of the residual is\n"
@@ -1343,7 +1347,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``variance_timescale``, ``variance_correction`` -- the constructor arguments.\n"
         "- ``var_weight`` -- the running mean's rate per 32 samples (BonsaiMaskFiller has the formula), known after the initialization.\n"
         "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running mean's state: V at the\n"
-        "  end of the unpadded block, and its denominator D.\n")
+        "  end of the chunk, and its denominator D.\n")
 
         .def(py::init<const PipelineTransform::Params &, double, double, const JointSplineFitSettings &>(),
             py::arg("params"), py::arg("variance_timescale"), py::arg("variance_correction"),
@@ -1359,11 +1363,11 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Turns raw intensity into data for the dedisperser: subtracts the baseline, fills the RFI mask with simulated noise, and\n"
         "scales every channel to a noise variance ``N_out`` that changes slowly in time. It reads the global ``V`` (the noise\n"
         "variance of every channel, for example from :class:`CautiousVarianceEstimator`), and creates the global ``N_out``.\n"
-        "It is usually an element of a pipeline file, and constructed by :class:`ChimePipelineConfig`.\n"
+        "It is usually an element of a pipeline file, and constructed by :class:`Pipeline`.\n"
         ":class:`JointFitTransform` describes the spline fits, the state that they need, and failed fits.\n"
         "\n"
         "The last step is a detrender with equal weights in all channels, and without the mask. So it is the same linear\n"
-        "operation in every block, and the variance of the dedispersed data can be predicted from ``N_out`` alone.\n"
+        "operation in every chunk, and the variance of the dedispersed data can be predicted from ``N_out`` alone.\n"
         "\n"
         "Per beam:\n"
         "\n"
@@ -1385,7 +1389,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**The global** ``N_out`` has shape (nbeams, nfreq, nt_padded//32), float32, like ``V``. It is the variance of the noise\n"
         "before step 3. In a channel whose V is below the floor, the variance is different: usually smaller, and at most\n"
-        "2 ``N_out``. In the postpadding, the last value of the unpadded part is repeated. Its unit is 1/intensity**2, and that of\n"
+        "2 ``N_out``. In the postpadding, the last value of the chunk is repeated. Its unit is 1/intensity**2, and that of\n"
         "the output 1/intensity.\n"
         "\n"
         "**No estimate yet.** Where V = 0, g counts as 0, and the data are multiplied by 0. So at the start of a stream the\n"
@@ -1407,8 +1411,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``kappa`` -- the rate of the running averages per 32 samples, ``1 - exp(-32*dt_sample/n_out_timescale)``, known\n"
         "  after the initialization.\n"
         "- ``pa_averages`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running averages of g and g/Nhat.\n"
-        "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end of the unpadded\n"
-        "  block, summed over launches.\n")
+        "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end of the chunk,\n"
+        "  summed over launches.\n")
 
         .def(py::init<const PipelineTransform::Params &, double, double, double, const JointSplineFitSettings &>(),
             py::arg("params"), py::arg("n_out_timescale"), py::arg("mask_fill_variance_floor"), py::arg("spectral_index"),
@@ -1428,17 +1432,17 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Estimates the noise variance V of every channel, every 32 samples, from the raw data, and decides\n"
         "how much weight W every channel gets in the search. ``launch()`` creates the globals ``V`` and ``W``, for\n"
         "later transforms that detrend and dedisperse the data. It doesn't change the intensity or the RFI\n"
-        "mask. It is usually an element of a pipeline file, and constructed by :class:`ChimePipelineConfig`.\n"
+        "mask. It is usually an element of a pipeline file, and constructed by :class:`Pipeline`.\n"
         "\n"
         "The noise can change quickly, for example if a bright source drifts through the beam, or if RFI comes\n"
         "and goes. So V at one moment only depends on the data within 0.8 seconds of it (if ``max_drift`` is 0.5),\n"
         "and there is no running average. Where V is missing, or not reliable, W is 0, which means that the data\n"
         "are not used.\n"
         "\n"
-        "Below, a *vbin* is one channel and 32 samples. Per beam:\n"
+        "Below, a *vbin* is 32 samples in time. Per beam:\n"
         "\n"
-        "1. The scatter of the good samples in each vbin around their own mean. (So there is no need to\n"
-        "   detrend first: the baseline changes little within 32 samples.)\n"
+        "1. The scatter of the good samples around their own mean, for every channel and vbin. (So there is no\n"
+        "   need to detrend first: the baseline changes little within 32 samples.)\n"
         "2. V is the value of a straight line in time, fitted to these numbers in the same channel. The line covers\n"
         "   ``0.4/max_drift`` seconds on each side of the vbin. V is never below the lowest value that is\n"
         "   possible if the noise changes by at most a fraction ``max_drift`` per second.\n"
@@ -1446,7 +1450,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "   of the band's edges. This is the best weight for a burst with intensity proportional to\n"
         "   ``f^alpha``.\n"
         "\n"
-        "**Zero-weighting.** A vbin has W = 0 in these cases:\n"
+        "**Zero-weighting.** A vbin of a channel has W = 0 in these cases:\n"
         "\n"
         "- It has less than two good samples, or a good sample is NaN or infinite, or there is no usable V (then\n"
         "  V = 0 too).\n"
@@ -1459,16 +1463,16 @@ void register_chimefrb_bindings(pybind11::module &m)
         ":class:`~pirate_frb.chimefrb.ReferenceAspirationalVarianceEstimator` states the operation exactly.\n"
         "\n"
         "**The globals** ``V`` and ``W`` have shape (nbeams, nfreq, (nt_lookback + nt_padded)//32), float32. They start\n"
-        "``nt_lookback`` samples BEFORE the block, unlike the ``V`` of other transforms: a detrender that also uses\n"
-        "the data before the block needs weights there. Element [b,f,i] is for the samples\n"
-        "``32*i - nt_lookback`` to ``32*i - nt_lookback + 31`` of the block. W doesn't contain the RFI mask: a masked\n"
+        "``nt_lookback`` samples BEFORE the chunk, unlike the ``V`` of other transforms: a detrender that also uses\n"
+        "the data before the chunk needs weights there. Element [b,f,i] is for the samples\n"
+        "``32*i - nt_lookback`` to ``32*i - nt_lookback + 31`` of the intensity. W doesn't contain the RFI mask: a masked\n"
         "sample can have W > 0. Other transforms also create a global ``V`` (the mask fillers,\n"
         ":class:`CautiousVarianceEstimator`), so a chain can have only one of them.\n"
         "\n"
-        "**Start of a stream.** Before the first block, V = W = 0. The first vbins of the first block are\n"
+        "**Start of a stream.** Before the first chunk, V = W = 0. The first vbins of the first chunk are\n"
         "already used, although their lines have data on one side only.\n"
         "\n"
-        "**Geometry:** ``nfreq`` is a multiple of 64 and ``nt_lookback`` a multiple of 32. The block must be long\n"
+        "**Geometry:** ``nfreq`` is a multiple of 64 and ``nt_lookback`` a multiple of 32. The chunk must be long\n"
         "enough: ``nt_lookback/32 + line_halfwidth <= nt_unpadded/32``. A range of 25 MHz can have at most 1024\n"
         "channels (CHIME's 16384 channels are just wide enough).\n"
         "\n"
@@ -1536,18 +1540,18 @@ void register_chimefrb_bindings(pybind11::module &m)
         "is multiplied by the channel's running weight, IN PLACE, by\n"
         ":class:`BonsaiMaskFillingKernel` (whose docstring has the algorithm).\n"
         "\n"
-        "**The variance estimates.** The kernel's state is kept from block to block, in a pstate array of\n"
+        "**The variance estimates.** The kernel's state is kept from chunk to chunk, in a pstate array of\n"
         "shape (nbeams, 3, nfreq). Its rows are ``V``, a running variance per channel; ``D``, its denominator\n"
         "(0 means \"no estimate yet\", where ``V`` is meaningless); and ``W``, a running weight in [0, 1].\n"
         "\n"
         "The transform creates two globals (see :class:`PipelineContext`), ``V`` and ``W``, float32, of shape\n"
         "(nbeams, nfreq, nt_padded//32): the running variance and weight, updated every 32 samples. Element\n"
-        "``[b,f,s]`` is the value after samples ``32*s`` to ``32*s + 31`` of the block, which is the one that these\n"
-        "samples were filled and multiplied with. In the postpadding, the last value of the unpadded part is\n"
+        "``[b,f,s]`` is the value after samples ``32*s`` to ``32*s + 31`` of the intensity, which is the one that these\n"
+        "samples were filled and multiplied with. In the postpadding, the last value of the chunk is\n"
         "repeated. ``W**2 * V`` is the predicted variance of the output.\n"
         "\n"
-        "**Only the unpadded part is filled:** the running estimates must see every sample once,\n"
-        "in time order, and the postpadding is the start of the next block, which fills it then.\n"
+        "**Only the chunk is filled,** not its postpadding: the running estimates must see every sample once,\n"
+        "in time order, and the postpadding is the start of the next chunk, which fills it then.\n"
         "The postpadding and the RFI mask are left untouched. The filler should be the last\n"
         "transform that changes the intensity or the mask (this is not enforced): a sample that a\n"
         "later transform masks is not filled, and after a later change to the intensity, ``W**2 * V`` is\n"
@@ -1604,28 +1608,28 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_property_readonly("pa_state", [](const BonsaiMaskFiller &self) { return PipelineArray<void> (self.pa_state); })
         ;
 
-    // GpuPolynomialDetrender: Python injections in cpp_transforms.py (the yaml and
-    // legacy-json methods; see the top of this file).
+    // GpuPolynomialDetrender: Python injections in cpp_transforms.py (the yaml
+    // methods; see the top of this file).
     py::class_<GpuPolynomialDetrender, PipelineTransform>(m, "GpuPolynomialDetrender",
         "A port of rf_pipelines::polynomial_detrender along the time axis, the only axis\n"
         "the old CHIME FRB search's production RFI chain ran it on.\n"
         "\n"
-        "Per (beam, channel, chunk of ``nt_chunk`` samples), independently: fit a polynomial\n"
+        "Per (beam, channel, window of ``nt_window`` samples), independently: fit a polynomial\n"
         "of degree ``polydeg`` in time to the good samples of the intensity by least squares\n"
-        "(Legendre basis, no regularization), and subtract it at every sample of the chunk.\n"
+        "(Legendre basis, no regularization), and subtract it at every sample of the window.\n"
         "Before the solve, a CONDITIONING GATE decides whether the row is fit at all: the normal\n"
         "matrix is Cholesky-factored pivot by pivot, and the row passes only if at every\n"
         "pivot the Schur complement exceeds ``epsilon`` times the diagonal entry. A row that\n"
-        "fails is masked for the whole chunk, and its intensity is left untouched -- the\n"
+        "fails is masked for the whole window, and its intensity is left untouched -- the\n"
         "transform's only effect on the mask, and not a corner case: at the production\n"
-        "setting (degree 4, epsilon 0.01, 1024-sample chunks) a channel whose good samples\n"
-        "form one contiguous run shorter than about half the chunk is erased for that chunk.\n"
+        "setting (degree 4, epsilon 0.01, 1024-sample windows) a channel whose good samples\n"
+        "form one contiguous run shorter than about half the window is erased for that window.\n"
         "The gate depends on the mask alone, so it is evaluated once per channel of the mask,\n"
         "and channels of the intensity that share a mask channel pass or fail together.\n"
         "\n"
         "Constructor::\n"
         "\n"
-        "    GpuPolynomialDetrender(params, polydeg, epsilon, nt_chunk, warps_per_block=16)\n"
+        "    GpuPolynomialDetrender(params, polydeg, epsilon, nt_window, warps_per_block=16)\n"
         "\n"
         "This reproduces the old code's ESTIMATOR and gate DECISION, not its arithmetic:\n"
         "the solve is rescaled to unit diagonal first, and a row within float32 roundoff\n"
@@ -1634,7 +1638,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "against :class:`ReferencePolynomialDetrender`, a transcription of the old kernel,\n"
         "which also implements the old code's 'freq' variant.\n"
         "\n"
-        "Stateless: nothing is kept from one block to the next.\n"
+        "Stateless: nothing is kept from one chunk to the next.\n"
         "\n"
         "launch() modifies both arrays: ``intensity`` on rows that pass the gate, ``rfi_mask``\n"
         "on rows that fail it.\n"
@@ -1643,20 +1647,20 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
         "  :class:`PipelineTransform`.\n"
-        "- ``polydeg``, ``epsilon``, ``nt_chunk``, ``warps_per_block`` -- the constructor arguments.\n")
+        "- ``polydeg``, ``epsilon``, ``nt_window``, ``warps_per_block`` -- the constructor arguments.\n")
 
         .def(py::init<const PipelineTransform::Params &, long, double, long, long>(),
-            py::arg("params"), py::arg("polydeg"), py::arg("epsilon"), py::arg("nt_chunk"),
+            py::arg("params"), py::arg("polydeg"), py::arg("epsilon"), py::arg("nt_window"),
             py::arg("warps_per_block") = 16,
             "Create a GpuPolynomialDetrender.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`PipelineTransformParams`. nt_padded must be a multiple of nt_chunk (one fit per\n"
-            "        beam, channel and chunk, over all nt_padded samples).\n"
+            "    params: a :class:`PipelineTransformParams`. nt_padded must be a multiple of nt_window (one fit per\n"
+            "        beam, channel and window, over all nt_padded samples).\n"
             "    polydeg: degree of the fit, 0..8 (the production chain uses 4).\n"
             "    epsilon: gate threshold, > 0 (the production chain uses 0.01).\n"
-            "    nt_chunk: samples per independent fit; a positive multiple of 64 (the\n"
-            "        production chain uses 1024, one assembled chunk).\n"
+            "    nt_window: samples per independent fit; a positive multiple of 64 (the\n"
+            "        production chain uses 1024, one data file).\n"
             "    warps_per_block: 4, 8 or 16. A performance knob; does not change the result.\n"
             "\n"
             "Raises:\n"
@@ -1665,7 +1669,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def_readonly("polydeg", &GpuPolynomialDetrender::polydeg)
         .def_readonly("epsilon", &GpuPolynomialDetrender::epsilon)
-        .def_readonly("nt_chunk", &GpuPolynomialDetrender::nt_chunk)
+        .def_readonly("nt_window", &GpuPolynomialDetrender::nt_window)
         .def_readonly("warps_per_block", &GpuPolynomialDetrender::warps_per_block)
 
         .def_static("time_selected", &GpuPolynomialDetrender::time_selected,
@@ -1687,9 +1691,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "A clipper's RFI mask has the frequency resolution of the intensity: the initialization raises an\n"
         "exception unless ``nfreq_coarse == nfreq``.\n"
         "\n"
-        "CHUNKING: a clipper's chunk is the whole block it is given -- its statistics cover all\n"
-        "nt_padded samples, the postpadding included -- so there is no ``nt_chunk`` parameter.\n"
-        "The old code's several chunks per block (nt_padded = N*nt_chunk) is implemented by the\n"
+        "THE WINDOW: a clipper's window is the whole array that it is given, the chunk and its postpadding\n"
+        "(its statistics cover all nt_padded samples), so there is no ``nt_window`` parameter.\n"
+        "The old code's several windows per array (nt_padded = N*nt_window) is implemented by the\n"
         "numpy references, not here.")
 
         .def_readonly("axis", &GpuClipperBase::axis,
@@ -1715,8 +1719,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Statistic rows: nbeams*F_ds (TIME), nbeams*T_ds (FREQ), or nbeams (NONE)")
         ;
 
-    // GpuIntensityClipper: Python injections in cpp_transforms.py (the yaml and
-    // legacy-json methods; see the top of this file).
+    // GpuIntensityClipper: Python injections in cpp_transforms.py (the yaml
+    // methods; see the top of this file).
     py::class_<GpuIntensityClipper, GpuClipperBase>(m, "GpuIntensityClipper",
         "Masks samples that sit more than 'sigma' standard deviations from the mean of the\n"
         "good samples. A port of rf_kernels::intensity_clipper, the old CHIME FRB\n"
@@ -1741,10 +1745,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         "strict '<' in the survivor test then masks EVERY sample in the row. That is\n"
         "intentional in the original: no usable statistic means no usable data.\n"
         "\n"
-        "CHUNKING: the old code applies this transform to one 'nt_chunk' block of the\n"
-        "stream at a time, and the result does depend on where those boundaries fall. Here the\n"
-        "chunk is the whole block, all nt_padded samples (the old chain's clippers all have\n"
-        "nt_chunk = 4096, the block length it runs at). Processing several chunks in one call is\n"
+        "THE WINDOW: the old code applies this transform to one window of 'nt_chunk' samples of\n"
+        "the stream at a time, and the result does depend on where the boundaries fall. Here the\n"
+        "window is the whole array, all nt_padded samples (the old chain's clippers all have\n"
+        "nt_chunk = 4096, the chunk length it runs at). Processing several windows in one call is\n"
         "not implemented; ReferenceIntensityClipper does implement it, so the semantics are\n"
         "pinned down and tested.\n"
         "\n"
@@ -1757,7 +1761,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "\n"
             "Args:\n"
             "    params: a :class:`PipelineTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
-            "        The statistics cover all nt_padded samples (see CHUNKING above).\n"
+            "        The statistics cover all nt_padded samples (see THE WINDOW above).\n"
             "    axis: 'freq', 'time' or 'none' -- which axis the statistic reduces along.\n"
             "    sigma: the FINAL clip threshold, in units of the row's rms.\n"
             "    Df, Dt: downsampling factors for frequency and time.\n"
@@ -1788,8 +1792,8 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         ;
 
-    // GpuStdDevClipper: Python injections in cpp_transforms.py (the yaml and
-    // legacy-json methods; see the top of this file).
+    // GpuStdDevClipper: Python injections in cpp_transforms.py (the yaml
+    // methods; see the top of this file).
     py::class_<GpuStdDevClipper, GpuClipperBase>(m, "GpuStdDevClipper",
         "Masks whole channels (axis 'time') or whole time samples (axis 'freq') whose variance\n"
         "is an outlier among its peers. A port of rf_kernels::std_dev_clipper, the most\n"
@@ -1808,7 +1812,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Two things are worth knowing before calling it:\n"
         "\n"
-        "If at most ONE row of a beam has a usable variance, the whole beam's chunk is\n"
+        "If at most ONE row of a beam has a usable variance, the beam's whole window is\n"
         "masked -- including, when exactly one channel has data, that channel. This is the\n"
         "old code's behaviour, reproduced deliberately.\n"
         "\n"
@@ -1818,7 +1822,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "it; it is documented rather than fixed.\n"
         "\n"
         "Axis 'none' is not supported, as in the old code. Like every GpuClipperBase, its\n"
-        "statistics cover the whole block, all nt_padded samples.\n"
+        "statistics cover the whole array, all nt_padded samples.\n"
         "\n"
         "launch() modifies ``rfi_mask`` only; ``intensity`` is read.")
 
@@ -1882,7 +1886,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "**Memory.** With ``memory = (timescale, fraction)``, a box is only masked in a part of the band\n"
         "where boxes have been flagged repeatedly: the fraction of flagged samples, averaged over\n"
         "about ``timescale`` seconds, must be above ``fraction``. (The average is kept for each half outer\n"
-        "box in frequency, and includes the present block. ``timescale`` is also the transform's\n"
+        "box in frequency, and includes the present chunk. ``timescale`` is also the transform's\n"
         "``prelude_timescale``, see :class:`PipelineTransform`.) This spares isolated bright pulses. But a\n"
         "pulsar with frequent bright pulses can switch on the masking by itself.\n"
         "\n"
@@ -1890,9 +1894,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**The intensity must be detrended,** since no mean is subtracted. As for the other clippers, the\n"
         "RFI mask has one channel per channel of the intensity, so in a CHIME chain it goes inside an\n"
-        ":class:`RfiMaskPipeline`. The statistics cover the whole block, all ``nt_padded`` samples, and\n"
-        "boxes don't extend into the previous block. The time samples after the last box that fits into\n"
-        "the block are not masked: this only happens in the postpadding, if it is not a multiple of\n"
+        ":class:`RfiMaskPipeline`. The statistics cover the whole array, all ``nt_padded`` samples, and\n"
+        "boxes don't extend into the previous chunk. The time samples after the last box that fits into\n"
+        "the array are not masked: this only happens in the postpadding, if it is not a multiple of\n"
         "``outer[1]/2``.\n"
         "\n"
         "launch() modifies ``rfi_mask`` only; ``intensity`` is read.\n"
@@ -1944,7 +1948,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         ;
 
-    // GpuBadChannelMask: Python injections in cpp_transforms.py (the yaml and legacy-json
+    // GpuBadChannelMask: Python injections in cpp_transforms.py (the yaml
     // methods; see the top of this file). Its __init__ also normalizes 'mask_ranges' to python floats.
     py::class_<GpuBadChannelMask, PipelineTransform>(m, "GpuBadChannelMask",
         "Masks whole frequency channels. A port of rf_pipelines::badchannel_mask, which the old\n"
@@ -2003,7 +2007,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     // ChimeDequantizationKernel: Python injections in ChimeDequantizationKernel.py:
     //   - launch: converts stream=None to the current cupy stream
     py::class_<ChimeDequantizationKernel>(m, "ChimeDequantizationKernel",
-        "Turns one AssembledChunk's raw arrays into the (intensity, rfi_mask) pair the ported\n"
+        "Turns one MsgpackFile's raw arrays into the (intensity, rfi_mask) pair the ported\n"
         "RFI chain runs on, on the GPU::\n"
         "\n"
         "    intensity[f,t] = (scales[ifc,itc] * scale) * data[f,t] + (offsets[ifc,itc] * scale)\n"
@@ -2018,7 +2022,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "255 (the values that mean \"missing\") in ANY fine channel of the coarse channel. The\n"
         "intensity does not depend on this: every sample gets its decoded value.\n"
         "\n"
-        "This is the GPU version of :meth:`AssembledChunk.decode_intensity` with\n"
+        "This is the GPU version of :meth:`MsgpackFile.decode_intensity` with\n"
         "``apply_rfimask=False``, and agrees with it BIT FOR BIT. The RFI mask that a data file\n"
         "carries is not used; a caller who wants it can AND it with the output mask, since the\n"
         "two have the same layout when the file's ``nrfifreq`` equals ``nfreq_coarse`` (as in\n"
@@ -2031,7 +2035,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    ChimeDequantizationKernel(nfreq, nt, nfreq_coarse, nt_coarse, warps_per_block=32)\n"
         "\n"
         "The kernel does NOT copy anything to the GPU -- its inputs are cupy arrays, and\n"
-        "getting a chunk there is the caller's job.")
+        "getting a file's arrays there is the caller's job.")
 
         .def(py::init<long, long, long, long, long>(),
             py::arg("nfreq"), py::arg("nt"), py::arg("nfreq_coarse"), py::arg("nt_coarse"),
@@ -2048,7 +2052,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "        See time_selected().\n"
             "\n"
             "The nt == 16*nt_coarse rule is nt_per_packet == 16, which this kernel requires\n"
-            "and every file we have satisfies (AssembledChunk's parser accepts any value;\n"
+            "and every file we have satisfies (MsgpackFile's parser accepts any value;\n"
             "only the kernels are specialized).\n"
             "\n"
             "Raises:\n"
@@ -2104,9 +2108,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "    BonsaiMaskFillingKernel(nfreq, nfreq_coarse, nt, var_weight, w_clamp, seed, warps_per_block=32)\n"
         "\n"
-        "Time is processed in order, in blocks of 32 samples. Each channel has a state, with\n"
+        "Time is processed in order, in *vbins* of 32 samples. Each channel has a state, with\n"
         "three numbers: V (running variance), D (the denominator of the running variance), and\n"
-        "W (running weight), all zero at the start of a stream. For a block with intensities\n"
+        "W (running weight), all zero at the start of a stream. For a vbin with intensities\n"
         "``I[t]``::\n"
         "\n"
         "    wbar = (number of good samples) / 32\n"

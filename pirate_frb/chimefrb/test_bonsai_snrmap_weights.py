@@ -5,11 +5,11 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
   1. Against its pieces, run by hand in bonsai's order (_test_against_pieces). A random config and random arguments
      (nfreq_bins, nbins, nclip0). The chain is a toy transform that creates the globals V and W, with random values,
      and then BonsaiSnrmapWeights. There is no dedisperser. In its place, another toy transform creates the globals
-     output_variance_{i}, with random values. The test launches a few prelude blocks, and then the data blocks.
+     output_variance_{i}, with random values. The test launches a few prelude chunks, and then the data chunks.
 
      By hand, the four pieces (ChimeTreeAdapter, ChimeTransferMatrix, ChimeVarianceRingbuf, and one
-     ChimeVarianceEstimator per tree) run in bonsai's order: the whole update of block k, the prediction included,
-     is after block k. Everything must be EQUAL: each block's weights, its entry of the variance record, m, Omega and
+     ChimeVarianceEstimator per tree) run in bonsai's order: the whole update of chunk k, the prediction included,
+     is after chunk k. Everything must be EQUAL: each chunk's weights, its entry of the variance record, m, Omega and
      vhat, since the same code runs on the same numbers.
 
      The trigger mask has one exception. By hand, a row is masked where Omega = 0. The transform computes the
@@ -17,7 +17,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
      everywhere. Where m = 0, Omega is 0 too, so more rows can be masked by hand, but never fewer. (In real data, that
      is a subband whose channels are all masked, and its output is 0 anyway.)
 
-     Also: the prelude launches change nothing; the last block is finished with finish_block(); and the errors.
+     Also: the prelude launches change nothing; the last chunk is finished with finish_chunk(); and the errors.
 
   2. On noise (_test_noise): the whole feedback loop, as in a real chain. The chain is a toy transform that
      creates the globals V and W, then BonsaiSnrmapWeights, then ChimeDedisperser, whose output variance
@@ -53,7 +53,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
      so only the checks on vhat and m see the record.
 
 MEASURED, 20 iterations of test 2 after seed_rngs(137): with the record entry in the wrong frequency order (vbar
-reversed), 19 fail, by the exact check on vhat. Since the noise is stationary, a variance or a weight that is one block
+reversed), 19 fail, by the exact check on vhat. Since the noise is stationary, a variance or a weight that is one chunk
 late is invisible here. test_chime_offline_dedisperser.py detects that.
 """
 
@@ -117,7 +117,7 @@ def toy_measured_variances(t):
 def random_config_and_kwargs(rng):
     """A random config, and arguments that BonsaiSnrmapWeights accepts.
 
-    Returns a config whose blocks are a multiple of 32 samples (a rule of PipelineTransform), and arguments
+    Returns a config whose chunks are a multiple of 32 samples (a rule of PipelineTransform), and arguments
     that BonsaiSnrmapWeights accepts."""
     from .test_chime_tree_adapter import _random_config
 
@@ -136,10 +136,10 @@ def random_config_and_kwargs(rng):
 
 
 def random_measured_variances(rng, base):
-    """One block's output variances, one array per tree.
+    """One chunk's output variances, one array per tree.
 
     'base' is the list of the trees' typical values, shape (nrows, P). In a few percent of the trees and
-    blocks, all of it is zero, or one profile (then m = 0 only in some elements)."""
+    chunks, all of it is zero, or one profile (then m = 0 only in some elements)."""
     ret = []
     for b in base:
         a = b * rng.uniform(0.8, 1.25, size=b.shape)
@@ -177,28 +177,28 @@ def _test_against_pieces(rng):
     var_shapes = [shape for (shape, _) in measured.arrays.values()]
     ctx.allocate()
     (intensity, rfi_mask) = (cp.zeros((1, nfreq, G[3] + G[4]), dtype=cp.float32), cp.zeros((1, 1, (G[3] + G[4])//32), dtype=cp.uint32))
-    assert (t.ntrees, t.nfreq_bins, t.nbins, t.nblocks, t.record) == (ad.ntrees, nfb, kw['nbins'], 0, None)
+    assert (t.ntrees, t.nfreq_bins, t.nbins, t.nchunks, t.record) == (ad.ntrees, nfb, kw['nbins'], 0, None)
 
-    # Long enough that the sweeps of every bin lie inside the run, plus a ring buffer of blocks and a few more, so
+    # Long enough that the sweeps of every bin lie inside the run, plus a ring buffer of chunks and a few more, so
     # that stable runs and nonzero weights occur.
-    nblocks = max(int(g.max()) for g in _first_good(ad, kw['nbins'])) + est[0].nt_max + int(rng.integers(2, 12))
+    nchunks = max(int(g.max()) for g in _first_good(ad, kw['nbins'])) + est[0].nt_max + int(rng.integers(2, 12))
 
-    # V and W: typical values per channel, times a factor per record bin that varies from block to block: a random
+    # V and W: typical values per channel, times a factor per record bin that varies from chunk to chunk: a random
     # walk, with steps by a factor 3 and zeros.
     edges = make_delim(0, nfreq, nfb)
-    walk = np.exp(np.cumsum(rng.normal(0.0, rng.uniform(0.0, 0.08), size=(nblocks, nfb)), axis=0))
-    walk *= np.cumprod(np.where(rng.uniform(size=(nblocks, 1)) < 0.05, rng.choice([3.0, 1/3.0]), 1.0), axis=0)
+    walk = np.exp(np.cumsum(rng.normal(0.0, rng.uniform(0.0, 0.08), size=(nchunks, nfb)), axis=0))
+    walk *= np.cumprod(np.where(rng.uniform(size=(nchunks, 1)) < 0.05, rng.choice([3.0, 1/3.0]), 1.0), axis=0)
     walk[rng.uniform(size=walk.shape) < 0.02] = 0.0
-    walk = np.repeat(walk, np.diff(edges), axis=1)                         # (nblocks, nfreq)
+    walk = np.repeat(walk, np.diff(edges), axis=1)                         # (nchunks, nfreq)
     (V0, W0) = (rng.uniform(0.5, 2.0, size=nfreq), rng.uniform(size=nfreq))
-    s = nt // 32 - 1                                                       # the segment that counts
+    s = nt // 32 - 1                                                       # the vbin (32 samples) that counts
 
     def random_VW():
-        """Large values, which must have no effect, except in the segment that counts, which the caller sets."""
+        """Large values, which must have no effect, except in the vbin that counts, which the caller sets."""
         return tuple(rng.uniform(10.0, 1000.0, size=(nfreq, (G[3] + G[4])//32)).astype(np.float32) for _ in range(2))
 
-    def launch(iblock, is_prelude=False):
-        (ctx.iblock, ctx.is_prelude) = (iblock, is_prelude)
+    def launch(ichunk, is_prelude=False):
+        (ctx.ichunk, ctx.is_prelude) = (ichunk, is_prelude)
         chain.launch(intensity, rfi_mask, ctx)
 
     # The prelude: nothing changes, and the globals are not written.
@@ -206,20 +206,20 @@ def _test_against_pieces(rng):
         (source.values['V'], source.values['W']) = random_VW()
         ctx.poison_for_test()
         launch(-1, is_prelude=True)
-        assert (t.nblocks, t.vrb.nchunks, t.record) == (0, 0, None) and all(e.niter == 0 for e in t.estimators)
+        assert (t.nchunks, t.vrb.nchunks, t.record) == (0, 0, None) and all(e.niter == 0 for e in t.estimators)
         for i in range(ad.ntrees):
             assert cp.isnan(ctx.get_global(f'snrmap_weights_{i}')).all() and (ctx.get_global(f'trigger_mask_{i}') == 0xff).all()
-    _expect_raise(RuntimeError, t.finish_block, ctx, match='finish_block')
+    _expect_raise(RuntimeError, t.finish_chunk, ctx, match='finish_chunk')
 
     base = [rng.uniform(0.5, 2.0, size=shape[1:]) * (rng.uniform(size=(shape[1], 1)) > 0.05) for shape in var_shapes]
-    masks = None                # the previous block's trigger masks, from the transform
+    masks = None                # the previous chunk's trigger masks, from the transform
     (nonzero, nexceptions) = (0, 0)
 
     def check_finished(k):
-        """Block k was finished: its m, Omega and vhat (in 'est' by hand), and the trigger mask."""
+        """Chunk k was finished: its m, Omega and vhat (in 'est' by hand), and the trigger mask."""
         nonlocal nexceptions
         for i in range(ad.ntrees):
-            where = f'test_bonsai_snrmap_weights: block {k} of {nblocks}, tree {i} of {ad.ntrees}'
+            where = f'test_bonsai_snrmap_weights: chunk {k} of {nchunks}, tree {i} of {ad.ntrees}'
             assert np.array_equal(t.m[i], m[i]), f'{where}: m differs'
             assert np.array_equal(t.estimators[i].omega, est[i].omega), f'{where}: Omega differs'
             assert np.array_equal(t.estimators[i].vhat, est[i].vhat), f'{where}: vhat differs'
@@ -231,7 +231,7 @@ def _test_against_pieces(rng):
                 assert not np.any(masks[i] & ~want), f'{where}: a row is masked only by the transform'
                 nexceptions += int(np.count_nonzero(want & ~masks[i]))
 
-    for k in range(nblocks):
+    for k in range(nchunks):
         (V, W) = random_VW()
         (V[:, s], W[:, s]) = (V0 * walk[k], W0)
         (source.values['V'], source.values['W']) = (V, W)
@@ -239,27 +239,27 @@ def _test_against_pieces(rng):
         measured.values = {f'output_variance_{i}': x for (i, x) in enumerate(var)}
 
         if rng.uniform() < 0.05:
-            # A wrong block index is refused, before anything changes.
-            _expect_raise(RuntimeError, launch, k + int(rng.choice([-1, 1])), match='iblock')
+            # A wrong chunk index is refused, before anything changes.
+            _expect_raise(RuntimeError, launch, k + int(rng.choice([-1, 1])), match='ichunk')
         ctx.poison_for_test()
         launch(k)
 
         if k > 0:
             check_finished(k - 1)
-        assert (t.nblocks, t.vrb.nchunks) == (k + 1, k + 1)
+        assert (t.nchunks, t.vrb.nchunks) == (k + 1, k + 1)
         vbar = variance_record(V[:, s], W[:, s], nfb)
-        assert np.array_equal(t.record, vbar), f'test_bonsai_snrmap_weights: block {k}: the variance record differs'
+        assert np.array_equal(t.record, vbar), f'test_bonsai_snrmap_weights: chunk {k}: the variance record differs'
 
-        # The weights for block k are those from the update after block k-1, zeros for block 0.
+        # The weights for chunk k are those from the update after chunk k-1, zeros for chunk 0.
         for i in range(ad.ntrees):
             (got, want) = (cp.asnumpy(ctx.get_global(f'snrmap_weights_{i}')), ad.weights(i, est[i]))
             assert (got.shape, got.dtype) == (want.shape, want.dtype) and np.array_equal(got, want), \
-                f'test_bonsai_snrmap_weights: block {k} of {nblocks}, tree {i} of {ad.ntrees}: the weights differ'
+                f'test_bonsai_snrmap_weights: chunk {k} of {nchunks}, tree {i} of {ad.ntrees}: the weights differ'
             nonzero += int(np.any(got > 0))
         masks = [cp.asnumpy(ctx.get_global(f'trigger_mask_{i}'))[0] for i in range(ad.ntrees)]
         assert all(np.all(x <= 1) for x in masks)
         masks = [x.astype(bool) for x in masks]
-        assert (k > 0) or all(np.all(x) for x in masks), 'test_bonsai_snrmap_weights: block 0 is not masked'
+        assert (k > 0) or all(np.all(x) for x in masks), 'test_bonsai_snrmap_weights: chunk 0 is not masked'
 
         # The update by hand.
         vrb.push(vbar)
@@ -267,13 +267,13 @@ def _test_against_pieces(rng):
         for (e, x) in zip(est, m):
             e.update(x)
 
-    t.finish_block(ctx)
-    check_finished(nblocks - 1)
-    _expect_raise(RuntimeError, t.finish_block, ctx, match='finish_block')
-    _expect_raise(RuntimeError, launch, nblocks, match='finish_block')
+    t.finish_chunk(ctx)
+    check_finished(nchunks - 1)
+    _expect_raise(RuntimeError, t.finish_chunk, ctx, match='finish_chunk')
+    _expect_raise(RuntimeError, launch, nchunks, match='finish_chunk')
 
-    return (f'{ad.ntrees} tree(s), subbands {list(config.frequency_subband_counts)}, {kw}, {nblocks} blocks,'
-            f' {nonzero} (block, tree) pairs with nonzero weights, {nexceptions} rows masked only by hand, where m = 0')
+    return (f'{ad.ntrees} tree(s), subbands {list(config.frequency_subband_counts)}, {kw}, {nchunks} chunks,'
+            f' {nonzero} (chunk, tree) pairs with nonzero weights, {nexceptions} rows masked only by hand, where m = 0')
 
 
 def _check_errors(rng):
@@ -309,20 +309,20 @@ def _check_errors(rng):
         ctx.allocate()
         return (t, chain, ctx)
 
-    # The caller doesn't set iblock; then a measured variance that is NaN or negative.
+    # The caller doesn't set ichunk; then a measured variance that is NaN or negative.
     (t, chain, ctx) = new_chain()
-    _expect_raise(RuntimeError, chain.launch, intensity, rfi_mask, ctx, match='iblock')
-    ctx.iblock = 0
+    _expect_raise(RuntimeError, chain.launch, intensity, rfi_mask, ctx, match='ichunk')
+    ctx.ichunk = 0
     chain.launch(intensity, rfi_mask, ctx)
     for bad in (np.nan, -1.0):
         ctx.get_global('output_variance_0')[...] = bad
-        _expect_raise(ValueError, t.finish_block, ctx, match="'output_variance_0'")
+        _expect_raise(ValueError, t.finish_chunk, ctx, match="'output_variance_0'")
     ctx.get_global('output_variance_0')[...] = 1.0
-    t.finish_block(ctx)
+    t.finish_chunk(ctx)
 
     # Weights that are not finite.
     (t, chain, ctx) = new_chain()
-    ctx.iblock = 0
+    ctx.ichunk = 0
     t.adapter.weights = lambda i, est: np.full(t.adapter.wt_shapes[i], np.nan, dtype=np.float32)
     _expect_raise(RuntimeError, chain.launch, intensity, rfi_mask, ctx, match='negative, inf or nan')
 
@@ -517,7 +517,7 @@ def _test_noise(rng):
                 rec['omega'][i].append(bsw.estimators[i].omega)
 
         for c in range(nchunks):
-            ctx.iblock = c
+            ctx.ichunk = c
             chain.launch(crng.standard_normal((1, bsw.nfreq, bsw.nt_unpadded), dtype=cp.float32) * rms, rfi_mask, ctx)
             if c - 1 > c_conv:
                 record_estimator()                 # chunk c-1
@@ -527,7 +527,7 @@ def _test_noise(rng):
                     rec['nmsq'][i].append(cp.asnumpy(normalized_mean_square(tree, var, w)))
                     rec['w'][i].append(cp.asnumpy(w[0, :, 0]).astype(np.float64))
                     rec['mask'][i].append(cp.asnumpy(ctx.get_global(f'trigger_mask_{i}')[0]))
-        bsw.finish_block(ctx)
+        bsw.finish_chunk(ctx)
         record_estimator()
 
     worst = dict(a=0.0, b=0.0, c=0.0)

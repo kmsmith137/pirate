@@ -12,7 +12,7 @@ namespace chimefrb {
 #endif
 
 
-// MaskFillingJointDetrender: detrends a block and fills its RFI mask with noise, so that the statistics of the output do not depend on
+// MaskFillingJointDetrender: detrends a chunk and fills its RFI mask with noise, so that the statistics of the output do not depend on
 // the mask. It takes the place of a detrender and a BonsaiMaskFiller, before the dedisperser.
 //
 // The python docstring (in src_pybind11/pirate_pybind11_chimefrb.cpp) describes the class, with its three fits. JointFitTransform has
@@ -20,7 +20,7 @@ namespace chimefrb {
 // Theory: notes/detrending.tex.
 //
 // Below, V is the running variance and W the running weight of BonsaiMaskFillingKernel. Nhat = max(V, floor * Vbar) is the
-// variance that fit 2 assumes, where Vbar is the median of V over channels.
+// variance that fit 2 assumes, where Vbar is the median of V over channels. A vbin is 32 samples in time.
 
 struct MaskFillingJointDetrender : public JointFitTransform
 {
@@ -37,22 +37,22 @@ struct MaskFillingJointDetrender : public JointFitTransform
     const double mask_fill_variance_floor;
 
     // Known after initialize().
-    double var_weight = 0.0;               // the estimator's rates per segment: see BonsaiMaskFiller
+    double var_weight = 0.0;               // the estimator's rates per vbin: see BonsaiMaskFiller
     double w_clamp = 0.0;
 
     // A counter besides those of JointFitTransform, shape (nbeams,), on the GPU: channels with 0 < V < floor * Vbar at the end of
-    // the unpadded block, summed over launches.
+    // the chunk, summed over launches.
     ksgpu::Array<long> floored_counts;
 
     // Pstate.
-    PipelineArray<float> pa_state;           // (nbeams, 3, nfreq): V, its denominator D, and W, at the end of the unpadded block
-    PipelineArray<float> pa_saved_V;         // (nbeams, nfreq, nt_node/32): V on the lookback's segments
+    PipelineArray<float> pa_state;           // (nbeams, 3, nfreq): V, its denominator D, and W, at the end of the chunk
+    PipelineArray<float> pa_saved_V;         // (nbeams, nfreq, nt_node/32): V on the lookback's vbins
     PipelineArray<float> pa_saved_W;         // same, for W
 
     // Globals 'V' and 'W'.
-    PipelineArray<float> pa_block_V, pa_block_W;   // (nbeams, nfreq, nt_padded/32)
+    PipelineArray<float> pa_chunk_V, pa_chunk_W;   // (nbeams, nfreq, nt_padded/32)
 
-    // Scratch. The arrays on the window have one value per 32 samples, lookback included.
+    // Scratch. The arrays on the window have one value per vbin, lookback included.
     PipelineArray<float> pa_V, pa_W;         // (nbeams, nfreq, nt_window/32)
     PipelineArray<float> pa_w2, pa_amp;      // same: fit 2's weights before the mask, and the noise in its data (mf_launch_noise_model())
     PipelineArray<float> pa_vbar;            // (nbeams,)

@@ -70,7 +70,7 @@ class DetrendedResponse:
     The second group is about time. Lags are in samples of the tree, and all autocorrelations are
     even functions, given at the lags 0, 1, 2, ...
 
-    - ``nt_node``, ``nt_unpadded``, ``nt_window`` (int) -- the detrender's node spacing, block and
+    - ``nt_node``, ``nt_unpadded``, ``nt_window`` (int) -- the detrender's node spacing, chunk and
       fit window, in input samples.
     - ``nprofiles`` (list of int) -- the number of peak-finding kernels for each gamma.
     - ``A`` (nprofiles[0], 2*max_width) -- autocorrelation A_p of each kernel h_p.
@@ -79,7 +79,7 @@ class DetrendedResponse:
     def __init__(self, config, *, nt_node, nfreq_intervals, nt_unpadded, nt_postpadding, input_freq_descending=False):
         """Set the detrender's geometry, which is that of JointDetrender.
 
-        The detrender fits a window of ``nt_node`` samples before the block, the block (``nt_unpadded``),
+        The detrender fits a window of ``nt_node`` samples before the chunk, the chunk (``nt_unpadded``),
         and ``nt_postpadding`` samples after it. The time splines have a node every ``nt_node``
         samples, the frequency splines have ``nfreq_intervals`` equal intervals.
 
@@ -177,11 +177,11 @@ class DetrendedResponse:
     def theta(self, gamma):
         """Theta_gamma: the autocorrelation of white noise with variance 1 after the time fit.
 
-        It is averaged over the block, in samples of the tree. It is 0 beyond the lags that are returned.
+        It is averaged over the chunk, in samples of the tree. It is 0 beyond the lags that are returned.
 
-        The computation: let psi_b be the orthonormal time splines on the window of block b, and u_b
-        the same functions, but only on the block itself. The time fit is D = 1 - sum_b u_b psi_b^T.
-        Multiply out D D^T, and sum along a diagonal. The contribution of one block is then
+        The computation: let psi_b be the orthonormal time splines on the window of chunk b, and u_b
+        the same functions, but only on the chunk itself. The time fit is D = 1 - sum_b u_b psi_b^T.
+        Multiply out D D^T, and sum along a diagonal. The contribution of one chunk is then
 
             nt_unpadded * (1 at lag 0)  -  (cross-correlation of u_0 with psi_0 + D psi_0),
 
@@ -193,7 +193,7 @@ class DetrendedResponse:
         psi = _orthonormal_splines(Nw, Nw // Nh)
         u = psi[Nh:Nh+Nu]
 
-        # The windows of the blocks -B, ..., B overlap with window 0. On the time axis of these
+        # The windows of the chunks -B, ..., B overlap with window 0. On the time axis of these
         # arrays, window 0 starts at B*Nu.
         B = (Nw - 1) // Nu
         u0 = np.zeros((Nw + 2*B*Nu, psi.shape[1]))
@@ -209,8 +209,8 @@ class DetrendedResponse:
         nfft = scipy.fft.next_fast_len(2 * len(u0), real=True)
         spectrum = np.sum(scipy.fft.rfft(u0, nfft, axis=0) * scipy.fft.rfft(y0, nfft, axis=0).conj(), axis=1)
 
-        nt_block = Nu // ds
-        out = -scipy.fft.irfft(spectrum.real, nfft)[:(B+1)*nt_block] / nt_block    # .real symmetrizes
+        nt_chunk = Nu // ds
+        out = -scipy.fft.irfft(spectrum.real, nfft)[:(B+1)*nt_chunk] / nt_chunk    # .real symmetrizes
         out[0] += 1.0
         return out
 

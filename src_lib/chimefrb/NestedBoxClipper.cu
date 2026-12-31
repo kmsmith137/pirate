@@ -52,11 +52,11 @@ struct GpuNestedBoxClipper::Geometry
     // Outer boxes start at multiples of half a box. Box (p,q) starts at channel p*hf and sample q*ht,
     // and exists if p <= P-2 and q <= Q-2.
     int hf, ht;    // half of an outer box: channels, samples
-    long P, Q;     // half boxes in the block: F/hf, T/ht (rounded down)
+    long P, Q;     // half boxes in the array: F/hf, T/ht (rounded down)
     long Q_unpadded;   // half boxes in the first nt_unpadded samples
 
     int cf, ct;    // cell: channels, samples
-    long NF, NT;   // cells in the block: F/cf, T/ct (rounded down)
+    long NF, NT;   // cells in the array: F/cf, T/ct (rounded down)
 
     int mf, mt;    // inner boxes in an outer box
     int df, dt;    // cells in an inner box (each 1 or 2)
@@ -259,7 +259,7 @@ nested_box_flags_kernel(uint *flags, const float2 *cells, float sigma, int lag0,
 // frequency, which handles all of the half box's channels and times. So no two warps share a word of the
 // RFI mask, as needed for a read-modify-write without atomics.
 //
-// The memory is one number per warp: a running average, over blocks, of the fraction of the unpadded
+// The memory is one number per warp: a running average, over chunks, of the fraction of the chunk's
 // time that is in flagged boxes. (All channels of a half box are in the same boxes.) The flags are
 // only used if it is above a threshold.
 
@@ -478,7 +478,7 @@ void GpuNestedBoxClipper::launch_checked(Array<float> &intensity, Array<uint> &r
         (flags.data, cells, float(sigma), lags ? (*lags)[0] : 0, lags ? (*lags)[1] : 0, g);
     CUDA_PEEK("nested_box_flags_kernel");
 
-    // Step 4. The weight of the present block in the running average is 1 - exp(-block/timescale).
+    // Step 4. The weight of the present chunk in the running average is 1 - exp(-(chunk length)/timescale).
     const double weight = memory ? -expm1(-nt_unpadded * dt_sample / (*memory)[0]) : 0.0;
     const double threshold = memory ? (*memory)[1] : 0.0;
     nested_box_apply_kernel <<< nblocks(nbeams * g.P), nthreads, 0, stream >>>

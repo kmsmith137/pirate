@@ -30,7 +30,7 @@ struct JointDetrender : public JointFitTransform
 
     const std::optional<std::string> weights;
 
-    PipelineArray<float> pa_W;    // global, (nbeams, nfreq, nt_window/32): starts nt_node samples BEFORE the block. Only with weights
+    PipelineArray<float> pa_W;    // global, (nbeams, nfreq, nt_window/32): starts nt_node samples BEFORE the chunk. Only with weights
 
     void initialize_checked(PipelineContext &ctx) override;
 

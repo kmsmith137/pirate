@@ -844,11 +844,11 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('wrms: L next to the shared-memory threshold', at_threshold, ndraw, (3, 20),
              'both values of L, on the two sides of it')
 
-    # ---- The random chunks for an RFI mask at the coarse frequency resolution
+    # ---- The random files for an RFI mask at the coarse frequency resolution
 
-    from ..chimefrb.test_assembled_chunk import make_random_chunk
+    from ..chimefrb.test_msgpack_file import make_random_file
 
-    rep.section('chimefrb.test_assembled_chunk.make_random_chunk(coarse_missing=True)',
+    rep.section('chimefrb.test_msgpack_file.make_random_file(coarse_missing=True)',
                 subtitle=f'{ndraw} draws. A fine channel is missing at a time sample if the data are 0 or 255',
                 consumer='test --cfrb: ChimeDequantizationKernel, which masks a coarse channel if any of its fine'
                          ' channels is missing')
@@ -857,7 +857,7 @@ def _sec_chimefrb(rep, ndraw):
     words_good, nwords, partial_tile, single, odd = 0, 0, 0, 0, 0
 
     for _ in range(ndraw):
-        c = make_random_chunk(coarse_missing=True)
+        c = make_random_file(coarse_missing=True)
         missing = (c.data == 0) | (c.data == 255)
         nmiss = missing.reshape(c.nfreq_coarse, c.nupfreq, c.nt).sum(axis=1)      # (nfreq_coarse, nt)
 
@@ -891,14 +891,14 @@ def _sec_chimefrb(rep, ndraw):
     from ..chimefrb import ReferenceNestedBoxClipper
 
     rep.section('chimefrb.test_nested_box_clipper randomization',
-                subtitle=f'{ndraw} draws of random_clipper(), and streams of random_block(), run through the reference',
+                subtitle=f'{ndraw} draws of random_clipper(), and streams of random_chunk(), run through the reference',
                 consumer='test --cfrb: GpuNestedBoxClipper against ReferenceNestedBoxClipper')
 
     has_lags, has_memory, two_cells, small_boxes, leftover = 0, 0, 0, 0, 0
     some_masked, none_masked, memory_mixed = 0, 0, 0
 
     for _ in range(ndraw):
-        (a, nblocks) = nbt.random_clipper(rng)
+        (a, nchunks) = nbt.random_clipper(rng)
         (B, F, _, U, P) = a['geometry']
         T = U + P
         (outer, inner) = (a['outer'], a['inner'])
@@ -915,8 +915,8 @@ def _sec_chimefrb(rep, ndraw):
         state = ref.new_state(B, F)
         gain = nbt.random_gain(rng, B, F)
         (ngood, nmasked, nflagged) = (0, 0, 0)
-        for _ in range(nblocks):
-            (x, good) = nbt.random_block(rng, B, F, T, gain)
+        for _ in range(nchunks):
+            (x, good) = nbt.random_chunk(rng, B, F, T, gain)
             (out, state) = ref.apply(x, good, state)
             ngood += int(good.sum())
             nmasked += int((good & ~out).sum())
@@ -926,7 +926,7 @@ def _sec_chimefrb(rep, ndraw):
         memory_mixed += (a['memory'] is not None) and (0 < nmasked < nflagged)
 
     rep.rate('lags', has_lags, ndraw, (25, 65), 'the products of inner boxes at different times')
-    rep.rate('memory', has_memory, ndraw, (35, 65), 'state between blocks')
+    rep.rate('memory', has_memory, ndraw, (35, 65), 'state that is kept from chunk to chunk')
     rep.rate('some good samples masked, but not all', some_masked, ndraw, (45, 95), 'the case with both decisions')
     rep.rate('nothing masked', none_masked, ndraw, (3, 50), 'the ordinary case in clean data')
     rep.rate('memory: some of the flags are ignored', memory_mixed, has_memory, (25, 90),
@@ -1271,18 +1271,18 @@ def _sec_chimefrb(rep, ndraw):
                          f' + epsilon_at_threshold() + random_noise_level() + inject_nans()',
                 consumer='test --cfrb: GpuPolynomialDetrender against ReferencePolynomialDetrender')
 
-    production, deg4, deg0, deg6, multichunk, coarse, r16, nan_planted = 0, 0, 0, 0, 0, 0, 0, 0
+    production, deg4, deg0, deg6, multiwindow, coarse, r16, nan_planted = 0, 0, 0, 0, 0, 0, 0, 0
     nulling, at_threshold, anded = 0, 0, 0
     any_masked, any_singular, any_zero, any_full, prod_masked, nprod = 0, 0, 0, 0, 0, 0
     masked_frac, band_frac = [], []
 
     for _ in range(ndraw):
         # The draws of test_polynomial_detrender(), in its order.
-        (polydeg, epsilon, nt_chunk, kind, _W) = pdt.random_config(rng, binary=True)
-        (M, nfreq, nfreq_coarse, nchunk) = pdt.random_geometry_r(rng)
-        T = nchunk * nt_chunk
-        ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_chunk)
-        is_prod = (polydeg, epsilon, nt_chunk, kind) in pdt.PRODUCTION_CONFIGS
+        (polydeg, epsilon, nt_window, kind, _W) = pdt.random_config(rng, binary=True)
+        (M, nfreq, nfreq_coarse, nwindow) = pdt.random_geometry_r(rng)
+        T = nwindow * nt_window
+        ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_window)
+        is_prod = (polydeg, epsilon, nt_window, kind) in pdt.PRODUCTION_CONFIGS
 
         # The test's 'random_good_samples(...) | (rng.uniform() < 0.5)' leaves the mask alone
         # half of the time, so a quarter of the draws are ANDed.
@@ -1299,7 +1299,7 @@ def _sec_chimefrb(rep, ndraw):
             e = pdt.epsilon_at_threshold(rng, ref, good)
             if e is not None:
                 at_threshold += 1
-                ref = ReferencePolynomialDetrender(polydeg, e, nt_chunk)
+                ref = ReferencePolynomialDetrender(polydeg, e, nt_window)
                 is_prod = False
 
         noise = pdt.random_noise_level(rng)
@@ -1311,7 +1311,7 @@ def _sec_chimefrb(rep, ndraw):
         deg4 += (polydeg == 4)
         deg0 += (polydeg == 0)
         deg6 += (polydeg >= 6)
-        multichunk += (nchunk > 1)
+        multiwindow += (nwindow > 1)
         coarse += (nfreq > nfreq_coarse)
         r16 += (nfreq == 16 * nfreq_coarse)
         nan_planted += bool(junk.any() or rows_nan.any())
@@ -1321,13 +1321,13 @@ def _sec_chimefrb(rep, ndraw):
         # the row patterns that reach the kernels' branches.
         w = good.astype(np.float32)
         (surely_masked, _, band) = pdt.gate_bracket(ref, w)
-        nz = good.reshape(M, nfreq_coarse, nchunk, nt_chunk).sum(axis=3)
+        nz = good.reshape(M, nfreq_coarse, nwindow, nt_window).sum(axis=3)
         any_masked += bool(surely_masked.any())
         masked_frac.append(float(surely_masked.mean()))
         band_frac.append(float(band.mean()))
         any_singular += bool(((nz > 0) & (nz <= polydeg)).any())
         any_zero += bool((nz == 0).any())
-        any_full += bool((nz == nt_chunk).any())
+        any_full += bool((nz == nt_window).any())
         if is_prod:
             nprod += 1
             prod_masked += bool(surely_masked.any())
@@ -1338,7 +1338,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('polydeg = 0', deg0, ndraw, (2, 15), 'a weighted mean; the gate is sum(w) > 0')
     rep.rate('polydeg >= 6', deg6, ndraw, (10, 35),
              'the register-heavy instantiations, and the pivots that compound roundoff')
-    rep.rate('nchunk > 1', multichunk, ndraw, (45, 85), 'test_polynomial_detrender: chunk independence')
+    rep.rate('nwindow > 1', multiwindow, ndraw, (45, 85), 'test_polynomial_detrender: window independence')
     rep.rate('nfreq > nfreq_coarse (a coarse mask)', coarse, ndraw, (55, 90),
              'one gate per mask channel, and the comparison with the same transform at r = 1')
     rep.rate('nfreq = 16 nfreq_coarse', r16, ndraw, (10, 40), 'the production full-band instance')
@@ -1386,7 +1386,7 @@ def _sec_chimefrb(rep, ndraw):
                 consumer='test --cfrb: BonsaiMaskFillingKernel against ReferenceBonsaiMaskFillingKernel')
 
     big_t0, zero_state, per_r = 0, 0, {'1': 0, '16': 0, 'other': 0}
-    nblocks, masked, unmasked, first, up, down = 0, 0, 0, 0, 0, 0
+    nvbin, masked, unmasked, first, up, down = 0, 0, 0, 0, 0, 0
     nchan, dead, revived = 0, 0, 0
     nsamp, filled = 0, 0
 
@@ -1406,8 +1406,8 @@ def _sec_chimefrb(rep, ndraw):
         nsamp += w.size
         filled += int(np.sum(w == 0))
 
-        # The state before and after every block, and the mask of every block. The rates below
-        # depend on the mask of a channel alone, so the reference runs at the mask's channels,
+        # The state before and after every vbin (32 samples), and the mask of every vbin. The rates
+        # below depend on the mask of a channel alone, so the reference runs at the mask's channels,
         # as if r = 1.
         ref1 = ReferenceBonsaiMaskFillingKernel(nfreq_coarse, 32, var_weight, w_clamp, 0.5, seed)
         (_, after) = mft.reference_history(ref1, state0, intensity, w, beam_id, t0)
@@ -1416,7 +1416,7 @@ def _sec_chimefrb(rep, ndraw):
         wbar = wb.mean(axis=2)
         is_masked = (wbar == 0)
 
-        nblocks += wbar.size
+        nvbin += wbar.size
         masked += int(is_masked.sum())
         unmasked += int(np.all(wb > 0, axis=2).sum())
         first += int(((before[1] == 0) & ~is_masked).sum())
@@ -1425,7 +1425,7 @@ def _sec_chimefrb(rep, ndraw):
 
         nchan += nfreq_coarse
         dead += int(is_masked.all(axis=1).sum())
-        # Live, then masked for at least two blocks, then live.
+        # Live, then masked for at least two vbins, then live.
         for m in is_masked:
             live = np.flatnonzero(~m)
             revived += bool(len(live) >= 2 and np.max(np.diff(live)) > 2)
@@ -1434,16 +1434,16 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('t0 >= 2^34', big_t0, ndraw, (35, 65), 'the high word of the 64-bit time count in the Philox counter')
     for (k, label) in (('1', 'r = 1'), ('16', 'r = 16'), ('other', 'r in 2..15')):
         rep.rate(label, per_r[k], ndraw, (15, 55), 'the mask channel f/r of channel f')
-    rep.rate('block: fully masked', masked, nblocks, (20, 60), 'b = 0, V unchanged')
-    rep.rate('block: unmasked', unmasked, nblocks, (20, 70), 'the ordinary case')
-    rep.rate('block: partly masked', nblocks - masked - unmasked, nblocks, (5, 40), 'the ordinary case')
-    rep.rate('block: first live block of a channel (a = 0)', first, nblocks, (1, 15),
-             'V is set to the variance of the block')
-    rep.rate('block: W clamped up', up, nblocks, (10, 60), 'the weight update')
-    rep.rate('block: W clamped down', down, nblocks, (10, 60), 'the weight update')
-    rep.rate('block: W not clamped', nblocks - up - down, nblocks, (10, 60), 'the weight update')
+    rep.rate('vbin: fully masked', masked, nvbin, (20, 60), 'b = 0, V unchanged')
+    rep.rate('vbin: unmasked', unmasked, nvbin, (20, 70), 'the ordinary case')
+    rep.rate('vbin: partly masked', nvbin - masked - unmasked, nvbin, (5, 40), 'the ordinary case')
+    rep.rate('vbin: first live vbin of a channel (a = 0)', first, nvbin, (1, 15),
+             'V is set to the variance of the vbin')
+    rep.rate('vbin: W clamped up', up, nvbin, (10, 60), 'the weight update')
+    rep.rate('vbin: W clamped down', down, nvbin, (10, 60), 'the weight update')
+    rep.rate('vbin: W not clamped', nvbin - up - down, nvbin, (10, 60), 'the weight update')
     rep.rate('channel: entirely masked', dead, nchan, (5, 30), 'never unmasked: V = D = W = 0 if the state was')
-    rep.rate('channel: live, masked for >= 2 blocks, live', revived, nchan, (10, 50), 'a channel that comes back')
+    rep.rate('channel: live, masked for >= 2 vbins, live', revived, nchan, (10, 50), 'a channel that comes back')
     rep.rate('sample: filled', filled, nsamp, (30, 80), 'test_bonsai_mask_filling_kernel')
 
     # ---- BonsaiMaskFiller, and the parameters from the chain reader
@@ -1480,11 +1480,11 @@ def _sec_chimefrb(rep, ndraw):
         rfi_users += has_rfi_user
         ext += ('_ToyContainer' in kinds)
 
-    rep.rate('filler: P = 0', p0, ndraw, (35, 65), 'the plain block')
+    rep.rate('filler: P = 0', p0, ndraw, (35, 65), 'the chunk alone')
     rep.rate('filler: P > 0, a multiple of 128', p128, ndraw, (5, 25),
-             'a filler run on the padded window would still build (planted fault F9)')
+             'a filler run on the padded array would still build (planted fault F9)')
     rep.rate('filler: nbeams > 1', multi, ndraw, (50, 80), 'beam b has its own state and beam id')
-    rep.rate('filler: launched inside a Pipeline', in_pipe, ndraw, (35, 65), 'the block\'s beam ids and t0 passed on by the container')
+    rep.rate('filler: launched inside a Pipeline', in_pipe, ndraw, (35, 65), 'the chunk\'s beam ids and t0 passed on by the container')
     rep.rate('filler: the state starts at zero', zero, ndraw, (35, 65), 'a new stream; the rest are random states')
     rep.rate('filler: nfreq = nfreq_coarse', r1, ndraw, (25, 50), 'the mask at the resolution of the intensity')
     rep.rate('filler: nfreq = 16 nfreq_coarse', r16, ndraw, (25, 50), "CHIME's ratio")
@@ -1515,44 +1515,44 @@ def _sec_chimefrb(rep, ndraw):
         (_, _, _, U, P) = tgt.random_geometry(rng)
         geom_long += (P > U)
 
-    rep.rate('test_pipeline: P = 0', pipe_p0, ndraw, (35, 65), 'the plain block, as in pipeline_fake_bonsai_original.yml')
+    rep.rate('test_pipeline: P = 0', pipe_p0, ndraw, (35, 65), 'the chunk alone, as in pipeline_fake_bonsai_original.yml')
     rep.rate('test_pipeline: P > 0', ndraw - pipe_p0, ndraw, (35, 65),
              "the containers' plumbing of the postpadding (RfiMaskPipeline's downsampled scratch)")
     # 1/12 by construction (U = 32 and P = 64), so 17 of 200 on average: a band starting at 1%
     # catches the draw disappearing without tripping on chance.
-    rep.rate('test_pipeline: P > U', pipe_long, ndraw, (1, 20), 'a postpadding longer than the block')
-    rep.rate('test_rfi_mask_extractor: P = 0', ext_p0, ndraw, (35, 65), 'the whole block is copied')
+    rep.rate('test_pipeline: P > U', pipe_long, ndraw, (1, 20), 'a postpadding longer than the chunk')
+    rep.rate('test_rfi_mask_extractor: P = 0', ext_p0, ndraw, (35, 65), 'the whole array is copied')
     rep.rate('test_rfi_mask_extractor: P > 0', ndraw - ext_p0, ndraw, (35, 65),
-             'the extractor must copy the unpadded part only')
+             'the extractor must copy the chunk only')
     rep.rate('test_transform_geometry: P > U', geom_long, ndraw, (25, 60),
-             '(U, P) against (U+P, 0) with a postpadding longer than the block')
+             '(U, P) against (U+P, 0) with a postpadding longer than the chunk')
 
     # ---- The driver tests' streams: postpadding, the end of the stream, the stateful toy
 
-    from ..chimefrb import test_chime_pipeline as cpt
+    from ..chimefrb import test_chime_pipeline_runner as cpt
 
-    rep.section('chimefrb ChimePipeline test draws',
-                subtitle=f'{ndraw} draws each of test_chime_pipeline.random_run_geometry() and'
+    rep.section('chimefrb ChimePipelineRunner test draws',
+                subtitle=f'{ndraw} draws each of test_chime_pipeline_runner.random_run_geometry() and'
                          f' random_chain_layout() (with and without a sub-pipeline)',
-                consumer='test --cfrb: test_chime_pipeline, test_chime_offline_dedisperser (P only),'
+                consumer='test --cfrb: test_chime_pipeline_runner, test_chime_offline_dedisperser (P only),'
                          ' test_compare_runs, test_show_run (through _draw_case)')
 
     (p0, pmid, pfull, partial, none) = (0, 0, 0, 0, 0)
     for _ in range(ndraw):
-        (_, cpb, p, nchunks) = cpt.random_run_geometry(rng)
+        (_, fpch, p, nfiles) = cpt.random_run_geometry(rng)
         p0 += (p == 0)
-        pmid += (0 < p < cpb)
-        pfull += (p == cpb) and (p > 0)
-        partial += (nchunks % cpb != 0)
-        none += ((nchunks - p) // cpb <= 0)
-    rep.rate('random_run_geometry: P = 0', p0, ndraw, (35, 65), 'the plain block')
-    rep.rate('random_run_geometry: 0 < P < U', pmid, ndraw, (10, 40), 'overlapping blocks, a partial overlap')
+        pmid += (0 < p < fpch)
+        pfull += (p == fpch) and (p > 0)
+        partial += (nfiles % fpch != 0)
+        none += ((nfiles - p) // fpch <= 0)
+    rep.rate('random_run_geometry: P = 0', p0, ndraw, (35, 65), 'the chunk alone')
+    rep.rate('random_run_geometry: 0 < P < U', pmid, ndraw, (10, 40), 'the arrays of consecutive chunks overlap in part')
     rep.rate('random_run_geometry: P = U', pfull, ndraw, (15, 45),
-             'the longest postpadding the driver allows: every chunk is decoded twice')
-    rep.rate('random_run_geometry: a partial block at the end', partial, ndraw, (20, 55),
-             'finish() drops more than the last block')
-    rep.rate('random_run_geometry: no block processed', none, ndraw, (1, 20),
-             'too few chunks for one block and its postpadding: no mask at all')
+             'the longest postpadding the driver allows: every file is decoded twice')
+    rep.rate('random_run_geometry: a partial chunk at the end', partial, ndraw, (20, 55),
+             'finish() drops more than the last chunk')
+    rep.rate('random_run_geometry: no chunk processed', none, ndraw, (1, 20),
+             'too few files for one chunk and its postpadding: no mask at all')
 
     (none_, outer, inner, clock, no_ext) = (0, 0, 0, 0, 0)
     for _ in range(ndraw):
@@ -1568,8 +1568,8 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('random_chain_layout: stateful toy in the RfiMaskPipeline', inner, ndraw, (5, 30),
              'its pstate array, declared two containers deep')
     rep.rate('random_chain_layout: ToyClockTransform in the Pipeline', clock, ndraw, (35, 65),
-             'the driver must launch the chain with the block\'s own beam_id and t0')
-    rep.rate('random_chain_layout: no RfiMaskExtractor', no_ext, ndraw, (8, 35), 'nobody takes masks, and put_chunk() must not wait for that')
+             'the driver must launch the chain with the chunk\'s own beam_id and t0')
+    rep.rate('random_chain_layout: no RfiMaskExtractor', no_ext, ndraw, (8, 35), 'nobody takes masks, and put_file() must not wait for that')
 
     # ---- The joint spline fit, and the transforms that use it. Many rows need the kernels on the GPU, and a fit in float64: the tests'
     # own check functions make a record of every comparison.
@@ -1596,12 +1596,12 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('a limit of 1 or 2 iterations', sum(s.max_iterations > 0 for s in streams), ndraw, (10, 32), 'fits really fail, or are only flagged')
     rep.rate('t0 = 0', sum(s.t0 == 0 for s in streams), ndraw, (7, 25), 'a lookback before the time origin')
     in_two = [any(not np.isfinite(s.data[b, :, k*s.geometry[3]:k*s.geometry[3] + s.geometry[4]]).all() for b in range(s.geometry[0]) for k in (1, 2)) for s in streams]
-    rep.rate('NaN or infinity in the postpadding of one block and in the next one', sum(in_two), ndraw, (3, 25), 'both blocks fail, if the masks keep it')
+    rep.rate('NaN or infinity in the postpadding of one chunk and in the next one', sum(in_two), ndraw, (3, 25), 'both chunks fail, if the masks keep it')
 
     big = [jft.random_geometry(rng, large=True) for _ in range(ndraw)]
     rep.rate('large: window > 1024 samples, nfreq > 256, nt_node > 128', sum((h + U + P > 1024) and (F > 256) and (h > 128) for (B, F, C, U, P, h, nf) in big), ndraw, (100, 100),
-             'the second block of every kernel in time and frequency; more than 32 mask words, segments')
-    rep.rate('large: nfreq not a multiple of 256', sum((g[1] % 256) > 0 for g in big), ndraw, (100, 100), 'a last block that is not full')
+             'the second thread block of every kernel in time and frequency; more than 32 mask words (vbins)')
+    rep.rate('large: nfreq not a multiple of 256', sum((g[1] % 256) > 0 for g in big), ndraw, (100, 100), 'a last thread block that is not full')
     rep.rate('large: nfreq > 1000', sum(g[1] > 1000 for g in big), ndraw, (10, 35), '')
 
     nwin = max(1, ndraw // 5)
@@ -1620,12 +1620,12 @@ def _sec_chimefrb(rep, ndraw):
             rate(f'fit {i+1} is compared', lambda r: r['well'][i] and not r['fail'][:i+1].any(), ((25 if (mod is cdt) else 40, 85), (25, 80))[i],
                  'the window is well constrained, and the fit has not failed')
         rate('the same for fit 1, with a lookback', lambda r: r['well'][0] and r['lookback'] and not r['fail'][0], (12, 60), 'the persistent state')
-        rate('well constrained, after a failure in the block before', lambda r: r['well'][0] and (r['k'] > 0) and not r['lookback'], (0.5, 15), 'fitted without a lookback')
+        rate('well constrained, after a failure in the chunk before', lambda r: r['well'][0] and (r['k'] > 0) and not r['lookback'], (0.5, 15), 'fitted without a lookback')
         rate('NaN or infinity at a good sample', lambda r: not r['finite'], (3, 25), 'the fit must fail')
         rate('a fit really fails, on finite data', lambda r: r['finite'] and r['failed'].any(), (2, 30), '')
         rate('well constrained and flagged', lambda r: any(w and f for (w, f) in zip(r['well'], r['flags'])), (3, 35), 'a slow fit: the tolerance depends on the number of iterations')
         rate('must converge', lambda r: all(r['must_converge']), (5, 60), 'a flag is then an error')
-        mixed = sum(any(len({r['fail'].any() for r in stream if r['k'] == k}) == 2 for k in range(jft.STREAM_NBLOCKS)) for stream in streams)
+        mixed = sum(any(len({r['fail'].any() for r in stream if r['k'] == k}) == 2 for k in range(jft.STREAM_NCHUNKS)) for stream in streams)
         rep.rate('streams in which only some beams fail in a launch', mixed, nwin, (3, 40), 'a failure must not touch the other beams')
         if mod is jdt:
             rate('more than 16 iterations', lambda r: r['iterations'].max() > 16, (0.5, 12), 'above the limit without weights')
@@ -1634,7 +1634,7 @@ def _sec_chimefrb(rep, ndraw):
         if mod in (mft2, cdt):
             rate('a channel at the variance floor', lambda r: r['floored'] > 0, (60, 98) if (mod is cdt) else (35, 75), 'the variances V and Nhat differ')
         if mod is cvt:
-            rate('a sum of squares that overflows', lambda r: r['overflow'], (1, 20), 'the segment counts as masked')
+            rate('a sum of squares that overflows', lambda r: r['overflow'], (1, 20), 'the vbin counts as masked')
         recs = []
         for _ in range(nlarge):
             mod.check_kernels(rng, large=True, measure=recs)
@@ -1685,12 +1685,12 @@ def _sec_chimefrb(rep, ndraw):
     from ..chimefrb import test_aspirational_variance_estimator as avt
 
     rep.section('chimefrb.test_aspirational_variance_estimator: random_estimator_stream(), check_estimator_stream()',
-                subtitle=f'the blocks of {nwin} streams through the kernels', consumer='test --cfrb: test_aspirational_variance_estimator')
+                subtitle=f'the chunks of {nwin} streams through the kernels', consumer='test --cfrb: test_aspirational_variance_estimator')
     recs = []
     for _ in range(nwin):
         avt.check_estimator_stream(avt.random_estimator_stream(rng), measure=recs)
-    rep.rate('no usable V in the block', sum(r['empty'] for r in recs), len(recs), (3, 35), 'V = W = 0, and no medians')
-    rep.rate('more than half of the vbins usable', sum(r['usable'] > 0.5 for r in recs), len(recs), (15, 60), 'ordinary data')
+    rep.rate('no usable V at all', sum(r['empty'] for r in recs), len(recs), (3, 35), 'V = W = 0, and no medians')
+    rep.rate('more than half of the values of V usable', sum(r['usable'] > 0.5 for r in recs), len(recs), (15, 60), 'ordinary data')
     rep.rate('a vbin with good samples and V = 0', sum(r['sigma_rule'] for r in recs), len(recs), (60, 98), 'the relative error is above max_sigma')
     rep.rate('V is the lowest possible value somewhere', sum(r['limited'] for r in recs), len(recs), (55, 97), 'instead of the line')
     rep.rate('a vbin below the local limit', sum(r['local_rule'] for r in recs), len(recs), (35, 85), 'V > 0 and W = 0')

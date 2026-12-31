@@ -6,8 +6,8 @@ The geometry is ``nt_unpadded``, ``nt_postpadding``, and
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
 1. (U, P) AGAINST (U+P, 0), every iteration. Every leaf transform except RfiMaskExtractor
-   (which copies the unpadded part, see test_rfi_mask_extractor) treats all nt_padded samples of a
-   block alike, and so do the two containers. So the same transform built at (U, P) and at
+   (which copies only the chunk, see test_rfi_mask_extractor) treats all nt_padded samples
+   alike, and so do the two containers. So the same transform built at (U, P) and at
    (U+P, 0) is the same computation on the same arrays, and the outputs must agree bit for
    bit. This is bitwise BY CONSTRUCTION: one build, one process, the same kernels at the same
    nt_padded. What it catches is code that sizes something by nt_unpadded where nt_padded is
@@ -47,9 +47,9 @@ def random_geometry(rng):
     """A random (B, F, C, U, P), with P > 0 and U != P.
 
     These are beams, channels of the intensity and of the mask, and a time geometry. nt_padded = U + P is
-    a multiple of 64, so that the polynomial detrender's nt_chunk (a multiple of 64) can divide it, and
+    a multiple of 64, so that the polynomial detrender's nt_window (a multiple of 64) can divide it, and
     C is a multiple of 32, so that a clipper can run at nfreq = C, inside an RfiMaskPipeline whose
-    intensity has F = r*C channels. U < P is drawn too: the postpadding can be longer than the block."""
+    intensity has F = r*C channels. U < P is drawn too: the postpadding can be longer than the chunk."""
     B = int(rng.integers(1, 3))
     C = int(rng.choice([32, 64]))
     F = C * int(rng.choice([2, 3, 4]))
@@ -74,7 +74,7 @@ def _random_leaves(rng, B, C, T):
     ic_Df = int(rng.choice([1, 2])) if (C % 64 == 0) else 1
     ic_Dt = int(rng.choice([d for d in (1, 2, 4) if T % (32 * d) == 0]))
     sd_axis = str(rng.choice(['freq', 'time']))
-    poly_chunk = int(rng.choice(divisors_64(T)))
+    poly_window = int(rng.choice(divisors_64(T)))
     nbins = int(rng.integers(1, 5))
     ranges = [(500.0, 520.0), (650.0 + 10.0 * rng.uniform(), 700.0)]
     (nb_Fo, nb_Fi, nb_Ti) = (int(rng.choice([8, 16, 32])), int(rng.choice([1, 4, 8])), int(rng.choice([1, 8, 32])))
@@ -84,7 +84,7 @@ def _random_leaves(rng, B, C, T):
         ('GpuIntensityClipper', lambda U, P: GpuIntensityClipper(make_params(U, P), ic_axis, 3.0, ic_Df, ic_Dt, 2, 3.0, True)),
         ('GpuStdDevClipper', lambda U, P: GpuStdDevClipper(make_params(U, P), sd_axis, 2.0, 1, 1, True)),
         ('GpuNestedBoxClipper', lambda U, P: GpuNestedBoxClipper(make_params(U, P), (nb_Fo, 32), (nb_Fi, nb_Ti), 1.0, None, None)),
-        ('GpuPolynomialDetrender', lambda U, P: GpuPolynomialDetrender(make_params(U, P), 2, 0.01, poly_chunk)),
+        ('GpuPolynomialDetrender', lambda U, P: GpuPolynomialDetrender(make_params(U, P), 2, 0.01, poly_window)),
         ('GpuSplineDetrender', lambda U, P: GpuSplineDetrender(make_params(U, P), nbins, 3.0e-4)),
         ('ExamplePythonTransform', lambda U, P: ExamplePythonTransform(make_params(U, P), sigma=2.0)),
     ]
@@ -187,7 +187,7 @@ def _check_keyword_construction(rng):
         GpuBadChannelMask(mask_ranges=[(500.0, 520.0)], **common),
         GpuIntensityClipper(axis='time', sigma=3.0, Df=1, Dt=1, niter=2, iter_sigma=3.0, two_pass=True, **common),
         GpuStdDevClipper(axis='freq', sigma=3.0, Df=1, Dt=1, two_pass=True, **common),
-        GpuPolynomialDetrender(polydeg=2, epsilon=0.01, nt_chunk=64, **common),
+        GpuPolynomialDetrender(polydeg=2, epsilon=0.01, nt_window=64, **common),
         GpuSplineDetrender(nbins=3, epsilon=3.0e-4, **common),
         ExamplePythonTransform(sigma=2.0, **common),
         GpuNestedBoxClipper(outer=(8, 32), inner=(4, 8), sigma=4.0, lags=None, memory=None, **common),
@@ -196,8 +196,8 @@ def _check_keyword_construction(rng):
     contexts = [PipelineContext(chain=t, plan=plan) for t in made]
     for t in made:
         assert geometry(t) == want, f'{type(t).__name__} built by keyword: geometry {geometry(t)}, want {want}'
-    assert all(ctx.pstate_nbytes == 0 for ctx in contexts), 'every transform here keeps no state between blocks'
-    assert made[5].nt_chunk == 64
+    assert all(ctx.pstate_nbytes == 0 for ctx in contexts), 'every transform here keeps no state between chunks'
+    assert made[5].nt_window == 64
 
 
 def _check_constructor_args():
@@ -240,7 +240,7 @@ def _check_constructor_args():
 
     _expect_raise(TypeError, PipelineTransformParams, nt_unpadded=64)                # no default for nt_postpadding
     _expect_raise(TypeError, PipelineTransformParams, 64, 0)                         # keywords only
-    # The polynomial detrender's nt_chunk must divide the padded block.
+    # The polynomial detrender's nt_window must divide nt_padded.
     _expect_raise(RuntimeError, GpuPolynomialDetrender, make_params(128, 64), 2, 0.01, 128)
 
 

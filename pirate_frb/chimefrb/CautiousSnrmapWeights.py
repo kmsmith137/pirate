@@ -42,7 +42,7 @@ class CautiousSnrmapWeights(PythonTransform):
 
     The weights bring the peak finder's output to units of its standard deviation, if the noise level of
     the dedisperser's input is known. The transform is usually an element of a pipeline file, and
-    constructed by :class:`ChimePipelineConfig`.
+    constructed by :class:`Pipeline`.
 
     It comes after a detrender that scales every channel to a noise variance of its own choice, ``N_out``, and then
     subtracts smooth splines with equal weights in all channels. The dedisperser comes next. In such a chain, the
@@ -55,7 +55,7 @@ class CautiousSnrmapWeights(PythonTransform):
     - Reads ``N_out``, shape (1, nfreq, nt_padded/32), float32: the noise variance per sample of every channel, for
       every 32 samples. Channel 0 has the HIGHEST frequency, as in the dedisperser's input
       (:class:`ChimeDedisperser`).
-    - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the block's peak-finding weights. They
+    - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the chunk's peak-finding weights. They
       are finite and nonnegative.
 
     **Noise that changes with time.** At high DM, a pulse takes up to 4 minutes to cross the band. So every channel
@@ -69,15 +69,15 @@ class CautiousSnrmapWeights(PythonTransform):
 
     **The weight is 0**
 
-    - as long as the dedispersion sweep reaches back before block 0, by the rule of
+    - as long as the dedispersion sweep reaches back before chunk 0, by the rule of
       ``DedispersionPlan.compute_steady_state_it0()``. (Up to 33 seconds in the first tree and 258 seconds in the last
       one, at CHIME's size.)
     - where the subband has too little noise of its own to trust the prediction, or where ``N_out`` is not finite: see
       :meth:`DetrendedVarianceMap.flag() <pirate_frb.varmap.DetrendedVarianceMap.flag>`.
     - in DM cells whose middle is below ``dm_min``.
 
-    In a prelude block (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.iblock`` must count the
-    blocks 0, 1, 2, ..., since the dedisperser starts at block 0 too. One beam only. It doesn't wait for the GPU.
+    In a prelude chunk (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.ichunk`` must count the
+    chunks 0, 1, 2, ..., since the dedisperser starts at chunk 0 too. One beam only. It doesn't wait for the GPU.
 
     In a yaml file (the numbers are those of CHIME)::
 
@@ -93,7 +93,7 @@ class CautiousSnrmapWeights(PythonTransform):
 
     - ``nt_node``, ``nfreq_intervals`` (int) -- the splines of the detrender, from ``params``.
     - ``guard`` (bool), ``dm_min`` (float), ``channel_correlation`` (list of float, or None) -- the constructor's arguments.
-    - ``nblocks`` (int) -- blocks so far, the prelude not included.
+    - ``nchunks`` (int) -- chunks so far, the prelude not included.
 
     The rest is only defined after the initialization:
 
@@ -101,9 +101,9 @@ class CautiousSnrmapWeights(PythonTransform):
     - ``map`` -- the :class:`~pirate_frb.varmap.DetrendedVarianceMap`, with its arrays in host memory.
     - ``ntrees`` (int), ``wt_shapes`` (list of tuple) -- number of trees, shapes of the globals
       ``snrmap_weights_{i}``.
-    - ``nsteps`` (int) -- steps of 512 samples per block.
+    - ``nsteps`` (int) -- steps of 512 samples per chunk.
     - ``first_step`` (list) -- shape (ndm_wt,): the first step whose weights can be nonzero, counted from the start of
-      block 0.
+      chunk 0.
     - ``ring_length`` (int) -- how many steps are kept.
 
     """
@@ -152,7 +152,7 @@ class CautiousSnrmapWeights(PythonTransform):
         self.dm_min = float(dm_min)
         self.channel_correlation = channel_correlation
         self.nsteps = self.nt_unpadded // NT_STEP
-        self.nblocks = 0
+        self.nchunks = 0
 
 
     def initialize_checked(self, ctx):
@@ -177,7 +177,7 @@ class CautiousSnrmapWeights(PythonTransform):
         # weights of a step are for the output time in its middle.)
         self._delays = [tuple((tau + KERNEL_DELAY) / NT_STEP for tau in self.map.lags(i)) for i in range(self.ntrees)]
 
-        # The last step of a block looks back over the longest delay, and the present block is stored too.
+        # The last step of a chunk looks back over the longest delay, and the present chunk is stored too.
         longest = int(np.ceil(max(delay.max() for delays in self._delays for delay in delays)))
         self.ring_length = self.nsteps * int(np.ceil((longest + self.nsteps) / self.nsteps))
 
@@ -226,17 +226,17 @@ class CautiousSnrmapWeights(PythonTransform):
 
         if ctx.is_prelude:
             return
-        if ctx.iblock != self.nblocks:
-            raise RuntimeError(f'CautiousSnrmapWeights: expected ctx.iblock={self.nblocks}, got {ctx.iblock}: either the'
-                               f' code that launches the chain does not set ctx.iblock, or it has skipped a block')
+        if ctx.ichunk != self.nchunks:
+            raise RuntimeError(f'CautiousSnrmapWeights: expected ctx.ichunk={self.nchunks}, got {ctx.ichunk}: either the'
+                               f' code that launches the chain does not set ctx.ichunk, or it has skipped a chunk')
 
-        # The noise states of the block's steps.
+        # The noise states of the chunk's steps.
         N_out = ctx[self.pa_N_out][0, :, :self.nt_unpadded // 32]
         N_out = N_out.reshape(self.nfreq, self.nsteps, -1).mean(axis=2)
         ring = ctx[self.pa_group_sums][0]
-        ring[:, :, self._ring_slice(self.nblocks)] = self._gpu_map.noise_state(N_out)
+        ring[:, :, self._ring_slice(self.nchunks)] = self._gpu_map.noise_state(N_out)
 
-        steps = self.nblocks * self.nsteps + cp.arange(self.nsteps)
+        steps = self.nchunks * self.nsteps + cp.arange(self.nsteps)
 
         for i in range(self.ntrees):
             # The noise of the subband itself, and the noise that the detrender's frequency fit carries into it from
@@ -253,21 +253,21 @@ class CautiousSnrmapWeights(PythonTransform):
             weights = cp.where(good, 1 / cp.sqrt(cp.where(good, variance, 1)), 0)
             ctx[self.pa_weights[i]][0] = self._to_time_cells(weights, self.wt_shapes[i][2]).transpose(0, 3, 1, 2)
 
-        self.nblocks += 1
+        self.nchunks += 1
 
 
     def group_sums(self, ctx):
-        """The noise states of the last launched block, for diagnostics.
+        """The noise states of the last launched chunk, for diagnostics.
 
         Returns a view of shape (nq, 256, nsteps). See :meth:`DetrendedVarianceMap.noise_state()
         <pirate_frb.varmap.DetrendedVarianceMap.noise_state>`."""
-        if self.nblocks == 0:
-            raise RuntimeError('CautiousSnrmapWeights.group_sums(): no block has been launched yet')
-        return ctx[self.pa_group_sums][0][:, :, self._ring_slice(self.nblocks - 1)]
+        if self.nchunks == 0:
+            raise RuntimeError('CautiousSnrmapWeights.group_sums(): no chunk has been launched yet')
+        return ctx[self.pa_group_sums][0][:, :, self._ring_slice(self.nchunks - 1)]
 
 
-    def _ring_slice(self, iblock):
-        i = (iblock * self.nsteps) % self.ring_length
+    def _ring_slice(self, ichunk):
+        i = (ichunk * self.nsteps) % self.ring_length
         return slice(i, i + self.nsteps)
 
 
@@ -279,7 +279,7 @@ class CautiousSnrmapWeights(PythonTransform):
         the later step."""
         import cupy as cp
 
-        # The later step is not in the future, also for the last step of a block: a pulse crosses every channel before
+        # The later step is not in the future, also for the last step of a chunk: a pulse crosses every channel before
         # the time of the output, so all delays are positive (at least KERNEL_DELAY).
         n = np.ceil(delay)
         assert np.all(n >= 1)
@@ -304,7 +304,7 @@ class CautiousSnrmapWeights(PythonTransform):
 
 
     def _to_time_cells(self, weights, nt_wt):
-        """From one weight per step (the last axis) to 'nt_wt' weights per block."""
+        """From one weight per step (the last axis) to 'nt_wt' weights per chunk."""
         import cupy as cp
         if nt_wt >= self.nsteps:
             return cp.repeat(weights, nt_wt // self.nsteps, axis=-1)

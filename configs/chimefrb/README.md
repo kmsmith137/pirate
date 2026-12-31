@@ -9,25 +9,30 @@ older names.
 
 ## How the files fit together
 
-A pipeline is a list of steps ("transforms") that process the data on the GPU, one block of 4 seconds after another. Three
+A pipeline is a list of steps ("transforms") that process the data on the GPU, one chunk of 4 seconds after another. Three
 yaml files describe it:
 
 | kind | what it has | files |
 |---|---|---|
-| **pipeline file** | the list of transforms, the length of a block, the splines of the detrender, the random seed | `pipeline_*.yml` |
+| **pipeline file** | the list of transforms, the length of a chunk, the splines of the detrender, the random seed | `pipeline_*.yml` |
 | **rfi file** | the RFI removal: a long list of clippers, kept in a file of its own | `rfi_*.yml` |
 | **dedispersion file** | the dedisperser's configuration: trees, frequency subbands, sample length | `dedisperser_*.yml` |
 
-The pipeline file refers to the other two. The rfi file has the transforms of the `RfiMaskPipeline` in its list.
-The dedispersion file is used by the transforms that need it.
+The pipeline file includes the rfi file: in its list of transforms, `include: rfi_21_03_07_nested_box.yml` stands for the contents of that
+file, an `RfiMaskPipeline`. The filename is relative to the pipeline file. (This works for any transform.) The pipeline file doesn't mention
+the dedispersion file, which is given on the command line. The transforms that need it get it automatically.
 
 ```
 pipeline file                          rfi file
-  RfiMaskPipeline        <-----------    RfiMaskPipeline: bad channels, clippers, ..., RfiMaskExtractor
+  include                <-----------    RfiMaskPipeline: bad channels, clippers, ..., RfiMaskExtractor
   variance estimation, detrender
-  weights                <-----------  dedispersion file
+  weights                <-----------  dedispersion file (--dedispersion)
   ChimeDedisperser       <-----------
 ```
+
+A **chunk** is the pipeline's unit of time: `nt_unpadded` new samples, which must be the same number as `time_samples_per_chunk` in the
+dedispersion file (4096 samples, or 4 data files). The transforms also see the `nt_postpadding` samples after the chunk, as
+context. This "postpadding" is not a part of the chunk: it comes again at the start of the next one.
 
 To search a directory of data files:
 
@@ -36,29 +41,28 @@ pirate_frb cfrb run_acq configs/chimefrb/pipeline_fake_bonsai.yml ACQDIR --outdi
     --dedispersion configs/chimefrb/dedisperser_nosb.yml
 ```
 
-- The pipeline file has a default for the rfi file (`default_files`), and `--rfi FILE` overrides it. It can also have a default for the
-  dedispersion file, but only `pipeline_aspirational.yml` has one. With the others, `--dedispersion FILE` is required.
+- To use another rfi file, make a copy of the pipeline file, and change the line with `include`.
 - `--seed N` overrides the seed. (`pipeline_aspirational.yml` has none, since it draws no random numbers.)
-- The texts of the three files are stored in the results (`manifest.json` and `snrmap.asdf`), so a run always says what it was
-  made with.
+- The pipeline, with all its transforms, and the dedispersion config are stored in the results (`manifest.json` and `snrmap.asdf`), so a run
+  always says what it was made with. (`inputs.pipeline_yaml` in the manifest, written to a file, is a pipeline file.)
 
 Each transform is a python or C++ class, and `class_name` is its name. The other keys of an entry are the parameters. All of
 them are required, and unknown ones are refused. What they mean is in the docstring of the class, e.g.
 `python -c "import pirate_frb.chimefrb as c; help(c.GpuNestedBoxClipper)"`. The rules for the pipeline file itself are in the
-docstring of `ChimePipelineConfig`.
+docstring of `Pipeline`.
 
 **Which one should I use?** There are three kinds of pipelines. They differ in how they find the weights that turn the dedispersed data
 into signal-to-noise ratios:
 
-- **fake-bonsai** measures the variance of the output, in the last few blocks. ("Bonsai" is the CHIME search code of 2018, and this is its
+- **fake-bonsai** measures the variance of the output, in the last few chunks. ("Bonsai" is the CHIME search code of 2018, and this is its
   method.) Use `pipeline_fake_bonsai.yml`, with `dedisperser_nosb.yml` (no frequency subbands) or `dedisperser_sb.yml` (with subbands).
   The two others of this kind are for comparisons.
 - **cautious** predicts it from the noise of the channels, which it brings to values of its own choice. It also works with
   `dedisperser_sb2_et_wt64.yml`, which has more subbands, and early triggers. It is newer, and was tested on less data (see below).
 - **aspirational** also predicts it, but doesn't change the noise of the channels. Each channel is weighted by the inverse of its noise
-  variance, and masked samples are not filled with noise. It uses `dedisperser_sb2_et_wt16.yml`. It is the newest.
+  variance, and masked samples are not filled with noise. Use it with `dedisperser_sb2_et_wt16.yml`. It is the newest.
 
-| pipeline file | detrending and mask filling | default rfi file |
+| pipeline file | detrending and mask filling | included rfi file |
 |---|---|---|
 | `pipeline_fake_bonsai.yml` | one transform, `MaskFillingJointDetrender` | `rfi_21_03_07_nested_box.yml` |
 | `pipeline_fake_bonsai_joint_detrender.yml` | `JointDetrender`, then `BonsaiMaskFiller` | `rfi_21_03_07_nested_box.yml` |
@@ -74,9 +78,10 @@ into signal-to-noise ratios:
 detrenders, 6 more rounds of 9 clippers, and the point where the RFI mask is taken (`RfiMaskExtractor`).
 
 **When to use it.** To reproduce the RFI masks that CHIME saved in its data files (`pirate_frb cfrb reproduce_rfimask ACQDIR
-configs/chimefrb/rfi_21_03_07_original.yml`), or for a search as close as possible to the old one.
+configs/chimefrb/pipeline_fake_bonsai_original.yml`), or for a search as close as possible to the old one.
 
-**How to create it.** It is a conversion of the json file that the old search used. This needs a GPU:
+**How to create it.** It is a conversion of the json file that the old search used. The command needs a GPU, to check that the result
+can run:
 
 ```
 pirate_frb cfrb json2yaml -w 130 \
@@ -84,12 +89,16 @@ pirate_frb cfrb json2yaml -w 130 \
 ```
 
 Then write a comment at the top that says what the file is, and keep the first line, which has the command. Don't edit
-anything else: if this file changes, it is no longer the original.
+anything else: if this file changes, it is no longer the original. The test below checks this: it does the conversion again, and
+compares the two, without the comments.
 
 The command prints messages to the terminal, which are expected. It skips some parts of the json file, which don't change the
-data (`mask_counter`, `chime_slow_pulsar_writer`). It assumes the band 400 to 800 MHz, which the json file doesn't have. And it leaves out
+data (`chime_slow_pulsar_writer`, and every `mask_counter` except the last one, which becomes the `RfiMaskExtractor`). And it leaves out
 the two detrenders after the RFI removal, since they belong in a pipeline file: they are in
 `pipeline_fake_bonsai_original.yml`.
+
+The rules of the conversion are in `pirate_frb/chimefrb/pipeline_yaml_from_legacy_json.py`, which is the only code that knows the old
+format. It can convert other json files of the old search too, if they have the same kinds of transforms.
 
 ### `rfi_21_03_07_nested_box.yml`
 
@@ -150,7 +159,7 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 
 | entry | parameter | where the value comes from |
 |---|---|---|
-| root | `nt_unpadded: 4096` | the block of the old search: its clippers work on 4096 samples |
+| root | `nt_unpadded: 4096` | the chunk of the old search: its clippers work on 4096 samples |
 | | `nt_postpadding: 1024` | see "What must be changed together" |
 | | `detrender_nt_node: 512`, `detrender_nfreq_intervals: 6` | the splines of the `MaskFillingJointDetrender` and of the `JointDetrender` in the rfi file. See `rfi_21_03_07_nested_box.yml` for the reasons |
 | | `seed: 137` | arbitrary, but not 0. It selects the noise that replaces masked samples |
@@ -161,9 +170,9 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 | | `normalized_mean_square: false` | see below |
 
 `normalized_mean_square` is a check of the peak finder's weights: the measured variance of the output divided by the predicted one,
-which is 1 if the weights are right. It is made for weights that change within a block. Those of `BonsaiSnrmapWeights` don't, and
+which is 1 if the weights are right. It is made for weights that change within a chunk. Those of `BonsaiSnrmapWeights` don't, and
 `run_acq` then computes the same numbers from the output variance (`nmsq_tree<i>.npy` in the run directory). `true` costs time (5 ms per
-block with `dedisperser_sb.yml`), and changes nothing else.
+chunk with `dedisperser_sb.yml`), and changes nothing else.
 
 A trap: `variance_timescale` is not an averaging time of 200 seconds. Bonsai converts it, with the sample length dt, to
 200^(2/3) * dt^(1/3) = 3.4 seconds, and so does pirate.
@@ -234,7 +243,7 @@ following places.
 | | `dm_min: 13.0` | at lower DMs, the prediction is inaccurate, and most of what is found is RFI |
 | | `channel_correlation` | measured in one beam. A property of CHIME's channelizer: neighboring coarse channels overlap |
 | `ChimeDedisperser` | `output_variance: false` | only `BonsaiSnrmapWeights` needs it |
-| | `normalized_mean_square: true` | for the check in the run directory. `false` saves 5 to 11 ms per block |
+| | `normalized_mean_square: true` | for the check in the run directory. `false` saves 5 to 11 ms per chunk |
 
 ### `pipeline_aspirational.yml`
 
@@ -267,7 +276,7 @@ numbers come from the following places.
 | | `alpha: -1.0` | our choice, like `spectral_index` of the cautious pipeline |
 | `AspirationalSnrmapWeights` | `min_neff: 0.1` | our choice. If the noise of an output comes from very few channels, then it is not searched |
 | | `channel_correlation` | as in `pipeline_cautious.yml` |
-| | `typical_noise`, `loss_correction` | files in `pirate_frb/chimefrb/data/`. Each has an array `description`, which says how it was made |
+| | `typical_noise` | a file in `pirate_frb/chimefrb/data/`. Its array `description` says how it was made |
 | `ChimeDedisperser` | both | as in `pipeline_cautious.yml` |
 
 ### `dedisperser_nosb.yml` and `dedisperser_sb.yml`
@@ -319,14 +328,12 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
   telescope, make a new file with another name.
 - **`nt_postpadding`** must be a multiple of the 1024 samples in a data file, and at most `nt_unpadded`. With a joint detrender, in the
   pipeline file OR in the rfi file, it must also be a multiple of `detrender_nt_node`, and not 0.
-- **`nt_unpadded`** must be `time_samples_per_chunk` of the dedispersion file (this is checked). It is also the block that each clipper works
-  on, so another value changes the RFI removal.
+- **`nt_unpadded`** must be `time_samples_per_chunk` of the dedispersion file (this is checked). Each clipper works on one chunk (and its
+  postpadding), so another value changes the RFI removal.
 - **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
 - **`detrender_nt_node` and `detrender_nfreq_intervals`** are given once, at the root of the pipeline file, and all transforms get them,
   also the detrender in the rfi file. So another value changes the RFI removal too.
-  And two other things were measured for one choice of these numbers. With other values, `variance_correction` in `pipeline_cautious.yml` must be
-  measured again. And the file `loss_correction` in `pipeline_aspirational.yml` is only valid for these values, and for the
-  trees and subbands of `dedisperser_sb2_et_wt16.yml`. For others, `AspirationalSnrmapWeights` refuses it: make a new file, or set it to `null`.
+  And `variance_correction` in `pipeline_cautious.yml` was measured for one choice of these numbers. With other values, it must be measured again.
 - **`channel_correlation`** is the same in `pipeline_cautious.yml` and `pipeline_aspirational.yml`.
 - **The three fake-bonsai pipelines** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
   three.
@@ -340,7 +347,8 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
 - **A new dedispersion file, or new trees,** can need GPU kernels that are not compiled yet. The error message says which, and
   `makefile_helper.py` has the list. `pirate_frb/chimefrb/test_chime_dedisperser_kernels.py` has a copy of the four files.
 
-If a transform gets a new parameter, all files with this transform need it. The test below names them.
+If a transform gets a new parameter, all files with this transform need it. The test below names them. If the transform is from the old
+search, then `pipeline_yaml_from_legacy_json.py` needs it too.
 
 ## What to run after a change
 
@@ -348,9 +356,8 @@ If a transform gets a new parameter, all files with this transform need it. The 
 OMP_NUM_THREADS=8 pirate_frb test --cfrb -n 1         # about a minute, needs a GPU
 ```
 
-This builds every pipeline here with its default rfi file, and with every dedispersion file (or only with the default one, if the
-pipeline file has one). Two combinations must be refused: `BonsaiSnrmapWeights` with early triggers, and `CautiousSnrmapWeights`
-with `dedisperser_sb2_et_wt16.yml`. The test also reads every rfi file, for blocks of 4096 samples and a postpadding of 1024. New
+This builds every pipeline here with every dedispersion file. Some combinations must be refused: `BonsaiSnrmapWeights` with early triggers,
+`CautiousSnrmapWeights` with `dedisperser_sb2_et_wt16.yml`, and `AspirationalSnrmapWeights` with the two files without early triggers. The test also reads every rfi file, for chunks of 4096 samples and a postpadding of 1024. New
 files are included without further changes. The test finds wrong or missing parameters, and what the list above says is checked. It
 doesn't search any data. For that:
 
@@ -372,4 +379,5 @@ Notes and run directories from 2026 use the names 07, 07b, 07c and 07d. In terms
 | 07c | `pipeline_fake_bonsai.yml` | `rfi_21_03_07_nested_box.yml` without the four `GpuNestedBoxClipper`s |
 | 07d | `pipeline_fake_bonsai.yml` | `rfi_21_03_07_nested_box.yml` |
 
-To get 07b or 07c, copy `rfi_21_03_07_nested_box.yml` to a file of your own, delete the four lines, and use it with `--rfi`.
+To get 07b or 07c, copy `rfi_21_03_07_nested_box.yml` and the pipeline file to files of your own, delete the four lines in the first, and include it in
+the second.

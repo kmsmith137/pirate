@@ -7,7 +7,7 @@ The central check of pirate's chimefrb reader.  It covers three things at once:
   - pirate's decode kernels agree with ch_frb_io's assembled_chunk::decode();
   - and, for free, pirate's test WRITER produces files the real reader accepts.  That last
     one matters more than it looks: the unit tests in
-    pirate_frb/chimefrb/test_assembled_chunk.py use that writer to generate every input
+    pirate_frb/chimefrb/test_msgpack_file.py use that writer to generate every input
     they check, so if it were malformed they would all be checking fiction.  Here the bytes
     it produces are handed to ch_frb_io's own msgpack adaptor, which throws if they are not
     a well-formed assembled_chunk.
@@ -34,14 +34,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
 from pirate_frb import chimefrb
-from pirate_frb.chimefrb import test_assembled_chunk as cfrb_test
+from pirate_frb.chimefrb import test_msgpack_file as cfrb_test
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 SEED = 137
 
 # The old reader hardwires nfreq_coarse = nt_per_assembled_chunk = 1024 and validates every
-# file against them, so this cannot use the small chunks pirate's unit tests use.
+# file against them, so this cannot use the small files pirate's unit tests use.
 #
 # nupfreq=1 is the smallest legal input (1 MB of data, 8 MB of output) and is the default,
 # per the harness's keep-the-input-small rule.  nupfreq=16 is the real CHIME geometry --
@@ -51,8 +51,8 @@ SEED = 137
 NUPFREQ = 16 if os.environ.get("CFRB_FULL_SIZE") else 1
 
 
-def make_chunk(nupfreq, rng):
-    """A random chunk in the real CHIME geometry, built with pirate's test writer.
+def make_file(nupfreq, rng):
+    """A random file in the real CHIME geometry, built with pirate's test writer.
 
     nrfifreq is 1024 (== nfreq_coarse), which is what real files carry and which satisfies
     ch_frb_io's requirement that nrfifreq divide nfreq.
@@ -66,8 +66,8 @@ def make_chunk(nupfreq, rng):
     scales = rng.uniform(0.1, 900.0, size=(nfreq_coarse, nt_coarse)).astype(np.float32)
     offsets = rng.uniform(-7300.0, 7300.0, size=(nfreq_coarse, nt_coarse)).astype(np.float32)
 
-    # Zero an order-one fraction of blocks: real files have ~38% (blocks where no packet
-    # arrived), and the encoder writes scale=offset=0 with all-zero data for those.
+    # Zero an order-one fraction of packets: real files have ~38% (packets that did not
+    # arrive), and the encoder writes scale=offset=0 with all-zero data for those.
     zero = rng.uniform(size=scales.shape) < 0.35
     scales[zero] = 0.0
     offsets[zero] = 0.0
@@ -83,7 +83,7 @@ def make_chunk(nupfreq, rng):
 
     rfi_mask = rng.integers(0, 256, size=(nrfifreq, nt // 8), dtype=np.uint8)
 
-    return cfrb_test.Chunk(
+    return cfrb_test.FileContents(
         beam_id=1000, nupfreq=nupfreq, nt_per_packet=nt_per_packet,
         fpga_counts_per_sample=384, binning=1, nfreq_coarse=nfreq_coarse,
         nt_coarse=nt_coarse, fpga_begin=42*nt*384, frame0_nano=1234567890,
@@ -110,8 +110,8 @@ def main():
 
     for nupfreq, force in configs:
       for prescale in (1.0, 1.0e-4):
-        chunk = make_chunk(nupfreq, rng)
-        payload = chunk.to_msgpack(rng=rng)
+        file = make_file(nupfreq, rng)
+        payload = file.to_msgpack(rng=rng)
         t.note("nupfreq=%d, force=%s, prescale=%g, %d bytes" % (nupfreq, force, prescale, len(payload)))
 
         # dtype=np.uint8 is not optional: the driver reads a uint8 array.
@@ -119,8 +119,8 @@ def main():
                                  params={"force": force, "prescale": repr(prescale)}, dtype=np.uint8)
         old_i, old_w = old[0], old[1]
 
-        with cfrb_test.TempChunkFile(payload) as fn:
-            c = chimefrb.AssembledChunk.from_msgpack(fn)
+        with cfrb_test.TempMsgpackFile(payload) as fn:
+            c = chimefrb.MsgpackFile.read(fn)
             # apply_rfimask=False on both: ch_frb_io's decode() ignores the rfi_mask, so
             # comparing with masking on would be comparing two different quantities.
             new_i = np.asarray(c.decode_intensity(apply_rfimask=False, scale=prescale))

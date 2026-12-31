@@ -6,7 +6,6 @@ the class docstring for where the mask goes.
 """
 
 from .PythonTransform import PythonTransform
-from .utils import check_json_keys
 
 
 class RfiMaskExtractor(PythonTransform):
@@ -19,18 +18,18 @@ class RfiMaskExtractor(PythonTransform):
     This is the pirate form of the old ``mask_counter`` in its mask-saving role. The CHIME L1
     server saved the mask at the LAST mask_counter of its chain, so ``pirate_frb cfrb
     json2yaml`` turns that element into one of these and skips the others, which only fed
-    monitoring statistics (see ``pirate_frb.chimefrb.utils``).
+    monitoring statistics.
 
     WHERE THE MASK GOES. The transform creates the global ``array_name`` (see
-    :class:`PipelineContext`), of shape ``(nbeams, nfreq_coarse, nt_unpadded//32)``, uint32: the UNPADDED part
-    of the mask, in the mask's own format (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask`). The
+    :class:`PipelineContext`), of shape ``(nbeams, nfreq_coarse, nt_unpadded//32)``, uint32: the mask
+    of the CHUNK, in the mask's own format (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask`). The
     postpadding (the last ``nt_postpadding`` samples, see :class:`PipelineTransform`) is not copied:
-    it is the next block's data, whose mask comes from that block.
+    it is the next chunk's data, whose mask comes from that chunk.
 
     The global is exported: an extractor inside an :class:`RfiMaskPipeline`, where most chains have it,
     creates it in the outermost pipeline. So the code that launches the chain gets the mask with
     ``ctx.get_global(array_name)``, or, if ``array_name`` is the default, with
-    :meth:`ChimePipeline.get_rfimask`. A chain can have several extractors with different array names, e.g. to
+    :meth:`ChimePipelineRunner.get_rfimask`. A chain can have several extractors with different array names, e.g. to
     compare the masks at different points of the chain.
 
     In a yaml file, ``array_name`` can be omitted if it is the default.
@@ -42,7 +41,7 @@ class RfiMaskExtractor(PythonTransform):
     - ``array_name`` (str) -- the name of the global.
     """
 
-    DEFAULT_ARRAY_NAME = 'extracted_rfi_mask'     # the one that ChimePipeline reads
+    DEFAULT_ARRAY_NAME = 'extracted_rfi_mask'     # the one that ChimePipelineRunner reads
 
     def __init__(self, params, array_name=DEFAULT_ARRAY_NAME):
         """Create an RfiMaskExtractor.
@@ -52,7 +51,7 @@ class RfiMaskExtractor(PythonTransform):
         params : PipelineTransformParams
         array_name : str, optional
             The name of the global that the mask is copied to. The default is the one that
-            :class:`ChimePipeline` reads.
+            :class:`ChimePipelineRunner` reads.
         """
         super().__init__(params)
         if not (isinstance(array_name, str) and array_name):
@@ -80,16 +79,6 @@ class RfiMaskExtractor(PythonTransform):
         cls.check_yaml_keys(d, ['array_name'] if has_name else [])
         array_name = d['array_name'] if has_name else cls.DEFAULT_ARRAY_NAME
         return cls(params, array_name)
-
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines ``mask_counter`` element that marks the extraction point.
-
-        The conversion marks it (see ``chimefrb.utils.legacy_chain_from_json``). The element's
-        ``nt_chunk`` (the old per-file packing granularity) and ``where`` (a label for the
-        statistics we do not port) are ignored."""
-        check_json_keys(d, 'mask_counter', ['nt_chunk', 'where'])
-        return cls(params)
 
     def __repr__(self):
         return f'RfiMaskExtractor({self._repr_geometry()}, array_name={self.array_name!r})'

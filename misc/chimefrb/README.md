@@ -214,9 +214,9 @@ identical.  `-p/--prescale` applies the L1 server's `intensity_prescale` (1e-4 i
 production; the default here is 1, and the report reminds you).  `--help` has the rest.
 
 The files at either end that do not complete a 4096-sample RFI chunk are dropped, because
-the L1 server aligned those chunks to ichunk % 4 == 0, and the file sequence must have no
-gaps.  Everything in the json after the sub-pipeline is skipped: it cannot affect the mask,
-and the slow-pulsar writers in it cannot run offline anyway.
+the L1 server aligned those chunks to ifile % 4 == 0 (ifile is the number in the filename), and
+the file sequence must have no gaps.  Everything in the json after the sub-pipeline is skipped:
+it cannot affect the mask, and the slow-pulsar writers in it cannot run offline anyway.
 
 On beam_3146 of the acquisition above (1196 files), the masks reproduce exactly with
 `-p 1e-4`.  With the default prescale of 1 they agree except for a few hundred scattered
@@ -227,9 +227,9 @@ million): the same kind of threshold decisions, mostly whole time samples across
 coarse channels.
 
 The GPU counterpart, running pirate's ported chain instead of the old code, is
-`pirate_frb cfrb reproduce_rfimask <acqdir> configs/chimefrb/rfi_21_03_07_original.yml`, with the
-same file rules and the same report.  With postpadding (`--nt-postpadding P`; the default is 0), each block
-is run with the data after it as context, so the last block, which has none, is not processed:
+`pirate_frb cfrb reproduce_rfimask <acqdir> configs/chimefrb/pipeline_fake_bonsai_original.yml`, with the
+same file rules and the same report.  (It only runs the RFI removal of the pipeline.)  If the pipeline has postpadding, each chunk
+is run with the data after it as context, so the last chunk, which has none, is not processed:
 its files are listed, and not compared.
 
 ## Running the old pipeline offline
@@ -272,11 +272,11 @@ The differences from L1:
   (after moving the cached `.hdf5` of the same name aside).
 
 **Files.**  The largest valid subacquisition (`pirate_frb.chimefrb.acquisition.check_acq()`),
-trimmed to whole 4096-sample chunks aligned like L1's (ichunk % 4 == 0).  The rule is
-`pirate_frb.chimefrb.acquisition.select_files()`, which `pirate_frb cfrb run_acq`
-uses too, so the two run on exactly the same chunks (pirate with postpadding searches all of
-them but the last: see the next section).  The manifest lists the files used, and the files
-dropped and why.
+trimmed to whole 4096-sample chunks aligned like L1's (ifile % 4 == 0, where ifile is the
+number in the filename).  The rule is `pirate_frb.chimefrb.acquisition.select_files()`, which
+`pirate_frb cfrb run_acq` uses too, so the two run on exactly the same chunks (pirate with
+postpadding searches all of them but the last: see the next section).  The manifest lists the
+files used, and the files dropped and why.
 
 **Outputs**, for each 4096-sample chunk c of bonsai:
 
@@ -335,7 +335,7 @@ bonsai's running estimator (`BonsaiSnrmapWeights`, with its trigger mask), and `
 aspirational pipeline, in the same directory, compute the weights in other ways, and are not discussed here.)
 
     python -m pirate_frb cfrb run_acq <pipeline_yml> <acqdir> ... --outdir DIR --dedispersion YML
-            [--rfi YML] [--seed N] [--no-prelude] [--max-blocks N] [--no-rfimask] [-g GPU] [-v]
+            [--seed N] [--no-prelude] [--max-chunks N] [--no-rfimask] [-g GPU] [-v]
 
     # e.g. all twelve beams of B0458+46, without and with subbands, and without the prelude, with the pipeline
     # that is closest to the old one:
@@ -346,18 +346,18 @@ aspirational pipeline, in the same directory, compute the weights in other ways,
     #   ... --no-prelude --outdir .../running_noprelude/nosb
 
 The files are chosen as `02-run-oldpipe.py` chooses them (`acquisition.select_files()`), so
-pirate's block k is the old pipeline's chunk k.  The prescale is 1e-4.  Before the data, the pipeline is fed
+pirate's chunk k is the old pipeline's chunk k.  The prescale is 1e-4.  Before the data, the pipeline is fed
 a time-reversed prelude (the data's first min(T, 2 x prelude_timescale), played backwards: 800 s
 for the pipelines in `configs/chimefrb/` with a mask filler, whose prelude_timescale is 400 s), so that the filler's slow
 weights have settled when the data start; `--no-prelude` starts the whole search from zero at
-the first data block, as bonsai did.  With postpadding (`nt_postpadding` in the pipeline file, 0 in
-`pipeline_fake_bonsai_original.yml` and 1024 in the other two), the transforms see each block followed by the samples after
-it, so the last block, which has none, is not searched: the run has one chunk fewer than the old
-pipeline's, its `files.txt` and `rfimask.npy` cover the searched blocks, and the manifest lists
-the last block's files (`inputs.files_without_postpadding`).  The manifest also has the texts of the three yaml files.  The run
+the first data chunk, as bonsai did.  With postpadding (`nt_postpadding` in the pipeline file, 0 in
+`pipeline_fake_bonsai_original.yml` and 1024 in the other `pipeline_*.yml`), the transforms see each chunk followed by the samples after
+it, so the last chunk, which has none, is not searched: the run has one chunk fewer than the old
+pipeline's, its `files.txt` and `rfimask.npy` cover the searched chunks, and the manifest lists
+the last chunk's files (`inputs.files_without_postpadding`).  The manifest also has the pipeline and the dedispersion config, as yaml.  The run
 directory keeps
 `coarse_snr` unmasked, with the argmax tokens, in `snrmap.asdf` (pirate's snrmap file,
-`notes/snrmap_format.md`), and adds the trigger mask and the estimator's state per block
+`notes/snrmap_format.md`), and adds the trigger mask and the estimator's state per chunk
 (`ChimeRunReader.coarse_snr()` applies the mask), and the manifest the percentage of trigger
 cells the mask zeroes after the burn-in (`ChimeRunReader.trigger_mask_percentage()`, also
 printed in the summary line).  Every run also saves the mask of the RFI removal for each data file,
@@ -389,7 +389,7 @@ which files to use now. Two parts of the command should not be reused as they st
 
 `pirate_frb cfrb show_run RUNSET` reports on one run of either code, or on a directory of runs,
 one per beam (totals first, then a line per beam): what the run is, its cost, the front end (the
-percentage of mask samples masked, and for pirate the blocks where the RFI chain's mask differs
+percentage of mask samples masked, and for pirate the chunks where the RFI chain's mask differs
 from the one saved in the files), the startup per DM bin (and pirate's running estimator's), the
 variance of the SNR (pirate), the trigger mask, events per hour of live data, each beam's global
 maximum, and optionally a pulsar's pulses.  A section a code does not record says so.  It is the
@@ -412,12 +412,12 @@ the old pipeline's `_masks` runs):
 
 - The front end: about half the mask samples are masked (median 48.5% per chunk over the 12
   beams, at most 73%), the same in both codes.  Pirate's masks differ from the saved ones in 42
-  of 2340 prelude blocks and 43 data blocks, 38 of them mirror images of each other (decisions
+  of 2340 prelude chunks and 43 data chunks, 38 of them mirror images of each other (decisions
   near a threshold).
 - The variance of the SNR (the median per tree, DM bin, subband and profile) is 0.99-1.00 above
   DM 414 without subbands (0.98-1.00 with half-bands).  Below it, the wide profiles reach 1.05 at
   DM 0-207 and 1.03 at 207-414 (1.06 and 1.05 with half-bands).
-- Startup: each DM bin's first estimate comes 4 blocks after its first prediction, 24-52 s in
+- Startup: each DM bin's first estimate comes 4 chunks after its first prediction, 24-52 s in
   tree 0 to 165-278 s in tree 3; without the prelude 260-300 s and 440-590 s (medians over
   beams).  On the grid, pirate is fully live (every trial) from 32-56 s up to DM 1656, and from
   185-282 s above DM 6625.  Bonsai has some trial live from 87-121 s up to DM 1656 and 443-487
@@ -439,7 +439,7 @@ the old pipeline's `_masks` runs):
   and 3121 (18.41), with the prelude; without it, its brightest pulses come before the startup
   ends, and it is not.  Pirate finds 63 and 38 pulses there (bonsai 17 and 17), and its winning
   DM is 0.35 and 0.22 below the catalogue's 42.2 (bonsai's 0.55).
-- The running estimator takes 2.9 ms per block without subbands (4.4 ms with).
+- The running estimator takes 2.9 ms per chunk without subbands (4.4 ms with).
 - B0037+56 (beam 3146, 20 minutes): no trigger mask with the prelude; 179, 132 and 82 events at
   7, 8.5 and 10 without subbands, 248, 116 and 103 with half-bands, bonsai 80, 29 and 9; the
   global maximum is SNR 16.3 (23.0 with half-bands; bonsai 15.6).
@@ -492,7 +492,7 @@ beams with two floor pairs, an identity check 3 s per beam.
 **The runs**: pirate's runs of "Pirate's whole search of saved data"; `$R/running_seed1/sb`
 (subbands, the mask filler's seed 1), for the floor; `$R/identity_rerun/sb/beam_2121`, a second
 run of beam 2121 of `running/sb`, for the identity check; and one beam of a second acquisition,
-B0037+56 (beam 3146, 299 blocks, 20 minutes): the old pipeline twice,
+B0037+56 (beam 3146, 299 chunks, 20 minutes): the old pipeline twice,
 `/scratch/oldpipe_runs/frb_B0037+56_down3_2026-05-22-09-26{,_rerun}`, and pirate's
 `running/{nosb,sb}`, `running_noprelude/{nosb,sb}` and `running_seed1/sb` under
 `/scratch/pirate_runs/frb_B0037+56_down3_2026-05-22-09-26`.
@@ -525,7 +525,7 @@ spectral-index trials; `nosb` beside it):
     identical, nothing non-finite, the intensity within 1.3e-5 of the data's level (1.1e-4 of the
     channel's rms), 0.05 of the detrender spot checks' tolerances.
 - The prelude (`running/nosb` against `running_noprelude/nosb`): the RFI masks are identical
-  (the production chain keeps no state between blocks, and has no postpadding). The filler's W
+  (the production chain keeps no state between chunks, and has no postpadding). The filler's W
   is never bit-identical (one run starts warm, the other cold), and V agrees to 5e-4 after 6 to
   20 chunks (83 in beam 1123).
 - The floors, on B0458+46. Two runs of one code differ by 5-9% rms in the grid cells (old

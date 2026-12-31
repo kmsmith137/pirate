@@ -121,10 +121,10 @@ PRODUCTION_BOXES = (((16, 16), (16, 1), None),
 
 
 def random_clipper(rng):
-    """Random arguments of a GpuNestedBoxClipper, as a dict, and a number of blocks to run it on.
+    """Random arguments of a GpuNestedBoxClipper, as a dict, and a number of chunks to run it on.
 
-    The boxes are those of the production chain in a third of the cases. All blocks together have at most
-    2^20 samples, and 20000 outer boxes (the reference has a python loop over the boxes that it flags)."""
+    The boxes are those of the production chain in a third of the cases. All chunks together, with their
+    postpadding, have at most 2^20 samples, and 20000 outer boxes (the reference has a python loop over the boxes that it flags)."""
 
     if rng.uniform() < 0.33:
         (outer, inner, lags) = PRODUCTION_BOXES[int(rng.integers(len(PRODUCTION_BOXES)))]
@@ -139,11 +139,11 @@ def random_clipper(rng):
     nsamples = lambda B, F, U, P: B * F * (U + P)
     cost = lambda s: max(nsamples(*s) / 2**20, nsamples(*s) / (Fo * To / 4) / 20000)
     has_memory = (rng.uniform() < 0.5)
-    nblocks = 5 if has_memory else 1
-    (B, F, U, P) = draw_within_budget(rng, shapes, cost, 1.0 / nblocks)
+    nchunks = 5 if has_memory else 1
+    (B, F, U, P) = draw_within_budget(rng, shapes, cost, 1.0 / nchunks)
 
-    # The time constant is 0.3 to 30 blocks. The fraction is mostly in the range of the running average
-    # after a few blocks, so that the memory switches on during the stream, or in a part of the band.
+    # The time constant is 0.3 to 30 chunks. The fraction is mostly in the range of the running average
+    # after a few chunks, so that the memory switches on during the stream, or in a part of the band.
     memory = None
     if has_memory:
         timescale = float(np.exp(rng.uniform(np.log(0.3), np.log(30.0)))) * U * CHIME_DT_SAMPLE
@@ -153,7 +153,7 @@ def random_clipper(rng):
     sigma = float(np.exp(rng.uniform(np.log(0.5), np.log(6.0))))
     args = dict(geometry=(B, F, F, U, P), outer=outer, inner=inner, sigma=sigma,
                 lags=lags, memory=memory, dt_sample=(CHIME_DT_SAMPLE if has_memory else None))
-    return (args, nblocks)
+    return (args, nchunks)
 
 
 def random_gain(rng, B, F):
@@ -163,8 +163,8 @@ def random_gain(rng, B, F):
     return gain
 
 
-def random_block(rng, B, F, T, gain):
-    """A random (intensity, good) for one block, of shape (B, F, T).
+def random_chunk(rng, B, F, T, gain):
+    """A random (intensity, good) for one chunk and its postpadding, of shape (B, F, T).
 
     The intensity is noise with rms 'gain' in each channel, shape (B, F, 1); a few rectangles with an
     offset of 0.1 to 3 times the rms, which is what the clipper looks for; and a few bright samples. The
@@ -203,10 +203,10 @@ def _run_gpu(cp, clipper, ctx, intensity, good):
     return unpack_rfi_mask(cp.asnumpy(gm))
 
 
-def _check_against_reference(cp, rng, args, nblocks, verbose):
-    """One random stream of blocks through the GPU class and the two references.
+def _check_against_reference(cp, rng, args, nchunks, verbose):
+    """One random stream of chunks through the GPU class and the two references.
 
-    Compares the mask after each block, and the running average in pstate."""
+    Compares the mask after each chunk, and the running average in pstate."""
 
     (clipper, plan) = make_transform(GpuNestedBoxClipper, **args)
     ctx = make_context(clipper, plan)
@@ -227,30 +227,30 @@ def _check_against_reference(cp, rng, args, nblocks, verbose):
                                          args['lags'], memory, args['dt_sample'])
 
     # 'lo' has the lower thresholds, so it flags more boxes, and its running average is higher. So it
-    # masks more, in every block.
+    # masks more, in every chunk.
     (ref_lo, ref_hi) = (reference(-1), reference(1))
     (state_lo, state_hi) = (ref_lo.new_state(B, F), ref_hi.new_state(B, F))
 
     gain = random_gain(rng, B, F)
     (ngood, nmasked, nrounding) = (0, 0, 0)
-    for k in range(nblocks):
-        (intensity, good) = random_block(rng, B, F, T, gain)
+    for k in range(nchunks):
+        (intensity, good) = random_chunk(rng, B, F, T, gain)
         got = _run_gpu(cp, clipper, ctx, intensity, good)
         (good_lo, state_lo) = ref_lo.apply(intensity, good, state_lo)
         (good_hi, state_hi) = ref_hi.apply(intensity, good, state_hi)
 
         nbad = int((good_lo & ~got).sum() + (got & ~good_hi).sum())
-        assert nbad == 0, f'block {k}: {nbad} of {got.size} samples are masked by one of the GPU and the reference only ({args})'
+        assert nbad == 0, f'chunk {k}: {nbad} of {got.size} samples are masked by one of the GPU and the reference only ({args})'
         if args['memory'] is not None:
             m = cp.asnumpy(ctx[clipper.pa_average])
-            assert np.all((m <= state_lo + state_tol) & (m >= state_hi - state_tol)), f'block {k}: wrong running average ({args})'
+            assert np.all((m <= state_lo + state_tol) & (m >= state_hi - state_tol)), f'chunk {k}: wrong running average ({args})'
 
         ngood += int(good.sum())
         nmasked += int((good & ~got).sum())
         nrounding += int((good_lo != good_hi).sum())
 
     if verbose:
-        atomic_print(f'    test_gpu_nested_box_clipper: {args}, {nblocks} block(s): masked {nmasked} of {ngood} good samples,'
+        atomic_print(f'    test_gpu_nested_box_clipper: {args}, {nchunks} chunk(s): masked {nmasked} of {ngood} good samples,'
                      f' {nrounding} within rounding of a threshold: ok')
 
 
@@ -330,8 +330,8 @@ def test_gpu_nested_box_clipper(iteration=0, rng=None, verbose=False):
     rng = _default_rng(rng)
 
     for _ in range(3):
-        (args, nblocks) = random_clipper(rng)
-        _check_against_reference(cp, rng, args, nblocks, verbose)
+        (args, nchunks) = random_clipper(rng)
+        _check_against_reference(cp, rng, args, nchunks, verbose)
     _check_yaml(args)
 
     if iteration == 0:

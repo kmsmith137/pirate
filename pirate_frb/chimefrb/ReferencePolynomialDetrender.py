@@ -66,7 +66,7 @@ class ReferencePolynomialDetrender:
 
     Also for the old code's 'freq' variant, which the GPU class does not implement.
 
-    Per row -- one (beam, channel, chunk of ``nt_chunk`` samples) along time, or one
+    Per row -- one (beam, channel, window of ``nt_window`` samples) along time, or one
     (beam, time sample) across all channels along frequency -- fit a polynomial of degree
     ``polydeg`` to the intensity by weighted least squares, in the Legendre basis on the
     midpoint grid z_grid(n), and subtract it at every sample of the row. There is no
@@ -75,9 +75,9 @@ class ReferencePolynomialDetrender:
     the row passes only if at every pivot the Schur complement exceeds ``epsilon`` times
     the diagonal entry (see pivot_ratios()). A row that fails has ALL its weights set to
     zero and its intensity left untouched. That is the transform's only effect on the
-    weights, and at the production setting (degree 4, epsilon 0.01, 1024-sample chunks)
+    weights, and at the production setting (degree 4, epsilon 0.01, 1024-sample windows)
     it fires on any channel whose weighted samples form a contiguous run shorter than
-    about half the chunk.
+    about half the window.
 
     Everything is float64, so the reference is more accurate than the kernel it checks
     rather than equally inaccurate; and a sample with zero weight contributes exactly
@@ -87,25 +87,25 @@ class ReferencePolynomialDetrender:
 
     Attributes (read-only):
 
-    - ``polydeg``, ``epsilon``, ``nt_chunk``, ``axis`` -- the constructor arguments.
+    - ``polydeg``, ``epsilon``, ``nt_window``, ``axis`` -- the constructor arguments.
     - ``N`` (int) -- number of coefficients, polydeg + 1.
     """
 
-    def __init__(self, polydeg, epsilon, nt_chunk, axis='time'):
-        polydeg, nt_chunk = int(polydeg), int(nt_chunk)
+    def __init__(self, polydeg, epsilon, nt_window, axis='time'):
+        polydeg, nt_window = int(polydeg), int(nt_window)
         assert polydeg >= 0
         assert epsilon > 0
         assert axis in ('freq', 'time')
         if axis == 'time':
-            assert nt_chunk >= 1
+            assert nt_window >= 1
 
         self.polydeg = polydeg
         self.epsilon = float(epsilon)
-        self.nt_chunk = nt_chunk
+        self.nt_window = nt_window
         self.axis = axis
         self.N = polydeg + 1
 
-    # ---- Rows. Along time, an (M, F, T) array is (M*F*nchunk) rows of nt_chunk samples,
+    # ---- Rows. Along time, an (M, F, T) array is (M*F*nwindow) rows of nt_window samples,
     # contiguous; along frequency it is (M*T) rows of F samples, which needs a transpose.
     # _rows() returns a view or a copy; _unrows() maps a row-shaped result back.
 
@@ -114,8 +114,8 @@ class ReferencePolynomialDetrender:
         assert arr.ndim == 3
         (M, F, T) = arr.shape
         if self.axis == 'time':
-            assert T % self.nt_chunk == 0, 'T must be a multiple of nt_chunk'
-            return arr.reshape(M * F * (T // self.nt_chunk), self.nt_chunk)
+            assert T % self.nt_window == 0, 'T must be a multiple of nt_window'
+            return arr.reshape(M * F * (T // self.nt_window), self.nt_window)
         return np.ascontiguousarray(arr.transpose(0, 2, 1)).reshape(M * T, F)
 
     def _unrows(self, rows, shape):
@@ -125,9 +125,9 @@ class ReferencePolynomialDetrender:
         return rows.reshape(M, T, F).transpose(0, 2, 1)
 
     def _row_shape(self, shape):
-        """Shape of a per-row statistic: (M, F, nchunk) along time, (M, T) along frequency."""
+        """Shape of a per-row statistic: (M, F, nwindow) along time, (M, T) along frequency."""
         (M, F, T) = shape
-        return (M, F, T // self.nt_chunk) if (self.axis == 'time') else (M, T)
+        return (M, F, T // self.nt_window) if (self.axis == 'time') else (M, T)
 
     def _normal_equations(self, d_rows, w_rows):
         """(A, v, wsum) of every row: A (K, N, N), v (K, N), wsum (K,)."""
@@ -284,5 +284,5 @@ class ReferencePolynomialDetrender:
         """A per-row boolean (see _row_shape()) broadcast to the (M, F, T) array shape."""
         (M, F, T) = shape
         if self.axis == 'time':
-            return np.repeat(per_row, self.nt_chunk, axis=2).reshape(M, F, T)
+            return np.repeat(per_row, self.nt_window, axis=2).reshape(M, F, T)
         return per_row[:, None, :]

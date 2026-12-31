@@ -15,7 +15,7 @@ namespace chimefrb {
 
 
 // GpuClipperBase: what the chimefrb clippers have in common -- axis, (Df, Dt), the per-row
-// wrms statistic, the chunking, and the scratch arrays -- on top of PipelineTransform
+// wrms statistic, the window in time, and the scratch arrays -- on top of PipelineTransform
 // (PipelineTransform.hpp), which supplies the array geometry and the checked launch(). Not a
 // transform on its own: GpuIntensityClipper and GpuStdDevClipper derive from it, each
 // adding its own threshold and its own final kernel(s).
@@ -39,19 +39,20 @@ namespace chimefrb {
 //      row per downsampled frequency (TIME), per downsampled time sample (FREQ), or per beam
 //      (NONE).
 //
-// CHUNKING. The old code applies each clipper to one 'nt_chunk' block of the stream at a
-// time, and the result does depend on where those boundaries fall. Here a clipper's chunk is
-// the whole block it is given: its statistics cover all nt_padded samples, the postpadding
-// included (see PipelineTransform). So it reproduces an old clipper whose nt_chunk is the block
-// length when nt_postpadding = 0 -- the production RFI chain, whose clippers all have nt_chunk
-// = 4096, runs at nt_unpadded = 4096 -- and with a postpadding, its statistics also see the
-// nt_postpadding samples after the block. There is no 'nt_chunk' parameter: the block length is
-// the caller's (nt_unpadded in a pipeline file). Processing several chunks in one
-// launch is not implemented: for ClipperAxis::TIME the rows would just regroup, but for
-// ClipperAxis::FREQ GpuStdDevClipper pools its variances per (beam, chunk), and
-// ClipperAxis::NONE has sub-planes strided in frequency that GpuWrmsKernel cannot view as
-// rows. The numpy references (ReferenceIntensityClipper, ReferenceStdDevClipper) implement
-// nt_padded = N*nt_chunk, so those semantics are pinned down and tested.
+// THE WINDOW. The old code applies each clipper to windows of 'nt_chunk' samples of the stream,
+// one at a time, and the result does depend on where their boundaries fall. Here a clipper's window
+// is the whole array that it is given, the chunk and its postpadding: its statistics cover all
+// nt_padded samples (see PipelineTransform). So it reproduces an old clipper whose nt_chunk is
+// equal to nt_unpadded when nt_postpadding = 0 -- the production RFI chain, whose clippers all have
+// nt_chunk = 4096, runs at nt_unpadded = 4096 -- and with a postpadding, its statistics also see the
+// nt_postpadding samples after the chunk. There is no 'nt_window' parameter: the window follows
+// from the chunk length and the postpadding, which are the caller's (nt_unpadded and nt_postpadding
+// in a pipeline file). Processing several windows in one launch is not implemented: for
+// ClipperAxis::TIME the rows would just regroup, but for ClipperAxis::FREQ GpuStdDevClipper pools
+// its variances per (beam, window), and ClipperAxis::NONE has sub-planes strided in frequency that
+// GpuWrmsKernel cannot view as rows. The numpy references (ReferenceIntensityClipper,
+// ReferenceStdDevClipper) implement nt_padded = N*nt_window, so those semantics are pinned down and
+// tested.
 //
 // Not constructible on its own (the constructor is protected), and adds no virtual
 // functions of its own: the virtual launch_checked() that the clippers override is

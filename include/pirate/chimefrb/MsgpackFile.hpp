@@ -1,5 +1,5 @@
-#ifndef _PIRATE_CHIMEFRB_ASSEMBLED_CHUNK_HPP
-#define _PIRATE_CHIMEFRB_ASSEMBLED_CHUNK_HPP
+#ifndef _PIRATE_CHIMEFRB_MSGPACK_FILE_HPP
+#define _PIRATE_CHIMEFRB_MSGPACK_FILE_HPP
 
 #include <ksgpu/Array.hpp>
 
@@ -16,21 +16,21 @@ namespace chimefrb {
 #endif
 
 
-// AssembledChunk: one data file written by the OLD CHIME FRB search, in the format
+// MsgpackFile: one data file written by the OLD CHIME FRB search, in the format
 // ch_frb_io calls "assembled_chunk in msgpack format".
 //
 // Read one with the static factory:
 //
-//   auto chunk = AssembledChunk::from_msgpack("chunk_01060317.msg");
-//   Array<float> intensity({chunk->nfreq(), chunk->nt()}, af_uhost);
-//   chunk->decode_intensity(intensity, /*apply_rfimask=*/false);
+//   auto file = MsgpackFile::read("chunk_01060317.msg");
+//   Array<float> intensity({file->nfreq(), file->nt()}, af_uhost);
+//   file->decode_intensity(intensity, /*apply_rfimask=*/false);
 //
-// The file holds uint8 data plus per-(coarse channel, time block) scales and offsets;
-// decode_intensity() is what turns that back into physical units. See notes/chimefrb.md
-// for the porting rules this class follows, and for how to spot-check it against the
-// original ch_frb_io code.
+// The file holds uint8 data plus per-(coarse channel, packet) scales and offsets, where a
+// packet is nt_per_packet = 16 time samples; decode_intensity() is what turns that back into
+// physical units. See notes/chimefrb.md for the porting rules this class follows, and for how
+// to spot-check it against the original ch_frb_io code.
 //
-// METADATA-ONLY READS. from_msgpack(filename, /*metadata_only=*/true) parses every scalar
+// METADATA-ONLY READS. read(filename, /*metadata_only=*/true) parses every scalar
 // below, then stops before reading any array body: four small reads (~4 KB) instead of
 // 17 MB, which is ~30x faster from local NVMe (0.33 ms vs 10 ms per file) and far more from
 // the page cache, where a full read is essentially a 17 MB memcpy. Validation is
@@ -44,9 +44,9 @@ namespace chimefrb {
 // msgpack format version 2. Anything else throws, rather than being silently mishandled.
 // (Every file we have seen is version 2 and uncompressed.)
 
-struct AssembledChunk
+struct MsgpackFile
 {
-    // Where this chunk came from, and whether its arrays were read. The scalars below are
+    // Which file was read, and whether its arrays were read. The scalars below are
     // always present; the ARRAYS are empty if 'metadata_only' is true (class comment above).
     std::string filename;
     bool metadata_only = false;
@@ -56,15 +56,15 @@ struct AssembledChunk
 
     // Metadata, straight out of the msgpack header.
     int version = 0;
-    int compression = 0;          // always 0; a nonzero value is rejected by from_msgpack()
+    int compression = 0;          // always 0; a nonzero value is rejected by read()
     int beam_id = 0;
     int binning = 0;
     long nupfreq = 0;             // "upchannelization" factor: fine channels per coarse channel
     long nt_per_packet = 0;       // time samples sharing one (scale, offset) pair
     long fpga_counts_per_sample = 0;
-    long nt_coarse = 0;           // == nt_per_chunk / nt_per_packet
+    long nt_coarse = 0;           // == nt_per_file / nt_per_packet
     long nscales = 0;             // == nfreq_coarse * nt_coarse
-    long ndata = 0;               // == nfreq_coarse * nupfreq * nt_per_chunk
+    long ndata = 0;               // == nfreq_coarse * nupfreq * nt_per_file
     long nrfifreq = 0;            // frequency resolution of the RFI chain; see 'rfi_mask' below
     uint64_t fpga_begin = 0;
     uint64_t fpga_end = 0;
@@ -76,10 +76,10 @@ struct AssembledChunk
     // We derive them from fields that ARE stored, and cross-check the result, so that
     // the reader reports what the file says rather than what ch_frb_io was compiled with.
     long nfreq_coarse = 0;        // == nscales / nt_coarse
-    long nt_per_chunk = 0;        // == nt_coarse * nt_per_packet
+    long nt_per_file = 0;         // == nt_coarse * nt_per_packet
 
     inline long nfreq() const { return nfreq_coarse * nupfreq; }   // fine channels
-    inline long nt() const { return nt_per_chunk; }
+    inline long nt() const { return nt_per_file; }
 
     // The three raw arrays, all empty if metadata_only is true.
     //
@@ -88,12 +88,12 @@ struct AssembledChunk
     // AssembledFrame), where index 0 is the lowest frequency. To dedisperse CHIME data without
     // flipping the array, see DedispersionPlan::Params::input_freq_descending.
     //
-    // A ZERO ENTRY IN 'scales' MEANS NO PACKET EVER ARRIVED for that (coarse channel, time
-    // block): an assembled_chunk is zero-initialized, and the L0 encoder never writes a zero
-    // scale (a fully-masked block gets scale 1, offset 0, data 0). So the fraction of zero
-    // scales is packet loss, and it is the only thing that distinguishes packet loss from
-    // RFI flagging. It is NOT an extra masking source: data is zero wherever scale is, so
-    // decode_weights()'s sentinel test already covers those samples.
+    // A ZERO ENTRY IN 'scales' MEANS NO PACKET EVER ARRIVED for that coarse channel and
+    // those 'nt_per_packet' samples: an assembled_chunk is zero-initialized, and the L0 encoder
+    // never writes a zero scale (a fully-masked packet gets scale 1, offset 0, data 0). So the
+    // fraction of zero scales is packet loss, and it is the only thing that distinguishes packet
+    // loss from RFI flagging. It is NOT an extra masking source: data is zero wherever scale is,
+    // so decode_weights()'s sentinel test already covers those samples.
     ksgpu::Array<float> scales;      // shape (nfreq_coarse, nt_coarse)
     ksgpu::Array<float> offsets;     // shape (nfreq_coarse, nt_coarse)
     ksgpu::Array<uint8_t> data;      // shape (nfreq, nt)
@@ -109,12 +109,12 @@ struct AssembledChunk
     //
     // Empty array if has_rfi_mask is false, or if metadata_only is true. (The python
     // binding maps a maskless file to None, since an empty Array has no numpy
-    // representation, and raises for a metadata-only chunk.)
+    // representation, and raises if metadata_only is true.)
     ksgpu::Array<uint8_t> rfi_mask;
 
     // The four arrays above are views into this buffer -- one allocation per file, with
     // each array 128-byte aligned within it. Each array's ksgpu Array::base holds a
-    // reference too, so an individual array may safely outlive the AssembledChunk.
+    // reference too, so an individual array may safely outlive the MsgpackFile.
     // Empty if metadata_only is true: no buffer is allocated at all.
     std::shared_ptr<void> buffer;
 
@@ -134,7 +134,7 @@ struct AssembledChunk
     // dummy-mode allocator, SlabAllocator::create(af_rhost): it hands out fresh page-locked
     // memory per call and never blocks, at the cost of registering a 17 MB buffer per file
     // (a few milliseconds each).
-    static std::shared_ptr<AssembledChunk> from_msgpack(
+    static std::shared_ptr<MsgpackFile> read(
         const std::string &filename,
         bool metadata_only = false,
         const std::shared_ptr<SlabAllocator> &allocator = std::shared_ptr<SlabAllocator>());
@@ -157,17 +157,17 @@ struct AssembledChunk
     // leaves a masked sample reading as a real measurement of zero.
     //
     // Requires nt_per_packet == 16 (true of every file we have); other values throw, as
-    // does a metadata-only chunk, which has no data to decode.
+    // does a metadata-only read, which has no data to decode.
     void decode_intensity(ksgpu::Array<float> &dst, bool apply_rfimask, float scale = 1.0f) const;
     void decode_weights(ksgpu::Array<float> &dst, bool apply_rfimask) const;
 
-    // Returns a new chunk: this one with time reversed, starting at 'fpga_begin'. This is how
+    // Returns a new MsgpackFile: this one with time reversed, starting at 'fpga_begin'. This is how
     // data are played backwards through code that only knows how to go forwards (the prelude
     // of ChimeOfflineDedisperser, in pirate_frb.chimefrb).
     //
     //   - 'data' and the bit-packed 'rfi_mask' are reversed along time. So are 'scales' and
     //     'offsets' along theirs, which is consistent because the nt_per_packet samples of a
-    //     packet share one (scale, offset). Decoding the new chunk therefore gives the
+    //     packet share one (scale, offset). Decoding the new object therefore gives the
     //     original's decoding reversed in time, bit for bit.
     //   - fpga_begin is the argument, which must be a multiple of fpga_counts_per_sample, and
     //     fpga_end - fpga_begin is unchanged.
@@ -176,12 +176,12 @@ struct AssembledChunk
     //   - Everything else is copied, including 'filename', so that an error message names the
     //     file the data came from.
     //
-    // The new chunk has a buffer of its own, in unpinned host memory (af_uhost). Throws for a
-    // chunk read with metadata_only, which has no arrays to reverse.
-    std::shared_ptr<AssembledChunk> time_reversed(uint64_t fpga_begin) const;
+    // The new object has a buffer of its own, in unpinned host memory (af_uhost). Throws if
+    // this one was read with metadata_only, since it has no arrays to reverse.
+    std::shared_ptr<MsgpackFile> time_reversed(uint64_t fpga_begin) const;
 };
 
 
 }}  // namespace pirate::chimefrb
 
-#endif // _PIRATE_CHIMEFRB_ASSEMBLED_CHUNK_HPP
+#endif // _PIRATE_CHIMEFRB_MSGPACK_FILE_HPP

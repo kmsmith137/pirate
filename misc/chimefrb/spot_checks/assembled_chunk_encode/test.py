@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Spot test: reading a msgpack file that ch_frb_io wrote.
 
-pirate's AssembledChunk parses the msgpack format by hand.  The unit tests in
-pirate_frb/chimefrb/test_assembled_chunk.py check that parser against a pure-python reader,
+pirate's MsgpackFile parses the msgpack format by hand.  The unit tests in
+pirate_frb/chimefrb/test_msgpack_file.py check that parser against a pure-python reader,
 but both were written from the same reading of ch_frb_io, so a shared misreading would pass
 them.  Worse, both are exercised only on bytes that pirate's own test writer produced.
 
@@ -11,7 +11,7 @@ uint16, uint32 or uint64, and a binary blob may carry a 1-, 2- or 4-byte length 
 reader that has only ever seen one writer's choices can hardcode them silently.  Here the
 bytes come from ch_frb_io's own packer.
 
-Ground truth for the metadata is by construction: this file passes the chunk parameters to
+Ground truth for the metadata is by construction: this test passes the file's parameters to
 the driver, so it knows what they should be without having to trust either reader.  The
 four data arrays are checked by requiring pirate's C++ and python readers to agree on them.
 
@@ -27,12 +27,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
 from pirate_frb import chimefrb
-from pirate_frb.chimefrb import test_assembled_chunk as cfrb_test
+from pirate_frb.chimefrb import test_msgpack_file as cfrb_test
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The old reader hardwires nfreq_coarse = nt_per_assembled_chunk = 1024 and validates every
-# file against them, so unlike pirate's unit tests this cannot use a small chunk. nupfreq=1
+# file against them, so unlike pirate's unit tests this cannot use a small file. nupfreq=1
 # is the smallest legal input: 1 MB of data.
 PARAMS = dict(beam_id=1000, nupfreq=1, nt_per_packet=16, fpga_counts_per_sample=384,
               nrfifreq=1024, ichunk=42, binning=1, frame0_nano=1234567890, seed=137)
@@ -47,7 +47,7 @@ def main():
             if line.startswith("date:") or line.startswith("arch:"):
                 t.note(line.strip())
 
-    t.note("chunk from ch_frb_io's packer: " +
+    t.note("file from ch_frb_io's packer: " +
            ", ".join("%s=%s" % (k, v) for k, v in sorted(PARAMS.items())))
 
     # dtype=np.uint8 is not optional: the driver reads a uint8 array, and run_driver()
@@ -57,12 +57,12 @@ def main():
     payload = np.ascontiguousarray(payload, dtype=np.uint8)
     t.note("packed %d bytes" % payload.size)
 
-    with cfrb_test.TempChunkFile(payload.tobytes()) as fn:
-        c = chimefrb.AssembledChunk.from_msgpack(fn)
+    with cfrb_test.TempMsgpackFile(payload.tobytes()) as fn:
+        c = chimefrb.MsgpackFile.read(fn)
         ref = cfrb_test.read_msgpack(fn)
 
     # 1. Metadata, against what we asked the driver to build.
-    nfreq_coarse, nt_per_chunk = 1024, 1024
+    nfreq_coarse, nt_per_file = 1024, 1024
     want = {
         "beam_id": PARAMS["beam_id"],
         "nupfreq": PARAMS["nupfreq"],
@@ -74,12 +74,12 @@ def main():
         "version": 2,
         "compression": 0,
         "nfreq_coarse": nfreq_coarse,
-        "nt_per_chunk": nt_per_chunk,
-        "nt_coarse": nt_per_chunk // PARAMS["nt_per_packet"],
-        "nscales": nfreq_coarse * (nt_per_chunk // PARAMS["nt_per_packet"]),
-        "ndata": nfreq_coarse * PARAMS["nupfreq"] * nt_per_chunk,
+        "nt_per_file": nt_per_file,
+        "nt_coarse": nt_per_file // PARAMS["nt_per_packet"],
+        "nscales": nfreq_coarse * (nt_per_file // PARAMS["nt_per_packet"]),
+        "ndata": nfreq_coarse * PARAMS["nupfreq"] * nt_per_file,
         "has_rfi_mask": True,
-        "fpga_begin": PARAMS["ichunk"] * nt_per_chunk * PARAMS["fpga_counts_per_sample"],
+        "fpga_begin": PARAMS["ichunk"] * nt_per_file * PARAMS["fpga_counts_per_sample"],
     }
     got = np.array([float(getattr(c, k)) for k in sorted(want)])
     exp = np.array([float(want[k]) for k in sorted(want)])

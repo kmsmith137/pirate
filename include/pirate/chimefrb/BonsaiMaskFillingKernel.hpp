@@ -20,9 +20,9 @@ namespace chimefrb {
 // replaces masked samples by noise of that variance, and multiplies by a slowly varying
 // weight, to get one array 'out' from the chain's (intensity, rfi_mask) pair.
 //
-// Time is processed in order, in blocks of 32 samples. Each channel has a state, with three
+// Time is processed in order, in "vbins" of 32 samples. Each channel has a state, with three
 // numbers: V (running variance), D (the denominator of the running variance), and W (running
-// weight), all zero at the start of a stream. For a block with intensities I_t:
+// weight), all zero at the start of a stream. For a vbin with intensities I_t:
 //
 //     wbar = (number of good samples) / 32
 //     a = (1 - var_weight) * D
@@ -58,7 +58,7 @@ namespace chimefrb {
 //
 // PERFORMANCE. The kernel is limited by global memory bandwidth. On an L40S, it takes 0.9 ms
 // to process one beam at (nfreq, nt) = (16384, 4096), and less if many samples are masked in
-// contiguous runs, as in real data, since their intensity is not read: 0.74 ms on a block of
+// contiguous runs, as in real data, since their intensity is not read: 0.74 ms on an array of
 // CHIME data with 47% of its samples masked. See time_selected().
 //
 // See notes/chimefrb.md for the porting rules this class follows.
@@ -104,13 +104,13 @@ struct BonsaiMaskFillingKernel
     //   stream      CUDA stream. NULL is allowed, but is not the default.
     //
     //   V, W        optional outputs (both, or neither: empty arrays): the history of the state's V and W.
-    //               Shape (nfreq, nblocks), fully contiguous, with nblocks >= nt/32. Element [f,s] is the
-    //               value after the 32-sample block s, i.e. the one that block's output was computed
+    //               Shape (nfreq, nout), fully contiguous, with nout >= nt/32. Element [f,s] is the
+    //               value after vbin s, i.e. the one that this vbin's output was computed
     //               with. For s >= nt/32 it is the final value.
     //
     // The time stride of (out, intensity, rfi_mask) must be 1, but the frequency stride is free
     // (at least the row length, and different for each array), so each can be a column window of a
-    // wider block.
+    // wider array.
 
     void launch(ksgpu::Array<float> &out, ksgpu::Array<float> &state,
                 const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,

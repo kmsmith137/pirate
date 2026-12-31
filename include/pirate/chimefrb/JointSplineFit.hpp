@@ -27,9 +27,9 @@ struct JdArgs;    // defined in JointSplineFitKernels.hpp
 //   FitWindow                one launch of a transform: fits, and what is made of them
 //   joint_spline_fit()       the fit of any data, without a transform
 //
-// WHAT IS FITTED. A WINDOW of nt_node + nt_padded samples: the nt_node samples before the block (the "lookback", which the
-// previous launch has saved), then the whole block. Two families of cubic splines with a continuous slope are fitted at once: in time, one
-// spline per channel, with a node every nt_node samples; in frequency, one spline per time sample, with nfreq_intervals
+// WHAT IS FITTED. A WINDOW of nt_node + nt_padded samples: the nt_node samples before the chunk (the "lookback", which the
+// previous launch has saved), then the chunk and its postpadding. Two families of cubic splines with a continuous slope are fitted at
+// once: in time, one spline per channel, with a node every nt_node samples; in frequency, one spline per time sample, with nfreq_intervals
 // equal intervals over the band. It is a least-squares fit with weights (RFI mask) x (weights W). Splines that the good
 // samples hardly constrain (dead channels, long gaps) are left out. notes/detrending.tex has the theory.
 //
@@ -105,7 +105,7 @@ public:
                    long default_max_iterations);
 
     // Two of the constructor's checks, for a transform that doesn't know the number of channels yet: the rules for the splines and the
-    // block length, and the settings. The second function returns the settings with max_iterations = 0 replaced by the default.
+    // chunk length, and the settings. The second function returns the settings with max_iterations = 0 replaced by the default.
     static void check_splines(const std::string &class_name, long nt_unpadded, long nt_postpadding, long nt_node, long nfreq_intervals);
     static JointSplineFitSettings checked_settings(const std::string &class_name, JointSplineFitSettings settings, long default_max_iterations);
 
@@ -147,7 +147,7 @@ public:
 private:
     // Read-only tables, built in the constructor.
     ksgpu::Array<float> _Ht;     // (nt_node, 4): the time basis functions within an interval
-    ksgpu::Array<float> _Dt;     // (nt_node/16, 4, 4): the same, as cubics within a 16-sample block
+    ksgpu::Array<float> _Dt;     // (nt_node/16, 4, 4): the same, as cubics within a group of 16 samples
     ksgpu::Array<float> _tab;    // (nt_node/16, 2, 256, 10, 2): masked sums of products, by mask byte
     ksgpu::Array<float> _Ph;     // (nfreq, 4): the frequency basis functions at each channel
     ksgpu::Array<float> _Cs;     // (nfreq/16, 2, 4, 4): the same, as cubics within a group of 16 channels
@@ -157,14 +157,14 @@ private:
 };
 
 
-// The sizes that the kernels of a transform need. A SEGMENT is 32 samples, i.e. one word of the RFI mask.
+// The sizes that the kernels of a transform need. A VBIN is 32 samples in time, i.e. one word of the RFI mask.
 struct FitGeometry
 {
     int nbeams, nfreq, nfreq_coarse;
     int nt_node;                 // samples of the lookback
-    int nt_unpadded, nt_padded;  // samples of the block
-    int nseg_look, nseg_unpadded, nseg_padded;    // the same three in segments
-    int nseg_window;             // nseg_look + nseg_padded
+    int nt_unpadded, nt_padded;  // samples of the chunk, without and with its postpadding
+    int nvbin_look, nvbin_unpadded, nvbin_padded;    // the same three in vbins
+    int nvbin_window;            // nvbin_look + nvbin_padded
 };
 
 
@@ -174,7 +174,7 @@ struct FitNoise
 {
     uint64_t seed;
     long beam_id;                // of the first beam. The others follow
-    long t0;                     // of the block's first sample. A multiple of 128
+    long t0;                     // of the chunk's first sample. A multiple of 128
 };
 
 
@@ -216,8 +216,8 @@ struct FitOutput
 };
 
 
-// FitWindow: one launch of a transform. It holds the window (the lookback, then the padded block), its mask and the last fit. For example,
-// a detrender with weights W:
+// FitWindow: one launch of a transform. It holds the window (the lookback, then the chunk and its postpadding), its mask and the
+// last fit. For example, a detrender with weights W:
 //
 //     FitWindow w(fit, args);       // args: a FitWindowArgs
 //     w.fit(W);
@@ -230,17 +230,17 @@ struct FitOutput
 // a copy. It starts as the RFI mask.
 //
 // FAILED FITS. If a joint fit fails, then the beam has no good samples in this window: its window mask is cleared. So write() gives
-// 0 or noise, sum_squares() gives 0, a later fit has nothing to do, and a kernel of the transform that reads mask() sees a masked block.
+// 0 or noise, sum_squares() gives 0, a later fit has nothing to do, and a kernel of the transform that reads mask() sees only masked samples.
 // At the end, finish() clears the RFI mask, for the transforms that follow, and the saved lookback, for the next launch.
 // JointSplineFitSettings::failed_residual says what a failure is.
 //
-// "Segment array" means shape (nbeams, nfreq, nt_window/32), one value per channel and 32 samples of the window.
+// "Vbin array" means shape (nbeams, nfreq, nt_window/32), one value per channel and vbin (32 samples in time) of the window.
 //
 // The methods throw if an array has the wrong shape, or if a call makes no sense at this point (for example write() without a fit).
 class FitWindow
 {
 public:
-    // Replaces the saved lookback by the one for the next launch, the last samples of the unpadded block. So this must happen exactly
+    // Replaces the saved lookback by the one for the next launch, the last samples of the chunk. So this must happen exactly
     // once per launch, before the intensity is changed.
     FitWindow(const JointSplineFit &fit, const FitWindowArgs &args);
     ~FitWindow();
@@ -250,7 +250,7 @@ public:
     const FitGeometry geometry;
     const cudaStream_t stream;
 
-    // The joint fit. Both arguments are segment arrays, and can be left empty.
+    // The joint fit. Both arguments are vbin arrays, and can be left empty.
     //   weights           finite, >= 0. Empty: 1.
     //   noise_amplitude   noise of variance noise_amplitude^2/3 is added to the data during the fit, but not to the output.
     void fit(const ksgpu::Array<float> &weights = {}, const ksgpu::Array<float> &noise_amplitude = {});
@@ -266,7 +266,7 @@ public:
     // A later fit works on these data.
     void write(const FitOutput &out = {});
 
-    // The sum of (data - fit)^2 over the good samples, for every channel and 32 samples of the unpadded block. The data don't change.
+    // The sum of (data - fit)^2 over the good samples, for every channel and vbin of the chunk. The data don't change.
     //   squares   shape (nbeams, nfreq, nt_unpadded/32)
     void sum_squares(ksgpu::Array<float> &squares);
 
@@ -275,8 +275,8 @@ public:
     void use_all_samples();
 
     // For the kernels of the transform.
-    const uint *mask() const;        // (nbeams, nfreq_coarse, nseg_window): the window's mask
-    const float *data() const;       // (nbeams, nfreq, nt_padded): the data of the block
+    const uint *mask() const;        // (nbeams, nfreq_coarse, nvbin_window): the window's mask
+    const float *data() const;       // (nbeams, nfreq, nt_padded): the data of the chunk and its postpadding
 
     // For timing and tests. They do nothing in a normal launch. (The methods above mark their own stages, with names such as
     // "fit1.solve" and "fit1.write".)
@@ -300,12 +300,12 @@ private:
     int _nfits = 0;                      // fits so far
     int _njoint = 0;                     // joint fits so far
     bool _have_fit = false;              // there is a fit of the present data
-    bool _have_lookback = true;          // the lookback belongs to the same data as the block
+    bool _have_lookback = true;          // the lookback belongs to the same data as the rest of the window
     bool _written = false;
     bool _finished = false;
 
     void _check(bool ok, const char *what) const;
-    const float *_segment_array(const ksgpu::Array<float> &x, const char *name) const;
+    const float *_vbin_array(const ksgpu::Array<float> &x, const char *name) const;
     void _start_fit(const ksgpu::Array<float> &weights);
     std::string _prefix() const;
 };

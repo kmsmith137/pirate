@@ -22,7 +22,7 @@ namespace chimefrb {
 
 
 // JointFitTransform: the base class of the transforms that fit splines in time and in frequency together. It has what they
-// share: the splines, the samples before the block (the "lookback"), the counters, the simulated noise and the launch.
+// share: the splines, the samples before the chunk (the "lookback"), the counters, the simulated noise and the launch.
 //
 // The python docstring (in src_pybind11/pirate_pybind11_chimefrb.cpp) describes all this for users: the fit and its window, the persistent
 // state, failed fits, and the rules for the arguments. The python side is in pirate_frb/chimefrb/cpp_transforms.py.
@@ -37,7 +37,7 @@ namespace chimefrb {
 //     }
 //
 // The class FitWindow (JointSplineFit.hpp) makes the fits. It also takes care of the lookback and of failed fits: after a failed
-// fit, FitWindow::mask() is 0 in this beam, and a kernel of the subclass must treat this like any other masked block.
+// fit, FitWindow::mask() is 0 in this beam, and a kernel of the subclass must treat this like any other masked data.
 
 struct JointFitTransform : public PipelineTransform
 {

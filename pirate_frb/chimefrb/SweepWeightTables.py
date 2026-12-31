@@ -1,8 +1,8 @@
 """SweepWeightTables: everything that AspirationalSnrmapWeights can compute before it has seen any data.
 
 The formulas are at the top of AspirationalSnrmapWeights.py, and this file uses the same names. The tables depend on the
-dedispersion config, the detrender's geometry, and two small data files, which are described at the functions that read
-them, read_typical_noise() and read_loss_correction().
+dedispersion config, the detrender's geometry, and a small data file with the noise of an ordinary beam, which is described at the
+function that reads it, read_typical_noise().
 
 The tests are in test_aspirational_snrmap_weights.py.
 """
@@ -38,7 +38,7 @@ _NITER = 20
 _NSWEEPS = 30
 
 
-####################################   the data files   ####################################
+####################################   the data file   ####################################
 
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
@@ -57,17 +57,6 @@ def _read_npz(filename, keys):
     if missing := sorted(set(keys) - set(d)):
         raise ValueError(f'AspirationalSnrmapWeights: {path} has no array(s) {missing}. It has {sorted(d)}')
     return d
-
-
-def _check_band(filename, d, config):
-    """The file must be for the frequency channels of the config."""
-
-    (nfreq, edges) = (np.asarray(config.zone_nfreq), np.asarray(config.zone_freq_edges, dtype=float))
-    if not (np.array_equal(d['zone_nfreq'], nfreq) and (d['zone_freq_edges'].shape == edges.shape)
-            and np.allclose(d['zone_freq_edges'], edges, rtol=1.0e-6)):
-        raise ValueError(f"AspirationalSnrmapWeights: {filename} is for another band: zone_nfreq={d['zone_nfreq'].tolist()} and"
-                         f" zone_freq_edges={d['zone_freq_edges'].tolist()}, but the dedispersion config has {nfreq.tolist()} and"
-                         f" {edges.tolist()}")
 
 
 def read_typical_noise(filename):
@@ -95,54 +84,13 @@ def read_typical_noise(filename):
 
 def check_typical_noise(filename, d, config):
     """Raises ValueError if the file is not for the frequency channels of the dedispersion config. 'd' is from read_typical_noise()."""
-    _check_band(filename, d, config)
 
-
-def read_loss_correction(filename, **detrender):
-    """Reads correction factors for the approximations in DetrenderLossTable.
-
-    That class computes the factor q, the share of the noise that survives the detrender, approximately. The file has
-    the ratio (exact q) / (approximate q), for noise similar to that of real beams. It is a numpy .npz file with these arrays, where
-    i is the tree:
-
-    - ``correction_{i}``, shape (nnodes, nprofiles) -- the factors.
-    - ``subband_{i}``, ``delay_{i}``, shape (nnodes,) -- the outputs that they are for: subband of the tree, and delay across the
-      subband in samples of the tree. They must be the delay nodes of DetrenderLossTable.
-    - ``zone_nfreq``, ``zone_freq_edges``, ``toplevel_tree_rank``, ``nt_node``, ``nfreq_intervals``, ``nt_unpadded``,
-      ``nt_postpadding`` -- the dedispersion config and the detrender that the factors are for.
-    - ``description`` -- a string that says where the numbers come from.
-
-    Returns a dict with zone_nfreq, zone_freq_edges, toplevel_tree_rank, and 'trees', a list with one namespace (subband, delay, correction)
-    per tree. Raises ValueError if the file is for another detrender. ('detrender' has nt_node, nfreq_intervals, nt_unpadded and
-    nt_postpadding.) Whether it is for the right dedispersion config is checked by check_loss_correction(), when the config is known, and
-    the nodes are checked in SweepWeightTables."""
-
-    d = _read_npz(filename, ['zone_nfreq', 'zone_freq_edges', 'toplevel_tree_rank', 'description', *detrender])
-    for (k, want) in detrender.items():
-        _check_loss_parameter(filename, d, k, want)
-    out = []
-    while f'correction_{len(out)}' in d:
-        i = len(out)
-        t = SimpleNamespace(**{k: d.get(f'{k}_{i}', np.zeros(0)) for k in ['subband', 'delay', 'correction']})
-        if (t.correction.ndim != 2) or (t.subband.shape != t.correction.shape[:1]) or (t.delay.shape != t.subband.shape):
-            raise ValueError(f'AspirationalSnrmapWeights: {filename}: the arrays of tree {i} have the shapes {t.subband.shape},'
-                             f' {t.delay.shape} and {t.correction.shape}, expected (n,), (n,) and (n, nprofiles)')
-        if not (np.all(np.isfinite(t.correction)) and (t.correction.min() > 0)):
-            raise ValueError(f'AspirationalSnrmapWeights: {filename}: correction_{i} must be finite and positive')
-        out.append(t)
-    return {'trees': out, **{k: d[k] for k in ['zone_nfreq', 'zone_freq_edges', 'toplevel_tree_rank']}}
-
-
-def _check_loss_parameter(filename, d, k, want):
-    if int(d[k]) != want:
-        raise ValueError(f'AspirationalSnrmapWeights: {filename} is for {k}={int(d[k])}, but here {k}={want}. (The file is only'
-                         f' valid for one dedispersion config and one detrender. loss_correction: null does without it.)')
-
-
-def check_loss_correction(filename, d, config):
-    """Raises ValueError if the file is for another dedispersion config. 'd' is from read_loss_correction()."""
-    _check_band(filename, d, config)
-    _check_loss_parameter(filename, d, 'toplevel_tree_rank', int(config.toplevel_tree_rank))
+    (nfreq, edges) = (np.asarray(config.zone_nfreq), np.asarray(config.zone_freq_edges, dtype=float))
+    if not (np.array_equal(d['zone_nfreq'], nfreq) and (d['zone_freq_edges'].shape == edges.shape)
+            and np.allclose(d['zone_freq_edges'], edges, rtol=1.0e-6)):
+        raise ValueError(f"AspirationalSnrmapWeights: {filename} is for another band: zone_nfreq={d['zone_nfreq'].tolist()} and"
+                         f" zone_freq_edges={d['zone_freq_edges'].tolist()}, but the dedispersion config has {nfreq.tolist()} and"
+                         f" {edges.tolist()}")
 
 
 ####################################   the tables   ####################################
@@ -172,12 +120,11 @@ class SweepWeightTables:
     - ``first_cell`` (ncells, N) -- int32: the first time cell, counted from the start of the stream, whose sweeps don't
       reach back to before the start.
     - ``U`` (ncells, N, P, 3), ``Y_flat``, ``c``, ``q_typ`` (ncells, N, P) -- float32, contiguous.
-    - ``correction`` (nnodes, P) -- float32: the correction factors at the delay nodes of ``loss``, or None. It is 1 at the nodes of
-      subbands that the tree doesn't have.
+    - ``correction`` (nnodes, P) -- float32: the correction factors at the delay nodes of ``loss``, for its method ``surviving_share()``. They are
+      those of the typical noise.
     """
 
-    def __init__(self, config, *, nt_node, nfreq_intervals, nt_unpadded, nt_postpadding, channel_correlation, typical_noise,
-                 loss_correction):
+    def __init__(self, config, *, nt_node, nfreq_intervals, nt_unpadded, nt_postpadding, channel_correlation, typical_noise):
         """Compute the tables. This takes about 10 seconds at CHIME's size, on the current GPU.
 
         Parameters
@@ -190,8 +137,6 @@ class SweepWeightTables:
             See AspirationalSnrmapWeights.
         typical_noise : pair of arrays of shape (nfreq,)
             (W, V), from :func:`read_typical_noise`.
-        loss_correction : list or None
-            From :func:`read_loss_correction`.
         """
 
         self.loss = DetrenderLossTable(config, nt_node=nt_node, nfreq_intervals=nfreq_intervals, nt_unpadded=nt_unpadded,
@@ -207,18 +152,15 @@ class SweepWeightTables:
         (W, V) = typical_noise
         v = W**2 * V
         state = self.loss.noise_state(W[:, None], v[:, None])
+        correction = self.loss.correction_factors(W, v)
         free = compute_detrender_free_varcoarse(r.plan, np.ones(r.nfreq))
-
-        if (loss_correction is not None) and (len(loss_correction) != len(self.trees)):
-            raise ValueError(f'AspirationalSnrmapWeights: the file for loss_correction is for {len(loss_correction)} trees, but the'
-                             f' dedispersion config has {len(self.trees)}')
 
         for (i, (t, dtree)) in enumerate(zip(self.trees, r.plan.trees)):
             # The variance without the detrender for v=1, exactly. It is largest at the first trial DM of each cell.
             Y_flat = np.asarray(free[i], dtype=np.float64)[::t.ndm_cell // int(dtree.primary_tree.wt_dm_downsampling)]
             U = self._pulse_shape_factors(t, Y_flat, Q_delays, Q, group_sums)
 
-            t.correction = None if (loss_correction is None) else self._map_correction(i, t, dtree, loss_correction[i])
+            t.correction = correction[t.gamma]
             q = self.loss.surviving_share(t.gamma, state, t.correction)
             q = self.loss.max_over_cells(i, q, t.ndm_cell)[:, :, :, 0]
             t.q_typ = np.clip(q, 1.0e-6, Q_MAX)
@@ -268,23 +210,6 @@ class SweepWeightTables:
         flat_sums = np.array([per_segment[:, lo:hi].sum(axis=1) for (lo, hi) in zip(t.n_to_flo, t.n_to_fhi)])    # [n, a]
         U = np.einsum('pad->dpa', Q)[:, None]
         return U * (Y_flat / np.einsum('dpa,na->dnp', U[:, 0], flat_sums))[:, :, :, None]
-
-
-    def _map_correction(self, itree, t, dtree, corr):
-        """From the nodes of the file to those of DetrenderLossTable, which has the same nodes for all trees with the same gamma."""
-
-        r = self._response
-        out = np.ones((len(self.loss.node_subband[t.gamma]), t.P), dtype=np.float32)
-        subbands = r.plan.n_index_mapping(r.plan.dedispersion_tree_index(t.gamma, 0), itree)
-        nodes = [np.flatnonzero(self.loss.node_subband[t.gamma] == n) for n in subbands]
-        subband = np.repeat(np.arange(t.N), [len(x) for x in nodes])
-        nodes = np.concatenate(nodes)
-        if not (np.array_equal(corr.subband, subband) and np.array_equal(corr.delay, self.loss.node_delay[t.gamma][nodes])
-                and (corr.correction.shape == (len(nodes), t.P))):
-            raise ValueError(f'AspirationalSnrmapWeights: the file for loss_correction is for another dedispersion config: the delays,'
-                             f' subbands or profiles of tree {itree} are different')
-        out[nodes] = corr.correction
-        return out
 
 
     def _correlation_factor(self, t, rho, v):

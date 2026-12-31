@@ -3,7 +3,7 @@
 The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybind11 in
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
 needs, with ksgpu.inject_methods, and re-exports them. That is a default for the CUDA stream (the current
-cupy stream), the yaml methods of the transforms, the legacy-json methods of the five ported RFI transforms,
+cupy stream), the yaml methods of the transforms,
 and conversions of constructor arguments. What all transforms share is in the first section (PipelineTransform).
 
 The numpy reference for each class -- which is the interesting code, and much longer -- is in its own
@@ -15,9 +15,9 @@ runs __init__.py first). Import these classes from pirate_frb.chimefrb, or from 
 from pirate_frb.pirate_pybind11, which hands back the same class objects but does not guarantee
 that the injections have run.
 
-Not every bound class in the subpackage is here. AssembledChunk and GpuClipperBase have no
+Not every bound class in the subpackage is here. MsgpackFile and GpuClipperBase have no
 injections at all, and __init__.py imports them straight from pirate_frb.pirate_pybind11.
-AssembledChunkReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel are not transforms, and have files of their
+MsgpackReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel are not transforms, and have files of their
 own.
 """
 
@@ -28,7 +28,6 @@ from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, 
                                PipelineTransform, PipelineTransformParams, GpuWiDownsamplingKernel, GpuWrmsKernel, JointDetrender,
                                JointFitTransform, MaskFillingJointDetrender, PipelineArray, PipelineContext)
 
-from .utils import axis_from_json, check_json_keys
 
 
 # -------------------------------------------------------------------------------------------------
@@ -65,10 +64,10 @@ class PipelineTransformInjections:
 
     The pipelines are :class:`Pipeline` and :class:`RfiMaskPipeline`.
 
-    A transform processes one (nbeams, nfreq, nt_padded) block of intensity and its RFI mask,
-    in place, on the GPU, through :meth:`launch`, which checks its arguments and then runs the
-    transform's computation. Which of the two arrays a transform modifies is stated in its
-    class docstring.
+    A transform processes one chunk of data after another: an intensity array of shape
+    (nbeams, nfreq, nt_padded) and its RFI mask, in place, on the GPU, through :meth:`launch`,
+    which checks its arguments and then runs the transform's computation. Which of the
+    two arrays a transform modifies is stated in its class docstring.
 
     **A transform is initialized in two stages.** The reason is that a real-time server reads its yaml files when it starts, but learns the
     shape of the data much later.
@@ -88,7 +87,7 @@ class PipelineTransformInjections:
 
     Rules for the dedispersion config:
 
-    - ``beams_per_gpu == beams_per_batch``. A chain keeps state from block to block, for the beams of one block. If there
+    - ``beams_per_gpu == beams_per_batch``. A chain keeps state from chunk to chunk, for the beams of one batch. If there
       are several batches, then every batch needs its own chain, and a config with the beam counts of one batch.
     - There is one frequency zone.
     - ``time_samples_per_chunk == nt_unpadded``.
@@ -96,21 +95,24 @@ class PipelineTransformInjections:
     The transforms inside an :class:`RfiMaskPipeline` get another plan than the others, whose config has
     ``zone_nfreq = zone_nfreq_coarse``.
 
-    The time axis of a block has two parts: ``nt_unpadded`` samples, the block proper, then
-    ``nt_postpadding`` samples of the data that follow it, which the chain sees as context, so
-    ``nt_padded = nt_unpadded + nt_postpadding``. A driver that runs a chain on a stream of
-    blocks keeps the chain's output on the unpadded part only. Most transforms treat all
+    **A chunk** is the pipeline's unit of time, as in the rest of pirate: ``nt_unpadded`` new samples, which is
+    ``time_samples_per_chunk`` of the dedispersion config (4096 samples, about 4 seconds, in our CHIME pipelines).
+
+    The arrays are longer. Their time axis has two parts: the chunk, then ``nt_postpadding`` samples of the data that
+    follow it (the "postpadding", which is not a part of the chunk), so ``nt_padded = nt_unpadded + nt_postpadding``.
+    The chain sees the postpadding as context. A driver that runs a chain on a stream of chunks keeps the chain's output
+    for the chunk only, and the postpadding comes again at the start of the next chunk. Most transforms treat all
     ``nt_padded`` samples alike. With ``nt_postpadding = 0`` the two lengths are the same.
 
     All other arrays belong to a :class:`PipelineContext`, ``ctx``: workspace (scratch), state that is
-    kept from one block to the next (pstate), and named arrays that one transform passes to later ones
+    kept from one chunk to the next (pstate), and named arrays that one transform passes to later ones
     (globals). A transform declares the arrays that it needs in :meth:`initialize_checked`, with the methods
     :meth:`add_scratch`, :meth:`add_pstate`, :meth:`create_global` and :meth:`attach_global`. So a
     transform belongs to the one context that is constructed from its chain.
 
-    The context also says which block it is: ``ctx.beam_ids``, and ``ctx.t0``, the absolute index
-    (counted from FPGA count 0) of the time sample ``intensity[..., 0]``, the first of the unpadded
-    part. (Postpadding sample j is then ``t0 + nt_unpadded + j``, the index the next block gives it.)
+    The context also says which chunk it is: ``ctx.beam_ids``, and ``ctx.t0``, the absolute index
+    (counted from FPGA count 0) of the time sample ``intensity[..., 0]``, the first of the chunk.
+    (Postpadding sample j is then ``t0 + nt_unpadded + j``, the index the next chunk gives it.)
     Either may be unknown; a transform that needs them raises an exception then.
 
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
@@ -126,15 +128,15 @@ class PipelineTransformInjections:
 
     - ``params`` (:class:`PipelineTransformParams`) -- the first argument of every transform's constructor. It has the
       parameters that the transforms of a chain have in common.
-    - ``nt_unpadded``, ``nt_postpadding`` -- the time samples of a block, from ``params``: a positive multiple of 32, and a
-      multiple of 32 (0 allowed).
+    - ``nt_unpadded``, ``nt_postpadding`` -- the time samples of a chunk, and those after it, from ``params``: a positive
+      multiple of 32, and a multiple of 32 (0 allowed).
     - ``nt_padded`` -- ``nt_unpadded + nt_postpadding``, the arrays' time length.
     - ``is_initialized`` (bool) -- whether the second stage is done.
 
     These are only known after the initialization, and raise RuntimeError before:
 
     - ``dedispersion_plan`` -- the :class:`~pirate_frb.DedispersionPlan`. The next five attributes are from its config.
-    - ``nbeams``, ``nfreq``, ``nfreq_coarse`` -- the other two dimensions of a block. ``nfreq`` is a multiple of ``nfreq_coarse``.
+    - ``nbeams``, ``nfreq``, ``nfreq_coarse`` -- the other dimensions of the two arrays. ``nfreq`` is a multiple of ``nfreq_coarse``.
     - ``dt_sample`` (float) -- the length of a time sample, in seconds.
     - ``freq_range`` (tuple) -- the (lowest, highest) frequency of the band, in MHz. Channel 0 has the HIGHEST frequency.
     - ``cuda_device_id`` -- the CUDA device that was current at the initialization. The transform's
@@ -150,7 +152,7 @@ class PipelineTransformInjections:
       a ring buffer and the parameters of the kernels, for data with the highest frequency first. Then ``uses_dedispersion_weights`` must be True too. False by
       default; a container has the logical "or" of its elements.
     - ``prelude_timescale`` (float, seconds) -- how long the transform needs to settle if it starts with all pstate arrays zero,
-      e.g. the time constant of its slowest running average. 0 (the default) if it settles within a block. A
+      e.g. the time constant of its slowest running average. 0 (the default) if it settles within a chunk. A
       container has the maximum of its elements'. :class:`ChimeOfflineDedisperser` runs the chain for twice this time before it uses
       the output (the "prelude"). A real-time driver ignores it.
 
@@ -160,7 +162,7 @@ class PipelineTransformInjections:
     _cpp_launch = PipelineTransform.launch
 
     def launch(self, intensity, rfi_mask, ctx, stream=None):
-        """Run the transform on one block (async; does not sync the stream).
+        """Run the transform on one chunk (async; does not sync the stream).
 
         Checks the arguments, then runs the transform's ``launch_checked()`` on ``stream``. Which
         of the two arrays a transform modifies is stated in its class docstring.
@@ -175,7 +177,7 @@ class PipelineTransformInjections:
             (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format).
         ctx : PipelineContext
             The context that was constructed from this transform, or from the chain that contains it,
-            and allocated. Its ``beam_ids``, ``t0``, ``is_prelude`` and ``iblock`` describe the block, and
+            and allocated. Its ``beam_ids``, ``t0``, ``is_prelude`` and ``ichunk`` describe the chunk, and
             are set by the caller.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
@@ -185,7 +187,7 @@ class PipelineTransformInjections:
         RuntimeError
             If the transform has not been initialized; if the current CUDA device is not ``cuda_device_id``; if an array has the wrong shape, is
             not C-contiguous, is not on the GPU, or overlaps the other one; if ``ctx`` is not
-            allocated, or if its ``beam_ids``, ``t0`` or ``iblock`` are invalid; or if this transform's arrays were
+            allocated, or if its ``beam_ids``, ``t0`` or ``ichunk`` are invalid; or if this transform's arrays were
             declared in another context.
         TypeError
             If an argument is not a cupy array, or has the wrong dtype.
@@ -222,10 +224,10 @@ class PipelineTransformInjections:
             # The root keys of a pipeline file, met where they do not belong: say where they do.
             root = (got - want) & {'nt_unpadded', 'nt_postpadding', 'detrender_nt_node', 'detrender_nfreq_intervals', 'seed'}
             if root:
-                parts.append(f"({sorted(root)} belong at the root of a pipeline file, see ChimePipelineConfig)")
+                parts.append(f"({sorted(root)} belong at the root of a pipeline file, see chimefrb.Pipeline)")
             if (got - want) & {'nt_node', 'nfreq_intervals', 'nt_lookback'}:
                 parts.append("(the splines of the detrender are given once, by the keys 'detrender_nt_node' and"
-                             " 'detrender_nfreq_intervals' at the root of a pipeline file, see ChimePipelineConfig)")
+                             " 'detrender_nfreq_intervals' at the root of a pipeline file, see chimefrb.Pipeline)")
             if 'prelude_timescale' in (got - want):
                 parts.append("(delete the line with 'prelude_timescale': every transform computes it from its other parameters)")
             raise ValueError(f"{name}.from_yaml_dict: " + ", ".join(parts))
@@ -410,34 +412,8 @@ class GpuWrmsKernelInjections:
 # -------------------------------------------------------------------------------------------------
 #
 # The five ported RFI transforms. launch() is inherited from PipelineTransform; what each injection
-# adds is the yaml pair every transform has (to_yaml_dict / from_yaml_dict) plus, since all
-# five have a legacy rf_pipelines form, from_json_dict(). utils.py states the interface those
-# methods follow. GpuBadChannelMask also wraps its constructor, to normalize the MHz ranges.
-
-
-def _refuse_clipper_nt_chunk(cls, d):
-    """Raise ValueError if a clipper's yaml dict has the key 'nt_chunk'.
-
-    A clipper's yaml form has no 'nt_chunk': its chunk is the whole block it is given. A
-    file that carries the key gets a message saying what to do, where check_yaml_keys() would
-    only say "unexpected key"."""
-    if isinstance(d, dict) and ('nt_chunk' in d):
-        raise ValueError(f"{cls.__name__}.from_yaml_dict: got the key 'nt_chunk', which a clipper does"
-                         f" not take: its statistics cover the whole block it is given (nt_padded"
-                         f" samples), and the block length is the file's root key 'nt_unpadded'. Delete"
-                         f" the key from every clipper, and put 'nt_unpadded: <the clippers' nt_chunk>'"
-                         f" at the root of the file if it is not there")
-
-
-def _clipper_nt_chunk_from_json(cls, d, nt_unpadded):
-    """Check that the legacy json 'nt_chunk' of a clipper is the block.
-
-    It must be 0 (the whole block) or the block length, nt_unpadded: a clipper's statistics
-    cover one block (with its postpadding, if any)."""
-    if d['nt_chunk'] not in (0, nt_unpadded):
-        raise ValueError(f"{cls.__name__}.from_json_dict: the legacy clipper has nt_chunk={d['nt_chunk']},"
-                         f" but the chain is being built at nt_unpadded={nt_unpadded}; a clipper's"
-                         f" chunk is the block (nt_chunk 0, or equal to nt_unpadded)")
+# adds is the yaml pair every transform has (to_yaml_dict / from_yaml_dict). utils.py states the
+# interface those methods follow. GpuBadChannelMask also wraps its constructor, to normalize the MHz ranges.
 
 
 # The yaml keys of GpuBadChannelMask, which are also its constructor's argument names after
@@ -462,8 +438,8 @@ def _as_range_list(mask_ranges):
 class GpuBadChannelMaskInjections:
     # No class docstring here: GpuBadChannelMask's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this
-    # injector normalizes the constructor's range arguments, and adds the yaml and
-    # legacy-json methods (utils.py).
+    # injector normalizes the constructor's range arguments, and adds the yaml
+    # methods (utils.py).
 
     # Save references to C++ methods
     _cpp_init = GpuBadChannelMask.__init__
@@ -497,18 +473,6 @@ class GpuBadChannelMaskInjections:
         cls.check_yaml_keys(d, BADCHANNEL_MASK_YAML_KEYS)
         return cls(params, d['mask_ranges'])
 
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines json element (``class_name: badchannel_mask``).
-
-        A nonempty ``mask_path`` (a file of extra ranges) is not supported. (The legacy json doesn't
-        have the band. See :func:`~pirate_frb.chimefrb.utils.legacy_chain_from_json`.)
-        """
-        check_json_keys(d, 'badchannel_mask', ['mask_ranges', 'mask_path'])
-        if d['mask_path']:
-            raise NotImplementedError(f"GpuBadChannelMask.from_json_dict: mask_path={d['mask_path']!r}"
-                                      f" (a file of extra ranges) is not supported; only 'mask_ranges' is")
-        return cls(params, d['mask_ranges'])
 
 
 # The yaml keys of GpuIntensityClipper, which are also its constructor's argument names after
@@ -520,7 +484,7 @@ INTENSITY_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt
 class GpuIntensityClipperInjections:
     # No class docstring here: GpuIntensityClipper's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml and legacy-json methods (utils.py).
+    # this injector adds the yaml methods (utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``): the class name and the semantic parameters.
@@ -534,27 +498,11 @@ class GpuIntensityClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
-
-        Raises an exception on an ``nt_chunk`` key, with a message."""
-        _refuse_clipper_nt_chunk(cls, d)
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
         cls.check_yaml_keys(d, INTENSITY_CLIPPER_YAML_KEYS)
         return cls(params, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['niter'], d['iter_sigma'], d['two_pass'])
 
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines json element (``class_name: intensity_clipper``).
-
-        Applies the legacy convention that ``iter_sigma == 0`` means ``sigma``. The element's
-        ``nt_chunk`` must be 0 (the whole block) or ``nt_unpadded``, and is then dropped: the
-        clipper's chunk is the block."""
-        check_json_keys(d, 'intensity_clipper',
-                        ['axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt', 'two_pass', 'nt_chunk'])
-        _clipper_nt_chunk_from_json(cls, d, params.nt_unpadded)
-        iter_sigma = d['iter_sigma'] if d['iter_sigma'] else d['sigma']
-        return cls(params, axis_from_json(d['axis']), d['sigma'],
-                   d['Df'], d['Dt'], d['niter'], iter_sigma, d['two_pass'])
 
 
 # The yaml keys of GpuStdDevClipper, which are also its constructor's argument names after
@@ -566,7 +514,7 @@ STD_DEV_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'Df', 'Dt', 'two_pass')
 class GpuStdDevClipperInjections:
     # No class docstring here: GpuStdDevClipper's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this
-    # injector adds the yaml and legacy-json methods (utils.py).
+    # injector adds the yaml methods (utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``): the class name and the semantic parameters.
@@ -579,44 +527,31 @@ class GpuStdDevClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
-
-        Raises an exception on an ``nt_chunk`` key, with a message."""
-        _refuse_clipper_nt_chunk(cls, d)
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
         cls.check_yaml_keys(d, STD_DEV_CLIPPER_YAML_KEYS)
         return cls(params, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['two_pass'])
 
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines json element (``class_name: std_dev_clipper``).
-
-        The element's ``nt_chunk`` must be 0 (the whole block) or ``nt_unpadded``, and is then
-        dropped: the clipper's chunk is the block."""
-        check_json_keys(d, 'std_dev_clipper', ['axis', 'sigma', 'Df', 'Dt', 'two_pass', 'nt_chunk'])
-        _clipper_nt_chunk_from_json(cls, d, params.nt_unpadded)
-        return cls(params, axis_from_json(d['axis']), d['sigma'],
-                   d['Df'], d['Dt'], d['two_pass'])
 
 
 # The yaml keys of GpuPolynomialDetrender: its constructor's argument names after
-# 'params', plus 'axis', which the old json carries and which must be 'time' (the only axis
+# 'params', plus 'axis', which must be 'time' (the only axis
 # this class implements; ReferencePolynomialDetrender also does 'freq').
-POLYNOMIAL_DETRENDER_YAML_KEYS = ('polydeg', 'epsilon', 'nt_chunk', 'axis')
+POLYNOMIAL_DETRENDER_YAML_KEYS = ('polydeg', 'epsilon', 'nt_window', 'axis')
 
 
 @ksgpu.inject_methods(GpuPolynomialDetrender)
 class GpuPolynomialDetrenderInjections:
     # No class docstring here: GpuPolynomialDetrender's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml and legacy-json methods (utils.py).
+    # this injector adds the yaml methods (utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``).
 
-        It has the class name, ``polydeg``, ``epsilon``, ``nt_chunk``, and ``axis: time``."""
+        It has the class name, ``polydeg``, ``epsilon``, ``nt_window``, and ``axis: time``."""
         return {'class_name': 'GpuPolynomialDetrender', 'polydeg': int(self.polydeg),
-                'epsilon': float(self.epsilon), 'nt_chunk': int(self.nt_chunk), 'axis': 'time'}
+                'epsilon': float(self.epsilon), 'nt_window': int(self.nt_window), 'axis': 'time'}
 
     @classmethod
     def from_yaml_dict(cls, d, params):
@@ -625,27 +560,12 @@ class GpuPolynomialDetrenderInjections:
         if d['axis'] != 'time':
             raise ValueError(f"GpuPolynomialDetrender.from_yaml_dict: axis={d['axis']!r}, but this class"
                              f" implements axis 'time' only (ReferencePolynomialDetrender also does 'freq')")
-        return cls(params, d['polydeg'], d['epsilon'], d['nt_chunk'])
+        return cls(params, d['polydeg'], d['epsilon'], d['nt_window'])
 
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines json element (``class_name: polynomial_detrender``).
-
-        In the element, ``polydeg`` is written as a double, and ``nt_chunk == 0`` means the whole
-        block (here ``nt_padded``, the block the detrender sees)."""
-        check_json_keys(d, 'polynomial_detrender', ['axis', 'polydeg', 'epsilon', 'nt_chunk'])
-        if axis_from_json(d['axis']) != 'time':
-            raise ValueError(f"GpuPolynomialDetrender.from_json_dict: axis={d['axis']!r}, but this class"
-                             f" implements axis 'time' only (ReferencePolynomialDetrender also does 'freq')")
-        polydeg = d['polydeg']
-        if int(polydeg) != polydeg:
-            raise ValueError(f"GpuPolynomialDetrender.from_json_dict: polydeg={polydeg!r} is not an integer")
-        nt_chunk = d['nt_chunk'] if d['nt_chunk'] else (params.nt_unpadded + params.nt_postpadding)
-        return cls(params, int(polydeg), d['epsilon'], nt_chunk)
 
 
 # The yaml keys of GpuSplineDetrender: its constructor's argument names after 'params',
-# plus 'axis', which the old json carries and which must be 'freq' (the only axis this class
+# plus 'axis', which must be 'freq' (the only axis this class
 # implements).
 SPLINE_DETRENDER_YAML_KEYS = ('nbins', 'epsilon', 'axis')
 
@@ -654,7 +574,7 @@ SPLINE_DETRENDER_YAML_KEYS = ('nbins', 'epsilon', 'axis')
 class GpuSplineDetrenderInjections:
     # No class docstring here: GpuSplineDetrender's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml and legacy-json methods (utils.py).
+    # this injector adds the yaml methods (utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``).
@@ -672,24 +592,11 @@ class GpuSplineDetrenderInjections:
                              f" implements axis 'freq' only (as did the old code)")
         return cls(params, d['nbins'], d['epsilon'])
 
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines json element (``class_name: spline_detrender``).
-
-        The element's ``nt_chunk`` is a processing granularity with no effect on the result (the
-        fit is per time sample), and is ignored."""
-        check_json_keys(d, 'spline_detrender', ['axis', 'nbins', 'epsilon', 'nt_chunk'])
-        if axis_from_json(d['axis']) != 'freq':
-            raise ValueError(f"GpuSplineDetrender.from_json_dict: axis={d['axis']!r}, but this class"
-                             f" implements axis 'freq' only (as did the old code)")
-        if d['nt_chunk'] < 0:
-            raise ValueError(f"GpuSplineDetrender.from_json_dict: nt_chunk={d['nt_chunk']} < 0")
-        return cls(params, d['nbins'], d['epsilon'])
 
 
 # -------------------------------------------------------------------------------------------------
 #
-# GpuNestedBoxClipper: not a port, so it has no legacy json form. The injection adds the yaml pair.
+# GpuNestedBoxClipper: not a port. The injection adds the yaml pair.
 
 
 # The yaml keys of GpuNestedBoxClipper, which are also its constructor's argument names after
@@ -753,7 +660,7 @@ class JointFitTransformInjections:
         name = cls.__name__
         if 'mask_if_unconverged' in d:
             raise ValueError(f"{name}: the parameter 'mask_if_unconverged' no longer exists: please delete this line from the yaml"
-                             " file. A block whose fit fails is now always treated as fully masked, as with 'true'.")
+                             " file. If a fit fails, the chunk and its postpadding are now always treated as fully masked, as with 'true'.")
         cls.check_yaml_keys(d, cls.yaml_keys)
         for k in cls.yaml_keys:
             if isinstance(d[k], bool):          # C++ would take True as 1

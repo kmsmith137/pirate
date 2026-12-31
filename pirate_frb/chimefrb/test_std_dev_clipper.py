@@ -192,7 +192,7 @@ def random_config(rng):
 
 
 def random_geometry(rng, axis, Df, Dt):
-    """Draw (B, F, nt_chunk) with F % (32*Df) == 0 and nt_chunk % (32*Dt) == 0.
+    """Draw (B, F, nt_window) with F % (32*Df) == 0 and nt_window % (32*Dt) == 0.
 
     Stage 2 pools one beam's rows -- F_ds of them for TIME, T_ds for FREQ -- and by
     Samuelson's inequality it can clip nothing unless nrows > sigma^2 + 1. The 32-rule already
@@ -444,20 +444,20 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
             assert np.array_equal(_run_gpu(cp, sd1, ctx1, in_i[b:b+1], good[b:b+1])[0], w_gpu[b]), \
                 f'beam {b} depends on the other beams'
 
-    # Structural check 9: the reference's T = N*nt_chunk is N independent calls. Checked
-    # reference against reference, which is exact: comparing a chunked reference against
-    # separate GPU calls would need the stage-1 conditioning of check 2 per chunk, and the
-    # GPU side of each chunk is already covered above. A fraction of draws, for cost.
+    # Structural check 9: the reference's T = N*nt_window is N independent calls. Checked
+    # reference against reference, which is exact: comparing a reference with several windows against
+    # separate GPU calls would need the stage-1 conditioning of check 2 per window, and the
+    # GPU side of each window is already covered above. A fraction of draws, for cost.
     if rng.uniform() < 0.25:
         (j_i, j_good) = random_arrays(rng, B, F, T, axis, Df, Dt)
         j_w = j_good.astype(np.float32)
         big_i = np.concatenate([in_i, j_i], axis=2).astype(np.float64)
         big_w = np.concatenate([in_w, j_w], axis=2).astype(np.float64)
-        ref = ReferenceStdDevClipper(axis, sigma, Df, Dt, two_pass, nt_chunk=T)
+        ref = ReferenceStdDevClipper(axis, sigma, Df, Dt, two_pass, nt_window=T)
         piecewise = np.concatenate([ReferenceStdDevClipper(axis, sigma, Df, Dt, two_pass).apply(x, w)
                                     for (x, w) in ((I64, W64), (j_i, j_w))], axis=2)
         assert np.array_equal(ref.apply(big_i, big_w), piecewise), \
-            "the reference's T = N*nt_chunk is not N independent calls"
+            "the reference's T = N*nt_window is not N independent calls"
 
     if verbose:
         nkill = int(np.sum(valid & (_clip_1d(v_gpu.astype(np.float64), sigma) == 0)))

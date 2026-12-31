@@ -1,7 +1,6 @@
 """The interface every chimefrb transform follows, and the helpers behind it.
 
-The helpers: turning a yaml or legacy-json ``class_name`` into a class, the axis strings, and the
-yaml/json file functions. Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`, for the bit-packed
+The helpers: turning a yaml ``class_name`` into a class, and the yaml file functions. Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`, for the bit-packed
 RFI mask.
 
 WHAT A TRANSFORM IS. A subclass of :class:`PipelineTransform`, which is anything a
@@ -9,19 +8,19 @@ WHAT A TRANSFORM IS. A subclass of :class:`PipelineTransform`, which is anything
 :class:`PythonTransform`, which is plain python on top of it -- ``ExamplePythonTransform`` (the
 worked example) and anything a user writes. ``PythonTransform``'s docstring says how. A transform that RUNS other
 transforms subclasses :class:`PipelineContainerBase` one level further down: the two pipeline
-classes are those, and its ``from_yaml_dict`` takes the extra ``classes`` argument (see SERIALIZATION). Every
+classes are those, and their ``from_yaml_dict`` take the extra argument ``classes``. (A Pipeline takes no ``params``.) Every
 transform has::
 
     params                   PipelineTransformParams: the parameters that the transforms of a
                              chain have in common, the first argument of the constructor
-    nt_unpadded,             ints: the block's time samples, then the samples after them
+    nt_unpadded,             ints: the time samples of a chunk, then the samples after it
       nt_postpadding         that the chain also sees ("postpadding"; may be 0) (from params)
     nt_padded                int: nt_unpadded + nt_postpadding, the arrays' time length
     uses_dedispersion_weights,  bools: whether the transform needs the dedispersion config
       uses_dedispersion_kernels  of the search, and a complete dedispersion plan; False for most
     prelude_timescale        float: seconds until the transform has settled, if its pstate arrays
                              start from zero; 0.0 for most
-    nbeams, nfreq            ints: the beams and channels of the block it processes
+    nbeams, nfreq            ints: the beams and channels of the data it processes
     nfreq_coarse             int: the channels of its RFI mask, a divisor of nfreq
     dt_sample, freq_range    floats: seconds per time sample; (lowest, highest) frequency in MHz
 
@@ -31,17 +30,12 @@ transform has::
     to_yaml_dict()                                         -> dict
     from_yaml_dict(d, params)                              classmethod -> instance
 
-and, for the transforms with a legacy form only -- the five ported RFI transforms, the two
-pipelines, and :class:`RfiMaskExtractor`, which is the old ``mask_counter`` in its
-mask-saving role::
-
-    from_json_dict(d, params)                              classmethod -> instance
-
 TWO STAGES. The constructor (or ``from_yaml_dict()``) only knows what is in the yaml file. ``initialize()`` is called by the constructor of
 :class:`PipelineContext`, with a dedispersion plan, and ``prelude_timescale`` and the attributes below it are only known after that. The
 docstring of :class:`PipelineTransform` has more.
 
-Most transforms treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the unpadded part only.
+Most transforms treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the mask of the chunk only,
+without the postpadding.
 
 A clipper's mask has the resolution of the intensity, so its initialization raises an exception unless
 ``nfreq == nfreq_coarse``.
@@ -50,7 +44,7 @@ ARRAYS. The intensity and the RFI mask are arguments of ``launch()``. All other 
 :class:`PipelineContext`, whose docstring describes the three kinds: scratch, pstate and globals. A
 transform declares its arrays in ``initialize_checked()``, which the context's constructor calls, with
 the methods ``add_scratch()``, ``add_pstate()``, ``create_global()`` and ``attach_global()`` of
-:class:`PipelineTransform`. So a transform belongs to one context, and a context to one stream of blocks. A new
+:class:`PipelineTransform`. So a transform belongs to one context, and a context to one stream of chunks. A new
 stream (another beam, or data after a gap) needs a new chain and a new context.
 
 THE launch() CONTRACT. ``launch()`` is PipelineTransform's; it checks everything below and
@@ -76,33 +70,26 @@ SERIALIZATION.
 - ``to_yaml_dict()`` returns a plain dict of python scalars and lists that
   ``yaml.safe_dump`` accepts: a ``class_name`` key holding the transform's PYTHON class
   name (``GpuBadChannelMask``, ``Pipeline``, ...), then its semantic parameters. It never
-  writes what is in its ``params``, which is supplied when reading (for a pipeline file, these are the
-  keys at the root, and the dedispersion file), and never writes performance knobs, so a file is not tied
+  writes what is in its ``params``, which is supplied when reading (the exception is a :class:`Pipeline`: these are the
+  keys at the root of its file), and never writes performance knobs, so a file is not tied
   to a GPU.
 - ``from_yaml_dict(d, params)`` checks that
   ``d['class_name']`` is the class's
   own name and that the other keys are EXACTLY the expected ones (a misspelled key must not
   silently become a default), then constructs. The ``check_yaml_keys()`` classmethod of
   PipelineTransform does both checks.
-- FILES. ``write_yaml_file()`` and ``read_yaml_file()`` of a container write and read its dict,
-  and nothing else. A whole pipeline, with everything that is in ``params``, is described by
-  three yaml files (:class:`ChimePipelineConfig`). One of them, the rfi file, is the dict of an
-  :class:`RfiMaskPipeline`; ``pirate_frb cfrb json2yaml`` makes one from a legacy json file.
-- ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is
-  the legacy name (``badchannel_mask``, ``intensity_clipper``, ...). A WHOLE legacy file goes
-  through :func:`legacy_chain_from_json`, not ``from_json_dict`` directly, because of the
-  ``mask_counter`` rule and the block length described there.
+- FILES. A pipeline file has the dict of a :class:`Pipeline`, whose ``read_yaml_file()`` reads it. It can include other
+  files, each of which has the dict of one transform (:func:`read_transform_yaml`). An "rfi file" is one with an
+  :class:`RfiMaskPipeline`; ``pirate_frb cfrb json2yaml`` makes one from a json file of the old search
+  (see ``pipeline_yaml_from_legacy_json.py``).
 
 HOW A class_name BECOMES A CLASS. :func:`resolve_class` looks the name up first among the
 ``classes`` the caller passed in (matched by ``__name__``; this is how a transform you wrote
 yourself, in a notebook or in your own module, gets found: :func:`load_module_classes`), then as an attribute of the
-``pirate_frb.chimefrb`` package. For the legacy json, a fixed table maps the old names to
-class names first.
+``pirate_frb.chimefrb`` package.
 """
 
-import copy
 import importlib
-import json
 import operator
 import os
 import sys
@@ -110,7 +97,6 @@ import sys
 import numpy as np
 import yaml
 
-from ..utils import atomic_print
 
 
 # The CHIME band, in MHz.
@@ -388,204 +374,25 @@ def transform_from_yaml_dict(d, params, classes=None):
     Dispatches on ``d['class_name']`` (see :func:`resolve_class`). The argument ``classes`` is only passed on to a
     CONTAINER -- a transform that runs other transforms, i.e. a :class:`PipelineContainerBase` -- which needs it in order
     to resolve its own elements, at any depth. So the factory of any other transform has the plain signature (d, params).
+
+    A :class:`Pipeline` is refused, since it has its own parameters, and is not part of another pipeline.
     """
 
-    from .PipelineContainerBase import PipelineContainerBase     # here, not at module level: import cycle
+    # Here, not at module level: import cycle.
+    from .Pipeline import Pipeline
+    from .PipelineContainerBase import PipelineContainerBase
 
+    if isinstance(d, dict) and ('include' in d):
+        raise ValueError(f"got {d!r}: an 'include' only works in a yaml file, see chimefrb.utils.read_transform_yaml()")
     if not isinstance(d, dict) or ('class_name' not in d):
         raise ValueError(f"expected a dict with a 'class_name' key describing a transform, got {d!r}")
 
     cls = resolve_class(d['class_name'], classes)
+    if issubclass(cls, Pipeline):
+        raise ValueError("a Pipeline can only be at the root of a yaml file. Put its transforms in this list instead")
     if issubclass(cls, PipelineContainerBase):
         return cls.from_yaml_dict(d, params, classes=classes)
     return cls.from_yaml_dict(d, params)
-
-
-# -------------------------------------------------------------------------------------------------
-#
-# Legacy json
-
-
-# Legacy rf_pipelines class_name -> python class name, for everything that has a port. Closed
-# set: a new transform has no legacy form. 'mask_counter' is special: only the one that
-# legacy_chain_from_json() has marked as the extraction point becomes an RfiMaskExtractor,
-# and the others are skipped (see transform_from_json_dict()).
-LEGACY_JSON_CLASS_NAMES = {
-    'pipeline': 'Pipeline',
-    'wi_sub_pipeline': 'RfiMaskPipeline',
-    'badchannel_mask': 'GpuBadChannelMask',
-    'std_dev_clipper': 'GpuStdDevClipper',
-    'intensity_clipper': 'GpuIntensityClipper',
-    'polynomial_detrender': 'GpuPolynomialDetrender',
-    'spline_detrender': 'GpuSplineDetrender',
-    'mask_counter': 'RfiMaskExtractor',
-}
-
-# The key legacy_chain_from_json() adds to the one 'mask_counter' element that is the chain's
-# extraction point. No old file carries it.
-LEGACY_EXTRACT_KEY = 'pirate_extract'
-
-# Legacy classes with no port that DO NOT CHANGE THE DATA -- writers and consumers that read
-# the stream without touching it. transform_from_json_dict() skips these, with a printed
-# note. Anything else unported raises, so that a transform that does change the data
-# (mask_expander, chime_16k_derippler, noise_filler, ...) is refused rather than silently
-# dropped.
-IGNORED_JSON_CLASSES = frozenset([
-    'chime_slow_pulsar_writer', 'chime_file_writer',
-    'chime_assembled_chunk_file_writer', 'chime_packetizer', 'bonsai_dedisperser',
-    'plotter_transform',
-])
-
-
-def transform_from_json_dict(d, params):
-    """Build the transform that one element of a legacy rf_pipelines json describes.
-
-    It is built with the given :class:`PipelineTransformParams`. Returns None if the element is one of
-    :data:`IGNORED_JSON_CLASSES`, or a ``mask_counter`` that is not the marked extraction point.
-
-    A whole file should go through :func:`legacy_chain_from_json`, which does the marking;
-    called on an unmarked tree, this skips every ``mask_counter``.
-    """
-
-    if not isinstance(d, dict) or ('class_name' not in d):
-        raise ValueError(f"expected a legacy json element with a 'class_name' key, got {d!r}")
-
-    name = d['class_name']
-    if (name == 'mask_counter') and not d.get(LEGACY_EXTRACT_KEY, False):
-        atomic_print(f"transform_from_json_dict: skipping a 'mask_counter' element (where="
-                     f"{d.get('where')!r}): in the old code it only fed monitoring statistics."
-                     f" The LAST mask_counter of a chain is its extraction point and becomes an"
-                     f" RfiMaskExtractor (see legacy_chain_from_json)", fd=2)
-        return None
-    if name in IGNORED_JSON_CLASSES:
-        # To stderr, so that a converter writing yaml to stdout stays clean.
-        atomic_print(f"transform_from_json_dict: skipping a '{name}' element (no pirate counterpart,"
-                     f" and it does not modify the data)", fd=2)
-        return None
-    if name not in LEGACY_JSON_CLASS_NAMES:
-        raise ValueError(f"legacy json class_name {name!r} has no pirate counterpart and is not"
-                         f" known to leave the data unchanged; ported names: "
-                         f"{sorted(LEGACY_JSON_CLASS_NAMES)}, skipped names: {sorted(IGNORED_JSON_CLASSES)}")
-
-    cls = resolve_class(LEGACY_JSON_CLASS_NAMES[name])
-    return cls.from_json_dict(d, params)
-
-
-def _legacy_leaves(d):
-    """The leaf elements of a legacy json tree, in document order.
-
-    A 'pipeline' yields its elements' leaves, a 'wi_sub_pipeline' its sub-pipeline's, anything
-    else itself."""
-
-    name = d.get('class_name') if isinstance(d, dict) else None
-    if name == 'pipeline':
-        for e in d.get('elements', []):
-            yield from _legacy_leaves(e)
-    elif name == 'wi_sub_pipeline':
-        yield from _legacy_leaves(d.get('sub_pipeline', {}))
-    else:
-        yield d
-
-
-def _legacy_sub_pipelines(d):
-    """All 'wi_sub_pipeline' elements of a legacy json tree, in document order. (They are not nested.)"""
-    name = d.get('class_name') if isinstance(d, dict) else None
-    if name == 'pipeline':
-        for e in d.get('elements', []):
-            yield from _legacy_sub_pipelines(e)
-    elif name == 'wi_sub_pipeline':
-        yield d
-
-
-def legacy_clipper_nt_chunk(d):
-    """The ``nt_chunk`` that the clippers of a legacy json tree agree on, or None.
-
-    The clippers are ``intensity_clipper`` and ``std_dev_clipper``. The ones with 0 (which meant
-    "the whole block") are ignored; None if every clipper has 0, or there is none. Raises
-    ValueError if two clippers disagree: in pirate a clipper's chunk is the block, so such a chain
-    has no single block length."""
-    values = {}
-    for e in _legacy_leaves(d):
-        if isinstance(e, dict) and (e.get('class_name') in ('intensity_clipper', 'std_dev_clipper')):
-            n = int(e.get('nt_chunk', 0))
-            if n != 0:
-                values.setdefault(n, e['class_name'])
-    if len(values) > 1:
-        raise ValueError(f'the legacy clippers disagree on nt_chunk ({sorted(values)}); pirate runs every'
-                         f' clipper on the whole block, so they must all have the same nt_chunk (or 0)')
-    return next(iter(values)) if values else None
-
-
-def legacy_chain_from_json(d, nfreq, nfreq_coarse, nt_unpadded=None, nt_postpadding=None):
-    """Build the transform that a WHOLE legacy rf_pipelines json describes, for data with the given numbers of channels.
-
-    This is the entry point for a legacy file (``Pipeline.read_json_file`` and
-    ``pirate_frb cfrb json2yaml`` both come here).
-
-    THE BLOCK LENGTH. A legacy chain has no geometry of its own, but its clippers carry an
-    ``nt_chunk``, and a pirate clipper's chunk is the whole block. So the clippers must agree
-    on it (:func:`legacy_clipper_nt_chunk`; 0 is a wildcard), and ``nt_unpadded=None`` means
-    that common value -- which is then required: a chain whose clippers all have 0, or that
-    has none, needs ``nt_unpadded`` given. A given ``nt_unpadded`` must equal it.
-    ``nt_postpadding=None`` means 0: the old code had no postpadding.
-
-    THE LAST ``mask_counter`` IS THE EXTRACTION POINT. The old CHIME L1 server saved the RFI
-    mask at the last ``mask_counter`` of its chain, in document order, and used the others
-    for monitoring statistics only. So this marks the last one (a private key on a COPY of
-    the tree; the caller's dict is untouched), which :func:`transform_from_json_dict` then
-    turns into an :class:`RfiMaskExtractor`, and skips the rest with a note.
-
-    The L1 server also refused a chain in which a clipper followed that mask_counter. Pirate
-    runs such a chain -- the mask is whatever the extractor sees -- but prints a note on
-    stderr, since the mask then differs from what the old server would have saved.
-
-    Since every transform modifies one mask, at ``nfreq_coarse`` channels, some legacy chains
-    cannot be read: a ``wi_sub_pipeline`` must downsample ``nfreq`` to ``nfreq_coarse`` channels,
-    with no downsampling in time and ``w_cutoff = 0``. Such a chain is
-    refused with a message that says which element is the problem. And a clipper must run at ``nfreq_coarse``
-    channels, i.e. inside a ``wi_sub_pipeline`` unless ``nfreq == nfreq_coarse``. This is only noticed when the chain is initialized.
-
-    Returns the top-level transform (not initialized), or None if the top-level element has no pirate
-    counterpart (a lone writer, say).
-    """
-
-    d = copy.deepcopy(d)
-    leaves = list(_legacy_leaves(d))
-    counters = [i for (i, e) in enumerate(leaves) if e.get('class_name') == 'mask_counter']
-
-    if counters:
-        last = counters[-1]
-        leaves[last][LEGACY_EXTRACT_KEY] = True
-
-        clippers_after = [e['class_name'] for e in leaves[last+1:]
-                          if 'clipper' in str(e.get('class_name', ''))]
-        if clippers_after:
-            atomic_print(f"legacy_chain_from_json: {len(clippers_after)} clipper(s) follow the last"
-                         f" mask_counter ({clippers_after}). The old L1 server refused such a"
-                         f" chain; pirate takes the mask at the RfiMaskExtractor, before them",
-                         fd=2)
-
-    common = legacy_clipper_nt_chunk(d)
-    if nt_unpadded is None:
-        if common is None:
-            raise ValueError('legacy_chain_from_json: the chain has no clipper with a nonzero nt_chunk,'
-                             ' so the block length must be given (nt_unpadded=..., or --nt-unpadded)')
-        nt_unpadded = common
-    elif (common is not None) and (common != nt_unpadded):
-        raise ValueError(f'legacy_chain_from_json: the clippers have nt_chunk={common}, but'
-                         f' nt_unpadded={nt_unpadded} was given; a clipper\'s chunk is the block, so'
-                         f' the two must agree')
-    if nt_postpadding is None:
-        nt_postpadding = 0
-
-    from .RfiMaskPipeline import RfiMaskPipeline        # here, not at module level: import cycle
-    from .cpp_transforms import PipelineTransformParams
-    for e in _legacy_sub_pipelines(d):
-        RfiMaskPipeline.check_json_channels(e, nfreq, nfreq_coarse)
-
-    chain = transform_from_json_dict(d, PipelineTransformParams(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding))
-    check_no_search(chain, 'legacy_chain_from_json')
-    return chain
 
 
 # CHIME's sample length: 384 FPGA counts of 2.56 us (bonsai's dt_sample). In milliseconds, as in a DedispersionConfig, and in seconds, as
@@ -594,64 +401,16 @@ CHIME_TIME_SAMPLE_MS = 0.98304
 CHIME_DT_SAMPLE = 1.0e-3 * CHIME_TIME_SAMPLE_MS
 
 
-def check_json_keys(d, class_name, required):
-    """Check the ``class_name`` of a legacy json element, and that it has every key in ``required``.
-
-    Extra keys are allowed: old files sometimes carry more."""
-
-    if d.get('class_name') != class_name:
-        raise ValueError(f"expected legacy class_name {class_name!r}, got {d.get('class_name')!r}")
-    missing = [k for k in required if k not in d]
-    if missing:
-        raise ValueError(f"legacy json for {class_name!r} is missing key(s) {missing}")
-
-
 # -------------------------------------------------------------------------------------------------
 #
-# Axis strings (yaml and legacy json)
+# yaml files. Plain functions on plain dicts.
 
 
-# The one place the OLD spelling of an axis survives. Everywhere else -- a constructor
-# argument, a yaml file, a C++ printout -- an axis is 'freq', 'time' or 'none'.
-_AXIS_FROM_JSON = {'AXIS_FREQ': 'freq', 'AXIS_TIME': 'time', 'AXIS_NONE': 'none'}
-
-
-def axis_from_json(s):
-    """The axis name, from the legacy json spellings 'AXIS_FREQ', 'AXIS_TIME', 'AXIS_NONE'."""
-    if s not in _AXIS_FROM_JSON:
-        raise ValueError(f"expected a legacy axis string, one of {sorted(_AXIS_FROM_JSON)}, got {s!r}")
-    return _AXIS_FROM_JSON[s]
-
-
-# -------------------------------------------------------------------------------------------------
-#
-# yaml / json files. Plain functions on plain dicts.
-
-
-def pipeline_yaml_header(class_name, from_json=False):
-    """The comment at the top of a chain's yaml file: what the file is, and how to use it.
-
-    Pipeline/RfiMaskPipeline.write_yaml_file() and 'pirate_frb cfrb json2yaml' put it there.
-
-    ``class_name`` must be the file's top-level ``class_name`` ('Pipeline' or
-    'RfiMaskPipeline'), since that is the class whose ``read_yaml_file()`` accepts the
-    file. ``from_json`` adds a line saying the chain was converted from the legacy
-    rf_pipelines json format.
-
-    The result is ``#`` comment lines ending in a blank line, ready to be the ``header`` of
-    :func:`yaml_string` or :func:`write_yaml`."""
-
-    if class_name == 'RfiMaskPipeline':
-        lines = ["An rfi file: the RFI removal of a CHIME pipeline. For 'pirate_frb cfrb run_acq --rfi', and for",
-                 'default_files.rfi in a pipeline file (see configs/chimefrb/README.md).']
-    else:
-        lines = ['A list of chimefrb transforms. To read it:',
-                 f'  chain = pirate_frb.chimefrb.{class_name}.read_yaml_file(filename, params)      # params: a PipelineTransformParams']
-    if from_json:
-        lines += ['It was converted from the "rf_pipelines" json format,'
-                  " using 'pirate_frb cfrb json2yaml'."]
-
-    return ''.join(f'# {line}\n' for line in lines) + '\n'
+def _checked_int(x, what, minval):
+    """The python int 'x' from a yaml file, after checking that it is one, and at least 'minval'. 'what' starts the message."""
+    if isinstance(x, bool) or not isinstance(x, int) or (x < minval):
+        raise ValueError(f'{what} must be an integer >= {minval}, got {x!r}')
+    return x
 
 
 def _checked_seed(seed, what):
@@ -719,8 +478,7 @@ def yaml_string(data, header=None, width=None):
     """The plain dict ``data`` (e.g. a ``to_yaml_dict()``) as yaml text.
 
     Keys are in their natural order, and each transform's parameters inline (:class:`_YamlDumper`).
-    The text is preceded by ``header`` (a string of ``#`` comment lines, ending in a newline -- see
-    :func:`pipeline_yaml_header`) if one is given.
+    The text is preceded by ``header`` (a string of ``#`` comment lines, ending in a newline) if one is given.
 
     ``width`` is the wrap column, defaulting to :data:`YAML_WIDTH`. Note that pyyaml ignores
     a width of 4 or less (it falls back to 80), so callers that expose this should refuse a
@@ -742,7 +500,50 @@ def read_yaml(filename):
         return yaml.safe_load(f)
 
 
-def read_json(filename):
-    """The dict in a json file, e.g. a legacy rf_pipelines config."""
-    with open(filename) as f:
-        return json.load(f)
+def read_transform_yaml(filename):
+    """The dict in a yaml file that describes a transform, such as a pipeline file, with the contents of the files that it includes.
+
+    In a list ``transforms``, at any depth, an element can be ``{include: FILENAME}``, without other keys. It is replaced by the dict in that
+    file, which has one transform (``class_name`` etc. at the root). The filename is relative to the directory of the file with the include. The
+    included file can include others.
+
+    Raises
+    ------
+    ValueError
+        If a file is not valid yaml, or has no ``class_name`` at the root, or includes itself, or if an include is not as described above. The
+        message starts with the name of the file.
+    OSError
+        If a file can't be read.
+    """
+
+    def read(filename, including):
+        path = os.path.realpath(filename)
+        if path in including:
+            raise ValueError(f'{filename}: the file includes itself, directly or through another file')
+        try:
+            d = read_yaml(filename)
+        except yaml.YAMLError as e:
+            raise ValueError(f'{filename}: not valid yaml: {e}') from e
+        if not isinstance(d, dict) or ('class_name' not in d):
+            raise ValueError(f"{filename}: expected a yaml file that describes a pipeline or a transform, with 'class_name' at the root")
+        return expand(d, filename, including + [path])
+
+    def expand(d, filename, including):
+        transforms = d.get('transforms')
+        if not isinstance(transforms, list):
+            return d
+        out = []
+        for t in transforms:
+            if isinstance(t, dict) and ('include' in t):
+                if (len(t) != 1) or not isinstance(t['include'], str) or not t['include']:
+                    raise ValueError(f"{filename}: expected 'include: FILENAME', without other keys, got {t!r}")
+                included = os.path.join(os.path.dirname(filename), t['include'])
+                if not os.path.isfile(included):
+                    raise FileNotFoundError(f"{filename}: no such file: {included} ('include: {t['include']}')")
+                t = read(included, including)
+            elif isinstance(t, dict):
+                t = expand(t, filename, including)
+            out.append(t)
+        return {**d, 'transforms': out}
+
+    return read(str(filename), [])

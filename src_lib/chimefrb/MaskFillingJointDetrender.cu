@@ -20,7 +20,7 @@ namespace chimefrb {
 // (JointSplineFit.hpp). In fit 2, the data are the residual r of fit 1, plus simulated noise n'' of variance 2 Nhat - V.
 //
 // The kernels here, and those in MaskFillKernels.cu, are what runs between the fits. They work on
-// arrays with one value per channel and 32-sample SEGMENT of the window. If a fit has failed in a beam, then
+// arrays with one value per channel and VBIN (32 samples in time) of the window. If a fit has failed in a beam, then
 // they see a window mask that is 0.
 //
 // n'' does not appear in memory: at good samples z = (r + n'' - fit) - n'' = r - fit, so it is
@@ -32,16 +32,15 @@ namespace chimefrb {
 // Kernels
 
 
-// Warp = one channel of one beam. Bonsai's running estimates over the residual of fit 1
-// on the unpadded block, one 32-sample segment after another: lane = sample. Updates
-// 'state', and writes V and W for the whole window: on the lookback from saved_V and saved_W, on the block as
-// they run, on the postpadding the final values. The arithmetic is BonsaiMaskFillingKernel's.
+// Warp = one channel of one beam. Bonsai's running estimates over the residual of fit 1 on the chunk, one vbin after
+// another: lane = sample. Updates 'state', and writes V and W for the whole window: on the lookback from saved_V and
+// saved_W, on the chunk as they run, on the postpadding the final values. The arithmetic is BonsaiMaskFillingKernel's.
 //
-//   mask               (nbeams, nfreq_coarse, nseg_window): the window's mask
+//   mask               (nbeams, nfreq_coarse, nvbin_window): the window's mask
 //   r                  (nbeams, nfreq, nt_padded): the residual
-//   saved_V, saved_W   (nbeams, nfreq, nseg_look)
-//   state              (nbeams, 3, nfreq): V, D, W at the block end
-//   Vout, Wout         (nbeams, nfreq, nseg_window)
+//   saved_V, saved_W   (nbeams, nfreq, nvbin_look)
+//   state              (nbeams, 3, nfreq): V, D, W at the end of the chunk
+//   Vout, Wout         (nbeams, nfreq, nvbin_window)
 __global__ void __launch_bounds__(1024) mf_estimator(const FitGeometry g, const uint *mask, const float *r, const float *saved_V,
                                                      const float *saved_W, float *state, float *Vout, float *Wout,
                                                      const float var_weight, const float w_clamp)
@@ -50,30 +49,30 @@ __global__ void __launch_bounds__(1024) mf_estimator(const FitGeometry g, const 
     if (f >= g.nfreq)
         return;
 
-    const int nl = g.nseg_look, nu = g.nseg_unpadded;
+    const int nl = g.nvbin_look, nu = g.nvbin_unpadded;
     const int rf = g.nfreq / g.nfreq_coarse;
 
     // Per-warp offsets: one row of each array.
-    mask += ((long)ib * g.nfreq_coarse + f/rf) * g.nseg_window;
+    mask += ((long)ib * g.nfreq_coarse + f/rf) * g.nvbin_window;
     r += ((long)ib * g.nfreq + f) * g.nt_padded;
     saved_V += ((long)ib * g.nfreq + f) * nl;
     saved_W += ((long)ib * g.nfreq + f) * nl;
-    Vout += ((long)ib * g.nfreq + f) * g.nseg_window;
-    Wout += ((long)ib * g.nfreq + f) * g.nseg_window;
+    Vout += ((long)ib * g.nfreq + f) * g.nvbin_window;
+    Wout += ((long)ib * g.nfreq + f) * g.nvbin_window;
     state += (long)ib * 3 * g.nfreq + f;
 
     float V = state[0], D = state[g.nfreq], W = state[2L*g.nfreq];
 
-    // Lane s % 32 keeps the values of segment s, and the warp stores 32 segments at once.
+    // Lane s % 32 keeps the values of vbin s, and the warp stores 32 vbins at once.
     float vk = 0.0f, wk = 0.0f;
-    for (int s = 0; s < g.nseg_window; s++) {
+    for (int s = 0; s < g.nvbin_window; s++) {
         const bool mine = ((s & 31) == lane);
         if (s < nl) {
             if (mine) { vk = saved_V[s]; wk = saved_W[s]; }
         }
         else {
             if (s < nl + nu) {
-                // The residual of a masked sample is not read. A segment whose sum of squares is not finite
+                // The residual of a masked sample is not read. A vbin whose sum of squares is not finite
                 // (data near the float32 limit) counts as masked: a NaN would stay in V for good. The test is on
                 // the bits, since -use_fast_math is on.
                 const float x = ((mask[s] >> lane) & 1u) ? r[32*(s - nl) + lane] : 0.0f;
@@ -83,7 +82,7 @@ __global__ void __launch_bounds__(1024) mf_estimator(const FitGeometry g, const 
             }
             if (mine) { vk = V; wk = W; }
         }
-        if (((s & 31) == 31) || (s == g.nseg_window - 1)) {
+        if (((s & 31) == 31) || (s == g.nvbin_window - 1)) {
             const int s2 = (s & ~31) + lane;
             if (s2 <= s) { Vout[s2] = vk; Wout[s2] = wk; }
         }
@@ -98,7 +97,7 @@ __global__ void __launch_bounds__(1024) mf_estimator(const FitGeometry g, const 
 
 
 // Warp = one channel of one beam. V and W of the next lookback into saved_V and saved_W, and the count of
-// channels at the variance floor at the block end. The arrays are those of mf_estimator(), and vbar, floored_counts have
+// channels at the variance floor at the end of the chunk. The arrays are those of mf_estimator(), and vbar, floored_counts have
 // shape (nbeams,).
 __global__ void __launch_bounds__(128) mf_epilogue(const FitGeometry g, const float *V, const float *W, const float *state,
                                                    const float *vbar, const float variance_floor, float *saved_V, float *saved_W,
@@ -108,10 +107,10 @@ __global__ void __launch_bounds__(128) mf_epilogue(const FitGeometry g, const fl
     if (f >= g.nfreq)
         return;
 
-    // Per-warp offsets: one row of each array. The next lookback ends with the unpadded block.
-    const int nl = g.nseg_look;
-    V += ((long)ib * g.nfreq + f) * g.nseg_window + g.nseg_unpadded;
-    W += ((long)ib * g.nfreq + f) * g.nseg_window + g.nseg_unpadded;
+    // Per-warp offsets: one row of each array. The next lookback ends with the chunk.
+    const int nl = g.nvbin_look;
+    V += ((long)ib * g.nfreq + f) * g.nvbin_window + g.nvbin_unpadded;
+    W += ((long)ib * g.nfreq + f) * g.nvbin_window + g.nvbin_unpadded;
     saved_V += ((long)ib * g.nfreq + f) * nl;
     saved_W += ((long)ib * g.nfreq + f) * nl;
     for (int s = lane; s < nl; s += 32) {
@@ -171,8 +170,8 @@ void MaskFillingJointDetrender::initialize_checked(PipelineContext &ctx)
     pa_saved_V = add_pstate<float> (ctx, "saved_V", {nbeams, nfreq, nt_node/32});
     pa_saved_W = add_pstate<float> (ctx, "saved_W", {nbeams, nfreq, nt_node/32});
 
-    pa_block_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
-    pa_block_W = create_global<float> (ctx, "W", {nbeams, nfreq, nt_padded/32});
+    pa_chunk_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
+    pa_chunk_W = create_global<float> (ctx, "W", {nbeams, nfreq, nt_padded/32});
 
     pa_V = add_scratch<float> (ctx, "V", {nbeams, nfreq, nt_window/32});
     pa_W = add_scratch<float> (ctx, "W", {nbeams, nfreq, nt_window/32});
@@ -215,12 +214,12 @@ void MaskFillingJointDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) 
     w.fit_sequential(W);
     w.write({.scale = W});
 
-    // For the next launch, and the globals: the padded block's part of V and W.
+    // For the next launch, and the globals: V and W on the chunk and its postpadding.
     mf_epilogue<<< dim3(cdiv(nfreq, 4), nbeams), 128, 0, w.stream >>>
         (g, V.data, W.data, state.data, vbar.data, float(mask_fill_variance_floor), saved_V.data, saved_W.data, floored_counts.data);
     CUDA_PEEK("mf_epilogue");
-    mf_launch_copy_rows(g, ctx[pa_block_V].data, g.nseg_padded, V.data + g.nseg_look, g.nseg_window, g.nseg_padded, w.stream);
-    mf_launch_copy_rows(g, ctx[pa_block_W].data, g.nseg_padded, W.data + g.nseg_look, g.nseg_window, g.nseg_padded, w.stream);
+    mf_launch_copy_rows(g, ctx[pa_chunk_V].data, g.nvbin_padded, V.data + g.nvbin_look, g.nvbin_window, g.nvbin_padded, w.stream);
+    mf_launch_copy_rows(g, ctx[pa_chunk_W].data, g.nvbin_padded, W.data + g.nvbin_look, g.nvbin_window, g.nvbin_padded, w.stream);
     w.mark("epilogue");
 
     w.keep("V", V);

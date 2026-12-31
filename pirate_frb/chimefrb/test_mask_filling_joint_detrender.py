@@ -32,25 +32,25 @@ from .utils import pack_rfi_mask
 def random_recipe(rng):
     """A random (reference, m, V, W) for check_covariance().
 
-    m is the mask (nfreq, nt_window), bool; V and W are the variances and weights per segment
-    (nfreq, nt_window/32). There are at most 1024 samples, since the check works with matrices over them.
+    m is the mask (nfreq, nt_window), bool; V and W are the variances and weights per vbin (32 samples),
+    shape (nfreq, nt_window/32). There are at most 1024 samples, since the check works with matrices over them.
 
     V: a level per channel, log-uniform over a factor of 10 to 1e4 (so that a floor drawn in [0.01, 1]
     binds in most draws), times a variation in time of up to a factor of 2; 0 in one channel, one time
-    in four (no estimate). W: random in [0, 1] and unrelated from segment to segment, so that the order
+    in four (no estimate). W: random in [0, 1] and unrelated from vbin to vbin, so that the order
     of the two parts of the last fit matters; a dead channel (0 everywhere) half of the time."""
     nf = int(rng.integers(1, 3))
     F = 4 * int(rng.integers(nf + 1, 4)) if (nf == 1) else 12
     P = 32 * int(rng.integers(0, 2)) if (F <= 8) else 0
     floor = float(np.exp(rng.uniform(np.log(0.01), 0)))
     ref = ReferenceMaskFillingJointDetrender(F, 32, P, 32, nf, var_weight=0.1, w_clamp=0.1, variance_floor=floor)
-    (T, nseg) = (ref.nt_window, ref.nseg_window)
+    (T, nvbin) = (ref.nt_window, ref.nvbin_window)
 
     m = random_good_samples(rng, 1, F, T)[0] if (rng.uniform() < 0.3) else (rng.uniform(size=(F, T)) > rng.uniform(0, 0.4))
-    V = np.exp(rng.uniform(0, rng.uniform(np.log(10), np.log(1.0e4)), size=(F, 1))) * np.exp(rng.uniform(0, np.log(2), size=(F, nseg)))
+    V = np.exp(rng.uniform(0, rng.uniform(np.log(10), np.log(1.0e4)), size=(F, 1))) * np.exp(rng.uniform(0, np.log(2), size=(F, nvbin)))
     if rng.uniform() < 0.25:
         V[int(rng.integers(0, F))] = 0.0
-    W = rng.uniform(0.02, 1, size=(F, nseg))
+    W = rng.uniform(0.02, 1, size=(F, nvbin))
     if rng.uniform() < 0.5:
         W[int(rng.integers(0, F))] = 0.0
     return (ref, m, V, W)
@@ -110,7 +110,7 @@ def check_covariance(rng, measure=None):
     # The reference's apply(), with the made-up V and W in place of its estimates.
     ref.estimate = lambda w, pstate: (V, W, np.stack([V[:, -1], np.ones(F), W[:, -1]]))
     def run(d, u):
-        """z on the window, and x on the block, for data d and random numbers u, each of shape (nfreq, nt_window), or many of them."""
+        """z on the window, and x on the chunk and its postpadding, for data d and random numbers u, each of shape (nfreq, nt_window), or many of them."""
         kept = {}
         out = ref.apply(d[..., h:], m[:, h:], dict(ref.initial_pstate(), d=d[..., :h], m=m[:, :h]), u, fail,
                         keep=lambda w, name, x: kept.setdefault(name, x))
@@ -132,8 +132,8 @@ def check_covariance(rng, measure=None):
     if not failed:
         cross = DenseProjection(x2, h, nf).matrix() * ((nhat - N) * m.ravel())[None, :]
         want_z = want_z + cross + cross.T
-    in_block = np.tile(np.arange(T) >= h, F)
-    O = _last_fit_matrix(per_sample(W), h, nf)[in_block]
+    in_chunk = np.tile(np.arange(T) >= h, F)                   # the chunk and its postpadding
+    O = _last_fit_matrix(per_sample(W), h, nf)[in_chunk]
     want_x = O @ want_z @ O.T
 
     tol = exact_tolerance(*[joint_detrend(np.zeros((F, T)), x, h, nf)[1] for x in (m.astype(float), x2, per_sample(W))])
@@ -171,7 +171,7 @@ def check_covariance(rng, measure=None):
 def random_rates(rng):
     """Random rates (var_weight, w_clamp) of the estimator.
 
-    Half of the time large, so that V and W change a lot from segment to segment (var_weight in
+    Half of the time large, so that V and W change a lot from vbin to vbin (var_weight in
     [0.05, 0.19], w_clamp in [0.05, 1]); otherwise small, like production's (0.009 and 8e-5). At
     production's rates W is almost constant in time, and then the order of the two parts of the last fit, for
     example, makes no visible difference."""
@@ -181,7 +181,7 @@ def random_rates(rng):
 
 
 def filler_from_rates(geometry, var_weight, w_clamp, floor, seed, max_iterations=0):
-    """(transform, plan): a MaskFillingJointDetrender with the given rates per segment. It is built from the timescales that give these rates.
+    """(transform, plan): a MaskFillingJointDetrender with the given rates per vbin. It is built from the timescales that give these rates.
 
     assert_rates() checks this, after the transform was initialized with the plan."""
     dt = 1.0e-3
@@ -201,7 +201,7 @@ OWN_TOL = 3.0e-3
 def check_kernels(rng, large=False, measure=None):
     """A random stream, with variances that span a factor of 1e3 to 1e5 within a beam, so that the floor binds in most draws.
 
-    Special cases: a channel of zeros; one that is masked until the postpadding of the first block, so that it has good samples but no
+    Special cases: a channel of zeros; one that is masked until the postpadding of the first chunk, so that it has good samples but no
     variance estimate; a beam of zeros, where nothing is to fit; and in beams without a mask, a sudden increase of the noise in every channel. (There, the
     weights of fit 2 are not a product of a function of time and one of the channel. So with a limit of one iteration, fit 2 fails, but not fit 1.)"""
     s = random_stream(rng, nfits=2, noise=True, large=large, sigma_range=10.0**rng.uniform(3, 5), max_offset=10.0)
@@ -223,7 +223,7 @@ def check_kernels(rng, large=False, measure=None):
             nt = s.data.shape[2]
             s.data[b] *= np.where(np.arange(nt) < rng.integers(0, nt, size=(F, 1)), 1.0, 30.0)
 
-    # V, D and W are averages of numbers >= 0, and W <= 1. Every segment adds a few roundings (test_bonsai_mask_filling_kernel.py).
+    # V, D and W are averages of numbers >= 0, and W <= 1. Every vbin adds a few roundings (test_bonsai_mask_filling_kernel.py).
     roundings = EPS32 * (1 + U // 32)
     relative = lambda got, want: float((np.abs(got - want) / np.maximum(want, 1.0e-300)).max())
 
@@ -273,10 +273,10 @@ def check_invisibility(rng, measure=None):
     """THE POINT OF THE CLASS: the variance of the output's boxcar averages is independent of the mask.
 
     A Monte Carlo on the GPU: the same random mask in every beam, against no mask, with independent noise
-    of the same variances, and with V, W fixed (very long timescales). The second of two blocks is
+    of the same variances, and with V, W fixed (very long timescales). The second of two chunks is
     compared, so the mask of the lookback matters too.
 
-    For boxcars of a few widths in time, tiling the block, at every channel: the mean over boxcars of the
+    For boxcars of a few widths in time, tiling the chunk, at every channel: the mean over boxcars of the
     ratio (variance with the mask) / (variance without) is 1, within its error from splitting the beams
     into groups; the mean over the boxcars that contain a masked sample, too; and no single ratio is
     off by more than the error of a ratio of two estimates of a variance.
@@ -308,7 +308,7 @@ def check_invisibility(rng, measure=None):
             return good
         return random_mask(rng, kind, C, T) if (kind == 'gap') else (rng.uniform(size=(C, T)) > 0.3)
 
-    # Consecutive blocks share samples, so their masks must agree there.
+    # The arrays of consecutive chunks share samples, so their masks must agree there.
     masks = [mask() for _ in range(2)]
     masks[1][:, :T-U] = masks[0][:, U:]
     if not all(m.any() for m in masks):
@@ -316,7 +316,7 @@ def check_invisibility(rng, measure=None):
     gen = cp.random.RandomState(int(rng.integers(0, 2**32)))
 
     def run(goods):
-        """The output of the second block, on its unpadded part; and per beam, whether a fit failed."""
+        """The output of the second chunk; and per beam, whether a fit failed."""
         (t, plan) = filler_from_rates(geometry, 1.0e-9, 1.0e-9, 0.01, seed)
         ctx = make_context(t, plan)
         assert_rates(t, 1.0e-9, 1.0e-9)
@@ -327,7 +327,7 @@ def check_invisibility(rng, measure=None):
         for (k, good) in enumerate(goods):
             d = gen.standard_normal((B, F, T), dtype=cp.float32) * cp.asarray(np.sqrt(var), dtype=cp.float32)[None, :, None]
             if tail is not None:
-                d[:, :, :T-U] = tail                               # the last block's postpadding
+                d[:, :, :T-U] = tail                               # the previous chunk's postpadding
             tail = d[:, :, U:].copy()
             ctx.t0 = t0 + k*U
             t.launch(d, cp.asarray(pack_rfi_mask(np.broadcast_to(good, (B, C, T)))), ctx)

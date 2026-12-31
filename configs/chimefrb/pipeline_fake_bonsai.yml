@@ -4,24 +4,12 @@
 #   pirate_frb cfrb run_acq configs/chimefrb/pipeline_fake_bonsai.yml ACQDIR --outdir OUTDIR \
 #       --dedispersion configs/chimefrb/dedisperser_nosb.yml
 #
+# The search itself (dedispersion trees, frequency subbands, sample length) is not described here, but in the file given by --dedispersion.
 # README.md in this directory explains the format, and says what must be changed together.
 
-class_name: ChimePipeline
+class_name: Pipeline
 
-# A pipeline is described by three files: this one, and the two below. The filenames here are defaults, relative to the
-# directory of this file. "null" means that there is no default, and the file must be given on the command line.
-#
-#   rfi           The transforms that find the bad samples: the "transforms" of the RfiMaskPipeline below.
-#                 To use another file: --rfi FILE.
-#
-#   dedispersion  The search: dedispersion trees, frequency subbands, and the length of a time sample. It is not included
-#                 anywhere below. The transforms that need it, such as ChimeDedisperser, get it automatically.
-#                 To choose a file: --dedispersion FILE.
-default_files:
-  rfi: rfi_21_03_07_nested_box.yml
-  dedispersion: null
-
-# Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the block that
+# Samples per chunk (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the chunk that
 # the chain also sees: at least detrender_nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
 nt_unpadded: 4096
 nt_postpadding: 1024
@@ -34,18 +22,18 @@ seed: 137                               # of the noise that replaces masked samp
 
 transforms:
 
-# Finds the bad samples, and masks them. Its transforms are in the rfi file: default_files.rfi above, or --rfi FILE.
-- class_name: RfiMaskPipeline
+# Finds the bad samples, and masks them. This file has an RfiMaskPipeline with a long list of transforms.
+- include: rfi_21_03_07_nested_box.yml
 
 # Subtracts smooth splines in time and in frequency, replaces masked samples by noise, and multiplies each channel by a
 # slowly varying weight. The statistics of the output don't depend on the mask. Creates V and W (variance and weight).
-# (If a fit fails, the whole block is masked.)
+# (If a fit fails, the chunk and its postpadding count as masked.)
 - class_name: MaskFillingJointDetrender
   variance_timescale: 200.0             # bonsai's timescales, in seconds. (The variance is averaged over 3.4 s, see README.md)
   reweighting_timescale: 400.0
   mask_fill_variance_floor: 0.02        # smallest variance that a fit believes, relative to the median over channels
 
-# The peak finder's weights and the trigger mask, from the variance of the last blocks' output.
+# The peak finder's weights and the trigger mask, from the variance of the last chunks' output.
 - class_name: BonsaiSnrmapWeights
   nfreq_bins: 16                        # frequency bins in which the variance is recorded
   nbins: 8                              # DM bins per tree

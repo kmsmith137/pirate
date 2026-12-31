@@ -87,13 +87,14 @@ def make_input(rng):
 
     intensity = rng.normal(100.0, 10.0, size=(NFREQ, NT))
 
-    # About 30% of samples masked at random, plus 16 whole channels and 16 whole time
-    # blocks knocked out, which is what guarantees some fully-masked cells at every
-    # (Df, Dt) in CONFIGS.
+    # About 30% of samples masked at random, plus 16 whole channels, 16 time samples and
+    # a rectangle of 16 x 16. The rectangle starts at multiples of 16, so it consists of
+    # whole cells at every (Df, Dt) in CONFIGS, and guarantees some fully-masked ones.
     weights = (rng.uniform(size=(NFREQ, NT)) < 0.7).astype(np.float64)
     weights *= rng.uniform(0.5, 1.5, size=(NFREQ, NT))
     weights[rng.choice(NFREQ, size=16, replace=False), :] = 0.0
     weights[:, rng.choice(NT, size=16, replace=False)] = 0.0
+    weights[32:48, 64:80] = 0.0
 
     return np.stack([intensity, weights]).astype(np.float32)
 
@@ -131,15 +132,16 @@ def main():
                              why="a (1,1) cell with weight is copied through bit for bit by"
                                  " both codes; the clippers' 'freq' path relies on it")
 
+        assert nmasked > 0, "make_input() has made no fully masked cell"
+
         # pirate zeroes the masked cells; the old code does so too except at (1,1),
         # where its memcpy shortcut leaves the raw intensity there. Checking pirate's
         # side keeps the stronger guarantee honest, and the note records what the old
         # code actually did, so a reader does not have to rediscover the shortcut.
-        if nmasked > 0:
-            stale = int(np.sum(old[0][~ok] != 0.0))
-            t.note("        masked cells: pirate writes 0; rf_kernels left %d of %d nonzero"
-                   % (stale, nmasked))
-            assert np.all(new_i[0][~ok] == 0.0), "pirate left a masked cell nonzero"
+        stale = int(np.sum(old[0][~ok] != 0.0))
+        t.note("        masked cells: pirate writes 0; rf_kernels left %d of %d nonzero"
+               % (stale, nmasked))
+        assert np.all(new_i[0][~ok] == 0.0), "pirate left a masked cell nonzero"
 
         t.check_allclose("out_w (Df=%d, Dt=%d)" % (Df, Dt), new_w[0], old[1], rtol=RTOL,
                          why="SUM of the cell's weights, not the mean -- the two"

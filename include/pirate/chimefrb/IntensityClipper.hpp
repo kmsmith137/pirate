@@ -37,9 +37,9 @@ namespace chimefrb {
 //     the mean. That is intentional in the original: no usable statistic means no usable
 //     data.
 //
-//   - CHUNKING: the statistics cover the whole block, all nt_padded samples, as for every
-//     GpuClipperBase; see the chunking note in ClipperBase.hpp. ReferenceIntensityClipper
-//     implements nt_padded = N*nt_chunk.
+//   - THE WINDOW: the statistics cover all nt_padded samples, the chunk and its postpadding, as for
+//     every GpuClipperBase; see "THE WINDOW" in ClipperBase.hpp. ReferenceIntensityClipper
+//     implements nt_padded = N*nt_window.
 //
 // Nothing here is stateful ACROSS chunks: no ring buffers, no lag buffers, no carry-over
 // of any kind. See notes/chimefrb.md for the porting rules this class follows.

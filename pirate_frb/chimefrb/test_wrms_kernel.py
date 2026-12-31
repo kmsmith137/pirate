@@ -56,7 +56,7 @@ import numpy as np
 from . import GpuWrmsKernel, ReferenceWrmsKernel
 from .ReferenceWrmsKernel import wrms_iterate, iclip
 from ..utils import atomic_print
-from .test_assembled_chunk import _expect_raise
+from .test_msgpack_file import _expect_raise
 from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples,
                         plant_degenerate_rows, random_good_samples, random_wi_pair)
 from .utils import pack_rfi_mask

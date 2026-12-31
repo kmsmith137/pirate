@@ -1,6 +1,6 @@
 # Created with: pirate_frb cfrb json2yaml misc/chimefrb/configs/21-03-07-low-latency-uniform-badchannel-mask-noplot.json --nfreq 16384 --nfreq-coarse 1024 --nt-unpadded 4096 --nt-postpadding 0 -w 130
 
-# The RFI removal that the CHIME FRB search ran on 2021-03-07. An rfi file, for default_files.rfi in a pipeline file
+# The RFI removal that the CHIME FRB search ran on 2021-03-07. An rfi file: pipeline files include it
 # (README.md in this directory). Converted from the search's own json file with the command above.
 #
 # A list of bad channels, then 108 clippers in 12 rounds of 9, with two detrenders in the middle (after round 6). Works
@@ -72,7 +72,7 @@ transforms:
 - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
 - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
 - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
-- {class_name: GpuPolynomialDetrender, polydeg: 4, epsilon: 0.01, nt_chunk: 1024, axis: time}
+- {class_name: GpuPolynomialDetrender, polydeg: 4, epsilon: 0.01, nt_window: 1024, axis: time}
 - {class_name: GpuSplineDetrender, nbins: 6, epsilon: 0.0003, axis: freq}
 - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
 - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}

@@ -200,8 +200,8 @@ def random_weight_base(rng, n, kind):
 def random_nt_postpadding(rng, max_words=64):
     """A random nt_postpadding: 0 half of the time, and otherwise 32*k samples.
 
-    nt_postpadding is the samples after a block that a chain also sees (see PipelineTransform). 0 is the
-    plain block, without postpadding; k is uniform in 1..max_words."""
+    nt_postpadding is the samples after a chunk that a chain also sees (see PipelineTransform). 0 is a
+    chunk without postpadding; k is uniform in 1..max_words."""
     if rng.uniform() < 0.5:
         return 0
     return 32 * int(rng.integers(1, max_words + 1))
@@ -357,7 +357,7 @@ class ToySnrmapWeights(PythonTransform):
     """Takes the place of BonsaiSnrmapWeights in a test.
 
     It creates the globals ``snrmap_weights_{i}`` with random values, and if 'trigger_mask' is True,
-    also ``trigger_mask_{i}`` with random bits. They depend only on 'toy_seed' and on the block's
+    also ``trigger_mask_{i}`` with random bits. They depend only on 'toy_seed' and on the chunk's
     index (:meth:`values`). A yaml reader needs ``classes=[ToySnrmapWeights]``."""
 
     def __init__(self, params, toy_seed, trigger_mask):
@@ -373,9 +373,9 @@ class ToySnrmapWeights(PythonTransform):
         cls.check_yaml_keys(d, ['toy_seed', 'trigger_mask'])
         return cls(params, d['toy_seed'], d['trigger_mask'])
 
-    def values(self, iblock):
-        """The arrays of one block, (weights, masks): two lists with one numpy array per tree."""
-        rng = np.random.default_rng([self.toy_seed, iblock])
+    def values(self, ichunk):
+        """The arrays of one chunk, (weights, masks): two lists with one numpy array per tree."""
+        rng = np.random.default_rng([self.toy_seed, ichunk])
         weights = [rng.uniform(0.0, 2.0, size=shape).astype(np.float32) for shape in self.wt_shapes]
         masks = [rng.integers(0, 2, size=(1, n), dtype=np.uint8) for n in self.ndm_out]
         return (weights, masks)
@@ -394,7 +394,7 @@ class ToySnrmapWeights(PythonTransform):
         import cupy as cp
         if ctx.is_prelude:
             return
-        (weights, masks) = self.values(ctx.iblock)
+        (weights, masks) = self.values(ctx.ichunk)
         for (pa, a) in zip(self.pa_weights + self.pa_masks, weights + masks):
             ctx[pa][...] = cp.asarray(a)
 
@@ -405,14 +405,14 @@ class ToyCautiousWeights(ToySnrmapWeights):
     It creates what these two give to the run directory: the global ``N_out``, and :meth:`group_sums`.
     The values are random (:meth:`noise`), and have nothing to do with the weights. The weights are
     constant in pieces of 512 samples, as a ChimeDedisperser with ``normalized_mean_square: true``
-    needs them, and many are 0, for a part of the block or for all of it. In the block ``nan_block``
+    needs them, and many are 0, for a part of the chunk or for all of it. In the chunk ``nan_chunk``
     (an attribute for tests, None by default), one weight is NaN."""
 
-    nan_block = None
+    nan_chunk = None
 
-    def values(self, iblock):
-        (weights, masks) = super().values(iblock)
-        rng = np.random.default_rng([self.toy_seed, iblock, 1])
+    def values(self, ichunk):
+        (weights, masks) = super().values(ichunk)
+        rng = np.random.default_rng([self.toy_seed, ichunk, 1])
         npieces = self.nt_unpadded // 512
         out = []
         for (i, w) in enumerate(weights):
@@ -420,13 +420,13 @@ class ToyCautiousWeights(ToySnrmapWeights):
             n = min(nt_wt, npieces)
             w = w[:, :, :n] * (rng.uniform(size=(1, ndm_wt, n, N, P)) < 0.8) * (rng.uniform(size=(1, ndm_wt, 1, N, P)) < 0.7)
             out.append(np.repeat(w.astype(np.float32), nt_wt // n, axis=2))
-        if iblock == self.nan_block:
+        if ichunk == self.nan_chunk:
             out[-1][0, 0, 0, 0, 0] = np.nan
         return (out, masks)
 
-    def noise(self, iblock):
-        """(N_out, group_sums) of one block, as numpy arrays: N_out has shape (1, nfreq, nt_padded/32)."""
-        rng = np.random.default_rng([self.toy_seed, iblock, 2])
+    def noise(self, ichunk):
+        """(N_out, group_sums) of one chunk, as numpy arrays: N_out has shape (1, nfreq, nt_padded/32)."""
+        rng = np.random.default_rng([self.toy_seed, ichunk, 2])
         return (rng.uniform(0.0, 5.0, size=(1, self.nfreq, self.nt_padded // 32)).astype(np.float32),
                 rng.uniform(size=(2 + self.toy_seed % 2, 256, self.nt_unpadded // 512)).astype(np.float32))
 
@@ -438,35 +438,35 @@ class ToyCautiousWeights(ToySnrmapWeights):
         import cupy as cp
         super().launch_checked(intensity, rfi_mask, ctx)
         if not ctx.is_prelude:
-            ctx[self.pa_N_out][...] = cp.asarray(self.noise(ctx.iblock)[0])
+            ctx[self.pa_N_out][...] = cp.asarray(self.noise(ctx.ichunk)[0])
 
     def group_sums(self, ctx):
         import cupy as cp
-        return cp.asarray(self.noise(ctx.iblock)[1])
+        return cp.asarray(self.noise(ctx.ichunk)[1])
 
 
 class ToyStatefulTransform(PythonTransform):
-    """A deterministic transform that keeps state between blocks (pstate), for tests.
+    """A deterministic transform that keeps state between chunks (pstate), for tests.
 
     It is for testing the code that carries that state: the containers (test_pipeline.py) and the
-    drivers (test_chime_pipeline.py, test_chime_offline_dedisperser.py). It is not an RFI algorithm.
+    drivers (test_chime_pipeline_runner.py, test_chime_offline_dedisperser.py). It is not an RFI algorithm.
 
     The state is one float32 number s per (beam, channel) row, zero at the start of a stream.
     A launch:
 
       1. adds s to the intensity of its row, at all nt_padded samples (masked ones included);
-      2. masks the samples at times t (counted from the start of the block, postpadding
+      2. masks the samples at times t (counted from the start of the chunk, postpadding
          included) where (t + phase) % period == 0, per (beam, mask channel), with phase =
          floor(|s|) % period, s taken at the mask channel's first row;
       3. sets s to half the mean of the (shifted) intensity at the good samples among the last
-         32 samples of the UNPADDED part, the samples just before the next block's start, or to
+         32 samples of the chunk, the samples just before the next chunk's start, or to
          s/2 in a row with none.
 
-    So it changes both arrays on every sample of the block, the postpadding included, as a
-    function of its state, and the state carries the block's data to the next block. A driver
+    So it changes both arrays on every sample of the chunk and its postpadding, as a
+    function of its state, and the state carries the chunk's data to the next chunk. A driver
     that reuses the chain's output on the postpadding instead of the original data, launches
     with fresh state, or gives two transforms one state, changes the result. Every operation is
-    deterministic, so two runs of the same chain on the same blocks agree bit for bit, which is
+    deterministic, so two runs of the same chain on the same chunks agree bit for bit, which is
     what the tests compare.
 
     Not part of pirate_frb.chimefrb, so a yaml reader needs ``classes=[ToyStatefulTransform]``.
@@ -510,21 +510,21 @@ class ToyStatefulTransform(PythonTransform):
 
 
 class ToyClockTransform(PythonTransform):
-    """A deterministic transform whose output depends on the block's beam ids and ``t0``, for tests.
+    """A deterministic transform whose output depends on the chunk's beam ids and ``t0``, for tests.
 
     See :class:`PipelineContext` for the two. It is for the tests that check that the right ones reach a
-    chain: the drivers' (test_chime_pipeline.py, test_chime_offline_dedisperser.py). It is not an
+    chain: the drivers' (test_chime_pipeline_runner.py, test_chime_offline_dedisperser.py). It is not an
     RFI algorithm.
 
     A launch adds c(beam_ids[b], t0 + t) to the intensity of beam b at time t (counted from the
-    start of the block, postpadding included), in every channel, masked samples included, where
+    start of the chunk, postpadding included), in every channel, masked samples included, where
     t0 + t is the sample's absolute index and
 
         c(beam, s) = ((s % 8191) * 37 + (beam % 8191) * 101) % 8191 / 8192,
 
     a number in [0, 1), exact in float32. It depends only on the absolute indices, so a
-    block's postpadding gets the values that the next block's first samples get. Since 8191 is
-    prime, any shift of t0 by less than 8191 samples (a neighbouring block's t0, say) changes
+    chunk's postpadding gets the values that the next chunk's first samples get. Since 8191 is
+    prime, any shift of t0 by less than 8191 samples (a neighbouring chunk's t0, say) changes
     every sample. The mask is not touched, and there is no state.
 
     Refuses unknown beam ids or ``t0`` with a RuntimeError: a driver that launches

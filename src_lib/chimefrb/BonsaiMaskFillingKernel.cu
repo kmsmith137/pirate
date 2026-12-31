@@ -24,15 +24,15 @@ namespace chimefrb {
 // The kernel: one warp per frequency channel. The block is (32, W), and warp threadIdx.y of
 // block blockIdx.x owns channel blockIdx.x * W + threadIdx.y.
 //
-// The state makes the 32-sample blocks within a channel sequential, so the only parallelism in
-// time is the 32 samples of one block, one per lane. This is enough: a beam has 16384 channels,
+// The state makes the vbins (32 samples in time) within a channel sequential, so the only parallelism in
+// time is the 32 samples of one vbin, one per lane. This is enough: a beam has 16384 channels,
 // which is more than the number of warps that fit on an L40S, and the kernel is limited by memory
 // bandwidth.
 //
-// One word of the RFI mask is exactly one 32-sample block: its bit L is the sample of lane L, and
-// all lanes read the same word, so the number of good samples in the block is a popcount.
+// One word of the RFI mask is exactly one vbin: its bit L is the sample of lane L, and
+// all lanes read the same word, so the number of good samples in the vbin is a popcount.
 //
-// Each iteration of the main loop processes 128 samples (4 blocks), for two reasons: it gives
+// Each iteration of the main loop processes 128 samples (4 vbins), for two reasons: it gives
 // 8 loads in flight per warp, and one Philox call makes 4 random words. This is where the rule
 // that nt and t0 are multiples of 128 comes from.
 //
@@ -42,8 +42,8 @@ namespace chimefrb {
 // are bitwise equal on all lanes, starting with the output of warp_sum(). (The update, warp_sum()
 // and the random number generator are in bonsai_device.hpp.)
 //
-// The optional outputs Vout, Wout (null pointers if not wanted) get V and W after every 32-sample block. Lane
-// (s % 32) keeps the values of block s, and the warp stores 32 blocks at once.
+// The optional outputs Vout, Wout (null pointers if not wanted) get V and W after every vbin. Lane
+// (s % 32) keeps the values of vbin s, and the warp stores 32 vbins at once.
 
 
 __global__ void __launch_bounds__(1024)
@@ -77,7 +77,7 @@ mask_filling_kernel(float *out, float *state, const float *intensity, const uint
     float V = state[0];
     float D = state[nfreq];
     float W = state[2*nfreq];
-    float vk = 0.0f, wk = 0.0f;     // V and W after this lane's 32-sample block
+    float vk = 0.0f, wk = 0.0f;     // V and W after this lane's vbin
 
     for (long t = 0; t < nt; t += 128) {
         uint m[4];       // mask words, the same on all lanes
@@ -123,7 +123,7 @@ mask_filling_kernel(float *out, float *state, const float *intensity, const uint
             }
         }
 
-        // Store if the last of these 4 blocks is lane 31's. Then 's0' is lane 0's.
+        // Store if the last of these 4 vbins is lane 31's. Then 's0' is lane 0's.
         const long s0 = (t >> 5) - 28;
         if (Vout && ((s0 & 31) == 0)) {
             Vout[s0 + lane] = vk;
@@ -131,7 +131,7 @@ mask_filling_kernel(float *out, float *state, const float *intensity, const uint
         }
     }
 
-    // What is left of Vout and Wout: the blocks since the last store, then the final values.
+    // What is left of Vout and Wout: the vbins since the last store, then the final values.
     if (Vout) {
         const long ns = nt >> 5;
         for (long s = (ns & ~31L) + lane; s < nout; s += 32) {
@@ -330,7 +330,7 @@ static void _time_one(const string &what, long warps_per_block, Array<float> &ou
 
 void BonsaiMaskFillingKernel::time_selected()
 {
-    // The production geometry: one beam, and one 4096-sample block of the RFI chain. The arrays
+    // The production geometry: one beam, and one 4096-sample chunk of the RFI chain. The arrays
     // are much larger than the L40S's 96 MB L2, so the bandwidths are for DRAM.
     const long nfreq = 16384;
     const long nfreq_coarse = 1024;
@@ -359,17 +359,17 @@ void BonsaiMaskFillingKernel::time_selected()
 
     _time_one("in place, warps_per_block = 32", 32, intensity, state, intensity, rfi_mask);
 
-    // A column window of a wider block, at an offset where the rows are aligned to cache lines,
+    // A column window of a wider array, at an offset where the rows are aligned to cache lines,
     // and at an offset where they are not.
     {
-        const long block_nt = nt + 128;
-        Array<float> i2({nfreq, block_nt}, af_gpu | af_zero);
-        Array<float> o2({nfreq, block_nt}, af_gpu | af_zero);
+        const long wide_nt = nt + 128;
+        Array<float> i2({nfreq, wide_nt}, af_gpu | af_zero);
+        Array<float> o2({nfreq, wide_nt}, af_gpu | af_zero);
 
         for (long off: { 0L, 1L }) {
             Array<float> o2_slice = o2.slice(1, off, off + nt);
             stringstream ss;
-            ss << "column window of a (" << nfreq << ", " << block_nt << ") block, offset " << off
+            ss << "column window of a (" << nfreq << ", " << wide_nt << ") array, offset " << off
                << (off ? " (accesses straddle cache lines)" : " (aligned)");
             _time_one(ss.str(), 32, o2_slice, state, i2.slice(1, off, off + nt), rfi_mask);
         }

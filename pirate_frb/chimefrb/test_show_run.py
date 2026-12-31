@@ -241,15 +241,14 @@ def test_show_run_pirate(iteration=0, rng=None):
     """One random case on a small pirate run (module docstring)."""
     from .ChimeOfflineDedisperser import ChimeOfflineDedisperser
     from .ChimeRunReader import ChimeRunReader
-    from .test_assembled_chunk_reader import TempChunkFiles
-    from .test_chime_offline_dedisperser import _draw_case, search_config, with_filler
-    from .test_chime_pipeline_config import TOY_CLASSES
+    from .test_msgpack_reader import TempMsgpackFiles
+    from .test_chime_offline_dedisperser import _draw_case, search_pipeline, with_filler
     from .test_compare_runs import _scratch_dir
     from .testutils import ToyCautiousWeights, ToySnrmapWeights
 
     rng = _default_rng(rng)
-    (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
-    # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
+    (config, chain, files, nchunks_tot, prescale, seed) = _draw_case(rng)
+    # A reweighting timescale of at most 2 chunks: the weights become nonzero within the run.
     tau = chain.nt_unpadded * config.time_sample_ms * 1e-3 * rng.uniform(0.5, 2.0)
     chain = with_filler(chain, tau, seed)
     prelude = (rng.uniform() < 0.5)
@@ -261,15 +260,14 @@ def test_show_run_pirate(iteration=0, rng=None):
     tmp = _scratch_dir('show_run_pirate')
     try:
         rundir = os.path.join(tmp, 'set', 'beam_0007')
-        with TempChunkFiles(chunks, rng) as filenames:
-            s = ChimeOfflineDedisperser(search_config(rng, config, chain, int(rng.integers(1, min(16, config.zone_nfreq[0]) + 1)), toy),
-                                        classes=TOY_CLASSES + [ToySnrmapWeights, ToyCautiousWeights], prelude=prelude, prescale=prescale,
-                                        save_rfimask=bool(rng.uniform() < 0.8), nthreads=1)
+        with TempMsgpackFiles(files, rng) as filenames:
+            s = ChimeOfflineDedisperser(search_pipeline(chain, int(rng.integers(1, min(16, config.zone_nfreq[0]) + 1)), toy), config,
+                                        prelude=prelude, prescale=prescale, save_rfimask=bool(rng.uniform() < 0.8), nthreads=1)
             s.run(filenames, rundir)
         run = ChimeRunReader(rundir)
         dm = run.tree_geometry(0)
         pulsar = (float(rng.uniform(dm.dm_min, dm.dm_max)), float(rng.uniform(0.01, 1.0))) if (rng.uniform() < 0.5) else None
-        tag = f'prelude={prelude} nblocks={nblocks} ntrees={config.num_primary_trees} toy={toy_class}'
+        tag = f'prelude={prelude} nchunks_tot={nchunks_tot} ntrees={config.num_primary_trees} toy={toy_class}'
         text = _check_report(rundir if (rng.uniform() < 0.5) else os.path.dirname(rundir), [run], rng, tag, pulsar=pulsar)
         # What is there, and what is not.
         for (s, there) in (('Normalization: nmsq', run.has_nmsq), ('Normalization: not recorded', not run.has_nmsq),
@@ -282,31 +280,21 @@ def test_show_run_pirate(iteration=0, rng=None):
 
 
 def test_report_fits(iteration=0, rng=None):
-    """What the report says about the spline fits, for a run with random records.
-
-    Older runs don't say how many channels a transform has. In runs with the classes GpuJointDetrender and WeightedJointDetrender, a block
-    with a failed fit was not always masked. And the oldest runs have no records."""
+    """What the report says about the spline fits, for a run with random records."""
     from .show_run import _report_fits
 
     rng = _default_rng(rng)
-    old_classes = {'GpuJointDetrender': 'the result of the failed fit was used', 'WeightedJointDetrender': 'the output is 0, but the RFI mask is unchanged',
-                   'CautiousDetrender': None}
     (res, want) = ([], [])
     for b in range(4):
-        fits = None if (rng.uniform() < 0.2) else []
-        for _ in range(0 if (fits is None) else int(rng.integers(0, 4))):
-            (new, failed) = (rng.uniform() < 0.5, sorted(rng.choice(np.arange(0, 100, 2), size=int(rng.integers(0, 3)), replace=False).tolist()))
-            name = str(rng.choice(['JointDetrender', 'CautiousDetrender'] if new else list(old_classes)))
-            fit = dict(class_name=name, prelude_failed=1, prelude_flagged=2, failed_blocks=failed, flagged_blocks=[], floored_channels=None)
-            if new:
-                fit['nfreq'] = int(rng.choice([1024, 16384]))
-            fits.append(fit)
-            note = None if new else old_classes[name]
-            details = '; '.join([', '.join(map(str, failed))] + ([note] if note else []))
-            want.append(f'beam {b}: {name}' + (f' ({fit["nfreq"]} channels)' if new else '') + f': failed in {len(failed)}' + (f' ({details})' if failed else '')
-                        + ', not converged in 0 of 100 blocks (prelude: 1, 2)')
+        fits = []
+        for _ in range(int(rng.integers(0, 4))):
+            failed = sorted(rng.choice(np.arange(0, 100, 2), size=int(rng.integers(0, 3)), replace=False).tolist())
+            (name, nfreq) = (str(rng.choice(['JointDetrender', 'CautiousDetrender'])), int(rng.choice([1024, 16384])))
+            fits.append(dict(class_name=name, nfreq=nfreq, prelude_failed=1, prelude_flagged=2, failed_chunks=failed, flagged_chunks=[], floored_channels=None))
+            want.append(f'beam {b}: {name} ({nfreq} channels): failed in {len(failed)}' + (f' ({", ".join(map(str, failed))})' if failed else '')
+                        + ', not converged in 0 of 100 chunks (prelude: 1, 2)')
         if not fits:
-            want.append(f'beam {b}: ' + ('not recorded' if (fits is None) else 'none'))
+            want.append(f'beam {b}: none')
         res.append(dict(beam=f'beam {b}', nchunks=100, frontend=dict(fits=fits)))
     lines = []
     _report_fits(lines.append, res)

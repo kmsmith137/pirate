@@ -363,8 +363,6 @@ LIB_SRCFILES = \
   src_lib/varmap.cpp \
   src_lib/XEngineMetadata.cpp \
   src_lib/chimefrb/AspirationalVarianceEstimator.cu \
-  src_lib/chimefrb/AssembledChunk.cpp \
-  src_lib/chimefrb/AssembledChunkReader.cpp \
   src_lib/chimefrb/BadChannelMask.cu \
   src_lib/chimefrb/BonsaiMaskFillingKernel.cu \
   src_lib/chimefrb/BonsaiMaskFiller.cu \
@@ -379,6 +377,8 @@ LIB_SRCFILES = \
   src_lib/chimefrb/JointSplineFit.cu \
   src_lib/chimefrb/MaskFillKernels.cu \
   src_lib/chimefrb/MaskFillingJointDetrender.cu \
+  src_lib/chimefrb/MsgpackFile.cpp \
+  src_lib/chimefrb/MsgpackReader.cpp \
   src_lib/chimefrb/NestedBoxClipper.cu \
   src_lib/chimefrb/PipelineContext.cpp \
   src_lib/chimefrb/PipelineTransform.cpp \
@@ -449,7 +449,7 @@ PYFILES = \
   pirate_frb/yaml_utils.py \
   pirate_frb/chime/__init__.py \
   pirate_frb/chimefrb/__init__.py \
-  pirate_frb/chimefrb/AssembledChunkReader.py \
+  pirate_frb/chimefrb/MsgpackReader.py \
   pirate_frb/chimefrb/BonsaiMaskFillingKernel.py \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
   pirate_frb/chimefrb/JointSplineFit.py \
@@ -478,8 +478,7 @@ PYFILES = \
   pirate_frb/chimefrb/Pipeline.py \
   pirate_frb/chimefrb/RfiMaskPipeline.py \
   pirate_frb/chimefrb/RfiMaskExtractor.py \
-  pirate_frb/chimefrb/ChimePipeline.py \
-  pirate_frb/chimefrb/ChimePipelineConfig.py \
+  pirate_frb/chimefrb/ChimePipelineRunner.py \
   pirate_frb/chimefrb/ChimeVarianceRingbuf.py \
   pirate_frb/chimefrb/ChimeVarianceEstimator.py \
   pirate_frb/chimefrb/ChimeTransferMatrix.py \
@@ -498,14 +497,13 @@ PYFILES = \
   pirate_frb/chimefrb/compare_runs.py \
   pirate_frb/chimefrb/show_run.py \
   pirate_frb/chimefrb/run_helpers.py \
+  pirate_frb/chimefrb/pipeline_yaml_from_legacy_json.py \
   pirate_frb/chimefrb/reproduce_rfimask.py \
   pirate_frb/chimefrb/acquisition.py \
   pirate_frb/chimefrb/utils.py \
   pirate_frb/chimefrb/test_acquisition.py \
   pirate_frb/chimefrb/test_aspirational_snrmap_weights.py \
   pirate_frb/chimefrb/test_aspirational_variance_estimator.py \
-  pirate_frb/chimefrb/test_assembled_chunk.py \
-  pirate_frb/chimefrb/test_assembled_chunk_reader.py \
   pirate_frb/chimefrb/test_badchannel_mask.py \
   pirate_frb/chimefrb/test_bonsai_mask_filler.py \
   pirate_frb/chimefrb/test_bonsai_mask_filling_kernel.py \
@@ -527,13 +525,16 @@ PYFILES = \
   pirate_frb/chimefrb/test_joint_fit_transform.py \
   pirate_frb/chimefrb/test_joint_spline_fit.py \
   pirate_frb/chimefrb/test_mask_filling_joint_detrender.py \
+  pirate_frb/chimefrb/test_msgpack_file.py \
+  pirate_frb/chimefrb/test_msgpack_reader.py \
   pirate_frb/chimefrb/test_nested_box_clipper.py \
   pirate_frb/chimefrb/test_pipeline.py \
   pirate_frb/chimefrb/test_pipeline_context.py \
   pirate_frb/chimefrb/test_rfi_mask.py \
   pirate_frb/chimefrb/test_rfi_mask_extractor.py \
-  pirate_frb/chimefrb/test_chime_pipeline.py \
-  pirate_frb/chimefrb/test_chime_pipeline_config.py \
+  pirate_frb/chimefrb/test_chime_pipeline_runner.py \
+  pirate_frb/chimefrb/test_pipeline_files.py \
+  pirate_frb/chimefrb/test_pipeline_yaml_from_legacy_json.py \
   pirate_frb/chimefrb/test_polynomial_detrender.py \
   pirate_frb/chimefrb/test_show_run.py \
   pirate_frb/chimefrb/test_spline_detrender.py \
@@ -628,7 +629,6 @@ PYFILES_EXCLUDED = pirate_frb/python_grouper/% pirate_frb/tests/python_grouper/%
 
 # Data files that python code reads from its own package. (Each has an array 'description', which says what it is.)
 DATAFILES = \
-  pirate_frb/chimefrb/data/chime_sb2_et_loss_correction.npz \
   pirate_frb/chimefrb/data/chime_typical_noise.npz \
   pirate_frb/chimefrb/data/fit_cases_masks.npz
 
@@ -690,8 +690,6 @@ HFILES = \
   include/pirate/YamlFile.hpp \
   include/pirate/loose_ends/avx256_downsample.hpp \
   include/pirate/chimefrb/AspirationalVarianceEstimator.hpp \
-  include/pirate/chimefrb/AssembledChunk.hpp \
-  include/pirate/chimefrb/AssembledChunkReader.hpp \
   include/pirate/chimefrb/BadChannelMask.hpp \
   include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp \
   include/pirate/chimefrb/BonsaiMaskFiller.hpp \
@@ -707,6 +705,8 @@ HFILES = \
   include/pirate/chimefrb/JointSplineFit.hpp \
   include/pirate/chimefrb/MaskFillKernels.hpp \
   include/pirate/chimefrb/MaskFillingJointDetrender.hpp \
+  include/pirate/chimefrb/MsgpackFile.hpp \
+  include/pirate/chimefrb/MsgpackReader.hpp \
   include/pirate/chimefrb/NestedBoxClipper.hpp \
   include/pirate/chimefrb/PipelineContext.hpp \
   include/pirate/chimefrb/PipelineTransform.hpp \

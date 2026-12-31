@@ -4,7 +4,7 @@ The class is C++ (see src_lib/chimefrb/BonsaiMaskFillingKernel.cu).
 
 In a file of its own, rather than in cpp_transforms.py with the transforms, because it is a
 kernel, not a transform: the transform is BonsaiMaskFiller (in cpp_transforms.py),
-which runs this kernel in place on each beam's block, with the chain's
+which runs this kernel in place on each beam's chunk, with the chain's
 variance estimates as the kernel's state.
 """
 
@@ -27,7 +27,7 @@ class BonsaiMaskFillingKernelInjections:
         One launch is one beam. Launches that share a ``state`` array must run in time order,
         e.g. by using one stream. The arrays ``out``, ``intensity`` and ``rfi_mask`` are on the
         GPU. Their time stride must be 1, but their frequency strides are free (at least the
-        row length), so each can be a column window of a wider block.
+        row length), so each can be a column window of a wider array.
 
         Parameters
         ----------
@@ -52,9 +52,9 @@ class BonsaiMaskFillingKernelInjections:
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
         V, W : cupy.ndarray or None, optional
-            Outputs (both, or neither): the history of the state's V and W. Shape ``(nfreq, nblocks)``,
-            float32, fully contiguous, with ``nblocks >= nt//32``. Element ``[f,s]`` is the value after
-            the 32-sample block ``s``, i.e. the one that block's output was computed with. For ``s >=
+            Outputs (both, or neither): the history of the state's V and W. Shape ``(nfreq, nout)``,
+            float32, fully contiguous, with ``nout >= nt//32``. Element ``[f,s]`` is the value after
+            vbin ``s`` (32 samples), i.e. the one that this vbin's output was computed with. For ``s >=
             nt//32`` it is the final value.
         """
         import cupy as cp
@@ -95,8 +95,8 @@ class BonsaiMaskFillingKernelInjections:
         seed : int
             64 bits. Selects random numbers.
         """
-        dt_block = 32 * dt_sample
+        dt_vbin = 32 * dt_sample
         variance_estimation_timescale = variance_timescale**(2/3) * dt_sample**(1/3)
-        var_weight = dt_block / variance_estimation_timescale
-        w_clamp = dt_block / reweighting_timescale
+        var_weight = dt_vbin / variance_estimation_timescale
+        w_clamp = dt_vbin / reweighting_timescale
         return cls(nfreq, nfreq_coarse, nt, var_weight, w_clamp, seed)

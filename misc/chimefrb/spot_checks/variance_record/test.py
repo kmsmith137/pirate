@@ -55,7 +55,7 @@ CONFIGS = [
 ]
 
 # Timescales (s) for part (a), at dt_sample = 1 ms: the variance timescale is CHIME's, and the
-# reweighting timescale is short, so that W moves by up to 0.064 per 32-sample block and the
+# reweighting timescale is short, so that W moves by up to 0.064 per vbin (32 samples) and the
 # record changes visibly from chunk to chunk.
 TIMESCALES = dict(dt_sample=1.0e-3, variance_timescale=200.0, reweighting_timescale=0.5)
 

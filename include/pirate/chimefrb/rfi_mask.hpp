@@ -16,7 +16,7 @@ namespace chimefrb {
 //
 // An array called 'rfi_mask' has one bit per (beam, mask channel, time sample). In a PipelineTransform,
 // it is a uint32 array of shape (nbeams, nfreq_coarse, nt/32), C-contiguous, where nt is the
-// block's time length (PipelineTransform::nt_padded, a multiple of 32). Some kernels take a 2-d piece
+// array's time length (PipelineTransform::nt_padded, a multiple of 32). Some kernels take a 2-d piece
 // of one (one beam, or the rows of a statistic), with the same layout along time.
 //
 //   - Time sample t is bit (t & 31) of word (t >> 5), where bit 0 is the least significant.
@@ -32,7 +32,7 @@ namespace chimefrb {
 //     multiply it by a zero weight. It must select, or skip the sample.
 //
 // On a little-endian machine, the bytes of one mask channel are the bytes of one row of
-// AssembledChunk::rfi_mask, the mask in CHIME's data files (uint8, nt/8 bytes per row, for a
+// MsgpackFile::rfi_mask, the mask in CHIME's data files (uint8, nt/8 bytes per row, for a
 // file of nt samples).
 
 

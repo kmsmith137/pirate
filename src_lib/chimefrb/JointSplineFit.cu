@@ -471,10 +471,10 @@ static FitGeometry _geometry(const JointSplineFit &fit)
     g.nt_node = int(fit.nt_node);
     g.nt_unpadded = int(fit.nt_unpadded);
     g.nt_padded = int(fit.nt_padded);
-    g.nseg_look = g.nt_node / 32;
-    g.nseg_unpadded = g.nt_unpadded / 32;
-    g.nseg_padded = g.nt_padded / 32;
-    g.nseg_window = g.nseg_look + g.nseg_padded;
+    g.nvbin_look = g.nt_node / 32;
+    g.nvbin_unpadded = g.nt_unpadded / 32;
+    g.nvbin_padded = g.nt_padded / 32;
+    g.nvbin_window = g.nvbin_look + g.nvbin_padded;
     return g;
 }
 
@@ -500,9 +500,9 @@ FitWindow::FitWindow(const JointSplineFit &fit, const FitWindowArgs &args) :
     auto on_gpu = [](const auto &x) { return x.is_fully_contiguous() && x.on_gpu(); };
 
     xassert_shape_eq(args.intensity, ({B, F, g.nt_padded}));
-    xassert_shape_eq(args.rfi_mask, ({B, FR, g.nseg_padded}));
+    xassert_shape_eq(args.rfi_mask, ({B, FR, g.nvbin_padded}));
     xassert_shape_eq(args.saved_look, ({B, F, g.nt_node}));
-    xassert_shape_eq(args.saved_mask, ({B, FR, g.nseg_look}));
+    xassert_shape_eq(args.saved_mask, ({B, FR, g.nvbin_look}));
     xassert_shape_eq(args.scratch, ({fit.scratch_nbytes()}));
     xassert(on_gpu(args.intensity) && on_gpu(args.rfi_mask) && on_gpu(args.saved_look) && on_gpu(args.saved_mask) && on_gpu(args.scratch));
 
@@ -551,13 +551,13 @@ void FitWindow::_check(bool ok, const char *what) const
 }
 
 
-const float *FitWindow::_segment_array(const Array<float> &x, const char *name) const
+const float *FitWindow::_vbin_array(const Array<float> &x, const char *name) const
 {
     const FitGeometry &g = geometry;
-    if (!x.shape_equals({g.nbeams, g.nfreq, g.nseg_window}) || !x.is_fully_contiguous() || !x.on_gpu()) {
+    if (!x.shape_equals({g.nbeams, g.nfreq, g.nvbin_window}) || !x.is_fully_contiguous() || !x.on_gpu()) {
         stringstream ss;
         ss << _fit.class_name << ": FitWindow: expected '" << name << "' to be a contiguous GPU array of shape (" << g.nbeams << ", " << g.nfreq
-           << ", " << g.nseg_window << "), got shape " << x.shape_str();
+           << ", " << g.nvbin_window << "), got shape " << x.shape_str();
         throw runtime_error(ss.str());
     }
     return x.data;
@@ -576,8 +576,8 @@ void FitWindow::_start_fit(const Array<float> &weights)
 
     // Without weights: those of the constructor of JointSplineFit, which all beams share.
     const bool weighted = (weights.size > 0);
-    _a->W = weighted ? _segment_array(weights, "weights") : _fit.unit_weights();
-    _a->W_beam_stride = weighted ? ((long)geometry.nfreq * geometry.nseg_window) : 0;
+    _a->W = weighted ? _vbin_array(weights, "weights") : _fit.unit_weights();
+    _a->W_beam_stride = weighted ? ((long)geometry.nfreq * geometry.nvbin_window) : 0;
     _nfits++;
     _have_fit = true;
 }
@@ -590,7 +590,7 @@ void FitWindow::fit(const Array<float> &weights, const Array<float> &noise_ampli
     _check(!noisy || _args.noise, "a fit with noise needs FitWindowArgs::noise");
     _start_fit(weights);
 
-    _a->amp = noisy ? _segment_array(noise_amplitude, "noise_amplitude") : nullptr;
+    _a->amp = noisy ? _vbin_array(noise_amplitude, "noise_amplitude") : nullptr;
     _fit.solve(*_a, false, stream, _args.timer, _prefix());
     _a->amp = nullptr;
 
@@ -613,8 +613,8 @@ void FitWindow::write(const FitOutput &out)
     const bool fill = (out.fill_variance.size > 0);
     _check(_have_fit, "write() without a fit of the present data");
     _check(!fill || _args.noise, "write() with a fill_variance needs FitWindowArgs::noise");
-    const float *scale = (out.scale.size > 0) ? _segment_array(out.scale, "scale") : nullptr;
-    const float *fill_variance = fill ? _segment_array(out.fill_variance, "fill_variance") : nullptr;
+    const float *scale = (out.scale.size > 0) ? _vbin_array(out.scale, "scale") : nullptr;
+    const float *fill_variance = fill ? _vbin_array(out.fill_variance, "fill_variance") : nullptr;
 
     jd_launch_write(*_a, geometry.nfreq / geometry.nfreq_coarse, scale, fill_variance, out.lookback, stream);
     _have_fit = false;
@@ -628,7 +628,7 @@ void FitWindow::sum_squares(Array<float> &squares)
 {
     const FitGeometry &g = geometry;
     _check(_have_fit, "sum_squares() without a fit of the present data");
-    xassert_shape_eq(squares, ({g.nbeams, g.nfreq, g.nseg_unpadded}));
+    xassert_shape_eq(squares, ({g.nbeams, g.nfreq, g.nvbin_unpadded}));
     xassert(squares.is_fully_contiguous() && squares.on_gpu());
     jd_launch_sum_squares(*_a, g.nfreq / g.nfreq_coarse, squares.data, stream);
     mark(_prefix() + "sum_squares");
@@ -639,7 +639,7 @@ void FitWindow::use_all_samples()
 {
     const FitGeometry &g = geometry;
     _check(!_have_fit, "use_all_samples() between a fit and its output");
-    CUDA_CALL(cudaMemsetAsync(_a->mw, 0xff, (long)g.nbeams * g.nfreq_coarse * g.nseg_window * sizeof(uint), stream));
+    CUDA_CALL(cudaMemsetAsync(_a->mw, 0xff, (long)g.nbeams * g.nfreq_coarse * g.nvbin_window * sizeof(uint), stream));
 }
 
 
@@ -729,7 +729,7 @@ JointSplineFitInfo joint_spline_fit(Array<float> &residual, const Array<float> &
         throw runtime_error(ss.str());
     }
 
-    // For the kernels, a window is a "lookback" of nt_node samples, and a block with at least nt_node samples of postpadding.
+    // For the kernels, a window is a "lookback" of nt_node samples, and a chunk with at least nt_node samples of postpadding.
     // The fit treats all samples alike. So the data can be split in this way, and the result is put together again.
     const JointSplineFit fit("joint_spline_fit()", B, F, FR, NT - 2*HT, HT, HT, nfreq_intervals, settings, default_max_iterations);
 
@@ -743,15 +743,15 @@ JointSplineFitInfo joint_spline_fit(Array<float> &residual, const Array<float> &
         xassert(weights.is_fully_contiguous() && weights.on_gpu());
     }
 
-    const Array<float> look({B, F, HT}, af_gpu), block({B, F, T}, af_gpu);
-    const Array<uint> look_mask({B, FR, HT/32}, af_gpu), block_mask({B, FR, T/32}, af_gpu);
+    const Array<float> look({B, F, HT}, af_gpu), chunk({B, F, T}, af_gpu);
+    const Array<uint> look_mask({B, FR, HT/32}, af_gpu), chunk_mask({B, FR, T/32}, af_gpu);
     _copy_columns(look.data, HT, d.data, NT, HT, B*F, stream);
-    _copy_columns(block.data, T, d.data + HT, NT, T, B*F, stream);
+    _copy_columns(chunk.data, T, d.data + HT, NT, T, B*F, stream);
     _copy_columns(look_mask.data, HT/32, rfi_mask.data, NT/32, HT/32, B*FR, stream);
-    _copy_columns(block_mask.data, T/32, rfi_mask.data + HT/32, NT/32, T/32, B*FR, stream);
+    _copy_columns(chunk_mask.data, T/32, rfi_mask.data + HT/32, NT/32, T/32, B*FR, stream);
 
     JdArgs a;
-    fit.init_args(a, block.data, block_mask.data, look.data, look_mask.data);
+    fit.init_args(a, chunk.data, chunk_mask.data, look.data, look_mask.data);
     const Array<char> scratch({fit.scratch_nbytes()}, af_gpu);
     fit.set_scratch(a, scratch.data);
     if (weights.size > 0) {
@@ -764,7 +764,7 @@ JointSplineFitInfo joint_spline_fit(Array<float> &residual, const Array<float> &
     fit.solve(a, sequential, stream);
     jd_launch_write(a, int(F/FR), nullptr, nullptr, /*lookback=*/true, stream);
     _copy_columns(residual.data, NT, a.look, HT, HT, B*F, stream);
-    _copy_columns(residual.data + HT, NT, block.data, T, T, B*F, stream);
+    _copy_columns(residual.data + HT, NT, chunk.data, T, T, B*F, stream);
 
     vector<JdCgState> state(B);
     vector<int> flag(B);
@@ -805,10 +805,10 @@ static Array<uint> _random_mask(long nbeams, long nfreq_coarse, long nwords)
     return ret;
 }
 
-// A random segment array on the GPU: 0 with probability 'pzero', otherwise uniform on [0.5, 2].
-static Array<float> _random_segments(const FitGeometry &g, double pzero)
+// A random vbin array on the GPU: 0 with probability 'pzero', otherwise uniform on [0.5, 2].
+static Array<float> _random_vbin_array(const FitGeometry &g, double pzero)
 {
-    Array<float> ret({g.nbeams, g.nfreq, g.nseg_window}, af_uhost);
+    Array<float> ret({g.nbeams, g.nfreq, g.nvbin_window}, af_uhost);
     for (long i = 0; i < ret.size; i++)
         ret.data[i] = rand_bool(pzero) ? 0.0f : float(rand_uniform(0.5, 2.0));
     return ret.to_gpu();
@@ -817,8 +817,8 @@ static Array<float> _random_segments(const FitGeometry &g, double pzero)
 // The same, with weights 0 in all channels of a random 10% of the mask channels.
 static Array<float> _random_weights(const FitGeometry &g, double pzero)
 {
-    Array<float> ret = _random_segments(g, pzero).to_host();
-    const long n = (long)(g.nfreq / g.nfreq_coarse) * g.nseg_window;   // elements per mask channel
+    Array<float> ret = _random_vbin_array(g, pzero).to_host();
+    const long n = (long)(g.nfreq / g.nfreq_coarse) * g.nvbin_window;   // elements per mask channel
     for (long i = 0; i < (long)g.nbeams * g.nfreq_coarse; i++)
         if (rand_bool(0.1))
             memset(ret.data + i*n, 0, n * sizeof(float));
@@ -872,7 +872,7 @@ static void _expect_error(const function<void()> &f, const string &match)
 
 void FitWindow::test()
 {
-    // Up to 640 samples (two blocks of the kernels in time), and up to 320 channels (two blocks in frequency).
+    // Up to 640 samples (two thread blocks of the kernels in time), and up to 320 channels (two in frequency).
     // nt_unpadded is often not a multiple of 128, the time samples of a warp.
     const long HT = rand_element({32L, 64L, 128L});
     const long U = HT * rand_int(1, min(640/HT, jd_nit_max - 3L) + 1), T = U + HT * rand_int(1, 3);
@@ -928,9 +928,9 @@ void FitWindow::test()
     Array<float> V, scale, W;
     for (long ifit = 0; ifit < nfits; ifit++) {
         W = rand_bool(0.8) ? _random_weights(w.geometry, rand_bool() ? 0.1 : 0.0) : Array<float>();
-        V = _random_segments(w.geometry, 0.1);
-        scale = _random_segments(w.geometry, 0.1);
-        w.fit(W, rand_bool() ? _random_segments(w.geometry, 0.0) : Array<float>());
+        V = _random_vbin_array(w.geometry, 0.1);
+        scale = _random_vbin_array(w.geometry, 0.1);
+        w.fit(W, rand_bool() ? _random_vbin_array(w.geometry, 0.0) : Array<float>());
 
         // The kernels leave out the mask channels without a good sample, which are those that are masked, or have weight 0, at every time.
         CUDA_CALL(cudaDeviceSynchronize());
@@ -962,14 +962,14 @@ void FitWindow::test()
         }
 
         // The same fit in all forms of the output. write() replaces the data, so they are restored each time.
-        const Array<float> block0 = args.intensity.clone(), look0({B, F, HT}, af_gpu);
+        const Array<float> chunk0 = args.intensity.clone(), look0({B, F, HT}, af_gpu);
         CUDA_CALL(cudaMemcpy(look0.data, a.look, look0.size * sizeof(float), cudaMemcpyDeviceToDevice));
         const Array<float> x0 = get_data();
         auto output = [&](const FitOutput &out) {
             w.write(out);
             w._have_lookback = true;
             const Array<float> ret = get_data();
-            CUDA_CALL(cudaMemcpy(args.intensity.data, block0.data, block0.size * sizeof(float), cudaMemcpyDeviceToDevice));
+            CUDA_CALL(cudaMemcpy(args.intensity.data, chunk0.data, chunk0.size * sizeof(float), cudaMemcpyDeviceToDevice));
             CUDA_CALL(cudaMemcpy(a.look, look0.data, look0.size * sizeof(float), cudaMemcpyDeviceToDevice));
             w._have_fit = true;
             return ret;
@@ -978,7 +978,7 @@ void FitWindow::test()
         const Array<float> scaled = output({.scale = scale, .lookback = true});
         const Array<float> filled = output({.fill_variance = V, .lookback = true});
         const Array<float> filled_scaled = output({.scale = scale, .fill_variance = V, .lookback = true});
-        const Array<float> only_block = output({});
+        const Array<float> only_chunk = output({});
         w._written = false;                          // (this was not part of the launch)
 
         Array<float> squares({B, F, nu}, af_gpu);
@@ -1010,8 +1010,8 @@ void FitWindow::test()
                     }
                     check("write() with a scale", scaled.at({b,f,t}), c*r, fabs(c*r));
                     check("write() with a scale and a fill_variance", filled_scaled.at({b,f,t}), c*z, c * (fabs(z) + dmax));
-                    if (only_block.at({b,f,t}) != ((t < HT) ? x0.at({b,f,t}) : residual.at({b,f,t})))
-                        fail("write() without the lookback", b, f, t, only_block.at({b,f,t}), r);
+                    if (only_chunk.at({b,f,t}) != ((t < HT) ? x0.at({b,f,t}) : residual.at({b,f,t})))
+                        fail("write() without the lookback", b, f, t, only_chunk.at({b,f,t}), r);
                 }
                 for (long s = 0; s < nu; s++) {
                     double y = 0.0, tol = 0.0;

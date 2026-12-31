@@ -12,7 +12,7 @@ namespace chimefrb {
 #endif
 
 
-// ChimeDequantizationKernel: turns one AssembledChunk's raw arrays into the (intensity,
+// ChimeDequantizationKernel: turns one MsgpackFile's raw arrays into the (intensity,
 // rfi_mask) pair the ported RFI chain runs on, on the GPU.
 //
 //   intensity[f,t] = (scales[ifc,itc] * scale) * data[f,t] + (offsets[ifc,itc] * scale)
@@ -30,17 +30,17 @@ namespace chimefrb {
 // channels of a coarse channel are missing together.) The intensity does not depend on this: every
 // sample gets its decoded value, missing or not.
 //
-// This is the GPU version of AssembledChunk::decode_intensity() with apply_rfimask=false, whose
+// This is the GPU version of MsgpackFile::decode_intensity() with apply_rfimask=false, whose
 // header comment is the reference for the semantics (e.g. the frequency ordering). The
 // intensity agrees BIT FOR BIT, since it is one fused multiply-add on both sides. The mask is
-// AssembledChunk::decode_weights(apply_rfimask=false), reduced to the coarse channels as above.
+// MsgpackFile::decode_weights(apply_rfimask=false), reduced to the coarse channels as above.
 // The kernel does not use the RFI mask that is saved in a data file. A caller who wants it can
 // AND it with the output, since the two have the same layout when the file's nrfifreq equals
 // nfreq_coarse (as in every file we have). Note the class name: pirate::GpuDequantizationKernel
 // is a different operation on a different data format.
 //
-// The kernel does NOT copy anything to the GPU. Its inputs are GPU arrays; getting a chunk
-// there is the caller's job.
+// The kernel does NOT copy anything to the GPU. Its inputs are GPU arrays; getting a file's
+// arrays there is the caller's job.
 //
 // See notes/chimefrb.md for the porting rules this class follows.
 
@@ -52,9 +52,9 @@ struct ChimeDequantizationKernel
     //
     // The last of those is nt_per_packet == 16 -- the number of time samples sharing one
     // (scale, offset) pair -- which the kernel requires and every file we have satisfies.
-    // AssembledChunk's parser accepts any value; only the kernels are specialized. Passing
+    // MsgpackFile's parser accepts any value; only the kernels are specialized. Passing
     // nt and nt_coarse separately, rather than deriving one from the other, is what lets the
-    // constructor say so when a caller's chunk has some other value.
+    // constructor say so when a caller's file has some other value.
     //
     // 'warps_per_block' is a performance knob, not a semantic one: it must not change the
     // result. Must be 4, 8, 16 or 32. See time_selected() before changing the default.
@@ -75,12 +75,12 @@ struct ChimeDequantizationKernel
     //
     //   intensity   shape (nfreq, nt), float32. Fully overwritten. PARTIALLY CONTIGUOUS: the
     //               time stride must be 1, but the frequency stride is free (>= nt), so a
-    //               caller can write into a column slice of a larger block -- which is the
-    //               point, since one chunk is a fraction of a pipeline block's time axis.
+    //               caller can write into a column slice of a larger array -- which is the
+    //               point, since one file is a fraction of a pipeline's chunk.
     //
     //   rfi_mask    shape (nfreq_coarse, nt/32), uint32. Fully overwritten. The time stride must
     //               be 1, but the frequency stride is free (>= nt/32), so this can be a window of
-    //               the mask of a larger block.
+    //               the mask of a larger array.
     //
     //   scales      shape (nfreq_coarse, nt_coarse), float32, fully contiguous. Read only.
     //   offsets     shape (nfreq_coarse, nt_coarse), float32, fully contiguous. Read only.
