@@ -299,8 +299,8 @@ config = DedispersionConfig.from_yaml('dedisperser_nosb.yml')
 ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True))
 ctx.allocate()
 # In time order. The arrays have nt_padded samples: a chunk and its postpadding.
-for (intensity, rfi_mask, t0) in chunks:
-    (ctx.beam_ids, ctx.t0) = ([beam_id], t0)
+for (ichunk, (intensity, rfi_mask, t0)) in enumerate(chunks):
+    (ctx.beam_ids, ctx.t0, ctx.ichunk) = ([beam_id], t0, ichunk)
     chain.launch(intensity, rfi_mask, ctx)
     var = ctx.get_global('channel_var')        # valid until the next launch
 ```

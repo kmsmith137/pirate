@@ -351,7 +351,7 @@ a time-reversed prelude (the data's first min(T, 2 x prelude_timescale), played 
 for the pipelines in `configs/chimefrb/` with a mask filler, whose prelude_timescale is 400 s), so that the filler's slow
 weights have settled when the data start; `--no-prelude` starts the whole search from zero at
 the first data chunk, as bonsai did.  With postpadding (`nt_postpadding` in the pipeline file, 0 in
-`pipeline_fake_bonsai_original.yml` and 1024 in the other two), the transforms see each chunk followed by the samples after
+`pipeline_fake_bonsai_original.yml` and 1024 in the other `pipeline_*.yml`), the transforms see each chunk followed by the samples after
 it, so the last chunk, which has none, is not searched: the run has one chunk fewer than the old
 pipeline's, its `files.txt` and `rfimask.npy` cover the searched chunks, and the manifest lists
 the last chunk's files (`inputs.files_without_postpadding`).  The manifest also has the pipeline and the dedispersion config, as yaml.  The run

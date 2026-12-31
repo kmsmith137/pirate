@@ -165,8 +165,8 @@ instead, but on CHIME's data that makes no difference: in the files we have, the
 of a coarse channel are always masked together, and the old chain ran its clippers and its
 bad-channel mask at 1024 channels too (`notes/chimefrb.tex`, the "Pirate notes" of sections
 2-5). The clippers need the mask at the resolution of the intensity (`nfreq == nfreq_coarse`), as
-in the old chain, where they all ran at 1024 channels; their constructors raise an exception
-otherwise.
+in the old chain, where they all ran at 1024 channels; otherwise their
+initialization raises an exception.
 
 **Chunks and postpadding.** A *chunk* is the pipeline's unit of time, as in the rest of pirate: `nt_unpadded` new
 samples, which is `time_samples_per_chunk` of the dedispersion file (4096 samples, or 4 data files, in our

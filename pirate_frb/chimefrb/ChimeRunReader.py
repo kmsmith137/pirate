@@ -182,10 +182,10 @@ class ChimeRunReader:
       with ``input_freq_descending=True``, as ChimeDedisperser's).
     - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees`` (int), ``dt_sample``, ``t0`` (float).
       ``nchunks`` is the run's, or fewer in a reader made by :meth:`first_chunks`.
-    - ``nt_postpadding`` (int) -- the samples after each chunk that the RFI chain saw (0 if the
-      manifest does not say, as in runs made before postpadding existed).
+    - ``nt_postpadding`` (int) -- the samples after each chunk that the RFI chain saw (0 if
+      the pipeline has no postpadding).
     - ``files_without_postpadding`` (list of str) -- the names of the selected files that were
-      not processed, since their chunk had no postpadding ([] if the manifest does not say).
+      not processed, since their chunk had no postpadding.
 
     """
 
@@ -210,11 +210,10 @@ class ChimeRunReader:
 
         self.has_prelude = (m.get('prelude') is not None)
         self.has_bonsai_diagnostics = (m['estimator'] is not None)
-        # A manifest without these two keys was written before there were pipelines with other weights than bonsai's.
-        self.has_group_sums = bool(m.get('has_group_sums', False))
-        self.has_nmsq = bool(m.get('has_nmsq', self.has_bonsai_diagnostics))
-        self.nt_postpadding = int(m.get('nt_postpadding', 0))
-        self.files_without_postpadding = list(m['inputs'].get('files_without_postpadding', []))
+        self.has_group_sums = bool(m['has_group_sums'])
+        self.has_nmsq = bool(m['has_nmsq'])
+        self.nt_postpadding = int(m['nt_postpadding'])
+        self.files_without_postpadding = list(m['inputs']['files_without_postpadding'])
 
         self.config = DedispersionConfig.from_yaml_string(m['inputs']['dd_config_yaml'])
         self.plan = DedispersionPlan(self.config, mega_ringbuf=False, gpu_kernels=False, input_freq_descending=True)
@@ -344,20 +343,15 @@ class ChimeRunReader:
         parts = ['pirate'] + self._config_names()
         parts += ['prelude' if self.has_prelude else 'no prelude', 'subbands' if (nsub > 1) else 'no subbands']
         parts += [f'postpadding {self.nt_postpadding}'] if self.nt_postpadding else []
-        parts += [f'seed {m["inputs"].get("seed", "?")}']
+        parts += [f'seed {m["inputs"]["seed"]}']
         return ', '.join(parts)
 
     def _config_names(self):
         """The names of the pipeline file and the dedispersion file, for :meth:`label`.
 
-        They are without directories. A run directory without ``inputs.pipeline_filenames`` was made by a
-        command line with the flag ``--config DEDISPERSION_YML``."""
-        inputs = self.manifest['inputs']
-        if 'pipeline_filenames' in inputs:
-            f = inputs['pipeline_filenames']
-            return [os.path.basename(f[role]) for role in ('pipeline', 'dedispersion') if f[role] is not None]
-        cmd = [str(x) for x in (inputs.get('command') or [])]
-        return [os.path.basename(cmd[i + 1]) for i in range(len(cmd) - 1) if (cmd[i] == '--config')]
+        They are without directories. A name is left out if ChimeOfflineDedisperser was not told it."""
+        f = self.manifest['inputs']['pipeline_filenames']
+        return [os.path.basename(f[role]) for role in ('pipeline', 'dedispersion') if f[role] is not None]
 
     def files(self):
         """The data files, in order (``files.txt``), as a list of str."""
@@ -601,18 +595,16 @@ class ChimeRunReader:
     def fits(self):
         """The spline fits of the run's chain (``manifest['fits']``).
 
-        A list with one dict per transform that has such a fit, in the order of the chain. None if the run
-        was made before they were recorded. The keys:
+        A list with one dict per transform that has such a fit, in the order of the chain. The keys:
 
         - ``class_name``, and ``nfreq``, the number of channels that it works on. (With 1024 channels, it is the detrender inside the
-          RFI removal.) Older runs don't have the key ``nfreq``;
-        - ``failed_chunks`` -- the chunks in which a fit has failed, so that the transform has treated the chunk as masked. (In older
-          runs, the classes GpuJointDetrender and WeightedJointDetrender did something else: see ``show_run``);
+          RFI removal.)
+        - ``failed_chunks`` -- the chunks in which a fit has failed, so that the transform has treated the chunk as masked;
         - ``flagged_chunks`` -- the chunks in which the solver has not converged (not every such fit counts as failed);
         - ``floored_channels`` -- per chunk, the number of channels whose variance is below the lower limit that the fit's
           weights have. None if the transform has no such limit;
         - ``prelude_failed``, ``prelude_flagged`` -- the numbers of such chunks in the prelude."""
-        return self.manifest.get('fits')
+        return self.manifest['fits']
 
     def steady_it0(self, itree):
         """The first steady output time of each DM row of ``coarse_snr``.

@@ -512,23 +512,18 @@ def _report_frontend(say, res, verbose):
                 f' {q[3]:.3f} (5th and 95th percentile {q[1]:.3f}, {q[2]:.3f})')
 
 
-# What two classes, which only older runs have, did after a failed fit.
-_OLD_FAILURES = {'GpuJointDetrender': 'the result of the failed fit was used', 'WeightedJointDetrender': 'the output is 0, but the RFI mask is unchanged'}
-
-
 def _report_fits(say, res):
     """The part of the front end about the spline fits (ChimeRunReader.fits())."""
-    say('  Spline fits: chunks in which a fit has failed (the chunk then counts as masked, unless the line says otherwise), and in which the solver has not converged; and'
+    say('  Spline fits: chunks in which a fit has failed (the chunk then counts as masked), and in which the solver has not converged; and'
         ' the channels below the lower limit of the variance, mean per chunk.')
     for r in res:
         fits = r['frontend']['fits']
         if not fits:
-            say(f'    {r["beam"]}: ' + ('not recorded' if (fits is None) else 'none'))
-        for x in fits or []:
+            say(f'    {r["beam"]}: none')
+        for x in fits:
             (bad, flagged) = (x['failed_chunks'], x['flagged_chunks'])
-            name = x['class_name'] + (f' ({x["nfreq"]} channels)' if ('nfreq' in x) else '')
-            bad_text = ranges_text(bad) + (f'; {_OLD_FAILURES[x["class_name"]]}' if (x['class_name'] in _OLD_FAILURES) else '')
-            say(f'    {r["beam"]}: {name}: failed in {len(bad)}' + (f' ({bad_text})' if bad else '')
+            name = f'{x["class_name"]} ({x["nfreq"]} channels)'
+            say(f'    {r["beam"]}: {name}: failed in {len(bad)}' + (f' ({ranges_text(bad)})' if bad else '')
                 + f', not converged in {len(flagged)}' + (f' ({ranges_text(flagged)})' if flagged else '') + f' of {r["nchunks"]} chunks'
                 + f' (prelude: {x["prelude_failed"]}, {x["prelude_flagged"]})'
                 + (f'; {np.mean(x["floored_channels"]):.1f} channels' if x['floored_channels'] else ''))

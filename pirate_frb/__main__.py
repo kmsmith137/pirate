@@ -2355,8 +2355,7 @@ Each section gives the totals over beams first, then a line per beam:
     every tree's coarse cells nest), the data, and for pirate with postpadding, the files not
     processed (the last chunk, which has no data after it);
   - cost, from the manifest: pirate's wall time of the prelude and of the data, per chunk against
-    the chunk's duration, the running estimator's time per chunk, GPU memory and disk; bonsai's
-    wall time, time per chunk and peak RSS;
+    the chunk's duration, GPU memory and disk; bonsai's wall time, time per chunk and peak RSS;
   - the front end: the percentage of mask samples that the RFI chain masks (rfimask.npy), and for
     pirate, the chunks where its mask differs from the one saved in the files, the chunks in which a
     spline fit failed or did not converge, and with a CautiousSnrmapWeights, how N_out changes;
