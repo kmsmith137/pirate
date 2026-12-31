@@ -13,19 +13,19 @@ and its GPU kernels are in {\tt JointSplineFitKernels.cu}. The function {\tt joi
 
 {\bf Input.} Each beam has its own fit. It covers a {\em window} of $N_w$ time samples (\S\ref{sec:jd_window}), and uses three arrays:
 \begin{itemize}
-\item the data $d_{ft}$, for $N_f$ frequency channels;
-\item the RFI mask $M_{ft}$, which is 1 at the samples that are kept, and 0 at the others. It has a lower resolution in frequency: there are $N_r$
- mask channels, and each one covers $R_F = N_f/N_r$ consecutive frequency channels. ($R_F$ is 16 or 1.) In the equations, $M_{ft}$ is
- the mask after expanding it to $N_f$ channels;
-\item the weights $W_{ft} \ge 0$, one value for each channel and vbin (32 time samples). They are optional. Without weights, $W = 1$.
+\item the data $d_{Ft}$, for $N_{\rm freq}$ frequency channels;
+\item the RFI mask $M_{Ft}$, which is 1 at the samples that are kept, and 0 at the others. It has a lower resolution in frequency: there are $N_r$
+ mask channels, and each one covers $R_f = N_{\rm freq}/N_r$ consecutive frequency channels. ($R_f$ is 16 or 1.) In the equations, $M_{Ft}$ is
+ the mask after expanding it to $N_{\rm freq}$ channels;
+\item the weights $W_{Ft} \ge 0$, one value for each channel and vbin (32 time samples). They are optional. Without weights, $W = 1$.
 \end{itemize}
 
-{\bf The fit} is that of \S\ref{sec:proj_splines}, with $X = MW$. So it finds the coefficients $a_{fj}$ and $b_{tk}$ of the splines that minimize
+{\bf The fit} is that of \S\ref{sec:proj_splines}, with $X = MW$. So it finds the coefficients $a_{Fj}$ and $b_{tk}$ of the splines that minimize
 \begin{equation}
-\sum_{ft} M_{ft} W_{ft} \bigg( d_{ft} - \sum_j a_{fj}\, \psi_j(t) - \sum_k b_{tk}\, \phi_k(f) \bigg)^2 .
+\sum_{Ft} M_{Ft} W_{Ft} \bigg( d_{Ft} - \sum_j a_{Fj}\, \psi_j(t) - \sum_k b_{tk}\, \phi_k(F) \bigg)^2 .
 \label{eq:jd_chi2}
 \end{equation}
-A sample is {\em good} if the mask keeps it ($M_{ft} = 1$), and its weight is positive ($W_{ft} > 0$). Only good samples are used. The data may
+A sample is {\em good} if the mask keeps it ($M_{Ft} = 1$), and its weight is positive ($W_{Ft} > 0$). Only good samples are used. The data may
 have any value at the others, even NaN.
 
 Every good sample couples the coefficients of its channel to those of its time sample. So all coefficients
@@ -33,8 +33,8 @@ are coupled (472,000 for CHIME), and we need an iterative solver (\S\ref{sec:jd_
 
 {\bf Output.} The data are replaced by
 \begin{equation}
-x_{ft} = s_{ft} \times \begin{cases} d_{ft} - \mbox{fit}_{ft} & \mbox{at good samples} \\
-\mbox{simulated noise of variance $V^{\rm fill}_{ft}$} & \mbox{at bad samples} \end{cases}
+x_{Ft} = s_{Ft} \times \begin{cases} d_{Ft} - \mbox{fit}_{Ft} & \mbox{at good samples} \\
+\mbox{simulated noise of variance $V^{\rm fill}_{Ft}$} & \mbox{at bad samples} \end{cases}
 \label{eq:jd_output}
 \end{equation}
 where ``fit'' is the sum of the splines. The scale $s$ and the variance $V^{\rm fill}$ have one value per channel and vbin. If they are not given, then
@@ -42,11 +42,11 @@ $s = 1$ and $V^{\rm fill} = 0$. For example, $s = W$ gives $x = MW D_{MW}\, d$. 
 \begin{itemize}
 \item {\em Noise in the fit.} The splines can be fitted to $d + n''$, where $n''$ is simulated noise with a given variance. The output is
  still $d$ minus the fit, without $n''$. This is what the mask filling needs, see Eq.\ (\ref{eq:proj_z2}).
-\item {\em Sum of squares.} The data don't change. Instead, $(d_{ft} - \mbox{fit}_{ft})^2$ is summed over the good samples of each vbin.
+\item {\em Sum of squares.} The data don't change. Instead, $(d_{Ft} - \mbox{fit}_{Ft})^2$ is summed over the good samples of each vbin.
 \end{itemize}
 
 {\bf The fits that we make.} A detrender makes one to three fits, one after the other. Each fit works on the output of the one before. After the mask
-has been filled, the next fit ignores it: then every sample with $W_{ft} > 0$ is good. ``Joint'' is the fit above. ``Sequential'' means the time
+has been filled, the next fit ignores it: then every sample with $W_{Ft} > 0$ is good. ``Joint'' is the fit above. ``Sequential'' means the time
 splines first, then the frequency splines (\S\ref{sec:jd_sequential}). $\hat N$ is an estimate of the noise variance with a lower limit (\S\ref{app:reg}).
 \begin{center}
 \small
@@ -77,16 +77,16 @@ tolerance, or before (\S\ref{sec:jd_stop}). \S\ref{sec:jd_validation} says how a
 \toprule
 symbol & name in the code & meaning & CHIME \\
 \midrule
-$N_f$ & {\tt nfreq} & frequency channels & 16384 (or 1024) \\
+$N_{\rm freq}$ & {\tt nfreq} & frequency channels & 16384 (or 1024) \\
 $N_r$ & {\tt nfreq\_coarse} & mask channels & 1024 \\
 $N_u$ & {\tt nt\_unpadded} & time samples per chunk & 4096 (4.03 seconds) \\
 $N_p$ & {\tt nt\_postpadding} & time samples of postpadding & 1024 \\
-$h$ & {\tt nt\_node} & node spacing of the time splines, in samples & 512 \\
+$N_h$ & {\tt nt\_node} & node spacing of the time splines, in samples & 512 \\
 $J_f$ & {\tt nfreq\_intervals} & intervals of the frequency splines & 6 \\
 \bottomrule
 \end{tabular}
 \end{center}
-($N_f = 1024$ is for the detrender inside the RFI removal.) With these values, the window has $N_w = 5632$ samples and $J_t = 11$ time intervals. There are $N_a = 24$ time
+($N_{\rm freq} = 1024$ is for the detrender inside the RFI removal.) With these values, the window has $N_w = 5632$ samples and $J_t = 11$ time intervals. There are $N_a = 24$ time
 coefficients per channel and $N_b = 14$ frequency coefficients per time sample: at 16384 channels, $393{,}216$ and $78{,}848$ in total.
 
 \subsection{The fit window and the persistent state}
@@ -104,7 +104,7 @@ coefficients per channel and $N_b = 14$ frequency coefficients per time sample: 
 }
 \win{0}{1.05}{$n$}
 \win{4096}{0}{$n+1$}
-\node[above] at (-256,1.55) {lookback, $h = 512$};
+\node[above] at (-256,1.55) {lookback, $N_h = 512$};
 \node[above] at (4608,1.55) {postpadding, $N_p = 1024$};
 \draw[dashed, gray] (4096,1.55) -- (4096,-0.15);
 \draw[-{Stealth}] (-512,-0.4) -- (9216,-0.4) node[pos=0.5,below] {time};
@@ -114,24 +114,25 @@ is the beginning of chunk $n+1$, and the lookback of chunk $n+1$ is the end of c
 \label{fig:jd_window}
 \end{figure}
 
-{\bf The window} (Fig.\ \ref{fig:jd_window}). The data arrive in chunks of $N_u$ time samples. A transform gets a {\em padded} array: the chunk
-itself, then the first $N_p$ samples of the next one (the {\em postpadding}). The fit also uses the $h$ samples before the chunk
-(the {\em lookback}), which the transform has saved in its previous launch. So the window has $N_w = h + N_u + N_p$ samples. The output is written on
+{\bf The window} (Fig.\ \ref{fig:jd_window}). The data arrive in chunks of $N_u$ time samples. (This is the same number as $N_{\rm time}$ in
+the sections on dedispersion. The subscript stands for ``unpadded''.) A transform gets a {\em padded} array: the chunk
+itself, then the first $N_p$ samples of the next one (the {\em postpadding}). The fit also uses the $N_h$ samples before the chunk
+(the {\em lookback}), which the transform has saved in its previous launch. So the window has $N_w = N_h + N_u + N_p$ samples. The output is written on
 the whole padded array. But its postpadding is not final, since these samples come again in the next chunk.
 
 {\bf Why there are samples on both sides.} The ends of a window are free ends of the splines, where the fit is poorly constrained. In a 1-d test
 without a mask (exact), we took the variance of a sum of 64 samples, relative to a fit of the whole stream. Near the start of a window without a
 lookback, it drops to 0.27. If the value and the slope at the first node are kept from the previous fit instead, it is 0.93--1.24. With a
-lookback of 512 samples, it is 0.987--1.000. The postpadding does the same at the other end. This is why the code requires $N_p \ge h$.
+lookback of 512 samples, it is 0.987--1.000. The postpadding does the same at the other end. This is why the code requires $N_p \ge N_h$.
 
 {\bf The persistent state} of a transform consists of arrays that keep their contents from launch to launch. For the fit, it has the raw data
-of the next lookback: the {\em input} of the present launch (intensity and mask) at the last $h$ samples of the chunk. For CHIME, this
+of the next lookback: the {\em input} of the present launch (intensity and mask) at the last $N_h$ samples of the chunk. For CHIME, this
 is 33.6 MB per beam. It is saved at the start of a launch, before anything overwrites the intensity.
 
 {\em Why the raw data?} The data enter the fit only through the sums
 \begin{equation}
-u_{fj} = \sum_t X_{ft}\, \psi_j(t)\, d_{ft} \quad (u = A_t^T X d), \qquad
-v_{tk} = \sum_f X_{ft}\, \phi_k(f)\, d_{ft} \quad (v = A_f^T X d) .
+u_{Fj} = \sum_t X_{Ft}\, \psi_j(t)\, d_{Ft} \quad (u = A_t^T X d), \qquad
+v_{tk} = \sum_F X_{Ft}\, \phi_k(F)\, d_{Ft} \quad (v = A_f^T X d) .
 \label{eq:jd_uv}
 \end{equation}
 In the lookback, only 4 of the functions $\psi_j$ are nonzero. So one could save the lookback's part of $u$ and $v$, which is about 100
@@ -154,13 +155,13 @@ Minimizing (\ref{eq:jd_chi2}) over the coefficients gives
 \end{equation}
 with $u$ and $v$ from (\ref{eq:jd_uv}), and
 \begin{align}
-(G_a)_{f;\,ji} &= \sum_t X_{ft}\, \psi_j(t)\, \psi_i(t) && \mbox{per channel: $N_f$ blocks of $N_a \times N_a$,} \nn \\
-(G_b)_{t;\,kl} &= \sum_f X_{ft}\, \phi_k(f)\, \phi_l(f) && \mbox{per time sample: $N_w$ blocks of $N_b \times N_b$,} \nn \\
-C_{(f,j),(t,k)} &= X_{ft}\, \psi_j(t)\, \phi_k(f) && \mbox{the coupling.}
+(G_a)_{F;\,ji} &= \sum_t X_{Ft}\, \psi_j(t)\, \psi_i(t) && \mbox{per channel: $N_{\rm freq}$ blocks of $N_a \times N_a$,} \nn \\
+(G_b)_{t;\,kl} &= \sum_F X_{Ft}\, \phi_k(F)\, \phi_l(F) && \mbox{per time sample: $N_w$ blocks of $N_b \times N_b$,} \nn \\
+C_{(F,j),(t,k)} &= X_{Ft}\, \psi_j(t)\, \phi_k(F) && \mbox{the coupling.}
 \label{eq:jd_blocks}
 \end{align}
 In $G_a$ and $G_b$, only matrix elements within 3 of the diagonal are nonzero, because only the four functions of one interval overlap. So both
-are cheap to factor. The coupling $C$ is the expensive part: it connects every channel to every time sample where $X_{ft} \ne 0$.
+are cheap to factor. The coupling $C$ is the expensive part: it connects every channel to every time sample where $X_{Ft} \ne 0$.
 
 {\bf Two projections.} The time fit alone (each channel separately), and the frequency fit alone (each time sample separately), are the
 projections of (\ref{eq:proj_tf}),
@@ -268,7 +269,7 @@ d - A_t a - A_f z = D_X^{(f)} D_X^{(t)}\, d .
 For a sequential fit, the kernels stop there, and use $z$ in place of $b$ in the output. Compared to the joint fit:
 \begin{itemize}
 \item It has no iterations, and cannot fail.
-\item If the weights are separable, $X_{ft} = m_f n_t$, then it is the same. ($B_X^{(t)}$ and $B_X^{(f)}$ commute, all nonzero eigenvalues in Proposition~A are 1, and CG would
+\item If the weights are separable, $X_{Ft} = m_F n_t$, then it is the same. ($B_X^{(t)}$ and $B_X^{(f)}$ commute, all nonzero eigenvalues in Proposition~A are 1, and CG would
  converge in one iteration.)
 \item Otherwise, it removes time splines exactly, since $D_X^{(t)} A_t a$ is 0 at good samples, but a part of the frequency splines is left.
 \item The weighted output $X D_X^{(f)} D_X^{(t)} d$ is orthogonal to all frequency splines, at every time sample by Lemma~1(c) in \S\ref{sec:proj_def}. For example, its sum over
@@ -404,7 +405,7 @@ name & value & meaning \\
 \end{tabular}
 \end{center}
 
-{\bf The tolerance.} $S$ has many null directions: the products $\phi_k(f)\,\psi_j(t)$, which belong to both families. In exact arithmetic, CG never moves
+{\bf The tolerance.} $S$ has many null directions: the products $\phi_k(F)\,\psi_j(t)$, which belong to both families. In exact arithmetic, CG never moves
 along them. But in float32, $r$ consists mostly of rounding errors after some iterations, when $\rho$ is about $10^{-5}$. Then the direction $p$ has large parts in the null
 space, $p^T S p$ becomes tiny, the step $\alpha$ explodes, and $a$ and $b$ get huge parts that should cancel, but don't in float32. For example, in simulated data with an
 ordinary mask, the error of the output is $2\times10^{-6}$ of the noise rms after 2 iterations, and would be $3\times10^{-4}$ after 5. So {\em CG must stop in time, not for speed, but to be
@@ -473,18 +474,18 @@ other interval have the weight 0. Within a row, the frequency splines are always
 one interval. Groups without a good sample in the window have no row. (About half of CHIME's channels are always masked, and cost no time in the solver.) In time, the kernels
 work with tiles of 16 samples, in which the weights are constant.
 
-{\bf Why the mask has a lower resolution.} With $R_F = 16$, a group has only one mask channel. So within a tile of 16
-channels $\times$ 16 samples, the weighting is a product, $X_{ft} = M_t W_f$, and the multiplication by $C$ factorizes:
+{\bf Why the mask has a lower resolution.} With $R_f = 16$, a group has only one mask channel. So within a tile of 16
+channels $\times$ 16 samples, the weighting is a product, $X_{Ft} = M_t W_F$, and the multiplication by $C$ factorizes:
 \begin{equation}
-(Cb)_{fj} = \sum_{\rm tiles} W_{f} \sum_k \phi_k(f) \Big[\sum_{t \in {\rm tile}} M_{t}\, \psi_j(t)\, b_{tk}\Big] .
+(Cb)_{Fj} = \sum_{\rm tiles} W_{F} \sum_k \phi_k(F) \Big[\sum_{t \in {\rm tile}} M_{t}\, \psi_j(t)\, b_{tk}\Big] .
 \label{eq:jd_tile}
 \end{equation}
-The bracket is shared by the 16 channels of the group. For $C^T$, it is the same in reverse. With $R_F = 1$ (inside the RFI removal,
+The bracket is shared by the 16 channels of the group. For $C^T$, it is the same in reverse. With $R_f = 1$ (inside the RFI removal,
 where there are only 1024 channels), every channel has its own mask, and there are simpler kernels that loop over channels or samples.
 
-{\bf Rules for the sizes.} They come from this layout, and the code checks them. $R_F$ is 16 or 1. $N_f$ is a multiple of 16. $1 \le J_f \le 7$ and $N_f \ge 16 J_f$, so
-that a group contains at most one frequency node. $h$ is 32, 64 or a multiple of
-128. $N_u$ and $N_p$ are multiples of $h$, $N_p \ge h$, and the window has at most 15 time intervals.
+{\bf Rules for the sizes.} They come from this layout, and the code checks them. $R_f$ is 16 or 1. $N_{\rm freq}$ is a multiple of 16. $1 \le J_f \le 7$ and $N_{\rm freq} \ge 16 J_f$, so
+that a group contains at most one frequency node. $N_h$ is 32, 64 or a multiple of
+128. $N_u$ and $N_p$ are multiples of $N_h$, $N_p \ge N_h$, and the window has at most 15 time intervals.
 
 {\bf The launch sequence.} The first line runs once per launch of a transform, and the last one at its end. The others are repeated for each fit.
 \begin{center}

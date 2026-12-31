@@ -18,7 +18,7 @@ tested against.
 
 {\bf Which dedisperser?} There is one version for the CPU, which runs the reference dedisperser, and one for the GPU. The GPU version
 runs the same kernels as the real-time search, except for the last one. There, the kernel {\tt CoalescedDdKernel2} does both the second stage of dedispersion and
-the peak-finding, and the array $y_{dmp}$ is never written. The sweep has two kernels in its place: {\tt
+the peak-finding, and the array $y_{d_{\rm hi} m p}$ is never written. The sweep has two kernels in its place: {\tt
 GpuSbDedispersionKernel}, and {\tt GpuPfSquare} for the sum of the squares. ({\tt GpuDedisperser} has its own test against the reference dedisperser.)
 
 Besides the parameters of \S\ref{ssec:variance_map_setup}, we will need the max peak-finding kernel

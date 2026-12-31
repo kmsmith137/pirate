@@ -463,23 +463,23 @@ switches on a lag jump at every second boundary (odd $f$), the next bit at every
 The lag difference between two tree-freq channels is the number of active marks between them.
 
 {\bf Which lags?} In (\ref{eq:lr_Tfree}), $\lambda_f - \lambda_{f'}$ seems to depend on the subband. Subband $n$ has its own
-dedispersion, of rank $c_n$. If $a$ is its first channel, and $d$ the delay across the subband, then $\lambda_f = L_{c_n}(f-a, d)$ up to a
-constant. The corresponding delay across the full band is $\delta = 2^{r_{\rm top} - c_n} \, d$. But we may use the lags of the full
+dedispersion, of rank $c_n$. If $a$ is its first channel, and $d_{\rm sub}$ the delay across the subband, then $\lambda_f = L_{c_n}(f-a, d_{\rm sub})$ up to a
+constant. The corresponding delay across the full band is $\delta = 2^{r_{\rm top} - c_n} \, d_{\rm sub}$. But we may use the lags of the full
 band for all subbands:
 
-{\bf Proposition L3.} {\em If $d$ is even, then for all $f, f'$ in subband $n$,}
+{\bf Proposition L3.} {\em If $d_{\rm sub}$ is even, then for all $f, f'$ in subband $n$,}
 \begin{equation}
-L_{c_n}(f-a, \, d) - L_{c_n}(f'-a, \, d) \;=\; L_{r_{\rm top}}(f, \, \delta) - L_{r_{\rm top}}(f', \, \delta) .
+L_{c_n}(f-a, \, d_{\rm sub}) - L_{c_n}(f'-a, \, d_{\rm sub}) \;=\; L_{r_{\rm top}}(f, \, \delta) - L_{r_{\rm top}}(f', \, \delta) .
 \label{eq:lr_samelags}
 \end{equation}
 
 {\em Proof.} We compare the jumps at a boundary $f$ inside the subband. Let $s$ and $s'$ be the number of zeros at the end of $f$ and of
-$f-a$. By Lemma L2, the jump on the right is bit $r_{\rm top}-1-s$ of $\delta$, which is bit $c_n-1-s$ of $d$ (or 0, if this number is
-negative). The jump on the left is bit $c_n-1-s'$ of $d$. A subband starts at a multiple of $2^{c_n-1}$, so $s = s'$, except perhaps
-at its midpoint $f = a + 2^{c_n-1}$. There, $s' = c_n - 1$, and the jump on the left is bit 0 of $d$, which is 0. On the right, $s \ge
-c_n-1$, and the jump is bit 0 of $d$, or 0. $\square$
+$f-a$. By Lemma L2, the jump on the right is bit $r_{\rm top}-1-s$ of $\delta$, which is bit $c_n-1-s$ of $d_{\rm sub}$ (or 0, if this number is
+negative). The jump on the left is bit $c_n-1-s'$ of $d_{\rm sub}$. A subband starts at a multiple of $2^{c_n-1}$, so $s = s'$, except perhaps
+at its midpoint $f = a + 2^{c_n-1}$. There, $s' = c_n - 1$, and the jump on the left is bit 0 of $d_{\rm sub}$, which is 0. On the right, $s \ge
+c_n-1$, and the jump is bit 0 of $d_{\rm sub}$, or 0. $\square$
 
-At the first delay of a cell, $\delta = 64 \, d_c$, and $d$ is even, because every subband has at least $1/16$ of the tree-freq channels.
+At the first delay of a cell, $\delta = 64 \, d_c$, and $d_{\rm sub}$ is even, because every subband has at least $1/16$ of the tree-freq channels.
 So one table is enough for all subbands. It is also enough for all $\gamma$: a tree with $\gamma > 0$ does the same dedispersion, on
 downsampled data, and keeps the upper half of the delays (Proposition 2, \S\ref{ssec:restriction_ds}).
 
@@ -804,23 +804,23 @@ if any of the $2^e$ cells in (\ref{eq:lr_et}) is. In 12 hours of CHIME data, 103
 The derivation assumed independent channels. CHIME's channelizer correlates the channels $F$ and
 $F+16$, which have the same position in neighboring coarse channels, by up to 19\%. This raises the variance by up to 9\%, much more than the typical error of the map. So there is an optional correction (the argument {\tt channel\_correlation}).
 
-Let $\rho_F$ be the correlation coefficient of $F$ and $F+16$ (16 numbers, periodic in $F$). A pair of channels adds to the output
-variance twice their covariance, $\rho_F \sqrt{v_F \, v_{F+16}}$, times the overlap of the two responses, which is
-$2^{-c_n} A_p[\ell]$ if the lags differ by $\ell$. (This neglects the lags inside a channel.) We compute the ratio $s$ of the variances
+Let $\kappa_F$ be the correlation coefficient of $F$ and $F+16$ (16 numbers, periodic in $F$). A pair of channels adds to the output
+variance twice their covariance, $\kappa_F \sqrt{v_F \, v_{F+16}}$, times the overlap of the two responses, which is
+$2^{-c_n} A_p[\ell]$ if the lags differ by $\ell$. (This neglects the lags inside a channel.) We compute the ratio $c_\beta$ of the variances
 with and without these terms, for the case without a detrender, and
 assume that the detrender removes the same fraction of both. With a third array in the noise state,
 \begin{equation}
-{\cal K}_j \;=\; \sum_F g_{j,F+8} \; \rho_F \, \sqrt{v_F \, v_{F+16}} , \hspace{1.2cm}
-s_{d_c n p} \;=\; 1 \;+\; \frac{2 \, \sum_{j \in n} A_p[\ell'_{d_c j}] \; {\cal K}_j}{\|h_p\|^2 \,
+{\cal K}_j \;=\; \sum_F g_{j,F+8} \; \kappa_F \, \sqrt{v_F \, v_{F+16}} , \hspace{1.2cm}
+c_\beta \;=\; 1 \;+\; \frac{2 \, \sum_{j \in n} A_p[\ell'_{d_c j}] \; {\cal K}_j}{\|h_p\|^2 \,
   \sum_{j \in n} {\cal V}_j} ,
 \label{eq:lr_corr}
 \end{equation}
-and $\hat y_{\gamma d_c n p}$ is multiplied by $s_{d_c n p}$. A pair is counted in the group of the
+and $\hat y_{\gamma d_c n p}$ is multiplied by $c_\beta$, which depends on $\beta = (d_c,n,p)$, but not on $\gamma$. A pair is counted in the group of the
 channel halfway between the two. $\ell'_{d_c j}$ is the lag difference between $F$ and $F+16$:
 $64 \, (d_c + \frac12) / N_{\rm tree}$ times their distance in tree-freq channels, averaged over the
-group with weights $|\rho_F|$. ($A_p$ is interpolated linearly, and $2 A_p / \|h_p\|^2$ is the attribute {\tt pair\_acf}.) The {\tt
+group with weights $|\kappa_F|$. ($A_p$ is interpolated linearly, and $2 A_p / \|h_p\|^2$ is the attribute {\tt pair\_acf}.) The {\tt
 cautious} pipeline uses this factor. The
-$\rho_F$ are a property of the telescope. The current values were measured in one beam.
+$\kappa_F$ are a property of the telescope. The current values were measured in one beam.
 
 A detail for the flag: since a pair is counted in the group of the channel between $F$ and $F+16$,
 one channel with $v_F = \infty$ can spoil ${\cal K}_j$ in a group whose ${\cal V}_j$ is finite. So
@@ -943,7 +943,7 @@ occurs for the longest kernel at DM 26--53, where the detrender removes most of 
 that the guard is large compared to what is left.
 
 {\bf Real data.} In 12 beams of CHIME data, the measured variances are 0.3--0.9\% above the exact
-map times the factor $s$, in all ranges of DM above 26. Without $s$, the excess is up to 6.6\%.
+map times the factor $c_\beta$, in all ranges of DM above 26. Without $c_\beta$, the excess is up to 6.6\%.
 
 {\bf Cost.} The tables take 3 s to compute (8 CPU threads, no GPU) and 170 MB. Applying them to 200
 constant noise states takes 22 ms on one L40S, or 38 ms with the factor for correlated channels. For CHORD ({\tt chord\_sb2\_et.yml}, with the same

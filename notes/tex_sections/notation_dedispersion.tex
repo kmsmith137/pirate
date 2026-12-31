@@ -21,7 +21,7 @@ $\LDS(r',\gamma)$ & lagged downsampling kernel, $\LAG[2^{r'}-1-f'] \circ \LS \ci
 
 \notationtable{Tree gridding and tree dedispersion.}{
 $N_{\rm freq}$, $F$ & number of input frequency channels; channel index (in \S\ref{ssec:subband_extraction}, $F$ is a coarse-freq index, $0 \le F < 2^R$) & \ref{sec:gridding} \\
-$N_{\rm time}$, $t$ & number of time samples (per chunk, in the real-time system); time index, the arrival time at the highest tree-freq & \ref{sec:gridding}, \ref{sec:tree_dedispersion} \\
+$N_{\rm time}$, $t$ & number of time samples (per chunk, in the real-time system: {\tt nt\_in}); time index, the arrival time at the highest tree-freq & \ref{sec:gridding}, \ref{sec:tree_dedispersion} \\
 $r$, $N_{\rm tree}$ & tree rank; number of tree-freq channels, $2^r$ & \ref{sec:gridding} \\
 $f$ & tree-freq index, $0 \le f < 2^r$, where $f=0$ is the {\em highest} radio frequency; or a coarse-freq index, for blocks of tree-freq channels & \ref{sec:gridding}, \ref{sec:tree_dedispersion} \\
 $d$ & delay (or DM) index: delay across the band (or coarse-freq channel), in time samples & \ref{sec:tree_dedispersion} \\
@@ -43,7 +43,7 @@ $T$, $T_0$, $T_1$ & time lags which refer a subband's arrival time to the highes
 }
 
 \notationtable{Peak-finding.}{
-$W_{\rm max}$ & {\tt max\_kernel\_width}, a power of two & \ref{sssec:pf_kernels} \\
+$W_{\rm max}$ & {\tt max\_width}, a power of two & \ref{sssec:pf_kernels} \\
 $P$, $p$ & number of peak-finding profiles, $3 \log_2 W_{\rm max} + 1$; profile index, $p = 3\lambda+q$ & \ref{sssec:pf_kernels} \\
 $\Lambda$, $\lambda$ & number of peak-finding levels, $\log_2 W_{\rm max}$; level index & \ref{sssec:pf_kernels} \\
 $b_\lambda[t]$ & unnormalized running boxcar sum of width $2^\lambda$ & \ref{sssec:pf_kernels} \\
@@ -56,7 +56,6 @@ $K$, $\mu$ & number of extra DM bits which are max-ed over in peak-finding; thei
 $\gamma$, $\gamma_{\rm max}$ & primary tree index (input is time-downsampled by $2^\gamma$); its largest value & \ref{sec:downsampled_early}, \ref{ssec:lagged_downsampler} \\
 $e$ & early trigger level: the tree searches the first $2^{r-e}$ tree-freqs & \ref{sec:downsampled_early} \\
 $r_{\rm top}$ & {\tt toplevel\_tree\_rank}, the rank of the $\gamma=e=0$ tree & \ref{sssec:output_params} \\
-$T_{\rm in}$ & {\tt nt\_in}, input time samples per chunk & \ref{sssec:output_params} \\
 $T_{\rm ds}$, $D_{\rm ds}$ & {\tt time\_downsampling}, {\tt dm\_downsampling}: coarse-graining factors in peak-finding, with $D_{\rm ds} = 2^{R+K}$ & \ref{sssec:output_params} \\
 $d_{\rm min}$, $d_{\rm max}$ & full-band delay range searched by a tree, in time samples before downsampling & \ref{sssec:output_shapes} \\
 {\tt ndm\_out}, {\tt nt\_out} & shape of the {\tt coarse\_snr} and {\tt argmax\_token} arrays & \ref{sssec:output_shapes} \\

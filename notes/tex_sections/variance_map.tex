@@ -26,9 +26,10 @@ $(2^{r-R}, M, P, N_{\rm time}/2^\gamma)$ array.
 Assume that each element of the input $(N_{\rm freq}, N_{\rm time})$ array is an independent
 mean-zero Gaussian with known variance $v_F$ which depends on frequency channel
 $0 \le F < N_{\rm freq}$ but not time.
-Then, after dedispersion reaches steady state, the variance of the output array $y_{dmp}$
-depends on $0 \le d < 2^{r-R}$, $0 \le m < M$, $0 \le p < P$, but not time.
-We sometimes ``flatten'' the indices $(d,m,p)$ to a single index $0 \le \alpha < 2^{r-R}MP$.
+Then, after dedispersion reaches steady state, the variance of the output array $y_{d_{\rm hi} m p}$
+depends on $0 \le d_{\rm hi} < 2^{r-R}$, $0 \le m < M$, $0 \le p < P$, but not time.
+(The coarse DM $d_{\rm hi}$ and the multiplet $m$ are those of \S\ref{sssec:subbanded_dedispersion}.)
+We sometimes ``flatten'' the indices $(d_{\rm hi},m,p)$ to a single index $0 \le \alpha < 2^{r-R}MP$.
 Since $L$ is linear, the output variance $y_\alpha$ is linear in the input variance $v_F$:
 \begin{equation}
 y_\alpha = \sum_F A_{\alpha F} v_F  \label{eq:variance_map_def}
@@ -384,22 +385,22 @@ dropping $s^2$ is silently wrong exactly where the single-leg cases fire.
 \label{ssec:avar_map_indices}
 
 So far we have suppressed subbands. Reinstating them, the output of a tree is indexed by a
-multiplet $0 \le m < M$ and a coarse DM $0 \le d < 2^{r-R}$, and a multiplet is a
-(subband, fine DM) pair: subband $0 \le n < N$ has a level $l_n$, occupies $2^{l_n}$ consecutive
+multiplet $0 \le m < M$ and a coarse DM $0 \le d_{\rm hi} < 2^{r-R}$, and a multiplet is a
+(subband, fine DM $d_{\rm lo}$) pair: subband $0 \le n < N$ has a level $l_n$, occupies $2^{l_n}$ consecutive
 multiplets starting at $m_{\rm base}(n)$, and spans $2^{c_n}$ tree-freq channels with
 $c_n \equiv r - R + l_n$ (\S\ref{sec:subband_search}). So
 \begin{equation}
-m = m_{\rm base}(n) + e, \hspace{1.2cm} 0 \le e < 2^{l_n}
+m = m_{\rm base}(n) + d_{\rm lo}, \hspace{1.2cm} 0 \le d_{\rm lo} < 2^{l_n}
 \end{equation}
 and the flattened row index of \S\ref{ssec:variance_map_setup} is
-$\alpha = (d M + m) P + p$.
+$\alpha = (d_{\rm hi} M + m) P + p$.
 
 The delay bits of \S\ref{sec:avar_dbits} refer to a subband's own dedispersion tree, which has
 depth $c_n$, not $r$. Rows coming from subbands of {\em different} levels have to be stored in a
 common labelling, and the one the code uses is {\bf level $r$}: the level-$r$ delay index of the
-output element $(d, m, p)$ with $m = m_{\rm base}(n) + e$ is
+output element $(d_{\rm hi}, m, p)$ with $m = m_{\rm base}(n) + d_{\rm lo}$ is
 \begin{equation}
-d_{\rm full} = (d \ll R) \; | \; (e \ll (R - l_n))
+d_{\rm full} = (d_{\rm hi} \ll R) \; | \; (d_{\rm lo} \ll (R - l_n))
   \label{eq:df_dfull}
 \end{equation}
 Lifting a tile from its own level $c_n$ to level $r$ is $r - c_n = R - l_n$ single-leg
@@ -497,13 +498,13 @@ channels $F_j$ within one group are distinct -- a property of the plan, which th
 checks in its debug mode -- and every (channel, subband) pair belongs to exactly one entry.
 
 {\bf These rows are the base tree's map $A_0$, exactly.} The {\em lift} turns any array $X$
-indexed like one stored row into a vector over the rows $\alpha = (d, m, p)$ of $A_0$: for each
-subband $n$ served by group $g$ and each multiplet $m = m_{\rm base}(n) + e$ of it, the level-$r$
+indexed like one stored row into a vector over the rows $\alpha = (d_{\rm hi}, m, p)$ of $A_0$: for each
+subband $n$ served by group $g$ and each multiplet $m = m_{\rm base}(n) + d_{\rm lo}$ of it, the level-$r$
 index $d_{\rm full}$ of Eq.\ (\ref{eq:df_dfull}) is mapped through the group's {\tt dbits} to a
 stored delay row, and the result is multiplied by $2^{R-l_n}$ to undo
 Eq.\ (\ref{eq:df_levelr}):
 \begin{equation}
-{\rm lift}_g(X)\big[ (d, \, m_{\rm base}(n) + e, \, p) \big]
+{\rm lift}_g(X)\big[ (d_{\rm hi}, \, m_{\rm base}(n) + d_{\rm lo}, \, p) \big]
   = 2^{R-l_n} \; X\big[ d_{\rm full}|_{\tt dbits}, \, p \big]
   \label{eq:df_lift}
 \end{equation}
@@ -556,8 +557,8 @@ of a tree's weights array covers the fine rows with coarse DM in an aligned dyad
 $[d_c 2^{L-R}, (d_c+1) 2^{L-R})$, multiplet in subband $n$, and profile $p$, where
 $L = \log_2({\tt wt\_dm\_downsampling})$ of the tree's primary tree. By the monotonicity theorem
 of \S\ref{sec:dyadic_block} the variance is antitone in the bits of the subband DM index
-$2^{l_n} d + e$, so the maximum in Eq.\ (\ref{eq:coarse_grain_def}) is attained at the
-bitwise-smallest member of the block, its {\em first} row ($d = d_c 2^{L-R}$, $e = 0$), for every
+$2^{l_n} d_{\rm hi} + d_{\rm lo}$, so the maximum in Eq.\ (\ref{eq:coarse_grain_def}) is attained at the
+bitwise-smallest member of the block, its {\em first} row ($d_{\rm hi} = d_c 2^{L-R}$, $d_{\rm lo} = 0$), for every
 input channel $F$ (Eq.\ \ref{eq:dyadic_property} says exactly this). So $\bar A$ is a row
 selection of the fine map, and hence of $A_0$, and the maximization costs nothing. Selecting the
 {\em last} row of the block instead would produce a min-envelope; the tests compare the coarse

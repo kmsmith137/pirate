@@ -13,7 +13,7 @@ parts, the noise along the sweep $Y$ (\S\ref{ssec:aw_sweep}) and the surviving s
 (\S\ref{ssec:aw_alternatives}), and a guide to the code and its tests (\S\ref{ssec:aw_code}).
 
 {\bf Notation} is that of the variance map sections: $F$ is a frequency channel ($F=0$ is the highest frequency here), and $f$ is a tree-freq channel.
-(\S\ref{sec:pipeline} writes $f$ for a frequency channel.) A downsampled time is $\bar t$, as in
+A downsampled time is $\bar t$, as in
 \S\ref{sec:pipeline}: a vbin of 32 samples for $M$, $V$, $W$, $v$, but a time cell of 512 samples for $w$ and $Y$. Numbers are for CHIME, with {\tt pipeline\_aspirational.yml} and {\tt
 dedisperser\_sb2\_et\_wt16.yml}: $16384$ channels, chunks of 4096 samples (4.03 s), 16 subbands, 10 trees.
 
@@ -314,7 +314,7 @@ over 5 equally spaced delays in the cell, both edges included. Unlike $Y$, $q$ i
 \item {\em Trees with $\gamma > 0$:} $q_\beta = q^{\rm typ}_\beta$, which is $q$ for the noise of an ordinary beam (the parameter {\tt typical\_noise}). It is between 0.72 and 0.99.
 \end{itemize}
 The reason is how much $q$ depends on the noise. The table shows by how much the weight would be wrong, if $q^{\rm typ}$ were used for the noise of 16 real beams (with $W \propto
-f^{-1}/V$). Positive means that the weight is too large, which is dangerous.
+\nu_F^{-1}/V$, where $\nu_F$ is the frequency of channel $F$). Positive means that the weight is too large, which is dangerous.
 \begin{center}
 \small
 \begin{tabular}{l cccccc c}
@@ -338,7 +338,7 @@ too large, and there would be false events. With the limit, the weight can't exc
 \label{ssec:aw_corr}
 
 CHIME's channelizer correlates the noise in the channels $F$ and $F+16$, which have the same position in neighboring coarse channels. Let $\kappa_F$ be the
-correlation coefficient (the parameter {\tt channel\_correlation}: 16 numbers, at most 0.19, periodic in $F$. It is called $\rho_F$ in \S\ref{ssec:lr_corr}.) Without a detrender, the
+correlation coefficient (the parameter {\tt channel\_correlation}: 16 numbers, at most 0.19, periodic in $F$). Without a detrender, the
 variance is larger by the factor
 \begin{equation}
 c_\beta \;=\; \max\left( 1 , \;\; 1 \;+\; \frac{ 2 \sum_F \kappa_F \, \sqrt{v_F \, v_{F+16}} \;\, A_p[\ell_F] / A_p[0] }{ \sum_F v_F } \right) ,
@@ -381,7 +381,7 @@ sweeps that contain it. (This is why the transform comes after the detrender, al
 \subsection{Accuracy and known weaknesses}
 \label{ssec:aw_accuracy}
 
-{\bf The parts,} compared with exact calculations, for the noise of 16 real beams, constant in time, with $W \propto f^{-1}/V$. The numbers are errors of the weight; positive is dangerous.
+{\bf The parts,} compared with exact calculations, for the noise of 16 real beams, constant in time, with $W \propto \nu_F^{-1}/V$. The numbers are errors of the weight; positive is dangerous.
 \begin{center}
 \small
 \begin{tabular}{l l l}
@@ -441,7 +441,7 @@ $q$ per half second, instead of per chunk & {\bf dangerous.} Same test: $2\times
 no limit on $N_{\rm eff}$ & {\bf dangerous.} In 24 beams (9.2 hours), 18 events above $8\sigma$ instead of 6. They come from moments when 1 to 4\% of the channels of a subband were left \\
 measured power of $x$ in place of $v$ & it works. But the weights scatter more (0.2 to 0.5\%, instead of 0.06 to 0.09\%), it costs another pass over $x$, and $V$ is still needed for $q$ \\
 $v$ without the noise that the detrender removes, estimated from $M$ and $W$ & {\bf dangerous,} the estimate was up to 78\% too low. The present definition gives the same rms as the exact number, to 0.01\% on ordinary data \\
-a flat state ($V=1$, $W \propto f^{-1}$) in place of {\tt typical\_noise} & the rms is 0.5\% lower at DM $< 207$. $c$ is 1.2\% too high, since there are no dead channels, and the lower limit of $q$ is reached more often \\
+a flat state ($V=1$, $W \propto \nu_F^{-1}$) in place of {\tt typical\_noise} & the rms is 0.5\% lower at DM $< 207$. $c$ is 1.2\% too high, since there are no dead channels, and the lower limit of $q$ is reached more often \\
 no correction factor $\chi$ & the rms is off by up to 0.4\% (measured with an earlier set of factors) \\
 \bottomrule
 \end{tabular}

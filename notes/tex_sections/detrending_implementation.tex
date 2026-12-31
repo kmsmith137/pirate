@@ -33,7 +33,7 @@ Without weights, $W = 1$.
 {\bf Fits.} One joint fit with weights $MW$. The output has the scale $s = W$, and bad samples are 0.
 
 {\bf Global arrays.} It reads $W$, if there are weights. (In a pipeline file, {\tt weights} is the name of the array, or {\tt null}.) This array covers the whole window, so it
-starts $h$ samples before the chunk.
+starts $N_h$ samples before the chunk.
 
 {\bf Persistent state.} Only the raw lookback. The weights of the lookback come from the global array. They can be different from those in the previous launch.
 
@@ -42,7 +42,7 @@ know that the chunk is empty. Inside the RFI removal, it means that all later tr
 
 {\bf What is special.}
 \begin{itemize}
-\item The weights in the fit are the ones that multiply the residual. So $\sum_f \phi_k(f)\, x_{ft} = 0$ for every frequency spline and every $t$ (Lemma~1(c) in \S\ref{sec:proj_def}). If they were different, a part of
+\item The weights in the fit are the ones that multiply the residual. So $\sum_F \phi_k(F)\, x_{Ft} = 0$ for every frequency spline and every $t$ (Lemma~1(c) in \S\ref{sec:proj_def}). If they were different, a part of
  the baseline could be left in the sum over the band.
 \item It works for any weights, and knows nothing about noise variances. They can jump from one vbin to the next.
 \end{itemize}
@@ -54,7 +54,7 @@ know that the chunk is empty. Inside the RFI removal, it means that all later tr
 
 {\bf What it computes.} The running average of the squared residual, over the good samples of the past. If ${\cal S}_1, \ldots, {\cal S}_n$ are the vbins so far, then
 \begin{equation}
-V_f = \gamma\; \frac{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} \big( M D_M I \big)_{ft}^2}{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} M_{ft}} ,
+V_F = \gamma\; \frac{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} \big( M D_M I \big)_{Ft}^2}{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} M_{Ft}} ,
 \qquad \gamma = 1.0044 , \quad \lambda = 0.00925 .
 \label{eq:det_cve}
 \end{equation}

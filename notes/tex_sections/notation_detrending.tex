@@ -3,9 +3,9 @@
 \section{Summary of notation (detrending sections)}
 \label{app:notation_dt}
 
-This table is for \S\ref{sec:pipeline}--\ref{sec:det} and Appendix \ref{sec:bd}. Some letters have another meaning in the other sections. In particular,
-$f$ is a frequency channel here. In the sections on dedispersion and the variance map, a frequency channel is denoted by $F$, and $f$ is
-a tree-freq channel.
+This table is for \S\ref{sec:pipeline}--\ref{sec:det} and Appendix \ref{sec:bd}. Some letters have another meaning in the other sections.
+As everywhere, $F$ is a frequency channel. The letter $f$ is only a label here, for ``frequency'' (as opposed to $t$ for ``time''), for example in $A_f$ and $D_X^{(f)}$. In
+the sections on dedispersion and the variance map, $f$ is a tree-freq channel.
 
 \begin{center}
 \footnotesize
@@ -14,9 +14,9 @@ a tree-freq channel.
 Symbol & Meaning & \S \\
 \midrule
 \multicolumn{3}{l}{\em Data and theory} \\[2pt]
-$d$, $d_{ft}$ & one beam's data, as a vector or as an array (channel $f$, time sample $t$); $I$ in the pipelines & \ref{sec:proj_notation} \\
+$d$, $d_{Ft}$ & one beam's data, as a vector or as an array (channel $F$, time sample $t$); $I$ in the pipelines & \ref{sec:proj_notation} \\
 $\eta$, $N$ & the noise of $d$; its covariance, diagonal and positive & \ref{sec:proj_notation} \\
-$M$, $M_{ft}$ & RFI mask, diagonal; 1 = kept, 0 = masked & \ref{sec:proj_notation} \\
+$M$, $M_{Ft}$ & RFI mask, diagonal; 1 = kept, 0 = masked & \ref{sec:proj_notation} \\
 $W$ & weights, $W \ge 0$, one value per channel and vbin (32 samples) & \ref{sec:jd_overview} \\
 $X$ & weighting of a fit, diagonal: $M W$ in general, for example $MN^{-1}$. Good samples have $X > 0$ & \ref{sec:proj_notation} \\
 $A = (A_t, A_f)$, $G_X$ & modes (columns), time and frequency; weighted Gram matrix $A^T X A$ & \ref{sec:proj_def} \\
@@ -32,17 +32,17 @@ ${\cal L}$ & any fixed linear map applied to $z$ & \ref{sec:proj_fill} \\
 ${\cal O}$ & the outer operator, applied after the mask fill & \ref{sec:pipeline} \\
 $R$ & variance of an output of ${\cal L}$, divided by its value without a mask & \ref{sec:proj_fill} \\[4pt]
 \multicolumn{3}{l}{\em Pipelines} \\[2pt]
-$V_{ft}$ & estimated noise variance, one value per channel and vbin & \ref{sec:pipeline}, \ref{sec:det} \\
+$V_{Ft}$ & estimated noise variance, one value per channel and vbin & \ref{sec:pipeline}, \ref{sec:det} \\
 $N_{\rm out}$, $g$ & variance that the {\tt cautious} pipeline gives to each channel; good fraction of a vbin & \ref{ssec:cautious} \\
-$\sigma$, $v_f$, $Y_\beta$, $q_\beta$ & {\tt aspirational} pipeline: relative error of $V$; variance of $MWI$; its sum along the sweep; share that survives the detrender & \ref{ssec:aspirational} \\[4pt]
+$\sigma$, $v_F$, $Y_\beta$, $q_\beta$ & {\tt aspirational} pipeline: relative error of $V$; variance of $MWI$; its sum along the sweep; share that survives the detrender & \ref{ssec:aspirational} \\[4pt]
 \multicolumn{3}{l}{\em Splines and window} \\[2pt]
 $H_0..H_3$ & cubic Hermite functions & \ref{sec:proj_splines} \\
-$\psi_j(t)$, $\phi_k(f)$ & time and frequency splines (basis functions) & \ref{sec:proj_splines} \\
-$a_{fj}$, $b_{tk}$ & time coefficients per channel; frequency coefficients per time sample & \ref{sec:proj_splines} \\
-$h$, $J_t$, $N_a$ & time samples between two nodes ({\tt nt\_node}); time intervals of the window; $2(J_t+1)$ & \ref{sec:proj_splines} \\
-$J_f$, $h_f$, $N_b$ & frequency intervals ({\tt nfreq\_intervals}); $N_f/J_f$; $2(J_f+1)$ & \ref{sec:proj_splines} \\
-$N_f$, $N_r$, $R_F$ & channels, mask channels, $N_f/N_r$ (16 or 1) & \ref{sec:jd_overview} \\
-$N_u$, $N_p$, $N_w$ & samples of the chunk, of the postpadding, and of the window ($h + N_u + N_p$) & \ref{sec:jd_window} \\
+$\psi_j(t)$, $\phi_k(F)$ & time and frequency splines (basis functions) & \ref{sec:proj_splines} \\
+$a_{Fj}$, $b_{tk}$ & time coefficients per channel; frequency coefficients per time sample & \ref{sec:proj_splines} \\
+$N_h$, $J_t$, $N_a$ & time samples between two nodes ({\tt nt\_node}); time intervals of the window; $2(J_t+1)$ & \ref{sec:proj_splines} \\
+$J_f$, $h_f$, $N_b$ & frequency intervals ({\tt nfreq\_intervals}); $N_{\rm freq}/J_f$; $2(J_f+1)$ & \ref{sec:proj_splines} \\
+$N_{\rm freq}$, $N_r$, $R_f$ & channels, mask channels, $N_{\rm freq}/N_r$ (16 or 1) & \ref{sec:jd_overview} \\
+$N_u$, $N_p$, $N_w$ & samples of the chunk ($N_{\rm time}$ in the dedispersion sections), of the postpadding, and of the window ($N_h + N_u + N_p$) & \ref{sec:jd_window} \\
 $s$, $V^{\rm fill}$ & scale of the output; variance of the noise at bad samples & \ref{sec:jd_overview} \\[4pt]
 \multicolumn{3}{l}{\em Solver} \\[2pt]
 $u$, $v$ & $A_t^T X d$, $A_f^T X d$ & \ref{sec:jd_window} \\

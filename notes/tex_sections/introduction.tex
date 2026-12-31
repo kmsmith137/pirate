@@ -25,18 +25,18 @@ The general sequence of steps is pinned down pretty well (Fig.~\ref{fig:pipeline
     arr/.style={-{Stealth}, thick},
     lab/.style={font=\small, align=center, inner sep=3pt}
 ]
-\node (in) at (0,1.7) {\small raw intensity $I_{ft}$};
-\node[sbox] (rfi) at (0,0) {{\bf RFI removal}\\[2pt] Computes mask $M_{\bar f t}$};
-\node[sbox] (var) at (0,-2.2) {{\bf Variance estimation}\\[2pt] Computes varest arrays $V_{f\bar t}$, $W_{f\bar t}$, $\cdots$};
-\node[sbox] (det) at (-4.0,-5.4) {{\bf Final detrend}\\[2pt] Computes detrended intensity $x_{ft}$};
+\node (in) at (0,1.7) {\small raw intensity $I_{Ft}$};
+\node[sbox] (rfi) at (0,0) {{\bf RFI removal}\\[2pt] Computes mask $M_{\bar F t}$};
+\node[sbox] (var) at (0,-2.2) {{\bf Variance estimation}\\[2pt] Computes varest arrays $V_{F\bar t}$, $W_{F\bar t}$, $\cdots$};
+\node[sbox] (det) at (-4.0,-5.4) {{\bf Final detrend}\\[2pt] Computes detrended intensity $x_{Ft}$};
 \node[sbox] (wt) at (4.0,-5.4) {{\bf Snrmap weights}\\[2pt] Computes weights $w_{\beta\bar t}$};
 \node[sbox] (dd) at (0,-8.5) {{\bf Dedispersion}\\[2pt] Computes snrmap $y_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
 \node[sbox] (grp) at (0,-10.8) {{\bf Grouping}\\[2pt] Computes list of events};
 \draw[arr] (in) -- (rfi);
-\draw[arr] (rfi) -- node[right,lab]{$I_{ft}$, $M_{\bar f t}$} (var);
-\draw[arr] ([xshift=-10mm]var.south) -- ++(0,-0.8) -| node[pos=0.5,above left,lab]{$I_{ft}$, $M_{\bar f t}$, $V_{f\bar t}$, $W_{f\bar t}$, $\cdots$} (det.north);
-\draw[arr] ([xshift=10mm]var.south) -- ++(0,-0.8) -| node[pos=0.5,above right,lab]{$M_{\bar f t}$, $V_{f\bar t}$, $W_{f\bar t}$, $\cdots$} (wt.north);
-\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{ft}$} (dd.west);
+\draw[arr] (rfi) -- node[right,lab]{$I_{Ft}$, $M_{\bar F t}$} (var);
+\draw[arr] ([xshift=-10mm]var.south) -- ++(0,-0.8) -| node[pos=0.5,above left,lab]{$I_{Ft}$, $M_{\bar F t}$, $V_{F\bar t}$, $W_{F\bar t}$, $\cdots$} (det.north);
+\draw[arr] ([xshift=10mm]var.south) -- ++(0,-0.8) -| node[pos=0.5,above right,lab]{$M_{\bar F t}$, $V_{F\bar t}$, $W_{F\bar t}$, $\cdots$} (wt.north);
+\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{Ft}$} (dd.west);
 \draw[arr] (wt.south) |- node[pos=0.25,right,lab]{$w_{\beta\bar t}$} (dd.east);
 \draw[arr, dashed] (dd.north) |- node[pos=0.25,left,lab,font=\footnotesize]{output variances,\\ previous chunk?} (wt.west);
 \draw[arr] (dd) -- node[right,lab]{$y_{\bar d\bar t}$, $\Theta_{\bar d\bar t}$} (grp);
@@ -56,9 +56,9 @@ The dashed arrow is only present in some prototype pipelines.}
 \begin{itemize}
 
 \item
-Starting from the raw intensity $I_{ft}$, compute a boolean RFI mask $M_{\bar f t}$.
+Starting from the raw intensity $I_{Ft}$, compute a boolean RFI mask $M_{\bar F t}$.
 The RFI mask is downsampled in frequency, relative to the intensity (e.g.\ in CHIME we use $N_{\rm freq}=16384$
-for $I_{ft}$ and $N_{\rm freq}=1024$ for $M_{\bar f t}$).
+for $I_{Ft}$ and $N_{\rm freq}=1024$ for $M_{\bar F t}$).
 
 \end{itemize}
 
@@ -68,8 +68,8 @@ for $I_{ft}$ and $N_{\rm freq}=1024$ for $M_{\bar f t}$).
 \begin{itemize}
 
 \item
-Starting from $I_{ft}$ and $M_{\bar f t}$, we estimate the variance
-$V_{f \bar t}$. The $V$ array is downsampled in time, relative to the intensity (currently by a factor 32).
+Starting from $I_{Ft}$ and $M_{\bar F t}$, we estimate the variance
+$V_{F \bar t}$. The $V$ array is downsampled in time, relative to the intensity (currently by a factor 32).
 The 32-sample time bin in which $V$ is constant is called a ``vbin''.
 
 \item
@@ -77,7 +77,7 @@ The output of this step consists of one or more ``varest'' arrays.
 We define a varest array to be any array which has shape $(N_{\rm freq}, N_{\rm time}/32)$.
 The details of the varest arrays depend on the specific pipeline.
 For example, a pipeline may emit $V,W$, where $W$ is a ``data weights'' array which will be applied
-to the intensity $I_{ft}$ before dedispersion.
+to the intensity $I_{Ft}$ before dedispersion.
 
 \item
 This step is more complicated than it sounds! Some issues to think about include the following.
@@ -96,8 +96,8 @@ Must $V$ and $W$ be slowly varying in time?
 \begin{itemize}
 
 \item
-We go back to the original raw intensity data $I_{ft}$ and apply a detrending operation that depends
-on the mask $M_{\bar f t}$ and the weights $W_{f \bar t}$. Here there are a few possibilities, which
+We go back to the original raw intensity data $I_{Ft}$ and apply a detrending operation that depends
+on the mask $M_{\bar F t}$ and the weights $W_{F \bar t}$. Here there are a few possibilities, which
 we write in the notation of \S\ref{sec:proj}. (Briefly, the operator $D_X$ subtracts a smooth baseline, obtained from a
 least-squares fit with weights $X$. The baseline is a sum of smooth functions of time and smooth functions of frequency. In
 $D_X^{(t)}$ or $D_X^{(f)}$, only one of the two is fitted.) 
@@ -115,7 +115,7 @@ x = MW D_{MW}^{(f)} D_{MW}^{(t)} I
 \end{equation}
 The joint fit $X D_X$ removes every baseline exactly, but it needs an iterative solver,
 which can fail to converge. The sequential fit $X D_X^{(f)} D_X^{(t)}$ needs no iteration. The two are equal if $X$ is
-separable, $X_{ft} = u_f v_t$, since the time and frequency projections then commute. Otherwise, the sequential fit
+separable, $X_{Ft} = u_F v_t$, since the time and frequency projections then commute. Otherwise, the sequential fit
 removes frequency baselines only approximately.
 
 \item
@@ -147,7 +147,7 @@ the dedispersion output follows from $N_{\rm out}$ alone
 \begin{itemize}
 
 \item
-The $x_{ft}$ array is one of two inputs to the dedispersion transform.
+The $x_{Ft}$ array is one of two inputs to the dedispersion transform.
 The other input is the ``snrmap weight'' array $w_{\beta\bar t}$,
 which ensures that the dedispersion transform output is an snrmap which is correctly
 normalized to ``sigmas''.
@@ -184,7 +184,7 @@ snrmap weights downstream.)
 
 \item
 One approach is to compute $w_{\beta \bar t}$ based on the mask $M$ and varest arrays $V,W,\cdots$,
-which represent variance estimates of the intensity data $I_{ft}$ (and closely related quantities).
+which represent variance estimates of the intensity data $I_{Ft}$ (and closely related quantities).
 Another approach is to ``fold in'' variance estimates of the dedispersion {\em output} from the
 previous time chunk.
 If this latter approach is used, then one challenge is keeping the statistics sufficiently slowly 
@@ -203,7 +203,7 @@ to help build algorithms for estimating snrmap weights. (I'll elaborate on this 
 \begin{itemize}
 
 \item
-We pass $x_{ft}$ and $w_{\beta \bar t}$ to the dedispersion transform,
+We pass $x_{Ft}$ and $w_{\beta \bar t}$ to the dedispersion transform,
 and obtain an output array (or ``coarse-grained snrmap'')
 $y_{\bar d \bar t}$, where $(\bar d,\bar t)$ are downsampled DM and time. 
 The level of time downsampling here is independent of previous stages.
@@ -237,16 +237,16 @@ list of events.
     arr/.style={-{Stealth}, thick},
     lab/.style={font=\small, align=center, inner sep=3pt}
 ]
-\node (in) at (0,1.9) {\small raw intensity $I_{ft}$, RFI mask $M_{\bar f t}$};
-\node[sbox] (var) at (0,0) {{\bf Variance estimation}\\[2pt] {\tt CautiousVarianceEstimator}\\[2pt] Computes noise variance $V_{f\bar t}$};
-\node[sbox] (det) at (-4.0,-3.6) {{\bf Final detrend}\\[2pt] {\tt CautiousDetrender}\\[2pt] Computes detrended intensity $x_{ft}$,\\ channel variances $(N_{\rm out})_{f\bar t}$};
+\node (in) at (0,1.9) {\small raw intensity $I_{Ft}$, RFI mask $M_{\bar F t}$};
+\node[sbox] (var) at (0,0) {{\bf Variance estimation}\\[2pt] {\tt CautiousVarianceEstimator}\\[2pt] Computes noise variance $V_{F\bar t}$};
+\node[sbox] (det) at (-4.0,-3.6) {{\bf Final detrend}\\[2pt] {\tt CautiousDetrender}\\[2pt] Computes detrended intensity $x_{Ft}$,\\ channel variances $(N_{\rm out})_{F\bar t}$};
 \node[sbox] (wt) at (4.0,-3.6) {{\bf Snrmap weights}\\[2pt] {\tt CautiousSnrmapWeights}\\[2pt] Computes weights $w_{\beta\bar t}$};
 \node[sbox] (dd) at (0,-7.0) {{\bf Dedispersion}\\[2pt] Computes snrmap $y_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
 \node (out) at (0,-8.9) {\small $y_{\bar d\bar t}$, $\Theta_{\bar d\bar t}$};
 \draw[arr] (in) -- (var);
-\draw[arr] (var.south) -- ++(0,-0.7) -| node[pos=0.5,above left,lab]{$I_{ft}$, $M_{\bar f t}$, $V_{f\bar t}$} (det.north);
-\draw[arr] (det.east) -- node[above,lab]{$(N_{\rm out})_{f\bar t}$} (wt.west);
-\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{ft}$} (dd.west);
+\draw[arr] (var.south) -- ++(0,-0.7) -| node[pos=0.5,above left,lab]{$I_{Ft}$, $M_{\bar F t}$, $V_{F\bar t}$} (det.north);
+\draw[arr] (det.east) -- node[above,lab]{$(N_{\rm out})_{F\bar t}$} (wt.west);
+\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{Ft}$} (dd.west);
 \draw[arr] (wt.south) |- node[pos=0.25,right,lab]{$w_{\beta\bar t}$} (dd.east);
 \draw[arr] (dd) -- (out);
 \end{tikzpicture}
@@ -273,12 +273,12 @@ $N_{\rm out}$, and detrended once more, with equal weights in all channels.
 The choice of $N_{\rm out}$ is as follows. Let $g$ be the good fraction of the 32 samples in a vbin, and let $\langle \cdot \rangle$ be a
 running average with a time constant of 8 seconds, separately in every channel. Then
 \begin{equation}
-N_{\rm out} \;=\; \langle g \rangle \, \bigg\langle \frac{g}{\hat N} \bigg\rangle \, \left( \frac{\nu_f}{\nu_{\rm mid}} \right)^{2\alpha} .
+N_{\rm out} \;=\; \langle g \rangle \, \bigg\langle \frac{g}{\hat N} \bigg\rangle \, \left( \frac{\nu_F}{\nu_{\rm mid}} \right)^{2\alpha} .
 \end{equation}
 If a constant fraction $g$ of the samples is good, and $\alpha = 0$, this is $g^2/N$. In words: every channel gets the variance that it
 would have after weighting it with $g/N$, so that noisy channels, and channels that are often masked, contribute little. Since $N_{\rm
 out}$ is an average over the past, it changes slowly even if the mask jumps. A channel that gets masked fades out: in one second,
-$N_{\rm out}$ can fall by at most 22\%. In the last factor, $\nu_f$ is the frequency of the channel, $\nu_{\rm mid}$ the
+$N_{\rm out}$ can fall by at most 22\%. In the last factor, $\nu_F$ is the frequency of the channel, $\nu_{\rm mid}$ the
 geometric mean of the band's edges, and $\alpha$ a parameter, which favors bursts with this spectral index. (Currently $\alpha = -1$.)
 
 Note that $N_{\rm out}$ is a choice, not an estimate. Whatever its value is, the rescaled data have this variance, as long as
@@ -298,16 +298,16 @@ the time when the pulse was there (Appendix \ref{sec:lr_varmap}).
     arr/.style={-{Stealth}, thick},
     lab/.style={font=\small, align=center, inner sep=3pt}
 ]
-\node (in) at (0,1.9) {\small raw intensity $I_{ft}$, RFI mask $M_{\bar f t}$};
-\node[sbox] (var) at (0,0) {{\bf Variance estimation}\\[2pt] {\tt AspirationalVarianceEstimator}\\[2pt] Computes noise variance $V_{f\bar t}$,\\ data weights $W_{f\bar t}$};
-\node[sbox] (det) at (-4.0,-3.8) {{\bf Final detrend}\\[2pt] {\tt JointDetrender}\\[2pt] Computes detrended intensity $x_{ft}$};
+\node (in) at (0,1.9) {\small raw intensity $I_{Ft}$, RFI mask $M_{\bar F t}$};
+\node[sbox] (var) at (0,0) {{\bf Variance estimation}\\[2pt] {\tt AspirationalVarianceEstimator}\\[2pt] Computes noise variance $V_{F\bar t}$,\\ data weights $W_{F\bar t}$};
+\node[sbox] (det) at (-4.0,-3.8) {{\bf Final detrend}\\[2pt] {\tt JointDetrender}\\[2pt] Computes detrended intensity $x_{Ft}$};
 \node[sbox] (wt) at (4.0,-3.8) {{\bf Snrmap weights}\\[2pt] {\tt AspirationalSnrmapWeights}\\[2pt] Computes weights $w_{\beta\bar t}$};
 \node[sbox] (dd) at (0,-7.0) {{\bf Dedispersion}\\[2pt] Computes snrmap $y_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
 \node (out) at (0,-8.9) {\small $y_{\bar d\bar t}$, $\Theta_{\bar d\bar t}$};
 \draw[arr] (in) -- (var);
-\draw[arr] ([xshift=-10mm]var.south) -- ++(0,-0.7) -| node[pos=0.5,above left,lab]{$I_{ft}$, $M_{\bar f t}$, $W_{f\bar t}$} (det.north);
-\draw[arr] ([xshift=10mm]var.south) -- ++(0,-0.7) -| node[pos=0.5,above right,lab]{$M_{\bar f t}$, $V_{f\bar t}$, $W_{f\bar t}$} (wt.north);
-\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{ft}$} (dd.west);
+\draw[arr] ([xshift=-10mm]var.south) -- ++(0,-0.7) -| node[pos=0.5,above left,lab]{$I_{Ft}$, $M_{\bar F t}$, $W_{F\bar t}$} (det.north);
+\draw[arr] ([xshift=10mm]var.south) -- ++(0,-0.7) -| node[pos=0.5,above right,lab]{$M_{\bar F t}$, $V_{F\bar t}$, $W_{F\bar t}$} (wt.north);
+\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{Ft}$} (dd.west);
 \draw[arr] (wt.south) |- node[pos=0.25,right,lab]{$w_{\beta\bar t}$} (dd.east);
 \draw[arr] (dd) -- (out);
 \end{tikzpicture}
@@ -347,9 +347,9 @@ much shorter ones. We take the middle.
 
 The weights are
 \begin{equation}
-W = \left( \frac{\nu_f}{\nu_{\rm mid}} \right)^{\!\alpha} \frac{1}{V} ,
+W = \left( \frac{\nu_F}{\nu_{\rm mid}} \right)^{\!\alpha} \frac{1}{V} ,
 \end{equation}
-with $\nu_f$, $\nu_{\rm mid}$ and $\alpha = -1$ as in the {\tt cautious} pipeline. But a vbin is zero-weighted ($W=0$) in two cases:
+with $\nu_F$, $\nu_{\rm mid}$ and $\alpha = -1$ as in the {\tt cautious} pipeline. But a vbin is zero-weighted ($W=0$) in two cases:
 \begin{itemize}
 \item {\em We don't know $V$.} The vbin has less than two good samples, or $\sigma \ge 0.15$, i.e.\ there are too few good samples
  nearby. (Note that $\sigma$ only depends on the mask.)
@@ -362,7 +362,7 @@ with $\nu_f$, $\nu_{\rm mid}$ and $\alpha = -1$ as in the {\tt cautious} pipelin
 x = M W D_{MW} I .
 \label{eq:asp_x}
 \end{equation}
-The weights in the fit are the ones that multiply the residual. So $\sum_f \phi(f)\, x_{ft} = 0$ for every frequency spline $\phi$ and
+The weights in the fit are the ones that multiply the residual. So $\sum_F \phi(F)\, x_{Ft} = 0$ for every frequency spline $\phi$ and
 every $t$, whatever $W$ is (Lemma 1(c) in \S\ref{sec:proj_def}). In particular, the sum of $x$ over the band is 0. With other
 weights, a part of the baseline could be left in this sum. If the fit fails, then the whole chunk counts as masked: $x = 0$, and the
 snrmap weights know about it (\S\ref{sec:jd_stop}).
@@ -371,17 +371,17 @@ snrmap weights know about it (\S\ref{sec:jd_stop}).
 \ref{sec:asp_weights} has the details. Let $g$ be the good
 fraction of a vbin. Averaged over the vbin, the variance of $MWI$ is
 \begin{equation}
-v_f(t) = g_{f\bar t}\, W_{f\bar t}^2\, V_{f\bar t} ,
+v_F(t) = g_{F\bar t}\, W_{F\bar t}^2\, V_{F\bar t} ,
 \end{equation}
 where $\bar t$ is the vbin that contains $t$. A pulse with a high DM can take minutes to cross the band. So each channel contributes
-the $v_f$ of the time when the pulse was there:
+the $v_F$ of the time when the pulse was there:
 \begin{equation}
 w_{\beta\bar t} = \Big( c_\beta\; q_\beta\; \max_t \, Y_\beta(t) \Big)^{-1/2} , \qquad
-Y_\beta(t) = \sum_f A_{\beta f}\, v_f(t - \ell_{\beta f}) .
+Y_\beta(t) = \sum_F A_{\beta F}\, v_F(t - \ell_{\beta F}) .
 \label{eq:asp_w}
 \end{equation}
-Here, $A$ is the variance map without a detrender (\S\ref{sec:variance_map}), and $\ell_{\beta f}$ is the
-time that the pulse needs from channel $f$ to the lowest frequency of the tree, plus the mean delay of the peak-finding kernel. The
+Here, $A$ is the variance map without a detrender (\S\ref{sec:variance_map}), and $\ell_{\beta F}$ is the
+time that the pulse needs from channel $F$ to the lowest frequency of the tree, plus the mean delay of the peak-finding kernel. The
 maximum is over the times (and the DMs) that share the weight. In the code, the sum is not over channels, but over 256 groups of channels
 with equal steps of delay. The constant $c_\beta$ (1.00 to 1.08) accounts for the correlation between neighboring coarse channels.
 
@@ -403,7 +403,7 @@ where we also don't let $q_\beta$ fall below half of its value for an ordinary b
 depends little on the noise. There it is a constant, computed for the noise of an ordinary beam.
 
 We set $w_{\beta\bar t} = 0$ if the sweep starts before the beginning of the data, or if the noise comes from only a few channels: if the
-effective number of channels along the sweep, $(\sum_f v_f)^2 / \sum_f v_f^2$, is less than 10\% of the channels in the subband.
+effective number of channels along the sweep, $(\sum_F v_F)^2 / \sum_F v_F^2$, is less than 10\% of the channels in the subband.
 
 {\bf How good is the prediction?} In three beams of real data, the measured output variance is 6 to 8\% below the prediction at DM 0 to
 26, 1 to 3\% at DM 26 to 52, and 0 to 2.5\% at higher DMs. If half of the data are masked, in gaps of up to a few seconds and in many channels
@@ -421,16 +421,16 @@ at once, the difference can be much larger. These errors cost sensitivity, but t
 ]
 \draw[gray, thick, dotted, rounded corners] (-7.5,1.6) rectangle (-0.5,-4.5);   % the transform that does two stages
 \node[lab, below] at (-4.0,1.5) {{\tt MaskFillingJointDetrender}};
-\node (in) at (-4.0,2.6) {\small raw intensity $I_{ft}$, RFI mask $M_{\bar f t}$};
-\node[sbox] (var) at (-4.0,0) {{\bf Variance estimation}\\[2pt] Computes noise variance $V_{f\bar t}$,\\ data weights $W_{f\bar t}$};
-\node[sbox] (det) at (-4.0,-3.6) {{\bf Final detrend}\\[2pt] Computes detrended intensity $x_{ft}$};
+\node (in) at (-4.0,2.6) {\small raw intensity $I_{Ft}$, RFI mask $M_{\bar F t}$};
+\node[sbox] (var) at (-4.0,0) {{\bf Variance estimation}\\[2pt] Computes noise variance $V_{F\bar t}$,\\ data weights $W_{F\bar t}$};
+\node[sbox] (det) at (-4.0,-3.6) {{\bf Final detrend}\\[2pt] Computes detrended intensity $x_{Ft}$};
 \node[sbox] (wt) at (4.0,-3.6) {{\bf Snrmap weights}\\[2pt] {\tt BonsaiSnrmapWeights}\\[2pt] Computes weights $w_{\beta\bar t}$};
 \node[sbox] (dd) at (0,-7.0) {{\bf Dedispersion}\\[2pt] Computes snrmap $y_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
 \node (out) at (0,-8.9) {\small $y_{\bar d\bar t}$, $\Theta_{\bar d\bar t}$};
 \draw[arr] (in) -- (-4.0,1.6);
-\draw[arr] (var) -- node[right,lab]{$I_{ft}$, $M_{\bar f t}$, $V_{f\bar t}$, $W_{f\bar t}$} (det);
-\draw[arr] (var.east) -| node[pos=0.5,above left,lab]{$V_{f\bar t}$, $W_{f\bar t}$} (wt.north);
-\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{ft}$} (dd.west);
+\draw[arr] (var) -- node[right,lab]{$I_{Ft}$, $M_{\bar F t}$, $V_{F\bar t}$, $W_{F\bar t}$} (det);
+\draw[arr] (var.east) -| node[pos=0.5,above left,lab]{$V_{F\bar t}$, $W_{F\bar t}$} (wt.north);
+\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{Ft}$} (dd.west);
 \draw[arr] (wt.south) |- node[pos=0.25,right,lab]{$w_{\beta\bar t}$} (dd.east);
 \draw[arr, dashed] (dd.north) |- node[pos=0.25,right,lab,font=\footnotesize]{output variances,\\ previous chunk} (wt.west);
 \draw[arr] (dd) -- (out);

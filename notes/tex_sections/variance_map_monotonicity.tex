@@ -13,9 +13,9 @@ merely unproved but {\em false}, and badly so (\S\ref{ssec:dyadic_sharpness}).
 
 Fix one column of the variance map: a {\tt DedispersionTree}, a frequency subband, a
 peak-finding profile $p$, and a single input frequency channel $F$. What is left is a 1-d
-array $A[d_m]$ indexed by the subband's dispersion measure
-$d_m = 2^l d_{\rm hi} + d_{\rm lo}$ (\S\ref{sec:subband_search}). The purpose of this
-appendix is to prove that $A$ is {\em antitone in the binary digits of $d_m$}: writing
+array $A[d_{\rm sub}]$ indexed by the subband's dispersion measure
+$d_{\rm sub} = 2^l d_{\rm hi} + d_{\rm lo}$ (\S\ref{sec:subband_search}). The purpose of this
+appendix is to prove that $A$ is {\em antitone in the binary digits of $d_{\rm sub}$}: writing
 $d \subseteq d'$ for the bitwise-subset partial order on DM indices (i.e.\ $d_b \le d'_b$
 for every bit $b$, equivalently $d \,\&\, d' = d$),
 \begin{equation}
@@ -24,8 +24,8 @@ d \subseteq d' \hspace{5mm} \Longrightarrow \hspace{5mm} A[d'] \;\le\; A[d].
 \end{equation}
 Equivalently: {\em setting a bit of the DM index never increases the variance},
 $A[d \,|\, 2^b] \le A[d]$. Two consequences are worth stating separately. First, taking
-$d = 0$, the DM index $d_m=0$ maximizes the column. Second, and more useful, the
-{\em dyadic-block property}: in every aligned dyadic block of $d_m$ indices, the {\em first}
+$d = 0$, the DM index $d_{\rm sub}=0$ maximizes the column. Second, and more useful, the
+{\em dyadic-block property}: in every aligned dyadic block of $d_{\rm sub}$ indices, the {\em first}
 entry is the largest,
 \begin{equation}
 A\big[ 2^k j \big] \;=\; \max_{0 \le i < 2^k} A\big[ 2^k j + i \big]
@@ -40,12 +40,12 @@ evaluated at the bottom of each dyadic DM block: no maximization over the block 
 and the resulting bound is tight.
 
 Concretely, $A$ here is a reindexing of the variance map of
-Eq.\ (\ref{eq:variance_map_def}): with $m = (\mbox{subband}, d_{\rm lo})$ and $d = d_{\rm hi}$
+Eq.\ (\ref{eq:variance_map_def}): with $m = (\mbox{subband}, d_{\rm lo})$
 as in \S\ref{ssec:avar_map_indices}, the per-multiplet variance $A_{\alpha F}$ at
 $\alpha = (d_{\rm hi}, m, p)$ is $A[2^l d_{\rm hi} + d_{\rm lo}]$, so a dyadic block of $A$
 generally runs across several multiplets.
 
-Note that $A$ is {\em not} monotone in $d_m$ as an integer: it wanders up and down, but never
+Note that $A$ is {\em not} monotone in $d_{\rm sub}$ as an integer: it wanders up and down, but never
 above the value at any bitwise-subset index (\S\ref{ssec:dyadic_sharpness}).
 
 The proof splits into a statement about the lag function $L_r(f,d)$ (Lemmas 2--5: {\em the
@@ -81,7 +81,7 @@ a \;\equiv\; 2^{\hat r - R} \times (\mbox{index of the subband's first coarse-fr
 \end{equation}
 so that the subband occupies the $2^K$ contiguous tree-freq channels $a \le f < a+2^K$
 (\S\ref{sec:subband_search}) and its DM index runs over
-$0 \le d_m < 2^K$. Finally let
+$0 \le d_{\rm sub} < 2^K$. Finally let
 \begin{equation}
 w_u \;\equiv\; w_{(a+u)F} \;\ge\; 0
   \hspace{1.5cm} (0 \le u < 2^K)
@@ -95,14 +95,14 @@ their support is a short contiguous run is not needed).
 {\bf Lemma 1 (closed form).}
 {\em For a $\gamma=0$ tree, the variance-map column is}
 \begin{equation}
-A[d_m] \;=\; 2^{-K} \sum_{u=0}^{2^K-1} \sum_{v=0}^{2^K-1}
-   w_u \, w_v \; A_p\big( L_K(u,d_m) - L_K(v,d_m) \big),
+A[d_{\rm sub}] \;=\; 2^{-K} \sum_{u=0}^{2^K-1} \sum_{v=0}^{2^K-1}
+   w_u \, w_v \; A_p\big( L_K(u,d_{\rm sub}) - L_K(v,d_{\rm sub}) \big),
 \label{eq:dyadic_closedform}
 \end{equation}
 {\em where $L_K$ is the lag function of \S\ref{ssec:nonrecursive}
 and $A_p$ is the autocorrelation of the
 peak-finding kernel $h_p$. For a $\gamma>0$ tree, the exported array is the upper DM half of
-(\ref{eq:dyadic_closedform}): $A[d_m] = (\mbox{RHS evaluated at } d_m + 2^{K-1})$.}
+(\ref{eq:dyadic_closedform}): $A[d_{\rm sub}] = (\mbox{RHS evaluated at } d_{\rm sub} + 2^{K-1})$.}
 
 \medskip
 \par\noindent
@@ -120,7 +120,7 @@ verbatim: the result is $\DD(K)$ applied to
 their union, which is precisely the subband.
 
 In both cases the rank-$K$ DM index of that $\DD(K)$ is the subband DM index
-$d_m = 2^l d_{\rm hi} + d_{\rm lo}$. In Case 1 this is immediate ($d = d_{\rm hi}2^l +
+$d_{\rm sub} = 2^l d_{\rm hi} + d_{\rm lo}$. In Case 1 this is immediate ($d = d_{\rm hi}2^l +
 d_{\rm lo}$ in the notation of \S\ref{sec:subband_search}). In Case 2 the extra $\DDS$ step
 maps the level-$(K-1)$ index $d = d_{\rm hi}2^{l-1} + d_{\rm lo}$ to $2d + b$, i.e.\ to
 $2^l d_{\rm hi} + (2 d_{\rm lo} + b)$, and $2d_{\rm lo}+b$ is exactly the fine index of the
@@ -130,7 +130,7 @@ Therefore, by the non-recursive form of $\DD(K)$ (\S\ref{ssec:nonrecursive}) and
 impulse response (\ref{eq:avar_impulse}), the impulse response of input channel $F$ in this
 subband is
 \begin{equation}
-G_{F,d_m}[t] \;=\; 2^{-K/2} \sum_u w_u \, \delta_{t,\, L_K(u,d_m) + T},
+G_{F,d_{\rm sub}}[t] \;=\; 2^{-K/2} \sum_u w_u \, \delta_{t,\, L_K(u,d_{\rm sub}) + T},
 \label{eq:dyadic_impulse}
 \end{equation}
 and Eqs.\ (\ref{eq:avar_master}), (\ref{eq:avar_autocorr}) give (\ref{eq:dyadic_closedform}),
@@ -144,7 +144,7 @@ Downsampling adds $2^\gamma$ samples and multiplies by $2^{-\gamma/2}$, so the d
 array again has uncorrelated entries with per-channel variance $v_F$, and the argument above
 applies verbatim on the downsampled time grid. The only other difference is that the tree
 keeps just the upper half of the coarse DM range (\S\ref{sec:downsampled_early}): the top bit
-of $d_{\rm hi}$ is fixed to 1 and dropped, which is the DM range $d_m \ge 2^{K-1}$. $\square$
+of $d_{\rm hi}$ is fixed to 1 and dropped, which is the DM range $d_{\rm sub} \ge 2^{K-1}$. $\square$
 
 \medskip
 \par\noindent
@@ -372,7 +372,7 @@ the case $d = 2^kj$, $d' = 2^kj+i$, whose bits are disjoint. $\square$
 {\bf Corollary 8.}
 {\em The bitwise monotonicity (\ref{eq:bitwise_property}), and hence the dyadic-block property
 (\ref{eq:dyadic_property}), holds for every column of the variance map
-$A[d_m, \mbox{\rm subband}, p, F]$ of \S\ref{ssec:avar_map_indices}, in the no-detrender setting
+$A[d_{\rm sub}, \mbox{\rm subband}, p, F]$ of \S\ref{ssec:avar_map_indices}, in the no-detrender setting
 of \S\ref{ssec:dyadic_setup}, for every {\tt DedispersionTree} (any $\gamma$, any $e$), every
 subband (any pf\_level $l$, both the aligned Case 1 and the half-aligned Case 2), every
 profile $p$, and every input channel $F$.}
@@ -381,22 +381,22 @@ profile $p$, and every input channel $F$.}
 \par\noindent
 {\em Proof.} Lemma 1 writes the column in the form (\ref{eq:dyadic_abstract}) with
 $w_u \ge 0$; Lemma 6 gives $\phi = A_p$ the required monotonicity; apply Theorem 7. For
-$\gamma>0$ the exported array is $A[d_m] = \tilde A[d_m + 2^{K-1}]$, where $\tilde A$
-satisfies the theorem; since $d_m \subseteq d'_m$ (with both $< 2^{K-1}$) implies
-$d_m + 2^{K-1} \subseteq d'_m + 2^{K-1}$, the property is inherited. $\square$
+$\gamma>0$ the exported array is $A[d_{\rm sub}] = \tilde A[d_{\rm sub} + 2^{K-1}]$, where $\tilde A$
+satisfies the theorem; since $d_{\rm sub} \subseteq d'_{\rm sub}$ (with both $< 2^{K-1}$) implies
+$d_{\rm sub} + 2^{K-1} \subseteq d'_{\rm sub} + 2^{K-1}$, the property is inherited. $\square$
 
 \medskip
 \par\noindent
 Three extensions are immediate, because bitwise monotonicity is preserved by non-negative
 combinations and by pointwise maxima over a common DM index:
 \begin{itemize}
-\item {\bf Summing over frequency channels.} $y[d_m] = \sum_F v_F \, A[d_m,\cdot,\cdot,F]$
+\item {\bf Summing over frequency channels.} $y[d_{\rm sub}] = \sum_F v_F \, A[d_{\rm sub},\cdot,\cdot,F]$
 has the property for any $v_F \ge 0$; this is the vector $Av$ of \S\ref{ssec:df_varfine}.
-\item {\bf Maximizing over profiles or multiplets.} Arrays which share the same $d_m$ index
+\item {\bf Maximizing over profiles or multiplets.} Arrays which share the same $d_{\rm sub}$ index
 (e.g.\ the $P$ profiles) inherit the property under sums and pointwise maxima, since the
 maximizing index is common to all of them. The multiplets of one subband instead share the
 {\em coarse} DM index $d_{\rm hi}$, and the property passes to them too, because $d_{\rm hi}$
-and $d_{\rm lo}$ occupy disjoint bit ranges of $d_m = 2^l d_{\rm hi} + d_{\rm lo}$: each
+and $d_{\rm lo}$ occupy disjoint bit ranges of $d_{\rm sub} = 2^l d_{\rm hi} + d_{\rm lo}$: each
 individual multiplet's array $d_{\rm hi} \mapsto A[2^l d_{\rm hi} + d_{\rm lo}]$ is bitwise
 monotone, since $d_{\rm hi} \subseteq d'_{\rm hi}$ implies
 $2^l d_{\rm hi} + d_{\rm lo} \subseteq 2^l d'_{\rm hi} + d_{\rm lo}$; and the array the
@@ -409,7 +409,7 @@ makes sense once they are put on a common DM grid; on such a grid it inherits th
 as well.)
 \item {\bf Coarse-graining the DM axis.} If the DM axis is coarse-grained by a factor $2^c$
 using max (as in the coarse SNR arrays, \S\ref{ssec:dedispersion_output_arrays}),
-the coarse-grained array equals the fine array sampled at $d_m \equiv 0 \pmod {2^c}$, and
+the coarse-grained array equals the fine array sampled at $d_{\rm sub} \equiv 0 \pmod {2^c}$, and
 $i \subseteq i'$ implies $2^c i \subseteq 2^c i'$, so the coarse array inherits the property.
 \end{itemize}
 \subsection{Sharpness}
@@ -424,7 +424,7 @@ detrender in front of the dedisperser: the effective per-channel response is no 
 a non-negative weight times a single delta, so neither hypothesis of Theorem 7 survives. This
 is not a gap in the proof but a real failure. The detrender of Appendix \ref{sec:lr_varmap} annihilates the zero-DM
 mode in the full band, so $A[0] = 0$ for every $F$, and is the {\em minimum} of its block rather than its maximum. At higher DM, the
-variance usually grows with $d_m$. For CHIME, with the same $v_F$ in all channels, the largest variance in a cell of 64 DMs exceeds the first one by a
+variance usually grows with $d_{\rm sub}$. For CHIME, with the same $v_F$ in all channels, the largest variance in a cell of 64 DMs exceeds the first one by a
 factor of up to 3.1 at DM 3--7, 1.4 at DM 13--16, and 1.07 at DM 53--56 (full band, worst kernel). For
 the longer kernels, the largest one is the last.
 \item {\em Unimodal kernel autocorrelation.} Take $K=3$, $w=(1,1,1,1,1,1,1,1)$ (a full-band,
@@ -480,7 +480,7 @@ $d \subseteq d'$. $\square$
 
 \medskip
 \par\noindent
-In particular $A$ need not be monotone in $d_m$ as an integer, and no weaker hypothesis on the
+In particular $A$ need not be monotone in $d_{\rm sub}$ as an integer, and no weaker hypothesis on the
 DM indices will do. A minimal example within the hypotheses of Theorem 7, using a real
 peak-finding kernel: $K=2$, $w = (0,1,1,0)$, $h = B_2 = [1,1]$ (so $\phi = A_h = [2,1,0,\dots]$)
 gives $A = (8,6,8,6)$, which increases from $d=1$ to $d=2$. The reason is visible in
@@ -488,12 +488,12 @@ gives $A = (8,6,8,6)$, which increases from $d=1$ to $d=2$. The reason is visibl
 $d=2$, so the pair is {\em less} spread out at the larger DM index -- while at $d=3 = 1|2$,
 which is above both in the subset order, the separation is back to 1. The same effect is easy
 to see in the real variance map: for instance in {\tt configs/dedispersion/toy.yml}, tree 0,
-subband $n=0$ ($l=1$, $\rho=9$), channel $F=328$, profile $p=0$, one finds
+subband $n=0$ ($l=0$, $K=10$), channel $F=328$, profile $p=0$, one finds
 $A[255] = 5.08\times10^{-4} < A[256] = 6.71\times10^{-4}$, with
 $A[255 \,\&\, 256] = A[0] = 9.77\times10^{-4}$ above both.
 
 Finally, the statement is about the {\em natural} (non-bit-reversed) DM index
-$d_m = 2^l d_{\rm hi} + d_{\rm lo}$, which is the convention of
+$d_{\rm sub} = 2^l d_{\rm hi} + d_{\rm lo}$, which is the convention of
 \S\ref{ssec:avar_map_indices}. Under a bit-reversed DM index, aligned dyadic blocks become strided
 sets, and (\ref{eq:bitwise_property}) becomes bitwise monotonicity with respect to the
 reversed bit labelling (the subset order is preserved by any relabelling of the bits, so the

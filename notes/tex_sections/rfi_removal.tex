@@ -8,16 +8,16 @@ RFI removal is represented as an {\tt RfiMaskPipeline} object, which contains a 
 
 \begin{itemize}
 
-\item When the {\tt RfiMaskPipeline} starts, it receives a frequency-downsampled copy $I_{\bar ft}$ of the
-intensity data, and a boolean mask $M_{\bar f t}$ which is initialized to the ``packet loss'' mask: a record
+\item When the {\tt RfiMaskPipeline} starts, it receives a frequency-downsampled copy $I_{\bar Ft}$ of the
+intensity data, and a boolean mask $M_{\bar F t}$ which is initialized to the ``packet loss'' mask: a record
 of which data is missing. (When data is missing, it is usually because an $X$-engine node is offline.)
 
 \item Inside the {\tt RfiMaskPipeline}, the {\tt PipelineTransform} objects run in sequence. 
-Each transform can modify the arrays  $(I_{\bar ft}, M_{\bar f t})$ in place. 
+Each transform can modify the arrays  $(I_{\bar Ft}, M_{\bar F t})$ in place. 
 Our current transform chains consist of two types of objects, {\em clippers} and {\em detrenders}.
-Clipper objects enlarge the mask $M_{\bar f t}$, based on computing summary statistics from the
-current masked intensity $(I_{\bar ft}, M_{\bar f t})$, and flagging outliers.
-Detrender objects detrend the intensity data $I_{\bar f t}$ using the current mask $M_{\bar f t}$.
+Clipper objects enlarge the mask $M_{\bar F t}$, based on computing summary statistics from the
+current masked intensity $(I_{\bar Ft}, M_{\bar F t})$, and flagging outliers.
+Detrender objects detrend the intensity data $I_{\bar F t}$ using the current mask $M_{\bar F t}$.
 
 Clippers work best if the data has been properly detrended, but detrenders work best if
 most/all the RFI has been flagged.
@@ -25,10 +25,10 @@ For this reason, a typical transform chain consists of long sequences of clipper
 with occasional detrenders.
 
 \item
-At the end of the {\tt RfiMaskPipeline}, the frequency-downsampled copy $I_{\bar ft}$ is discarded,
-and the boolean mask $M_{\bar ft}$ is retained for later use.
+At the end of the {\tt RfiMaskPipeline}, the frequency-downsampled copy $I_{\bar Ft}$ is discarded,
+and the boolean mask $M_{\bar Ft}$ is retained for later use.
 Thus, the {\tt RfiMaskPipeline} is a self-contained ``sub-pipeline'' of the main pipeline, running
-at lower frequency resolution, with a private copy $I_{\bar f t}$ of the intensity array which can
+at lower frequency resolution, with a private copy $I_{\bar F t}$ of the intensity array which can
 be modified (detrended) freely.
 
 \end{itemize}
@@ -42,8 +42,8 @@ mask has coarse frequency resolution.)
 Currently, we degrade resolution in frequency but not time, but this may change in the
 future.
 
-In CHIME, we use $N_{\rm freq}=16384$ for the intensity data $I_{ft}$,
-and $N_{\rm freq}=1024$ for the RFI mask $M_{\bar f t}$.
+In CHIME, we use $N_{\rm freq}=16384$ for the intensity data $I_{Ft}$,
+and $N_{\rm freq}=1024$ for the RFI mask $M_{\bar F t}$.
 This matches the upchannelization structure in the CHIME $X$-engine, where
 1024 frequency channels are received from the $F$-engine, and subsequently
 upchannelized to 16384 channels in the FRB beamformer.

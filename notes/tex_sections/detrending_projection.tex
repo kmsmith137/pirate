@@ -13,7 +13,7 @@ computed. That is the subject of \S\ref{sec:jd}, and \S\ref{sec:det} describes t
 \label{sec:proj_notation}
 
 Throughout this section the data are one beam's intensity, thought of as a vector $d$ indexed by the samples
-$(f,t)$ ($f$ a frequency channel, $t$ a time sample), even though it is a 2-d array $d_{ft}$. Everything also
+$(F,t)$ ($F$ a frequency channel, $t$ a time sample), even though it is a 2-d array $d_{Ft}$. Everything also
 applies to a single channel (1-d). Matrices act on such vectors. The matrices called {\em diagonal} below are diagonal
 in the basis of samples, so they commute with each other.
 
@@ -25,13 +25,13 @@ an FRB, is mostly kept, since the modes cannot represent it.
 
 {\bf Notation.}
 \begin{itemize}
-\item $N_{ft}$ is the noise variance of sample $(f,t)$. It is defined at masked samples too: there it is the variance
+\item $N_{Ft}$ is the noise variance of sample $(F,t)$. It is defined at masked samples too: there it is the variance
   that the noise would have without RFI.
-\item $M$ is the diagonal matrix of the RFI mask: $M_{ft} = 0$ if sample $(f,t)$ is masked, and $1$ if it isn't.
+\item $M$ is the diagonal matrix of the RFI mask: $M_{Ft} = 0$ if sample $(F,t)$ is masked, and $1$ if it isn't.
   $1$ denotes the identity matrix.
 \item $X$ is a diagonal, nonnegative {\em weighting} of the samples in a fit. For example, $X = M$ is a fit in which all
   samples that are not masked count equally, and $X = M N^{-1}$ is an inverse-variance fit to them.
-\item A sample is {\em good} if it has a positive weight in the fit ($X_{ft} > 0$), and {\em bad} otherwise. In both examples, the good
+\item A sample is {\em good} if it has a positive weight in the fit ($X_{Ft} > 0$), and {\em bad} otherwise. In both examples, the good
   samples are those that are not masked.
 \item $B_X$ is the {\em baseline operator} for the weighting $X$: $B_X d$ is the fitted slowly varying baseline,
   defined at {\em every} sample, bad ones included. A detrender is a definition of $B_X$ for every $X$.
@@ -43,7 +43,7 @@ an FRB, is mostly kept, since the modes cannot represent it.
 \label{sec:proj_def}
 
 {\bf Definition.} Let $A$ be a fixed tall matrix whose columns are the modes to be removed (smooth functions of
-$(f,t)$). The {\em projection detrender} with modes $A$ is
+$(F,t)$). The {\em projection detrender} with modes $A$ is
 \begin{equation}
 B_X = A\, G_X^{+} A^T X , \qquad G_X = A^T X A ,
 \label{eq:proj_def}
@@ -109,23 +109,23 @@ The results of \S\ref{sec:proj} hold for any choice of the modes $A$ (where they
 functions of time and any functions of frequency). But unless otherwise specified, $A$ is defined by the cubic splines of
 this subsection.
 
-{\bf The baseline.} Suppose that the fit covers $N_f$ frequency channels $f = 0, \ldots, N_f-1$ and $N_w$ time samples $t =
+{\bf The baseline.} Suppose that the fit covers $N_{\rm freq}$ frequency channels $F = 0, \ldots, N_{\rm freq}-1$ and $N_w$ time samples $t =
 0, \ldots, N_w-1$. The baseline is a sum of splines in time and splines in frequency:
 \begin{equation}
-(Ac)_{ft} = \sum_{j=0}^{N_a - 1} a_{fj}\, \psi_j(t) \;+\; \sum_{k=0}^{N_b - 1} b_{tk}\, \phi_k(f) ,
+(Ac)_{Ft} = \sum_{j=0}^{N_a - 1} a_{Fj}\, \psi_j(t) \;+\; \sum_{k=0}^{N_b - 1} b_{tk}\, \phi_k(F) ,
 \qquad c = (a, b) .
 \label{eq:proj_model}
 \end{equation}
 \begin{itemize}
-\item The $\psi_j(t)$ are a basis for cubic splines in time, with nodes $h$ samples apart. Each channel $f$ has its own
-  coefficients $a_{fj}$. In matrix language, the columns of $A_t$ are the functions $\delta_{ff'} \psi_j(t)$.
-\item The $\phi_k(f)$ are a basis for cubic splines in frequency, with nodes that divide the band into $J_f$ equal
+\item The $\psi_j(t)$ are a basis for cubic splines in time, with nodes $N_h$ samples apart. Each channel $F$ has its own
+  coefficients $a_{Fj}$. In matrix language, the columns of $A_t$ are the functions $\delta_{FF'} \psi_j(t)$.
+\item The $\phi_k(F)$ are a basis for cubic splines in frequency, with nodes that divide the band into $J_f$ equal
   intervals. Each time sample $t$ has its own coefficients $b_{tk}$. The columns of $A_f$ are the functions
-  $\phi_k(f) \delta_{tt'}$.
+  $\phi_k(F) \delta_{tt'}$.
 \end{itemize}
-The fit with weighting $X$ chooses the coefficients $a_{fj}$ and $b_{tk}$ to minimize
+The fit with weighting $X$ chooses the coefficients $a_{Fj}$ and $b_{tk}$ to minimize
 \begin{equation}
-\sum_{ft} X_{ft} \bigg( d_{ft} - \sum_j a_{fj}\, \psi_j(t) - \sum_k b_{tk}\, \phi_k(f) \bigg)^2 ,
+\sum_{Ft} X_{Ft} \bigg( d_{Ft} - \sum_j a_{Fj}\, \psi_j(t) - \sum_k b_{tk}\, \phi_k(F) \bigg)^2 ,
 \label{eq:proj_chi2}
 \end{equation}
 and $D_X d$ is the quantity in parentheses.
@@ -141,33 +141,33 @@ and slope $c_3$ at the right node (slopes are with respect to $u$). Neighboring 
 their common node, so the spline is continuous, with a continuous first derivative ($C^1$). Its second derivative can jump
 at the nodes. With $J$ intervals there are $J+1$ nodes, hence $2(J+1)$ coefficients.
 
-{\bf Time splines.} $N_w$ is a multiple of $h$. There are $J_t = N_w/h$ intervals, with nodes at $nh$ for $n = 0, \ldots,
-J_t$, and $N_a = 2(J_t + 1)$ basis functions. Sample $t$ is at position $t + \frac12$. For $t$ in interval $n$, i.e.\ $nh
-\le t < (n+1)h$, four basis functions are nonzero:
+{\bf Time splines.} $N_w$ is a multiple of $N_h$. There are $J_t = N_w/N_h$ intervals, with nodes at $n N_h$ for $n = 0, \ldots,
+J_t$, and $N_a = 2(J_t + 1)$ basis functions. Sample $t$ is at position $t + \frac12$. For $t$ in interval $n$, i.e.\ $n N_h
+\le t < (n+1)N_h$, four basis functions are nonzero:
 \begin{equation}
-\psi_{2n+i}(t) = H_i(u) \quad (i = 0,1,2,3), \qquad u = \frac{t + \frac12}{h} - n .
+\psi_{2n+i}(t) = H_i(u) \quad (i = 0,1,2,3), \qquad u = \frac{t + \frac12}{N_h} - n .
 \label{eq:proj_psi}
 \end{equation}
-So the coefficient of $\psi_{2n}$ is the value of the spline at node $n$, and the coefficient of $\psi_{2n+1}$ is $h$ times
+So the coefficient of $\psi_{2n}$ is the value of the spline at node $n$, and the coefficient of $\psi_{2n+1}$ is $N_h$ times
 its slope there (per sample).
 
-{\bf Frequency splines.} These are defined in the same way. There are $J_f$ intervals of $h_f = N_f/J_f$ channels (not
+{\bf Frequency splines.} These are defined in the same way. There are $J_f$ intervals of $h_f = N_{\rm freq}/J_f$ channels (not
 necessarily an integer), with nodes at $n h_f$ for $n = 0, \ldots, J_f$, and $N_b = 2(J_f + 1)$ basis functions. Channel
-$f$ is at position $f + \frac12$. For $f$ in interval $n$, i.e.\ $n h_f \le f + \frac12 < (n+1) h_f$, the nonzero basis
+$F$ is at position $F + \frac12$. For $F$ in interval $n$, i.e.\ $n h_f \le F + \frac12 < (n+1) h_f$, the nonzero basis
 functions are
 \begin{equation}
-\phi_{2n+i}(f) = H_i(u) \quad (i = 0,1,2,3), \qquad u = \frac{f + \frac12}{h_f} - n .
+\phi_{2n+i}(F) = H_i(u) \quad (i = 0,1,2,3), \qquad u = \frac{F + \frac12}{h_f} - n .
 \label{eq:proj_phi}
 \end{equation}
 
-{\bf The two families overlap.} A product $\phi_k(f)\, \psi_j(t)$ belongs to both, so it can be added to the time splines and
+{\bf The two families overlap.} A product $\phi_k(F)\, \psi_j(t)$ belongs to both, so it can be added to the time splines and
 subtracted from the frequency splines without changing the baseline. So $G_X = A^T X A$ is always singular, with at least
-$N_a N_b$ null directions. The coefficients $a_{fj}$, $b_{tk}$ are not unique, but the fitted baseline is unique at every
+$N_a N_b$ null directions. The coefficients $a_{Fj}$, $b_{tk}$ are not unique, but the fitted baseline is unique at every
 good sample.
 
 {\bf Matching spline parameters to CHIME.} The old CHIME search fits a degree-4 polynomial in time, on windows of 1024
 samples, and then a 6-bin cubic spline in frequency (\cfnotes{Back to 16K: applying the mask, and detrending}). The choice
-$h = 512$, $J_f = 6$ removes nearly the same modes:
+$N_h = 512$, $J_f = 6$ removes nearly the same modes:
 \begin{itemize}
 \item {\em Time.} We compare half-power frequencies: the angular frequency at which a detrender without a mask keeps half
   of the power of a sinusoid, averaged over time samples. It is $0.0122$ rad/sample for CHIME's polynomials, and 1\% higher
@@ -196,7 +196,7 @@ the signal: at good samples, $z$ contains the data minus a fitted baseline.
 
 {\bf Why this would be useful.} Suppose that everything that happens to $z$ afterwards is a {\em fixed} linear map
 ${\cal L}$, one that does not depend on the mask: for example a second detrender (\S\ref{sec:pipeline}), dedispersion
-at a trial delay $\delta$, and the convolution with a peak-finding kernel $k_p$. If ${\rm Cov}(z) = N$, then ${\cal L}z$
+at a trial delay $\delta$, and the convolution with a peak-finding kernel $h_p$. If ${\rm Cov}(z) = N$, then ${\cal L}z$
 has covariance ${\cal L} N {\cal L}^T$, whatever the mask. So the variance that the trigger divides by follows from $N$
 alone, and nothing downstream has to know the mask. We then say that the mask is {\em invisible}. If it isn't, let $R$ be the variance of an output of
 ${\cal L}$, divided by its value without a mask. $R > 1$ produces false positives; $R < 1$ costs a little sensitivity but is harmless.
@@ -339,11 +339,11 @@ by substitution. In (\ref{eq:proj_reg}), $(M\Delta\hat P^T)_{ij} = M_i \Delta_i 
   weights that are 0 there. We don't do this, since these weights would then jump. The error is small enough without it (\S\ref{sec:mf}).
 \end{itemize}
 
-{\bf The lower limit in pirate.} {\tt CautiousDetrender} and {\tt MaskFillingJointDetrender} have an estimate $V_{ft}$ of the noise variance, one
+{\bf The lower limit in pirate.} {\tt CautiousDetrender} and {\tt MaskFillingJointDetrender} have an estimate $V_{Ft}$ of the noise variance, one
 value per channel and vbin, and use
 \begin{equation}
-\hat N_{ft} = \max\!\big(V_{ft},\ f_{\rm floor}\, \bar V\big) \quad \mbox{if } V_{ft} > 0 , \qquad
-\hat N_{ft} = \bar V \quad \mbox{if } V_{ft} = 0 , \qquad f_{\rm floor} = 0.02 .
+\hat N_{Ft} = \max\!\big(V_{Ft},\ f_{\rm floor}\, \bar V\big) \quad \mbox{if } V_{Ft} > 0 , \qquad
+\hat N_{Ft} = \bar V \quad \mbox{if } V_{Ft} = 0 , \qquad f_{\rm floor} = 0.02 .
 \label{eq:proj_floor}
 \end{equation}
 Here $\bar V$ is the median over channels of the estimates at the end of the chunk. (Only channels that have one, $V > 0$.) The parameter $f_{\rm
@@ -355,7 +355,7 @@ floor}$ is called {\tt mask\_fill\_variance\_floor} in the pipeline files. The r
   50$ times that of a channel with the median variance. Factors of 30 and 100 were tested on real data, without new problems for the
   solver. With a factor of 300 or more, some fits of a heavily masked chunk need more than 16 iterations.
 \item {\em $\hat N \ge V$}, so $2\hat N - V$ is positive, and can be the variance of $n''$.
-\item {\em A channel without an estimate} ($V_{ft} = 0$) can have good samples, if its first ones are in the
+\item {\em A channel without an estimate} ($V_{Ft} = 0$) can have good samples, if its first ones are in the
   postpadding. It gets a typical weight. The lower limit would give this unknown channel the {\em largest} weight.
 \item {\em The median is robust}, and a single number per beam is simple. If no channel has an estimate yet (the start
   of a stream), the output is 0.
@@ -370,7 +370,7 @@ $PN$ is positive semidefinite (Lemma~2).
 
 With other weights, the variance of the output can be larger than that of the noise, at good samples whose weight is small compared to their inverse variance. Such a
 sample hardly influences the fit. So its output is its own noise, minus a baseline that was determined by the other samples. The baseline has an
-error, which is nearly independent of the noise of this sample, so the two variances add up. An example (exact, 32 channels $\times$ 256 samples, $h = 64$, $J_f = 3$, a random mask, noise
+error, which is nearly independent of the noise of this sample, so the two variances add up. An example (exact, 32 channels $\times$ 256 samples, $N_h = 64$, $J_f = 3$, a random mask, noise
 with $N = 1$, so that inverse-variance weights are $W = 1$):
 \begin{center}
 \small

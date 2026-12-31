@@ -356,7 +356,7 @@ $2^{R+K} = 2^{\tt rank1}$ from its own ranks, and asserts that the caller's
 
 There is always one profile ($p=0$) consisting of a single unsmoothed sample. The remaining
 kernels are organized into $\Lambda \equiv \log_2 W_{\rm max}$ {\em levels} $0 \le \lambda < \Lambda$,\footnote{We use $\lambda$ and $\Lambda$ here to avoid ambiguity with the subband level $l$ in \S\ref{sec:subband_search}. In the code, the level index appears as {\tt l} in {\tt PfVarianceConvolver.peak\_finding\_kernels()} and as {\tt lgw} in the kernel generator {\tt PeakFinder}.} where
-$W_{\rm max}$ (a power of two) is the config parameter \verb|max_kernel_width|, and each level
+$W_{\rm max}$ (a power of two) is the config parameter \verb|max_width| (one value per primary tree), and each level
 contributes three profiles. The total number of profiles is therefore
 \begin{equation}
 P = 3 \log_2 W_{\rm max} + 1.
@@ -507,7 +507,7 @@ The purpose of this section is to describe these arrays in a little more detail.
 
 The pirate \verb|DedispersionPlan| defines the following global (i.e.\ not per-tree) parameters:
 \begin{align}
-T_{\rm in} &= {\tt nt\_in} & \mbox{ (input time samples per time chunk)} \nn \\
+N_{\rm time} &= {\tt nt\_in} & \mbox{ (input time samples per time chunk)} \nn \\
 r_{\rm top} &= {\tt toplevel\_tree\_rank} & \mbox{ (toplevel tree rank, specified in the config file)} \nn
 \end{align}
 and the following per-tree parameters:
@@ -536,7 +536,7 @@ shape $({\tt ndm\_out}, {\tt nt\_out})$, given by:
   2^{r_{\rm top} - e} / D_{\rm ds} & \mbox{ if } \gamma=0 \\
   2^{r_{\rm top} - e - 1} / D_{\rm ds} & \mbox{ if } \gamma \ge 1
 \end{cases} \label{eq:ndm_out} \\
-{\tt nt\_out} &= \frac{T_{\rm in}}{2^\gamma T_{\rm ds}} \label{eq:nt_out}
+{\tt nt\_out} &= \frac{N_{\rm time}}{2^\gamma T_{\rm ds}} \label{eq:nt_out}
 \end{align}
 The {\em full-band} delay range searched by each tree (expressed as an integer number samples, 
 before any per-tree time downsampling has been done) is:
@@ -552,7 +552,7 @@ d_{\rm max} = 2^{r_{\rm top} + \gamma}
 To explain where Eqs.\ (\ref{eq:ndm_out})--(\ref{eq:dmin_dmax}) come from, we walk through steps in the code:
 \begin{itemize}
 
-\item On the time axis, we start with a length-$T_{\rm in}$ input array,
+\item On the time axis, we start with a length-$N_{\rm time}$ input array,
   downsample by a factor $2^\gamma$, run tree dedispersion,
   and downsample the output (max-ing, not averaging!) by $T_{\rm ds}$. 
   This implies Eq.\ (\ref{eq:nt_out}).
