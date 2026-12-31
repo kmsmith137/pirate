@@ -808,8 +808,8 @@ check this. But all transforms in a pipeline file must have the same {\tt nt\_no
  & argument & CHIME & meaning \\
 \midrule
 $N_h$ & {\tt nt\_node} & 512 & time samples between two nodes of the time splines \\
-$N_u$ & {\tt nt\_unpadded} & 4096 & time samples per block \\
-$N_p$ & {\tt nt\_postpadding} & 1024 & postpadding: samples after the block that are included in its fit \\
+$N_u$ & {\tt nt\_unpadded} & 4096 & time samples per chunk \\
+$N_p$ & {\tt nt\_postpadding} & 1024 & postpadding: samples after the chunk that are included in its fit \\
  & {\tt nfreq\_intervals} & 6 & intervals of the frequency splines, equally spaced in channel index $F$ \\
 \bottomrule
 \end{tabular}
@@ -824,8 +824,8 @@ In the code, this variance is called $N_{\rm out}$. (There are two small complic
 is the subject of \S\ref{ssec:lr_lowrank}. And the few channels whose estimated noise is below 2\% of the median do not get exactly the
 variance $N_{\rm out}$.)
 
-{\bf The time fit} works on blocks of $N_u$ samples. The output of block $b$ comes from a fit on a {\em window} of $N_h + N_u + N_p =
-5632$ samples, which starts $N_h$ samples before the block and ends $N_p$ samples after it. There are 24 time splines on the window. Let
+{\bf The time fit} works on chunks of $N_u$ samples. The output of chunk $b$ comes from a fit on a {\em window} of $N_h + N_u + N_p =
+5632$ samples, which starts $N_h$ samples before the chunk and ends $N_p$ samples after it. There are 24 time splines on the window. Let
 $\hat\psi_q(t)$, $0 \le q < 24$, be an orthonormal basis of them, where $t$ is counted from the start of the window, and
 $\hat\psi_q(t) = 0$ outside of the window. If the input of the time fit is $z_{Ft}$, then the output is $\sum_{t'} D_{tt'} \,
 z_{Ft'}$, with
@@ -833,8 +833,8 @@ z_{Ft'}$, with
 D_{tt'} \;=\; \delta_{tt'} \;-\; \sum_{q=0}^{23} \hat\psi_q(t - t_b) \, \hat\psi_q(t' - t_b) ,
 \label{eq:lr_D}
 \end{equation}
-where $b$ is the block that contains $t$, and $t_b$ is the start of its window. $D$ is the same for all channels. It is not
-symmetric, because each window keeps only the output of its own block. For any function $a_t$ of time, we write
+where $b$ is the chunk that contains $t$, and $t_b$ is the start of its window. $D$ is the same for all channels. It is not
+symmetric, because each window keeps only the output of its own chunk. For any function $a_t$ of time, we write
 \begin{equation}
 \tilde a_{t'} \;\equiv\; \sum_t a_t \, D_{tt'} .
 \label{eq:lr_tilde}
@@ -856,7 +856,7 @@ $\sum_F \hat\phi_k(F) \, \hat\phi_{k'}(F) = \delta_{kk'}$. The fit is the orthog
 in time. It passes through the detrender, and then through the dedisperser. For every element $\beta$ of the
 peak-finder's weights array, we want one number $\hat y_\beta$ that is close to the largest variance
 $y_\alpha$ of the outputs $\alpha$ that $\beta$ covers. All variances are averaged over the position
-of the output time in the detrender's block.
+of the output time in the detrender's chunk.
 
 {\bf Why it is possible.}
 \begin{enumerate}
@@ -1074,7 +1074,7 @@ is low-rank, and how the map is used when the noise changes with time. \S\ref{ss
 cautious} pipeline. \S\ref{ssec:lr_accuracy}
 gives the accuracy and the limits, and \S\ref{ssec:lr_validation} tests the whole pipeline.
 
-\subsection{The exact variance, averaged over the block}
+\subsection{The exact variance, averaged over the chunk}
 \label{ssec:lr_exact}
 
 Fix one output $\alpha$: a tree, a subband $n$, a delay $\delta$, and a kernel $p$. Let $\lambda_f$
@@ -1097,7 +1097,7 @@ A_{\alpha F} \;=\; \bigg\langle \sum_t \Big( \tilde L_{Ft} - \sum_{F'} \Pi_{FF'}
 \label{eq:lr_square}
 \end{equation}
 where $\langle \cdot
-\rangle$ is the average over the output times $t_0$ in one block. Expand the square, and write
+\rangle$ is the average over the output times $t_0$ in one chunk. Expand the square, and write
 $\Xi_{FF'} = 2^{c_n} \langle \sum_t \tilde L_{Ft} \tilde L_{F't} \rangle$ for the overlap of the
 responses to two channels. The result has three terms,
 \begin{equation}
@@ -1124,7 +1124,7 @@ the average, only their distance counts.
 \tilde A_{\gamma p}(\ell) &= \sum_{\ell'} A_p[\ell - \ell'] \; \Theta_\gamma(\ell') ,
   \label{eq:lr_atilde}
 \end{align}
-{\em where the average runs over the samples $s$ of the tree in one block, and $A_p$ is the
+{\em where the average runs over the samples $s$ of the tree in one chunk, and $A_p$ is the
 autocorrelation of $h_p$. Then}
 \begin{equation}
 \Xi_{FF'} \;=\; \sum_{f, f' \in n} w_{fF} \, w_{f'F'} \; \tilde A_{\gamma p}\big( \lambda_f -
@@ -1136,7 +1136,7 @@ autocorrelation of $h_p$. Then}
 Insert (\ref{eq:lr_response}), and sum over the $2^\gamma$ input samples inside each sample of the
 tree. Up to the factor $2^{-c_n}$, the pair $(f,f')$ then contributes $\sum_{ss'} h_p[t_0 -
 \lambda_f - s] \, h_p[t_0 - \lambda_{f'} - s'] \, X_{ss'}$, where $X_{ss'}$ is the expression inside
-the average in (\ref{eq:lr_theta}) at $s - \ell = s'$. Shifting $s$ and $s'$ by one block does not
+the average in (\ref{eq:lr_theta}) at $s - \ell = s'$. Shifting $s$ and $s'$ by one chunk does not
 change $X_{ss'}$. So the average over $t_0$ replaces it by $\Theta_\gamma(s - s')$, and the sum over
 $s$ and $s'$ gives $\tilde A_{\gamma p}(\lambda_f - \lambda_{f'})$. $\square$
 
@@ -1149,9 +1149,9 @@ autocorrelation of the kernel, sitting in a trough that is about 500 input sampl
 Without the time fit, $\tilde A_{\gamma p}$ would be $A_p$.
 
 {\bf Computing $\Theta_\gamma$.} The matrix $D D^T$ is large, but its average along the diagonals is
-a sum of 24 cross-correlations. Take the functions $\hat\psi_q(t)$ of one block, and let $u_q(t)$ be the same
-functions, but 0 outside of the block itself. Then Eq.\ (\ref{eq:lr_D}) says that $D$ is the identity, minus the matrix $\sum_q u_q \hat\psi_q^T$
-of every block. Multiply out $D D^T$, and collect what one block contributes:
+a sum of 24 cross-correlations. Take the functions $\hat\psi_q(t)$ of one chunk, and let $u_q(t)$ be the same
+functions, but 0 outside of the chunk itself. Then Eq.\ (\ref{eq:lr_D}) says that $D$ is the identity, minus the matrix $\sum_q u_q \hat\psi_q^T$
+of every chunk. Multiply out $D D^T$, and collect what one chunk contributes:
 \begin{equation}
 \Theta_0(\ell) \;=\; \delta_{\ell 0} \;-\; \frac{1}{N_u} \sum_q \, {\rm sym} \sum_t u_q(t) \,
 \Big[ \hat\psi_q + D \hat\psi_q \Big](t - \ell) ,
@@ -1642,7 +1642,7 @@ To evaluate (\ref{eq:lr_smear}), {\tt variances()} and {\tt flag()} accept a noi
 
 The transform {\tt CautiousSnrmapWeights} reads $N_{\rm out}$, which the detrender leaves as a global array of the pipeline, and
 writes the global arrays {\tt snrmap\_weights\_}$i$, one per tree. It does not look at the data. It evaluates
-(\ref{eq:lr_smear}) for every block, with the factor (\ref{eq:lr_corr}) for correlated channels. The weight is $\hat y^{-1/2}$.
+(\ref{eq:lr_smear}) for every chunk, with the factor (\ref{eq:lr_corr}) for correlated channels. The weight is $\hat y^{-1/2}$.
 \begin{itemize}
 \item {\em Time steps.} $v_F$ is averaged over steps of 512 samples (0.5 s), and each step gives one
   set of sums ${\cal V}_j$, ${\cal Q}_j$, ${\cal K}_j$. The ring buffer holds the last 4.4 minutes,
@@ -1706,7 +1706,7 @@ map times the factor $s$, in all ranges of DM above 26. Without $s$, the excess 
 {\bf Cost.} The tables take 3 s to compute (8 CPU threads, no GPU) and 170 MB. Applying them to 200
 constant noise states takes 22 ms on one L40S, or 38 ms with the factor for correlated channels. For CHORD ({\tt chord\_sb2\_et.yml}, with the same
 spline nodes): 5 s, 390 MB, and 35 or 57 ms; the worst single channel is $-3.8\%$, in a sample of the
-cells. With noise that changes with time, the weights of one beam take 37 ms per 4-s block, or 9 ms
+cells. With noise that changes with time, the weights of one beam take 37 ms per 4-s chunk, or 9 ms
 with 4 subbands and no early triggers. This is mostly the time that python needs to launch many
 small GPU kernels.
 
@@ -1725,7 +1725,7 @@ small GPU kernels.
   pattern came close to this: combs and ripples with periods of 2 to 32 channels gave at most 5\%.
 \item {\em Weak subbands.} If the subband is weaker than the rest of the band by a factor 100, the
   variance can be 1\% too low; for a factor 1000, 10\%. The flag starts at 100.
-\item {\em Position in the block.} All numbers above are for the average over the output time. At a
+\item {\em Position in the chunk.} All numbers above are for the average over the output time. At a
   fixed position relative to the time nodes, the variance differs from this average
   (\dtnotes{Phase dependence of the variance}). For the 64-sample kernel and a single channel, the
   worst position is 7--10\% above $\hat y$. For the real noise states, it was below 2\% in the cases
@@ -1744,7 +1744,7 @@ First with simulated noise, whose variance is known, and then with real data.
 pipeline that come after the RFI removal: variance estimation, rescaling and detrending, weights,
 and the dedisperser. The noise has the variances of a real beam, on top of a constant baseline of
 7$\sigma$ in every channel. If the weights are right, then the weighted output has variance 1. So we
-average its square over 4-s blocks, kernels and subbands, and subtract 1. Positive values are
+average its square over 4-s chunks, kernels and subbands, and subtract 1. Positive values are
 dangerous (weights too large), and negative ones cost sensitivity. (The averages count every output
 once, so wide subbands dominate.)
 
@@ -1772,16 +1772,16 @@ since the measured variances come from the real dedisperser.
 
 {\bf A test of the look-up in time.} If the noise levels were read at the wrong time, the averages
 above would not show it. So half of the channels (every second group of 256 channels) are masked for 8
-seconds. Their $v_F$ falls to 14\% of its normal value, and recovers. We compare every single block
+seconds. Their $v_F$ falls to 14\% of its normal value, and recovers. We compare every single chunk
 with a run that has the same noise and no masking, averaging over many repetitions. The largest
-change of a single block, in any DM range and subband, was 2.8\%, with a statistical error of 1.0\%
+change of a single chunk, in any DM range and subband, was 2.8\%, with a statistical error of 1.0\%
 (16 subbands, DM 26--53). Most of this was chance: with ten times more masking events, the largest
 change at low DM was 1.3\%, with an error of 0.4\%. If the look-up is made wrong on purpose, by one
 time step of 0.5 s, the largest change is 11\%.
 
 {\bf Real RFI masks.} The same noise is combined with the masks of three real beams, 13 to 17
-minutes each. They include blocks in which only 5 to 16\% of the samples are good. Compared to a
-constant mask, the average in every DM range changes by less than 0.1\%, the scatter between blocks
+minutes each. They include chunks in which only 5 to 16\% of the samples are good. Compared to a
+constant mask, the average in every DM range changes by less than 0.1\%, the scatter between chunks
 grows by at most 0.2\%, and the number of elements of the SNR map above 6$\sigma$ changes by at most
 5\%, with a statistical error of 2--3\%.
 
@@ -1802,8 +1802,8 @@ measured (\%) & $-5.3$ & $-2.4$ & $-0.7$ & $+0.3$ & $+0.5$ & $+0.4$ & $0.0$ & $-
 \end{center}
 The largest value in any beam and DM range is $+1.0\%$. Single subbands deviate more: at 640--734
 MHz, it is $+2\%$ at DM 105--421. The noise is probably correlated there in a way that the factor for the
-channels $F$ and $F+16$ does not describe. In single blocks with strong RFI, the variance can be much larger
-than predicted. (In one block with 13\% good samples, it was 1.3 times as large in one subband. The
+channels $F$ and $F+16$ does not describe. In single chunks with strong RFI, the variance can be much larger
+than predicted. (In one chunk with 13\% good samples, it was 1.3 times as large in one subband. The
 simulated noise with the same mask was within 3\%.) This is RFI that the mask misses, and that the pipeline's variance estimate does
 not show.
 
@@ -2064,7 +2064,7 @@ w_\beta^{-2} \;=\; s_\beta \; q^x_\beta \; \max_{\rm cell} \; y^x_\beta
 \label{eq:dw_result}
 \end{equation}
 where $y^x_\beta$ is the measured power, summed along the track, $q^x_\beta$ is the surviving
-fraction, recomputed once per 4-s block at low DM, and the maximum runs over the DMs and times
+fraction, recomputed once per 4-s chunk at low DM, and the maximum runs over the DMs and times
 that the element covers. \S\ref{ssec:dw_final} gives the precise form.
 
 {\bf Assumptions.}
@@ -2104,7 +2104,7 @@ $V_F$ & $N_{ft}$, $V_{ft}$ & noise variance per sample, and the running estimate
 $W_F$ & $W_{ft}$ & input weight, $W_F \ge 0$ (not the factor $W$ of \S\ref{ssec:df_factorize}) \\
 $z_{Ft}$, \ $x_{Ft}$ & $z$, \ $x$ & output of the mask fill; output of ${\cal O}$ = input of the
   dedisperser \\
-$N_u = 4096$ & $N_u$ & samples per block (4.0 s for CHIME) \\
+$N_u = 4096$ & $N_u$ & samples per chunk (4.0 s for CHIME) \\
 $N_h = 512$ & $h$ & samples between two nodes of the time splines ($h_p$ is a kernel here) \\
 $N_p = 1024$ & $N_p$ & postpadding, in samples \\
 $N_w = 5632$ & $N_w$ & samples per fit window, $N_w = N_h + N_u + N_p$ \\
@@ -2150,7 +2150,7 @@ ${\cal P} V$ and $(1 - {\cal M}) V$, and these add up to $V$: the random baselin
 exactly the noise that the fit removed. $\square$
 
 In practice there are small deviations (\dtnotes{Mask filling}). The seams between
-blocks, and channels whose estimated variance is nearly 0, change the output variance by a few
+chunks, and channels whose estimated variance is nearly 0, change the output variance by a few
 tenths of a percent at most. Also, the simulated noise at masked samples has the {\em estimated}
 variance, which can differ from the true one.
 
@@ -2164,7 +2164,7 @@ $D_W^{(t)}$ subtracts from each channel the least-squares fit of the time spline
 subtracts from each time sample the least-squares fit of the frequency splines, both fits have
 weights $W_F$, and the leading $W$ multiplies channel $F$ by $W_F$. The mask does not appear:
 ${\cal O}$ is a fixed linear map, as long as the $W_F$ are fixed. In pirate, $W_F$ follows the
-unmasked fraction of the channel, and it changes by at most 0.01 per block.
+unmasked fraction of the channel, and it changes by at most 0.01 per chunk.
 
 {\em Splines} (\dtnotes{Spline modes}). Both families consist of cubic polynomials between equally
 spaced nodes, with a continuous first derivative. The time splines have a node every $N_h = 512$
@@ -2172,10 +2172,10 @@ samples. The frequency splines have 6 intervals across the band, equally spaced 
 All we need below is that they are fixed functions, and that the constant function is in the span
 of each family.
 
-{\em Blocks and windows} (\dtnotes{The fit window and the persistent state}). The time axis is
-divided into blocks $b$ of $N_u$ samples. The output of block $b$ comes from fits on a window that
-starts $N_h$ samples before the block and ends $N_p$ samples after it. We write $b(t)$ for the
-block that contains sample $t$, $t_b = b N_u - N_h$ for the start of the window of block $b$, and
+{\em Chunks and windows} (\dtnotes{The fit window and the persistent state}). The time axis is
+divided into chunks $b$ of $N_u$ samples. The output of chunk $b$ comes from fits on a window that
+starts $N_h$ samples before the chunk and ends $N_p$ samples after it. We write $b(t)$ for the
+chunk that contains sample $t$, $t_b = b N_u - N_h$ for the start of the window of chunk $b$, and
 ${\cal W}_b = [\,t_b, \, t_b + N_w)$ for the window.
 
 \subsection{The exact variance}
@@ -2219,11 +2219,11 @@ D_{tt'} \;=\; \delta_{tt'} \;-\;
 \label{eq:dw_D}
 \end{equation}
 $D$ is a fixed matrix. It is not symmetric, because each window keeps only the output of its own
-block. For any function $a_t$ of time we write
+chunk. For any function $a_t$ of time we write
 \begin{equation}
 \tilde a_{t'} \;\equiv\; \sum_t a_t \, D_{tt'} \;=\; a_{t'} \;-\; \sum_{b \,:\; t' \in {\cal
   W}_b} \;
-\sum_{t \in {\rm block}\ b} a_t \; \Pi_{\,t - t_b, \; t' - t_b} .
+\sum_{t \in {\rm chunk}\ b} a_t \; \Pi_{\,t - t_b, \; t' - t_b} .
 \label{eq:dw_DT}
 \end{equation}
 So $\tilde L_{Ft}$ is $L_{Ft}$ with the time detrender's adjoint applied. It does not depend on
@@ -2248,7 +2248,7 @@ and, for each time sample, two 14-component vectors
 \label{eq:dw_etazeta}
 \end{equation}
 We assume that $G$ is invertible, which holds in practice. ($G$ is far from singular for all real
-weights that were checked: in 5135 blocks of 19 CHIME beams, the smallest eigenvalue of $G$, scaled
+weights that were checked: in 5135 chunks of 19 CHIME beams, the smallest eigenvalue of $G$, scaled
 to unit diagonal, was at least 0.011.)
 
 {\bf Proposition W1 (exact variance).} {\em Let $W_F$ and $V_F$ be constant in time. Then}
@@ -2410,8 +2410,8 @@ multiplied by one constant per output $\alpha$, chosen so that Eq.\ (\ref{eq:dw_
 reproduces the exact variance on average over four reference states $(W,V)$. The constants differ
 from 1 by 1\% (rms) above DM 3, and by up to 21\% for a few outputs at the lowest DMs.
 
-{\bf Average over the output phase.} Because of the blocks, the variance also depends on the
-position of the output time $t_0$ within its block. (The same effect for a single channel is
+{\bf Average over the output phase.} Because of the chunks, the variance also depends on the
+position of the output time $t_0$ within its chunk. (The same effect for a single channel is
 described in \dtnotes{Phase dependence of the variance}.) Eq.\ (\ref{eq:dw_tables}) is linear in
 the tables, so averaging the variance over $t_0$ is the same as averaging the tables. We do this,
 which neglects a modulation of about 1\% of the variance in the full band. In subbands, for the
@@ -2482,7 +2482,7 @@ measured power of $x$. But $x$ is already detrended, so its power is not $v_F$, 
 be defined accordingly.
 
 {\bf Proposition W3 (expected power of $x$).} {\em Let $W_F$ and $V_F$ be constant in time.
-Averaged over the samples of a block,}
+Averaged over the samples of a chunk,}
 \begin{equation}
 \langle x_F^2 \rangle \;=\; \theta_0 \, \Big[ \, v_F \, \big( 1 - 2 \, W_F \, \phi_F^T G^{-1}
   \phi_F \big)
@@ -2490,8 +2490,8 @@ Averaged over the samples of a block,}
 \label{eq:dw_power}
 \end{equation}
 \begin{equation}
-\theta_0 \;=\; \frac{1}{N_u} \sum_{t \in {\rm block}} \, \sum_{t'} D_{tt'}^2
-\;=\; 1 - \frac{1}{N_u} \sum_{t \in {\rm block}} \Pi_{\,t-t_b, \; t-t_b} \;=\; 0.996 .
+\theta_0 \;=\; \frac{1}{N_u} \sum_{t \in {\rm chunk}} \, \sum_{t'} D_{tt'}^2
+\;=\; 1 - \frac{1}{N_u} \sum_{t \in {\rm chunk}} \Pi_{\,t-t_b, \; t-t_b} \;=\; 0.996 .
 \label{eq:dw_theta}
 \end{equation}
 
@@ -2724,11 +2724,11 @@ If the state is constant, the measured power has the expectation (\ref{eq:dw_pow
 $y^x_\beta$ is the denominator of (\ref{eq:dw_qx}), and the product $q^x_\beta y^x_\beta$ is the
 exact variance, up to the approximations of the tables.
 
-{\bf Which $q^x$.} $q^x_\beta(b)$ is computed from $W_F$ and $V_F$ of the current block $b$, for
+{\bf Which $q^x$.} $q^x_\beta(b)$ is computed from $W_F$ and $V_F$ of the current chunk $b$, for
 the elements of the $\gamma = 0$ tree below DM 207. All others use a fixed table, computed once
 for a typical state. The reason is in the following table. It gives $\ln(w\sigma)$ for wide
 kernels ($\ge 16$ ms), if $q^x$ is taken from another state: the 99.9\% quantile and the largest
-value over 21{,}448 real blocks.
+value over 21{,}448 real chunks.
 \begin{center}
 \small
 \begin{tabular}{lccccc}
@@ -2737,7 +2737,7 @@ $q^x$ taken from & DM 0--3 & 6--13 & 26--52 & 104--207 & $> 207$ \\
 \midrule
 one fixed state & 0.40 / 0.44 & 0.29 / 0.36 & 0.18 / 0.29 & 0.04 / 0.08 & 0.02 / 0.05 \\
 up to 1 minute earlier & 0.13 / 0.35 & 0.08 / 0.25 & 0.04 / 0.15 & 0.015 / 0.09 & 0.008 / 0.06 \\
-the previous block & 0.017 / 0.34 & 0.010 / 0.25 & 0.005 / 0.10 & 0.002 / 0.01 & 0.001 / 0.008 \\
+the previous chunk & 0.017 / 0.34 & 0.010 / 0.25 & 0.005 / 0.10 & 0.002 / 0.01 & 0.001 / 0.008 \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -2756,7 +2756,7 @@ too large. The prototype of the simple version was tested {\em without} this lim
 {\bf Why $q^x$ needs no lags.} $q^x$ is computed for the present state, but it multiplies power
 that was recorded earlier along the track. This is harmless for two reasons. Where $q^x$ depends
 on the state (DM below about 300), the track is shorter than 6 s, and $W_F$ changes by at most
-0.01 per block. At higher DM, where the track is long, $q^x$ hardly depends on the state. (The
+0.01 per chunk. At higher DM, where the track is long, $q^x$ hardly depends on the state. (The
 argument does not cover a sudden change of $V_F$; see the third row of the last table in
 \S\ref{ssec:dw_accuracy}.)
 
@@ -2779,24 +2779,24 @@ proportional.
   which has the mean power of the live channels in every channel.
 \end{itemize}
 
-\subsection{Input weights that jump: one $q$ per block}
+\subsection{Input weights that jump: one $q$ per chunk}
 \label{ssec:dw_perblock}
 
 A possible future choice of input weight is $W_F = \Gamma_F / \sqrt{V_F}$, where $\Gamma_F$ is the
-fraction of good samples in the block. It gains 3.6\% in SNR (median over 28 pulsar fields), but
-it makes $W_F$ jump at block boundaries. A whole subband can then be alive in one block and dead
+fraction of good samples in the chunk. It gains 3.6\% in SNR (median over 28 pulsar fields), but
+it makes $W_F$ jump at chunk boundaries. A whole subband can then be alive in one chunk and dead
 in the next. The simple version is not safe in this case.
 
-{\bf What goes wrong.} Suppose that a subband is alive in block $b-1$ and dead in block $b$. An
-output in block $b$ still sums power from block $b-1$, so $y^x_\beta$ is large. But $q^x_\beta(b)$
-is computed from the state of block $b$. Its numerator and denominator are both nearly 0, so their
+{\bf What goes wrong.} Suppose that a subband is alive in chunk $b-1$ and dead in chunk $b$. An
+output in chunk $b$ still sums power from chunk $b-1$, so $y^x_\beta$ is large. But $q^x_\beta(b)$
+is computed from the state of chunk $b$. Its numerator and denominator are both nearly 0, so their
 ratio is meaningless. If it happens to be small, the weight is far too large. In a test on real
 data, weights came out up to 1000 times too large.
 
 {\bf The rule.} {\em Every measured power must be multiplied by a $q$ that was computed from the
-state of the block in which the power was recorded.} Then a dead block contributes nothing,
+state of the chunk in which the power was recorded.} Then a dead chunk contributes nothing,
 whatever its $q$ is. More precisely, let $y_b$ be the part of $y^x_\beta$ that was recorded in
-block $b$, $q_b$ the value that we use, and $q_b^{\rm true}$ the right one. The relative error of
+chunk $b$, $q_b$ the value that we use, and $q_b^{\rm true}$ the right one. The relative error of
 the variance is
 \begin{equation}
 \frac{\sum_b y_b \, q_b}{\sum_b y_b \, q_b^{\rm true}} - 1
@@ -2807,7 +2807,7 @@ which is a weighted average of the relative errors of the $q_b$, and cannot exce
 them. With a single $q$ for the whole sum there is no such bound.
 
 {\bf One $q$ per segment.} At a given output time, different parts of the subband come from
-different blocks. So $q$ must also be split in frequency. We use the 16 segments $i$ of
+different chunks. So $q$ must also be split in frequency. We use the 16 segments $i$ of
 \S\ref{ssec:dw_tables}. For fixed $W$ the variance is linear in $V$, hence it is the sum of the
 contributions of the noise in each segment, ${\rm Var}(u) = \sum_i {\rm Var}_i(u)$, and each
 contribution is $\ge 0$ by (\ref{eq:dw_square}). It is given by the same tables,
@@ -2841,9 +2841,9 @@ w_\beta(t_c)^{-2} \;=\; s_\beta \max_{(\Delta, t)\, \in\, {\rm cell}} \; 2^{-c_n
 \hspace{1cm} t_j = t - \tau_j(\Delta) ,
 \label{eq:dw_perblock}
 \end{equation}
-where $i(j)$ is the segment that contains group $j$, and $b(t_j)$ is the block that contains the
+where $i(j)$ is the segment that contains group $j$, and $b(t_j)$ is the chunk that contains the
 time $t_j$. Here ${\cal C}_{aj}$ must not be interpolated between time steps, since this would mix
-two blocks.
+two chunks.
 
 {\bf A bound on the weights.} Two safeguards make a bound possible. First, $q_{\beta i}$ is not
 allowed below $\frac12 q^{\rm typ}_{\beta i}$, where $q^{\rm typ}$ is the fixed table for a
@@ -2858,11 +2858,11 @@ w_\beta \;\le\; \Big[ \, \tfrac12 \, s_\beta \, \min_{i \in n} q^{\rm typ}_{\bet
 \end{equation}
 for any data whatever. The bound is 2.9 times the typical weight in the median over $\beta$.
 
-{\bf Limits.} The derivation neglects that the fit window of a block reaches into the neighbouring
-blocks. If the variance of {\em all} channels jumps by a factor of 4 (10) at a block boundary,
+{\bf Limits.} The derivation neglects that the fit window of a chunk reaches into the neighbouring
+chunks. If the variance of {\em all} channels jumps by a factor of 4 (10) at a chunk boundary,
 weights of wide kernels at DM 1--3 are up to 7\% (17\%) too large within about 100 samples of the
 boundary. Also, the steps of $t$ in the maximum must be fine at low DM (2 samples below DM 26, and
-8 below DM 414). Suppose that the upper part of a subband is alive in one block, and the lower
+8 below DM 414). Suppose that the upper part of a subband is alive in one chunk, and the lower
 part in the next. The track then has its full power only for a moment, and a coarse grid can miss
 it: with steps of 64 samples, weights were up to 39\% too large. As written, the prototype of this
 version is much too slow for real time.
@@ -2871,7 +2871,7 @@ version is much too slow for real time.
 \label{ssec:dw_summary}
 
 This is the simple version, Eq.\ (\ref{eq:dw_final}). The numbers are for CHIME with 16 subbands
-({\tt chime\_sb2\_et.yml}, 10 trees, $N_{\rm freq} = 16384$), blocks of 4096 samples, and
+({\tt chime\_sb2\_et.yml}, 10 trees, $N_{\rm freq} = 16384$), chunks of 4096 samples, and
 weights-array cells of 16 tree DMs $\times$ 512 input samples. In the trees with $\gamma > 0$, the
 weights are computed for every 64 tree DMs, and repeated.
 
@@ -2901,7 +2901,7 @@ the vectors $L_{Ft}$, one trial at a time, which are known in closed form from t
 dedispersion. By Proposition 1 of \S\ref{sec:tree_restrictions}, the outputs of an early-trigger
 tree are also outputs of its parent tree, so it needs no $q^x$ table of its own.
 
-{\bf Once per block and beam:}
+{\bf Once per chunk and beam:}
 \begin{center}
 \small
 \begin{tabular}{l l r}
@@ -2923,9 +2923,9 @@ step & output shape & multiply-adds \\
 
 {\bf Once per element of the weights array:} the maximum over the cell for each of the 3 terms, 3
 multiply-adds, the factor $s_\beta q^x_\beta$, and one inverse square root. There are $5.5 \times
-10^6$ elements to compute per beam and block.
+10^6$ elements to compute per beam and chunk.
 
-{\bf Measured cost} (prototype, one L40S GPU, per beam and 4-s block): 0.35 ms for step 1, which
+{\bf Measured cost} (prototype, one L40S GPU, per beam and 4-s chunk): 0.35 ms for step 1, which
 is a separate pass over $x$ that the gridding kernel could absorb; 0.04 ms for step 2; 0.12 ms for
 steps 3--4; 0.38 ms for step 6 and the weights themselves. (Step 5 was not timed separately.) The
 total of 0.9 ms is 4.4\% of the GPU for 200 beams. The ring buffer takes 6.6 MB per beam.
@@ -2980,7 +2980,7 @@ the same for synthetic data with blocks of channels that switch on and off, 16 s
   0.3\%; worst 6\% \\
 the same for CHORD (25 subbands) & rms 0.3--0.7\%; worst 9\% \\
 measured against predicted variance in an RFI-heavy beam, $p = 0$, at a delay of 197 s: scatter
-  between blocks &
+  between chunks &
   5.6\% with $V_F$ at the output time, 1.1\% with lags (statistical limit: 0.9\%) \\
 \bottomrule
 \end{tabular}
@@ -3002,11 +3002,11 @@ simple version, against the exact variance of single trials ($\gamma = 0$ tree, 
   or is constant at 3--50\% of its normal value & 99\% below 0.044, largest 0.056 \\
 the same, with $V_F$ raised by factors of 3--100 in a band of 5--60 MHz & up to 0.13 below DM
   13, 0.04 above \\
-simple version, power of all channels doubles within a block (simulation) & up to 0.26 below DM
+simple version, power of all channels doubles within a chunk (simulation) & up to 0.26 below DM
   3, 0.13 at DM 10--47 \\
 simple version, on 12.5 beam-hours of real data, through the server's dedispersion kernel & no
   false event due to a wrong weight \\
-version with one $q$ per block, 960 trials, with a random mask in every block & 99.9\% below
+version with one $q$ per chunk, 960 trials, with a random mask in every chunk & 99.9\% below
   0.015, largest 0.025 \\
 \bottomrule
 \end{tabular}
