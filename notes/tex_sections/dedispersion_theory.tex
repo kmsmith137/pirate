@@ -1,0 +1,657 @@
+% A section of notes/pirate.tex, which says what each section is about, and when to read it.
+
+\section{Dedispersion part 1: theory}
+\label{sec:tree_dedispersion_top}
+
+Appendix~\ref{app:notation_dd} collects the notation.
+
+\subsection{Tree gridding kernel}
+\label{sec:gridding}
+
+The dedisperser's input is a shape $(N_{\rm freq}, N_{\rm time})$ array of channelized intensity time series, in which an FRB appears as a sweep with delay $\propto \nu^{-2}$.
+The frequency channels need not be evenly spaced (in CHORD they are not).
+Tree dedispersion (\S\ref{sec:tree_dedispersion}) searches for {\em straight lines}, so the first step is a change of variables on the frequency axis which makes the dispersion sweep straight.
+This is the tree gridding kernel.
+Its output is a shape $(N_{\rm tree}, N_{\rm time})$ array, where $N_{\rm tree} = 2^r$ and $r$ is the tree ``rank'' specified in the config file.
+We index input frequency channels by $0 \le F < N_{\rm freq}$, and output ``tree-freq'' channels by $0 \le f < N_{\rm tree}$.
+The time axis is a spectator: the kernel applies the same linear map to every time sample.
+
+\par\noindent
+{\bf Tree-freq channels.}
+Dispersion delay is linear in $\nu^{-2}$, so tree-freq channels are equally spaced in $\nu^{-2}$.
+Writing $[\nu_{\rm lo}, \nu_{\rm hi}]$ for the band, the $f$-th tree-freq edge $\nu_f$ is defined by
+\begin{equation}
+\nu_f^{-2} = \nu_{\rm hi}^{-2} + \frac{f}{N_{\rm tree}} \left( \nu_{\rm lo}^{-2} - \nu_{\rm hi}^{-2} \right),
+  \qquad 0 \le f \le N_{\rm tree},
+\end{equation}
+and tree-freq channel $f$ is the frequency interval $[\nu_{f+1}, \nu_f]$.
+Note that $f = 0$ is the {\em top} of the band: tree-freq index decreases with frequency.
+An FRB with positive dispersion (lowest frequencies arrive last) is therefore a line of {\em positive} slope in the tree array (highest tree-freq channels arrive last), which is the convention used in the next section.
+
+\par\noindent
+{\bf Rebinning.}
+The gridding kernel is a linear rebinning: each tree-freq channel is a weighted sum of the frequency channels which overlap it,
+\begin{equation}
+{\rm out}[f] = \sum_F w_{fF}\, {\rm in}[F], \qquad w_{fF} \ge 0,
+\end{equation}
+where ${\rm in}[F]$ and ${\rm out}[f]$ are length-$N_{\rm time}$ time series.
+The weights are specified through an auxiliary length-$(N_{\rm tree}+1)$ array \verb|channel_map|, whose entries $c_f$ are floating-point frequency-channel indices, in the coordinate where frequency channel $F$ is the unit interval $[F, F+1)$.
+Tree-freq channel $f$ is defined to occupy the interval
+\begin{equation}
+I_f = \big[\, c_{f+1},\ c_f \,\big), \qquad 0 \le f < N_{\rm tree},
+\label{eq:tg_If_def}
+\end{equation}
+and $w_{fF}$ is the length of its overlap with frequency channel $F$:
+\begin{equation}
+w_{fF} = \max\!\big(\,0,\ \min(c_f,\, F+1) - \max(c_{f+1},\, F)\,\big).
+\end{equation}
+Since the intervals $I_f$ tile $[0, N_{\rm freq}]$, a frequency channel lying inside $I_f$ is copied to tree-freq channel $f$ with weight $1$, and a frequency channel containing an edge $c_f$ is split between tree-freq channels $f$ and $f-1$, with weights summing to $1$.
+Thus $\sum_f w_{fF} = 1$ for every $F$, and the kernel conserves total intensity.
+
+Conceptually, $c_f$ is the position of tree-freq edge $\nu_f$ in frequency-channel units: if $\nu_f$ falls inside frequency channel $F$, then $F \le c_f \le F+1$.
+Note that $c_f$ is monotone decreasing, and $c_0 = N_{\rm freq}$, $c_{N_{\rm tree}} = 0$.
+
+\par\noindent
+{\bf The split rule.}
+So far, we have explained how the tree gridding kernel is defined in terms of $c_f$, but we have not explained precisely how $c_f$ is defined.
+We next describe two reasonable methods for defining $c_f$, the ``simple'' method and the ``chime'' method.
+The difference is unimportant in practice.
+We currently use the chime method, so that pirate's gridding agrees with bonsai's to roundoff.
+We may switch to the simple method in the future, since it's a little more intuitive, and takes fewer lines of code.
+
+Suppose tree-freq edge $\nu_f$ falls inside frequency channel $F$, whose edges are $\nu_F^- < \nu_F^+$, and write
+\begin{equation}
+c_f = F + s_f, \qquad 0 \le s_f \le 1.
+\label{eq:cf_split}
+\end{equation}
+By Eq.\ (\ref{eq:tg_If_def}), $s_f$ is the fraction of channel $F$ assigned to tree-freq channel $f$ (the part below the edge), the remaining $1 - s_f$ going to tree-freq channel $f-1$.
+A frequency channel gives one number for its whole bandwidth, so choosing $s_f$ requires an assumption about how intensity is distributed inside the channel.
+Two natural choices are
+\begin{align}
+\mbox{``simple'' method:} \qquad
+  s_f &= \frac{\nu_f - \nu_F^-}{\nu_F^+ - \nu_F^-}
+  & \mbox{(intensity uniform in $\nu$)} \label{eq:split_simple} \\
+\mbox{``chime'' method:} \qquad
+  s_f &= \frac{(\nu_F^-)^{-2} - \nu_f^{-2}}{(\nu_F^-)^{-2} - (\nu_F^+)^{-2}}
+  & \mbox{(intensity uniform in $\nu^{-2}$)} \label{eq:split_chime}
+\end{align}
+The simple method splits in proportion to bandwidth; $c_f$ is then just the fractional channel index of $\nu_f$ ({\tt frequency\_to\_index()} in the code).
+The chime method splits in proportion to dispersion delay, and is the rule used by bonsai, the CHIME dedisperser.
+Neither is more correct than the other: they amount to assuming a within-channel spectral index of $0$ or $-3$ respectively, which the data cannot distinguish.
+They differ by at most $\frac{3}{8}\,\Delta\nu/\nu$ per weight, i.e.\ $10^{-5}$--$10^{-4}$ for CHIME and CHORD channel widths: irrelevant for detection, but far above float32 roundoff.
+
+\subsection{Tree dedispersion}
+\label{sec:tree_dedispersion}
+
+After the tree gridding kernel, the next step is ``tree dedispersion'', which searches for straight lines with $0\le \mbox{slope} \le 1$.
+(The extension to slope $>1$ will be discussed in a future section, along with more details such as subband searches, early triggers, and peak-finding.)
+
+The dedispersion input array has shape $(2^r, N_{\rm time})$, where the leading axis is ``tree-freq'' (see above).
+Straight lines will be parameterized by an integer $0 \le d < 2^r$, representing
+the delay (in time samples) between the lowest and highest tree-freq channel,
+and a time index $t$ representing the arrival time in the {\em highest} tree-freq channel
+(i.e. the {\em latest} arrival time).
+Thus, the dedispersion output array also has shape $(2^r, N_{\rm time})$, where the first axis represents a delay (or DM).\footnote{Frequently in the code (but not in these notes), it's convenient to use a {\em bit-reversed} delay index $0 \le d_{\rm rev} < 2^r$. (This turns out to allow some array operations to operate ``in place'', facilitating parallelization.)}
+
+Tree dedispersion is a composition of functions:
+\begin{equation}
+\big( \mbox{Input array} \big)
+  \overset{\DDS(0)}{\longrightarrow} \big( \mbox{Intermediate array} \big)
+  \overset{\DDS(1)}{\longrightarrow} \cdots 
+  \overset{\DDS(r-1)}{\longrightarrow}
+\big( \mbox{Output array} \big)
+\label{eq:DD_composition}
+\end{equation}
+where the function $\DDS(k)$ (``dedispersion step $k$'') is described as follows:
+
+\begin{itemize}
+
+\item
+The $\DDS(k)$ input array is a shape $(2^{r-k}, 2^k, N_{\rm time})$ array.
+The first axis represents a coarse frequency channel.
+Each coarse-freq channel $f$ corresponds to a block of $2^k$ tree-freq channels
+in the original tree input array:
+\begin{equation}
+2^k \, f \le (\mbox{tree-freq index}) < 2^k (f+1)  \label{eq:coarse_freq}
+\end{equation}
+The second axis represents a delay $0 \le d < 2^k$ within the coarse-freq channel
+(\ref{eq:coarse_freq}). As $k$ increases, the coarse-freq channels double in width,
+and we need twice as many delay indices to cover the range $0 \le (\mbox{slope}) \le 1$.
+
+The time index represents an arrival time at the largest tree-freq channel
+in the coarse-freq channel (\ref{eq:coarse_freq}), i.e.~the latest arrival time within the coarse-freq channel.
+
+\item The $\DDS(k)$ operation is defined by:
+
+\begin{align}
+{\tt out}[f,2d,t] &= \frac{1}{\sqrt{2}} 
+  \big( {\tt in}[2f,d,t-d] + {\tt in}[2f+1,d,t] \big) \nn \\
+{\tt out}[f,2d+1,t] &= \frac{1}{\sqrt{2}} 
+  \big( {\tt in}[2f,d,t-d-1] + {\tt in}[2f+1,d,t] \big)
+\end{align}
+
+\item
+As formulated above, tree dedispersion can lead to negative time indices.
+By default, \verb|in[...,t]| with $t<0$ is defined to be zero.
+(In the real-time system, we run tree dedispersion in an ``incremental'' context where a negative time index should be interpreted as a reference to data received in a previous time chunk.)
+
+\item The $\DDS(0)$ input array is sometimes reshaped from $(2^r,1,N_{\rm time})$
+ to $(2^r,N_{\rm time})$, and the $\DDS(r-1)$ output array is sometimes reshaped
+ from $(1,2^r,N_{\rm time})$ to $(2^r,N_{\rm time})$.
+ Thus, we think of the entire tree dedispersion operation (\ref{eq:DD_composition}) as having input and output shapes $(2^r, N_{\rm time})$.
+
+\end{itemize}
+
+\par\noindent
+We define $\DD(r)$ (``rank-$r$ dedispersion'') to be the composition of all $r$ steps in Eq.\ (\ref{eq:DD_composition}):
+\begin{equation}
+\DD(r) = \DDS(r-1) \circ \cdots \circ \DDS(0)  \label{eq:DD_DS}
+\end{equation}
+
+\subsection{Subband search}
+\label{sec:subband_search}
+
+So far, we have described a search for FRBs which cover the full tree-freq range $0 \le f < 2^r$.
+This would be suboptimal since real FRBs do not always cover the full frequency range.
+Next, we introduce a ``sub-band'' search for searching a configurable set of subbands.
+
+\subsubsection{Parameterization of subbands}
+\label{sssec:subband_params}
+
+Our dedispersion config files contain a length-$(R+1)$ integer-valued array of subband counts $C_l$.\footnote{In 
+the code, $R$ is denoted {\tt pf\_rank}, $l$ is denoted {\tt pf\_level}, and $C_l$ is denoted {\tt frequency\_subband\_counts}.}
+Here $0 \le R \le r$, where $r$ is the tree rank.
+The counts $C_l$ parameterize a set of subbands as follows:
+\begin{itemize}
+\item Frequency subbands are indexed by a pair $(l,s)$ where $0 \le l \le R$ and $0 \le s < C_l$.
+We will sometimes ``flatten'' the pair $(l,s)$ into a single subband index $0 \le n < N$, where
+\begin{equation}
+N \equiv \sum_{l=0}^R C_l
+\end{equation}
+is the total number of subbands. 
+(In the code, $n$ and $N$ are denoted by the same symbols, e.g.\ $N$ is {\tt FrequencySubbands::N}.)
+\item Level $l=0$ is special: subband $(0,s)$ corresponds to tree-freq range
+\begin{equation}
+2^{r-R} s \le \mbox{(tree-freq index)} < 2^{r-R} (s+1)  \label{eq:subband_l0}
+\end{equation}
+\item At levels $l>0$, subband $(l,s)$ corresponds to tree-freq range
+\begin{equation}
+2^{r-R+l-1} s \le \mbox{(tree-freq index)} < 2^{r-R+l-1} (s+2)  \label{eq:subband_l1}
+\end{equation}
+Thus, level 0 consists of non-overlapping bands whose fractional width is $1/2^R$.
+Levels $l>0$ consist of bands whose fractional width is $1/2^{R-l}$, and overlap by a factor 2.
+\item
+To avoid ``overflowing'' the band, $C_l$ must satisfy
+\begin{equation}
+0 \le C_l \le \begin{cases}
+2^R & \mbox{for } l=0 \\
+2^{R-l+1}-1 & \mbox{for } l>0
+\end{cases}
+\label{eq:cl_max}
+\end{equation}
+A level with $C_l=0$ is allowed, and simply contributes no subbands.
+We require $C_R=1$, i.e.~we always search the full frequency band.
+The case $C_l=\{1\}$ (with $R=0$) corresponds to disabling subbands, and only searching the full band.
+\item The details of this scheme, including the ``specialness'' of level $l=0$, are
+dictated by convenience in the GPU kernel.
+\item To {\em interpret} the $C_l$ already in a config file, run \verb|pirate_frb show dedisperser -cv|.
+For example, for $C_l=[5,9,7,3,1]$ this prints:
+\begin{verbatim}
+# In this config, there are 25 top-level frequency subband(s):
+#   pf_level=0: [948.7,1500.0], [750.0,948.7], [639.6,750.0], [566.9,639.6], [514.5,566.9]
+#   pf_level=1: [750.0,1500.0], [639.6,948.7], [566.9,750.0], [514.5,639.6], [474.3,566.9],
+#               [442.3,514.5], [416.0,474.3], [393.9,442.3], [375.0,416.0]
+#   pf_level=2: [566.9,1500.0], [474.3,750.0], [416.0,566.9], [375.0,474.3], [344.1,416.0],
+#               [319.8,375.0], [300.0,344.1]
+#   pf_level=3: [416.0,1500.0], [344.1,566.9], [300.0,416.0]
+#   pf_level=4: [300.0,1500.0]
+\end{verbatim}
+\item To {\em create} a $C_l$ array with a given max $\Delta(\log \nu)$, run \verb|pirate_frb dev make_subbands|.
+For example, \verb|pirate_frb dev make_subbands 300 1500 0.1 -r 4| gives $C_l=[5,9,7,3,1]$.
+These subbands are shown visually in Figure \ref{fig:subbands}.
+\end{itemize}
+\begin{figure}
+\centering
+\includegraphics[width=\textwidth]{figs/chord_subbands.pdf}
+\caption{Frequency subbands in a CHORD config with {\tt frequency\_subband\_counts=[5,9,7,3,1]}).
+The top panel shows the subbands in tree-freqs (where they are ``naturally'' defined) and the bottom
+panel shows the conversion to physical frequency $\nu$ in MHz. Note that the conversion between tree-freqs
+and $\nu$ is monotone decreasing.}
+\label{fig:subbands}
+\end{figure}
+
+\subsubsection{Subbanded dedispersion}
+\label{sssec:subbanded_dedispersion}
+
+Subbanded dedispersion is an operation whose input array is the same as ordinary (non-subbanded) tree 
+dedispersion (\ref{sec:tree_dedispersion}), i.e.\ a shape $(2^r, N_{\rm time})$ array where the first index is tree-freq.
+The output array has shape $(2^{r-R}, M, N_{\rm time})$, where $M$ is the number of ``multiplets'':
+\begin{equation}
+M \equiv \sum_{l=0}^R 2^l C_l  \label{eq:multiplet_def}
+\end{equation}
+The code requires $R \le 4$ ({\tt constants::max\_peak\_finding\_rank}), so saturating the bounds
+on $C_l$ above gives $C_l = [16,15,7,3,1]$, and hence $N \le 42$ and $M \le 114$.
+
+Each subband $(l,s)$ ``owns'' a shape $(2^{r-R}, 2^l, N_{\rm time})$ subarray of the output.
+The first two axes correspond to $2^{r-R+l}$ dispersion delays across the subband, split into a ``coarse'' index
+$0 \le d_{\rm hi} < 2^{r-R}$ and a ``fine'' index  $0 \le d_{\rm lo} < 2^l$.
+(This index-splitting ensures that the combined output of all subbands is a regular $(2^{r-R}, M, N_{\rm time})$ array,
+rather than a ``ragged'' object.)
+
+Conceptually, subband dedispersion works as follows.
+For each subband $(l,s)$, we apply tree dedispersion to the appropriate tree-freq range (either Eq.\ (\ref{eq:subband_l0}) 
+or (\ref{eq:subband_l1})). We also apply a time lag so that the time index corresponds to the extrapolated arrival time at 
+the highest tree-freq in the full band, not the highest tree-freq in the subband.
+For an efficient implementation, we run tree dedispersion as usual (Eq.\ \ref{eq:DD_composition}), and extract per-subband
+dedispersion outputs from intermediate arrays ``on the fly'', rather than dedispersing each subband ``from scratch''.
+
+Formally, the details are as follows:
+
+\begin{itemize}
+
+\item {\bf Case 1: $l=0$ or even $s$.}
+In this case, the subband corresponds to an ``aligned'' tree-freq range of the form:
+\begin{equation}
+2^{r-R+l} f \le \mbox{(tree-freq index)} < 2^{r-R+l}(f+1) \hspace{1cm} \mbox{(where $0 \le f < 2^{R-l}$)}
+\end{equation}
+where the coarse-freq index $f$ is given by:
+\begin{equation}
+f = \begin{cases} s & \mbox{if } l=0 \\ s/2 & \mbox{if } l > 0 \end{cases}
+\end{equation}
+The subband owns a shape $(2^{r-R}, 2^l, N_{\rm time})$ subarray of the output (denote by \verb|out|).
+
+In this case, the per-subband dedispersion outputs already arise as intermediates in tree dedispersion
+(Eq.\ \ref{eq:DD_composition}); we just need to apply a time lag.
+Let \verb|tmp| be the output array of $\DDS(k-1)$, where $k=r-R+l$. 
+Then \verb|tmp| has shape $(2^{R-l}, 2^{r-R+l}, N_{\rm time})$.
+To populate the \verb|out| array, we slice/reshape \verb|tmp| and apply time lags:
+\begin{equation}
+{\tt out}\big[ d_{\rm hi}, d_{\rm lo}, t \big] = {\tt tmp}\big[ f, d, t - T \big]
+\end{equation}
+where on the RHS we define:
+\begin{equation}
+d \equiv d_{\rm hi} 2^l + d_{\rm lo}   \hspace{1.5cm} T \equiv d_{\rm hi} 2^l (2^{R-l}-1-f)
+\label{eq:case1_lags}
+\end{equation}
+
+\item {\bf Case 2: $l>0$ and odd $s$.}
+In this case, the subband corresponds to a ``half-aligned'' tree-freq range of the form:
+\begin{equation}
+2^{r-R+l-1} (2f+1) \le \mbox{(tree-freq index)} < 2^{r-R+l-1}(2f+3) \hspace{1cm} \mbox{(where $0 \le f < 2^{R-l}-1$)}
+\end{equation}
+where the coarse-freq index $f$ is given by $f \equiv (s-1)/2$.
+The subband owns a shape $(2^{r-R}, 2^l, N_{\rm time})$ subarray of the output (denote by \verb|out|).
+
+This case is a little more complicated, since the per-subband dedispersion outputs are ``one dedispersion step away''
+from the intermediate arrays in tree dedispersion.
+Let \verb|tmp| be the output array of $\DDS(k-1)$, where $k=r-R+l-1$. 
+Then \verb|tmp| has shape $(2^{R-l+1}, 2^{r-R+l-1}, N_{\rm time})$.
+\begin{align}
+{\tt out}\big[ d_{\rm hi}, 2 d_{\rm lo}, t \big] 
+  &= \frac{1}{\sqrt{2}} \Big( {\tt tmp}\big[ 2f+1, d, t - T_0 - d \big] + {\tt tmp}\big[ 2f+2, d, t - T_0 \big] \Big) \nn \\
+{\tt out}\big[ d_{\rm hi}, 2 d_{\rm lo} + 1, t \big] 
+  &= \frac{1}{\sqrt{2}} \Big( {\tt tmp}\big[ 2f+1, d, t - T_1 - d - 1 \big] + {\tt tmp}\big[ 2f+2, d, t - T_1 \big] \Big) 
+\end{align}
+where on the RHS we define:\footnote{In 
+ Eqs.\ (\ref{eq:case1_lags}), (\ref{eq:case2_lags}),
+ we defined delays $T,T_0,T_1$ as follows:
+ \begin{equation}
+ T = d_{\rm hi} 2^l (2^{R-l}-1-f) \hspace{1.5cm}
+   T_0 = T_1 = d_{\rm hi} 2^{l-1} (2^{R-l+1} - 2f - 3)
+ \end{equation}
+ These definitions reflect what is currently implemented (in the GPU kernels and in {\tt ReferenceTree}), 
+ but in hindsight these definitions may make more sense:
+ \begin{equation}
+  T = (d_{\rm hi} 2^l + d_{\rm lo}) \,(2^{R-l}-1-f)
+ \hspace{1cm}
+ T_0 = (d_{\rm hi} 2^{l-1} + d_{\rm lo}) \, (2^{R-l+1}-2f-3)
+ \hspace{1cm}
+ T_1 = T_0 + (2^{R-l}-f-2)
+\end{equation}
+We may switch the code to this convention in the future.}
+\begin{equation}
+d \equiv d_{\rm hi} 2^{l-1} + d_{\rm lo}
+  \hspace{1.5cm} T_0 = T_1 = d_{\rm hi} 2^{l-1} (2^{R-l+1} - 2f - 3)
+\label{eq:case2_lags}
+\end{equation}
+(Warning: the quantities $f,k,d_{\rm lo}$ have slightly different meanings in cases 1 and 2!)
+
+\end{itemize}
+Note that subband dedispersion includes the full band (via $C_R=1$), but the full-band output array is
+``reshaped'' to $(2^{r-R}, 2^R, N_{\rm time})$, whereas in the previous section it had shape $(2^r, N_{\rm time})$.
+
+\subsection{Peak-finding}
+\label{sec:peak_finding}
+
+The final stage of the dedispersion transform is {\em peak-finding}.
+For now, we give a partial description -- a future version of the notes will describe
+peak-finding in more detail.
+The input is the shape-$(2^{r-R}, M, N_{\rm time})$ array from the previous section.
+The output is a shape-$(2^{r-R-K}, N_{\rm time}/T_{\rm ds})$ array, where $T_{\rm ds}$ 
+is a time downsampling factor, and $K\ge 0$ allows additional DM downsampling.
+Conceptually, peak-finding is 3 steps:
+\begin{itemize}
+\item For each $(d_{\rm hi}, m)$, the input array is a 1-d time series.
+We convolve the time series with $P$ peak-finding kernels, described below, to
+obtain a shape $(2^{r-R}, M, N_{\rm time}, P)$ array.
+\item We apply weights that depend on $(d_{\rm hi}, m, p)$, to normalize the array 
+so that each array element has variance 1. (Thus, array elements are normalized to
+``sigmas''.)
+\item We downsample the array to shape $(2^{r-R-K}, N_{\rm time}/T_{\rm ds})$.
+Downsampling is done with ``max'' rather than addition, so each array element
+corresponds to max detection significance over all downsampled parameters
+(the {\em coarse SNR}, \S\ref{ssec:dedispersion_output_arrays}).
+\end{itemize}
+In implementation, these 3 steps are coalesced into one GPU kernel for speed (and also
+coalesced with the final stages of tree dedispersion), e.g.\ the shape $(2^{r-R}, M, N_{\rm time}, P)$
+array is never ``materialized'' in GPU memory.\footnote{Another comment on implementation. A
+{\tt PeakFindingKernel} takes $D_{\rm ds} = 2^{R+K}$ as the constructor argument
+{\tt PeakFindingKernelParams::dm\_downsampling}; it reads a $(2^{r-R}, M)$ array and reduces
+over the low $K$ bits of the first index itself. A {\tt CoalescedDdKernel2} instead fixes
+$2^{R+K} = 2^{\tt rank1}$ from its own ranks, and asserts that the caller's
+{\tt dm\_downsampling} agrees. See comments in code.}
+
+\subsubsection{Peak-finding kernels}
+\label{sssec:pf_kernels}
+
+There is always one profile ($p=0$) consisting of a single unsmoothed sample. The remaining
+kernels are organized into $\Lambda \equiv \log_2 W_{\rm max}$ {\em levels} $0 \le \lambda < \Lambda$,\footnote{We use $\lambda$ and $\Lambda$ here to avoid ambiguity with the subband level $l$ in \S\ref{sec:subband_search}. In the code, the level index appears as {\tt l} in {\tt PfVarianceConvolver.peak\_finding\_kernels()} and as {\tt lgw} in the kernel generator {\tt PeakFinder}.} where
+$W_{\rm max}$ (a power of two) is the config parameter \verb|max_kernel_width|, and each level
+contributes three profiles. The total number of profiles is therefore
+\begin{equation}
+P = 3 \log_2 W_{\rm max} + 1.
+\end{equation}
+The edge case $W_{\rm max}=1$ is allowed: there are then no levels, and the single sample
+$p=0$ is the only profile.
+The building block at level $\lambda$ is the {\em unnormalized running boxcar sum} of width $2^\lambda$,
+\begin{equation}
+b_\lambda[t] \equiv \sum_{i=0}^{2^\lambda - 1} x[t-i],
+\end{equation}
+computed by the recursion
+\begin{equation}
+b_0[t] = x[t], \qquad b_{\lambda+1}[t] = b_\lambda[t] + b_\lambda[t - 2^\lambda].
+\label{eq:boxcar_recursion}
+\end{equation}
+Note that (\ref{eq:boxcar_recursion}) is a {\em plain sum}: there is no $1/\sqrt2$ in the boxcar
+downsampling. (All normalization is deferred to the weights.)
+
+At each level $\lambda$ we form up to four kernels, denoted $h_{\lambda,q}$ where $0\le q \le 3$:
+\begin{align}
+h_{\lambda,0} &= [\,\underbrace{1,\dots,1}_{2^\lambda}\,] \nn \\
+h_{\lambda,1} &= [\,\underbrace{1,\dots,\dots,1}_{2^{\lambda+1}}\,] \nn \\
+h_{\lambda,2} &= [\,\underbrace{\xi_3,\dots}_{2^\lambda},\ \underbrace{1,\dots}_{2^\lambda},\ \underbrace{\xi_3,\dots}_{2^\lambda}\,] \nn \\
+h_{\lambda,3} &= [\,\underbrace{\xi_4,\dots}_{2^\lambda},\ \underbrace{1,\dots,\dots,1}_{2^{\lambda+1}},\ \underbrace{\xi_4,\dots}_{2^\lambda}\,]
+\end{align}
+The {\em tapers} $\xi_3$ and $\xi_4$ are the code constants {\tt constants::pf\_xi3} and
+{\tt constants::pf\_xi4}, currently $1/3$ and $1/2$. These are the values used by bonsai, the
+CHIME dedisperser, whose unnormalized profiles are $[1,3,1]$ and $[1,2,2,1]$.
+The subscript is the kernel's width in blocks,
+not its $q$ index: $\xi_3$ tapers the 3-block kernel $h_{\lambda,2}$, and $\xi_4$ the 4-block
+kernel $h_{\lambda,3}$. We require $0 \le \xi_3, \xi_4 \le 1$, so that each kernel remains a
+non-negative sum of co-centered boxcars (a hypothesis of the variance-map monotonicity result
+in Appendix \ref{sec:dyadic_block}).
+The profile index $0\le p < P$ is related to $(\lambda,q)$ by $p = 3\lambda + q$, with the special value $p = 0$ for
+$(\lambda,q) = (0,0)$. Thus level $\lambda$ contributes $p = 3\lambda+1, 3\lambda+2, 3\lambda+3$, and $p=0$ (i.e.\
+$h_{0,0} = [1]$, the single sample above) sits outside the levels. The single-boxcar kernel $h_{\lambda,0}$ never
+appears for $\lambda > 0$, since $h_{\lambda,0} = b_\lambda = h_{\lambda-1,1}$ would be redundant. So one may equally
+say that level $0$ contributes $p=0,1,2,3$ and each higher level contributes three profiles; the two descriptions
+agree except at $W_{\rm max}=1$, where there are no levels at all and $p=0$ is the only profile.
+
+\subsection{Time-downsampled trees and early triggers}
+\label{sec:downsampled_early}
+
+So far, we have described a single {\tt DedispersionTree} which searches up to slope 1 (i.e.~full-band dispersion delay equal to $2^r$ time samples), and ``triggers'' when the pulse arrives at the lowest frequency (highest tree-freq).
+It will be useful to define a larger {\tt Dedisperser} object, consisting of multiple trees, as follows:
+
+\begin{itemize}
+
+\item {\bf Downsampled trees} in order to search to higher DM. 
+If we time-downsample the data by a factor $2^\gamma$, and run rank-$r$ dedispersion as usual, then we can search to a max dispersion delay which is larger by a factor $2^\gamma$.
+When we time-downsample by a factor $2^\gamma$, we add time samples and multiply by $2^{-\gamma/2}$, in order to leave the variance unchanged (assuming uncorrelated samples).
+
+If $\gamma > 0$, then we only keep the upper half (in delay) of the dedispersion output, since the lower half was already searched by primary tree $(\gamma-1)$.
+Thus, each value of $\gamma$ corresponds to a different DM range, ordered from low to high DM.
+
+\item {\bf Early triggers} in order to reduce triggering latency, especially at high DM. 
+By default, we only trigger when the pulse arrives at the highest tree-freq $f=2^r$ (i.e.\ lowest radio frequency).
+If we run parallel tree dedispersion over the lowest $2^{r-e}$ tree-freqs (i.e.\ highest radio frequencies),
+then the triggering time will be smaller by a factor $2^e$.
+This comes at the expense of losing low frequencies, so not all bursts will be detected in the early trigger.
+
+\end{itemize}
+
+\par\noindent
+The {\tt Dedisperser} consists of multiple trees parameterized by $(\gamma,e)$.
+In the dedispersion config file, the syntax is (from {\tt chord\_sb2\_et.yml}):
+\begin{verbatim}
+  toplevel_tree_rank: 16    # rank r of "top-level" tree (gamma=0, e=0)
+
+  primary_trees:
+    - {num_early_triggers: 0, ...}   # This line creates one tree with gamma=0, e=0
+    - {num_early_triggers: 1, ...}   # This line creates two trees with gamma=1, e=0,1
+    - {num_early_triggers: 2, ...}   # This line creates three trees with gamma=2, e=0,1,2
+    - {num_early_triggers: 3, ...}   # This line creates four trees with gamma=3, e=0,1,2,3
+\end{verbatim}
+In the code, data structures are as follows:
+\begin{itemize}
+\item There is one ``top-level'' tree with $\gamma=e=0$ (no time downsampling, no early triggers) and rank $r = {\tt toplevel\_tree\_rank}$.
+\item There are four ``primary'' trees with $e=0$ (no early triggers) and $\gamma=0,1,2,3$.
+Each primary tree searches a different DM range, ordered from low to high DM.
+\item Each primary tree corresponds to multiple {\tt DedispersionTrees} with $0 \le e \le {\tt num\_early\_triggers}$.
+These trees (for fixed $\gamma$) search the same DM range, with different threshold frequencies for triggering, ordered from latest in time (lowest frequency) to earliest (highest frequency).
+\end{itemize}
+The integer $\gamma$ is called the {\em primary tree index}, and the integer $e$ is called the {\em early trigger level}.
+Conceptually, each {\tt DedispersionTree} just runs ``vanilla'' rank-$(r-e$) tree dedispersion on the first $2^{r-e}$ tree-freqs, downsampled in time by $2^\gamma$, and then drops the lower DM-half of the outputs if $\gamma > 0$.\footnote{This description suggests that each tree is an independent computation run ``from scratch''. There are a lot of tricks in the code that reuse computations between trees, i.e.\ the {\tt Dedisperser} is faster than running the constituent {\tt DedispersionTrees} independently.}
+For a more intuitive presentation of these trees, see Tab.\ \ref{tab:chord_sb2_et} and Figs.\ \ref{fig:early_triggers}, \ref{fig:tree_segments}.
+
+Finally, a comment on subbands.
+The subbands of \S\ref{sec:subband_search} are declared once, in the config file, and apply to trees $(\gamma,0)$ without early triggers (i.e.\ $e=0$).
+For early trees $(e > 0)$, we truncate the counts array $(C_0, \cdots, C_R) \rightarrow (C_0, \cdots, C_{R-e})$, then clamp each surviving $C_l$ to its
+maximum allowed value (see Eq.\ (\ref{eq:cl_max})).
+Intuitively, early trees search all subbands which ``fit'' in the tree's frequency range.
+A consequence of this rule: if early triggers are specified, then subbands must also be specified (more precisely, $C_{R-e}$ must be $>0$).
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{c c c c c c}
+\toprule
+$\gamma$ & $e$ & Full-band delay range (s) & DM range (pc\,cm$^{-3}$) & trigger (MHz) & latency range (s) \\
+\midrule
+0 & 0 & 0.0--65.5 & 0--1481 & 300 & 0.0--65.5 \\
+\midrule
+\multirow{2}{*}{1} & 0 & \multirow{2}{*}{65.5--131.1} & \multirow{2}{*}{1481--2962} & 300 & 65.5--131.1 \\
+ & 1 & & & 416 & 32.8--65.5 \\
+\midrule
+\multirow{3}{*}{2} & 0 & \multirow{3}{*}{131.1--262.1} & \multirow{3}{*}{2962--5924} & 300 & 131.1--262.1 \\
+ & 1 & & & 416 & 65.5--131.1 \\
+ & 2 & & & 567 & 32.8--65.5 \\
+\midrule
+\multirow{4}{*}{3} & 0 & \multirow{4}{*}{262.1--524.3} & \multirow{4}{*}{5924--11847} & 300 & 262.1--524.3 \\
+ & 1 & & & 416 & 131.1--262.1 \\
+ & 2 & & & 567 & 65.5--131.1 \\
+ & 3 & & & 750 & 32.8--65.5 \\
+\bottomrule
+\end{tabular}
+\caption{The ten {\tt DedispersionTree}s of the CHORD config {\tt chord\_sb2\_et.yml} (rank $r=16$; four primary trees). Each tree is identified by a $(\gamma, e)$ pair. The DM range and {\em full-band} dispersion delay range depend only on $\gamma$. The trigger frequency depends only on $e$, and the latency range is $2^{-e} \times \mbox{(delay range)}$.
+(Generated with {\tt pirate\_frb show dedisperser -v configs/dedispersion/chord\_sb2\_et.yml}.)}
+\label{tab:chord_sb2_et}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{figs/early_triggers.pdf}
+\caption{A visualization of early triggers, in radio frequency (right panel) or the ``tree-freq'' reparametrization used in the code (left panel). Trees with early triggers search the lower part of the tree-freq range, i.e.\ the high part of the radio frequency range. A tree with $e > 0$ triggers earlier (by a factor $2^e$) than the main tree. The plot assumes CHORD params (300--1500 MHz, $r=16$, $0\le e\le 3$).}
+\label{fig:early_triggers}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.85\textwidth]{figs/tree_segments.pdf}
+\caption{The ten {\tt DedispersionTrees} from Table\ \ref{tab:chord_sb2_et}, shown as line segments in the (DM, triggering latency) plane. For each tree $(\gamma, e)$, the value of $\gamma$ determines the DM range, and the value of $e$ determines the slope.}
+\label{fig:tree_segments}
+\end{figure}
+
+\clearpage
+
+\subsection{Dedispersion output arrays}
+\label{ssec:dedispersion_output_arrays}
+
+For each time chunk, the dedispersion output is an {\em SNR map}, which consists of a
+{\em coarse SNR array} (\verb|coarse_snr|) and an {\em argmax token array}
+(\verb|argmax_token|) for each beam and \verb|DedispersionTree|. Both arrays are 2-d and
+indexed by {\tt (dm,time)}. (In the code, an SNR map is represented by class \verb|FrbSnrMap|.)
+The purpose of this section is to describe these arrays in a little more detail.
+
+\subsubsection{Parameter definitions}
+\label{sssec:output_params}
+
+The pirate \verb|DedispersionPlan| defines the following global (i.e.\ not per-tree) parameters:
+\begin{align}
+T_{\rm in} &= {\tt nt\_in} & \mbox{ (input time samples per time chunk)} \nn \\
+r_{\rm top} &= {\tt toplevel\_tree\_rank} & \mbox{ (toplevel tree rank, specified in the config file)} \nn
+\end{align}
+and the following per-tree parameters:
+\begin{align}
+\gamma &= {\tt primary\_tree\_index} & \mbox{ (primary tree index; input is time-downsampled by $2^\gamma$)} \nn \\
+e &= {\tt early\_trigger\_level}  & \mbox{ (``earliness'' of trigger)} \nn \\
+T_{\rm ds} &= {\tt time\_downsampling} & \mbox{ (time coarse-graining factor in peak-finding kernel)} \nn \\
+D_{\rm ds} &= {\tt dm\_downsampling}   & \mbox{ (dm coarse-graining factor, denoted $2^{R+K}$ in \S\ref{sec:peak_finding})} \nn
+\end{align}
+These parameters can be inspected with \verb|pirate_frb show dedisperser -v|, and are also
+passed from pirate to the grouper via the \verb|dedispersion_plan| yaml metadata.
+
+{\bf Warning.} Unfortunately, it's not currently possible to choose the coarse-graining factors
+$(T_{\rm ds}, D_{\rm ds})$ in the config file! The dedisperser will ``choose them for you'', and 
+they need not be the same in all trees. If your downstream code depends on how they're chosen, 
+you should put asserts in your code, in case the values change in the future. This is something
+I hope to improve soon!
+
+\subsubsection{Output array shapes}
+\label{sssec:output_shapes}
+
+The \verb|coarse_snr| and \verb|argmax_token| arrays (for a fixed tree and beam), have the same
+shape $({\tt ndm\_out}, {\tt nt\_out})$, given by:
+\begin{align}
+{\tt ndm\_out} &= \begin{cases}
+  2^{r_{\rm top} - e} / D_{\rm ds} & \mbox{ if } \gamma=0 \\
+  2^{r_{\rm top} - e - 1} / D_{\rm ds} & \mbox{ if } \gamma \ge 1
+\end{cases} \label{eq:ndm_out} \\
+{\tt nt\_out} &= \frac{T_{\rm in}}{2^\gamma T_{\rm ds}} \label{eq:nt_out}
+\end{align}
+The {\em full-band} delay range searched by each tree (expressed as an integer number samples, 
+before any per-tree time downsampling has been done) is:
+\begin{equation}
+d_{\rm min} = \begin{cases}
+  0 & \mbox{ if } \gamma=0 \\
+  2^{r_{\rm top} + \gamma - 1} & \mbox{ if } \gamma\ge 1
+\end{cases}
+\hspace{1.5cm}
+d_{\rm max} = 2^{r_{\rm top} + \gamma}
+\label{eq:dmin_dmax}
+\end{equation}
+To explain where Eqs.\ (\ref{eq:ndm_out})--(\ref{eq:dmin_dmax}) come from, we walk through steps in the code:
+\begin{itemize}
+
+\item On the time axis, we start with a length-$T_{\rm in}$ input array,
+  downsample by a factor $2^\gamma$, run tree dedispersion,
+  and downsample the output (max-ing, not averaging!) by $T_{\rm ds}$. 
+  This implies Eq.\ (\ref{eq:nt_out}).
+
+\item The DM axis is a bit more complicated. First consider the base tree (no downsampling
+  or early triggers), and assume $D_{\rm ds}=1$ for simplicity. We have:
+  \begin{equation}
+   d_{\rm min} = 0
+     \hspace{1.5cm}
+   d_{\rm max} = 2^{r_{\rm top}}
+     \hspace{1.5cm}
+   {\tt ndm\_out} = 2^{r_{\rm top}}
+  \end{equation}
+  Then we include additional complications one at a time.
+  If we downsample the input by $2^\gamma$, then $d_{\rm max}$ gets multiplied by $2^\gamma$.
+  Recall that for $\gamma > 0$, we also discard the lower half of the output DMs (which was already searched by primary tree $(\gamma-1)$).
+  Therefore:
+  \begin{equation}
+   d_{\rm min} = \begin{cases}
+        0 & \mbox{ if } \gamma = 0 \\
+        2^{r_{\rm top} + \gamma - 1} & \mbox{ if } \gamma > 0
+   \end{cases}
+     \hspace{1cm}
+   d_{\rm max} = 2^{r_{\rm top} + \gamma}
+     \hspace{1cm}
+   {\tt ndm\_out} = \begin{cases}
+     2^{r_{\rm top}} & \mbox{ if } \gamma = 0 \\
+     2^{r_{\rm top}-1} & \mbox{ if } \gamma > 0 \\
+  \end{cases}
+  \end{equation}
+  If this is an early-triggered tree with $e > 0$, then the {\em full-band} delay
+  range is unchanged, but the spacing between trial DMs increases by $2^e$, so
+  {\tt ndm\_out} decreases by the same factor:
+  \begin{equation}
+   d_{\rm min} = \begin{cases}
+        0 & \mbox{ if } \gamma = 0 \\
+        2^{r_{\rm top} + \gamma - 1} & \mbox{ if } \gamma > 0
+   \end{cases}
+     \hspace{1cm}
+   d_{\rm max} = 2^{r_{\rm top} + \gamma}
+     \hspace{1cm}
+   {\tt ndm\_out} = \begin{cases}
+     2^{r_{\rm top}-e} & \mbox{ if } \gamma = 0 \\
+     2^{r_{\rm top}-e-1} & \mbox{ if } \gamma > 0 \\
+  \end{cases}
+  \end{equation}
+  Finally, we downsample the output (max-ing, not averaging!) by $D_{\rm ds}$.
+  This decreases {\tt ndm\_out} by a factor $D_{\rm ds}$, leaving $d_{\rm min}$, $d_{\rm max}$
+  unchanged. This implies Eqs.\ (\ref{eq:ndm_out}), (\ref{eq:dmin_dmax}).
+\end{itemize}
+
+\subsubsection{The argmax token array}
+\label{sssec:argmax_token}
+
+Each element of the \verb|coarse_snr| array is a {\em coarse SNR}, defined by taking
+a maximum over a certain set of parameters: frequency subbands, pulse widths, fine-grained DMs,
+and fine-grained arrival times. The \verb|argmax_token| array consists of integer
+{\em argmax tokens} which encode the ``winning'' parameters, that are responsible for the max snr.
+We denote the \verb|argmax_token| array by $\Theta_{\bar d \bar t}$, where the coarse-grained DM index
+$0 \le \bar d < {\tt ndm\_out}$ and time index $0 \le \bar t < {\tt nt\_out}$ are the same as for
+the \verb|coarse_snr| array.
+
+Before writing down the argmax token encoding, recall from \S\ref{sec:peak_finding}, \S\ref{ssec:dedispersion_output_arrays}
+that the DM downsampling factor is of the form $D_{\rm ds} = 2^{R+K}$.
+The first $R$ bits are part of the ``multiplet'' $0 \le m < M$ (see Eq.\ (\ref{eq:multiplet_def})),
+and we introduce a new index $0\le \mu < 2^K$ for the remaining $K$ bits.
+
+In this notation, the token encoding is:
+\begin{equation}
+\Theta_{\bar d \bar t} \; \big(\mbox{32-bit integer}\big)
+ = \, \mbox{\tt (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24)}
+\end{equation}
+where $0 \le t < T_{\rm ds}$ (8 bits) is a fine-grained arrival time,
+$0 \le p < P$ (5 bits, so $P \le 32$) is a peak-finding profile index (encoding pulse width
+and profile shape), $c$ (3 bits) is defined below,
+$0 \le m < M \le 256$ (8 bits) is a ``multiplet'' (i.e.~(frequency subband, fine-grained DM)
+pair), and $0 \le \mu < 2^K \le 256$ (8 bits) is part of the fine-grained DM as defined in
+the previous paragraph. Note that $m$ and $\mu$ occupy separate bytes, so decoding a token
+does not require knowing $K$.
+The arrival time $t$ has a small $p$-dependent time shift applied (see code for details).
+
+The arrival time $t$ is also quantized: at peak-finding level $\lambda$ (boxcar length $2^\lambda$),
+it is a multiple of $\min(D_{\rm core}, 2^\lambda)$, where $D_{\rm core}$ is an internal
+time-downsampling factor of the peak-finding kernel. $D_{\rm core}$ is a property of the
+compiled kernel, not of the dedispersion plan, so the token records it, in the field
+$c = \log_2(D_{\rm core}) + 1$ (thus $1 \le c \le 7$, and $D_{\rm core} \le 64$). A token
+can therefore be decoded from the dedispersion plan alone. The field is never zero:
+$c = 0$ marks a malformed token, for example an array element that no kernel wrote.
+
+In practice, you shouldn't need to know the details of the token encoding -- there are helper
+functions that are intended to hide it. In particular, the method \verb|PythonGrouper.create_events()| 
+decodes argmax tokens to recover the ``winning'' parameters (min/max freq, DM, timestamp, width) 
+for each coarse SNR value.
+
+When using \verb|PythonGrouper.create_events()|, note that the output timestamp is defined to 
+be the arrival time at the lowest frequency of the band (400 MHz in CHIME, or 300 MHz 
+in CHORD), even if the FRB is detected in a subband.
+If there are early triggers, then the timestamp can be {\bf significantly later}
+($\sim 10^2$ seconds) than the end of the time-chunk.
+With or without early triggers, the timestamp can also be {\bf slightly earlier}
+than the beginning of the time-chunk, due to the finite width of the peak-finding
+kernels.

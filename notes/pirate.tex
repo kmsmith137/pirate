@@ -1,0 +1,436 @@
+\documentclass{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}  % load last
+
+\numberwithin{equation}{section}   % equations numbered (2.13), where "2" is the section number
+
+\def\DDS{{\rm DDS}}
+\def\DD{{\rm DD}}
+\def\TDS{{\rm TDS}}
+\def\LDS{{\rm LDS}}
+\def\LS{{\rm LS}}
+\def\LAG{{\rm LAG}}
+\def\nn{\nonumber}
+
+% -------------------------------------------------------------------------------------------------
+%
+% HOW TO READ THESE NOTES (for agents)
+%
+% This file is the toplevel document. The text is in notes/tex_sections/*.tex, one file per section.
+% All sections together are ~450 KB (more than 150,000 tokens), so don't read everything. Instead:
+%
+%   1. Read this file. Before each \input, a comment says what the section contains, which code it
+%      belongs to, and when it is worth reading. File sizes are given, as a rough guide to the cost
+%      (3 KB is about 1000 tokens).
+%   2. Read the sections that your task needs, each one completely. "Needs" lists sections that the
+%      section builds on. You can often skip these, and only look up single definitions.
+%   3. To look up a symbol, use the "Summary of notation" appendices. To find a \ref{...}, search for
+%      its \label{...} in notes/tex_sections/.
+%
+% One trap: the notation is not the same everywhere. In the sections on detrending, f is a frequency
+% channel. In the sections on dedispersion and the variance map, a frequency channel is F, and f is a
+% "tree-freq" channel (equally spaced in dispersion delay, starting at the highest frequency).
+%
+% WHEN YOU EDIT THESE NOTES
+%
+%   - If a section changes, check whether its comment in this file is still right. If you add a section,
+%     write a comment for it.
+%   - Code comments and docstrings refer to a section by its file, for example
+%     "notes/tex_sections/grouper.tex", and to an equation by its label, for example "Eq. (bowtie)" for
+%     \label{eq:bowtie}. If you rename a file or a label, search the repo for the old name.
+%   - To compile: notes/build_tex.sh, or 'make tex'.
+%   - The old CHIME search has its own document, notes/chimefrb.tex. The preamble above this comment is
+%     deliberately IDENTICAL in both files. A \ref can't cross documents, so \cfnotes{The mask filler}
+%     names a section of chimefrb.pdf by its title, which must be reproduced verbatim.
+%
+% -------------------------------------------------------------------------------------------------
+
+\newcommand{\cfnotes}[1]{{\em chimefrb.pdf}, ``#1''}
+
+% \notationtable{title}{rows}: used in the "Summary of notation" appendices. The minipage keeps the
+% title on the same page as its table.
+\newcommand{\notationtable}[2]{%
+\par\bigskip\noindent
+\begin{minipage}{\textwidth}
+{\bf #1}
+\begin{center}
+\small
+\begin{tabular}{p{0.16\textwidth} p{0.65\textwidth} p{0.08\textwidth}}
+\toprule
+Symbol & Meaning & \S \\
+\midrule
+#2
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}}
+
+\title{Notes on the ``pirate'' FRB search}
+\author{Kendrick Smith}
+
+\begin{document}
+
+\maketitle
+
+\tableofcontents
+
+\setstretch{1.05}   % spacing between lines
+\setlength{\parskip}{2.5pt}  % spacing between paragraphs
+\setlength{\emergencystretch}{3em}  % avoids overfull lines, in text with long {\tt} names
+\makeatletter\@beginparpenalty=10000\makeatother  % no page break between a heading and the list below it
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/introduction.tex (27 KB)
+%
+% INTRODUCTION: the real-time pipeline as a whole.
+%
+% The stages of the search, and the arrays that go from one to the next: RFI removal, variance estimation,
+% final detrend, snrmap weights, dedispersion, grouping. Then the three prototype pipelines for CHIME
+% ("cautious", "aspirational", "fake-bonsai"), each with a flowchart and the formulas for what is specific
+% to it: the choice of N_out (cautious), and the variance estimate V, the weights W and the predicted
+% snrmap weights (aspirational). It defines the arrays I, M, V, W, x, w, y, and terms like "vbin".
+%
+% Code: configs/chimefrb/pipeline_*.yml; in pirate_frb/chimefrb and include/pirate/chimefrb: PipelineContext,
+% PipelineTransform, CautiousSnrmapWeights, AspirationalVarianceEstimator, AspirationalSnrmapWeights.
+% Read it if: you work on a CHIME pipeline or any of its transforms, or need to know how the parts of the
+% search fit together. For the latter, the first two subsections are enough.
+% Skip it if: your task is only about the dedisperser, the variance map without a detrender, the grouper, or
+% the server.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/introduction}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/rfi_removal.tex (3 KB)
+%
+% RFI REMOVAL (placeholder): one page on the structure of the RFI mask pipeline.
+%
+% A sequence of clippers and detrenders, which works on a copy of the data with coarse frequency resolution,
+% and leaves a boolean mask. It doesn't describe the individual clippers.
+%
+% Code: RfiMaskPipeline.py in pirate_frb/chimefrb; the clippers in include/pirate/chimefrb (IntensityClipper,
+% StdDevClipper, NestedBoxClipper).
+% Read it if: you work on RFI removal, and are new to it. For what the transforms compute, see their .hpp
+% files, and notes/chimefrb.tex for the ones that come from the old CHIME search.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/rfi_removal}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/detrending_projection.tex (28 KB)
+%
+% DETRENDING PART 1: the theory of detrenders that are projections (least-squares fits of smooth functions).
+%
+% It defines the operators B_X (fitted baseline) and D_X = 1 - B_X (detrended data) for weights X, and the
+% spline modes in time and frequency. The main result is Theorem E (subsection "Mask filling"): if the masked
+% samples are filled with the right simulated noise, then the noise has the same covariance for every RFI
+% mask. Proposition R treats noise estimates with a lower limit (\hat N, the parameter
+% mask_fill_variance_floor). The last two subsections are about variances after detrending: outputs above
+% the noise variance, and the dependence on the position relative to the spline nodes.
+%
+% Code: the math behind all classes of part 3, but no implementation. ReferenceJointSplineFit.py and the other
+% Reference*Detrender.py files use its notation.
+% Read it if: you work on the formulas of a detrender, on mask filling, or on a proof about them.
+% Skip it if: you only change kernels (part 2), or how a class is used (part 3).
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/detrending_projection}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/detrending_joint_spline_fit.tex (40 KB)
+%
+% DETRENDING PART 2: the joint spline fit, i.e. the algorithm and the GPU kernels that all detrenders share.
+%
+% A least-squares fit of splines in time and splines in frequency, both at once, with a mask and weights. The
+% section contains: input, output and options of the fit; the fit window (lookback, chunk, postpadding) and the
+% persistent state; the normal equations; the solver (conjugate gradients, float32); the sequential fit; the
+% rule for dropping splines that few samples constrain; precision; the stopping rules, and what happens after
+% a failed fit; the kernels and their launch sequence; cost; accuracy.
+%
+% Code: include/pirate/chimefrb/JointSplineFit.hpp, src_lib/chimefrb/JointSplineFitKernels.cu, JointFitTransform,
+% pirate_frb/chimefrb/ReferenceJointSplineFit.py.
+% Read it if: you work on this code, on failed or flagged fits, on lookback and postpadding, or on a parameter
+% of the fit (nt_node, nfreq_intervals, nt_postpadding).
+% Needs: "Spline modes" and "Projection detrenders" in part 1. Before changing the solver or the kernels, also
+% read detrending_numerical_pitfalls.tex.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/detrending_joint_spline_fit}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/detrending_implementation.tex (13 KB)
+%
+% DETRENDING PART 3: what each detrender class computes.
+%
+% One page or less for each of JointDetrender, CautiousVarianceEstimator, CautiousDetrender and
+% MaskFillingJointDetrender: purpose, formula, fits, global arrays, persistent state, what happens after a
+% failed fit, and what is special. The last subsection has measurements of the mask filling.
+%
+% Code: the classes with these names, in include/pirate/chimefrb and src_lib/chimefrb, and their
+% Reference*.py versions.
+% Read it if: you work on one of these classes, or on a transform that uses their global arrays (V, W, N_out).
+% Needs: the definition of D_X (part 1), and the subsection about the pipeline in question in introduction.tex.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/detrending_implementation}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/dedispersion_theory.tex (38 KB)
+%
+% DEDISPERSION PART 1: what the dedisperser computes.
+%
+% Tree gridding (weights w_{fF}); the recursive definition of tree dedispersion; frequency
+% subbands (pf_rank, multiplets, the two cases of subbanded dedispersion); peak-finding, and the list of
+% peak-finding kernels; time-downsampled trees and early triggers, with a table of CHORD's trees; the output
+% arrays coarse_snr and argmax_token, their shapes, and the bits of an argmax token.
+%
+% Code: DedispersionConfig, DedispersionPlan, DedispersionTree, FrequencySubbands, PeakFindingKernel,
+% FrbSnrMap; the files in configs/dedispersion.
+% Read it if: your task involves the meaning of a DedispersionConfig or DedispersionPlan, or the output of the
+% dedisperser. This is the basis for most other work on dedispersion, the variance map and groupers. For an
+% overview, "Time-downsampled trees and early triggers" and "Dedispersion output arrays" are the most useful
+% subsections.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/dedispersion_theory}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/dedispersion_implementation.tex (28 KB)
+%
+% DEDISPERSION PART 2: how the dedisperser is implemented on the GPU.
+%
+% The non-recursive formulation, with the lag function L_r(f,d) (which the variance map uses, too); the
+% splitting of a tree into two stages; the shapes and the persistent state of the kernels; subbands in a split
+% dedispersion; alignment of the lags to cache lines, and the MegaRingbuf between the stages; the
+% LaggedDownsampler for the downsampled trees; a diagram of all GPU kernels.
+%
+% Code: DedispersionKernel, CoalescedDdKernel2, LaggedDownsamplingKernel, MegaRingbuf, DedispersionBuffer,
+% Dedisperser (GpuDedisperser), and the kernel generators in pirate_frb/cuda_generator.
+% Read it if: you work on these kernels, on the MegaRingbuf, or on lags and ring buffers in the
+% DedispersionPlan. If you only need L_r(f,d), read the first subsection.
+% Needs: part 1. The proofs are in dedispersion_derivations.tex.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/dedispersion_implementation}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/variance_map.tex (44 KB)
+%
+% THE VARIANCE MAP, without a detrender: the variance of each dedispersion output, given the noise variance v_F
+% of each frequency channel.
+%
+% It defines the variance map A (y = A v), and its coarse-grained version for the peak-finder's weights array.
+% Then it derives the "analytic" algorithm: the variance as the norm of an impulse response, its sparse
+% propagation through the tree (SparseTile), the grouping of channels and subbands (dbits, sdbits, the three
+% passes of SdPlan), stored rows and the "lift", row tables for the other trees, a low-rank factorization,
+% and the fast C++ version that only returns A v. The last subsection lists the tests.
+%
+% Code: pirate_frb/varmap (VarianceMap, detrender_free.py, SparseTile, PfVarianceConvolver),
+% include/pirate/varmap.hpp, src_lib/varmap.cpp; GpuDedisperser::fill_analytic_weights().
+% Read it if: you work on this code, or on the normalization of the dedisperser's output. If you only need the
+% definition, or want to know who uses which map, the first two subsections are enough.
+% Needs: dedispersion_theory.tex, and the lag function in dedispersion_implementation.tex.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/variance_map}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/grouper.tex (10 KB)
+%
+% THE GROUPER: from the coarse SNR arrays to a list of events.
+%
+% The rule of the bowtie grouper, with a diagram; what the parameters in the yaml files do; a table that
+% compares it with other groupers (Matteo Trudu's two-stage grouper, bowties of variable size) on simulated
+% bursts. Short (10 KB).
+%
+% Code: GpuBowtieGrouper; pirate_frb/two_stage_grouper; misc/grouper_injections (the comparison).
+% Read it if: you work on a grouper, or choose its parameters. The precise definition of the bowtie grouper
+% (order of events, boundaries between trees, when an event is reported) is in GpuBowtieGrouper.hpp. How
+% groupers are connected to the server is in notes/grouper_interface.md.
+% Needs: "Dedispersion output arrays" in dedispersion_theory.tex.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/grouper}
+
+\clearpage
+\appendix
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/detrending_numerical_pitfalls.tex (13 KB)
+%
+% APPENDIX, DETRENDING: known numerical problems of the joint spline fit, for unusual RFI masks.
+%
+% For each problem: what happens, how large the error is, on which data, what protects us, how to reproduce it,
+% and ideas for a cure (also those that were tried and didn't work). There is a table of test cases, which
+% the command 'pirate_frb cfrb fit_cases' runs. It ends with rules for changing the kernels.
+%
+% Read it if: you change the solver or the kernels of the joint spline fit, or a fit is flagged, fails, or looks
+% inaccurate.
+% Needs: detrending_joint_spline_fit.tex.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/detrending_numerical_pitfalls}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/dedispersion_derivations.tex (13 KB)
+%
+% APPENDIX, DEDISPERSION: proofs of three identities that dedispersion_implementation.tex uses.
+%
+% The non-recursive formulation of tree dedispersion, the splitting identity (and the additivity of the lag
+% function), and the upper-half identity, on which the LaggedDownsampler is based.
+%
+% Read it if: you need a proof, or derive something new about the lag function. Not needed for work on the
+% code.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/dedispersion_derivations}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/variance_map_brute_force.tex (11 KB)
+%
+% APPENDIX, VARIANCE MAP: the slow algorithm that serves as a test of the fast one.
+%
+% The variance map is computed column by column, by sending one-hot inputs through a real dedisperser, and
+% summing the squares of the output. It explains why this is right (also for downsampled trees), how long the
+% input must be, and what it costs.
+%
+% Code: pirate_frb/varmap/brute_force.py, the command 'pirate_frb varmap bf'.
+% Read it if: you work on this code.
+% Needs: the setup in variance_map.tex.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/variance_map_brute_force}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/variance_map_tree_restrictions.tex (16 KB)
+%
+% APPENDIX, VARIANCE MAP: every tree's variance map consists of rows of another tree's map.
+%
+% Proposition 1: the map of an early-trigger tree is a subset of the rows of its parent's map (always true).
+% Proposition 2: the map of a downsampled tree is a subset of the rows of the base tree's map (only true
+% without a detrender). The statements are at the beginning, followed by the assumptions (F1)-(F5) about how a
+% config's trees are built, and the proofs.
+%
+% Code: the row tables in pirate_frb/varmap/VarianceMap.py and varmap.hpp rely on both propositions.
+% DedispersionConfig::validate() checks an assumption about max_width.
+% Read it if: you change how trees, subbands or peak-finding widths are derived from the config, or the row
+% tables. Otherwise the two statements above are enough.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/variance_map_tree_restrictions}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/variance_map_monotonicity.tex (27 KB)
+%
+% APPENDIX, VARIANCE MAP: setting a bit of the DM index never increases the variance (without a detrender).
+%
+% So the largest variance in a coarse-grained DM cell is that of its first row. Theorem 7 is the result. On the
+% way, there are lemmas about the lag function (it is linear in the bits of the DM index) and about the
+% autocorrelations of the peak-finding kernels. The end shows that no assumption can be dropped. In
+% particular, the theorem is false with a detrender.
+%
+% Code: VarianceMap.py takes the first row of each cell. The theorem needs the tapers pf_xi3, pf_xi4
+% (constants.hpp) to be between 0 and 1.
+% Read it if: you add or change a peak-finding kernel, change the coarse-graining, or need the lemmas about lags.
+% Otherwise the statement above is enough.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/variance_map_monotonicity}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/cautious_variance_map.tex (68 KB)
+%
+% APPENDIX, CAUTIOUS PIPELINE: the variance map if there is a detrender in front of the dedisperser.
+%
+% For the detrender that ends the "cautious" pipeline: a fit in time, then a fit in frequency, with equal
+% weights for all channels. The section contains: an overview with the final formula, tables of all indices and
+% arrays, and the loops of the algorithm; the exact variance; the approximation in eight steps, with a "guard"
+% for single loud channels; correlated channels; noise that changes with time; how the pipeline computes its
+% weights; accuracy, cost and limits; validation on simulated and real data.
+%
+% Code (implemented, and used by the pipeline, although the title says "proposed"): DetrendedVarianceMap,
+% DetrendedResponse and ExactDetrendedRows in pirate_frb/varmap; CautiousSnrmapWeights in pirate_frb/chimefrb.
+% DetrenderLossTable (aspirational pipeline) uses the exact formula, too.
+% Read it if: you work on this code. The overview is written such that it can be read alone.
+% Needs: the setup in variance_map.tex, and "The cautious pipeline" in introduction.tex.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/cautious_variance_map}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/aspirational_output_weights.tex (56 KB)
+%
+% APPENDIX, ASPIRATIONAL PIPELINE: a proposal for output weights if the detrender has weights that vary.
+%
+% It was written for an earlier version of the pipeline ("newpipe v1", with MaskFillingJointDetrender), and may
+% be out of date. The variance after the detrender is written as (variance without a detrender, summed along
+% the dispersion track) x (fraction q that survives the detrender) x (factor for correlated channels). There
+% are the exact formula, small tables that make it fast, two versions of the algorithm, and measured
+% accuracy.
+%
+% Code: nothing in this form. AspirationalSnrmapWeights and DetrenderLossTable are a later version of the same
+% ideas. Their formulas are in introduction.tex and in the docstrings.
+% Read it if: you develop new algorithms for output weights, or want to know where the ideas in
+% AspirationalSnrmapWeights come from. To understand the present code, start with introduction.tex.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/aspirational_output_weights}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/notation_detrending.tex (5 KB)
+%
+% APPENDIX: SUMMARY OF NOTATION for the sections on detrending, and for introduction.tex.
+%
+% One table, with the section that defines each symbol. Read it together with any of these sections.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/notation_detrending}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/notation_dedispersion.tex (8 KB)
+%
+% APPENDIX: SUMMARY OF NOTATION for the two sections on dedispersion, their derivations, and the grouper.
+%
+% Several short tables, by topic. Read it together with any of these sections.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/notation_dedispersion}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/notation_variance_map.tex (18 KB)
+%
+% APPENDIX: SUMMARY OF NOTATION for the sections on the variance map (including the two on the cautious and the
+% aspirational pipeline).
+%
+% Several tables, by section. The last one lists the letters that have more than one meaning.
+% Read it together with any of these sections.
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/notation_variance_map}
+
+\end{document}

@@ -1,7 +1,7 @@
 # The "aspirational" pipeline: RFI removal, detrending and dedispersion, where each channel is weighted by the inverse of its
 # noise variance. The variance is estimated every 32 samples, and may jump. Masked samples are 0 (they are not replaced by
 # noise). The peak finder's weights are not measured but predicted from the variances.
-# notes/detrending.tex, section 1, compares our pipelines.
+# notes/tex_sections/introduction.tex compares our pipelines.
 #
 #   pirate_frb cfrb run_acq configs/chimefrb/pipeline_aspirational.yml ACQDIR --outdir OUTDIR \
 #       --dedispersion configs/chimefrb/dedisperser_sb2_et_wt16.yml

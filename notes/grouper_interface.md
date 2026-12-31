@@ -139,7 +139,7 @@ class ToyGrouper(PythonGrouper):
         # identified by (snr, itree, ibeam, idm, itime, argmax token) on the GPU. We copy this
         # data from the GPU to the CPU, and convert to "physical" quantities (DM,
         # fpga_timestamp, width, frequency subband) by decoding the argmax tokens. The math is
-        # explained in notes/dedispersion.tex, and is implemented in a helper method
+        # explained in notes/tex_sections/dedispersion_theory.tex, and is implemented in a helper method
         # self.create_events(), which returns an FrbEventList.
         b = cp.nonzero(best_snr > -cp.inf)[0]
         events = self.create_events(batch.ichunk_zero_based, best_tree[b], batch.ibeam + b,
@@ -389,7 +389,8 @@ Here are some details that are not obvious from the example code:
    checking `primary_tree_index > 0` or `dm_min > 0` in the per-tree metadata.)
    This may affect details of your peak-finding logic.
 
-   For a lot more info on these details, see the dedispersion tex notes.
+   For a lot more info on these details, see the pirate tex notes,
+   section "Dedispersion output arrays".
 
  - The dedisperser passes `argmax_token` arrays to the grouper, to indicate which
    fine-grained (dm, time, frequency subband, peak-finding width) is responsible

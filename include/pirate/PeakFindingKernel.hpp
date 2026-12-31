@@ -86,7 +86,7 @@ namespace pirate {
 //
 // The peak-finding profile 0 <= p < P indexes a trial profile (in time) which is
 // used to implement a (roughly) matched filter for a range of pulse widths.
-// See notes/dedispersion.tex for details. The total number of profiles P is given by:
+// See notes/tex_sections/dedispersion_theory.tex for details. The total number of profiles P is given by:
 //
 //   P = 1 + 3 * log2(max_kernel_width)
 //
@@ -640,8 +640,8 @@ extern std::ostream &operator<<(std::ostream &os, const PfOutputMicrokernel::Reg
 // The "PfSquare" kernels (ReferencePfSquare, GpuPfSquare): convolve with the peak-finding
 // kernels h_p and accumulate sum_t (h_p * y)^2.
 //
-// These are for variance calculations (see the "variance map" section of
-// notes/variance_map.tex), not for the real-time search. Two differences from the
+// These are for variance calculations
+// (see notes/tex_sections/variance_map_brute_force.tex), not for the real-time search. Two differences from the
 // peak-finders above are essential rather than incidental:
 //
 //   - No weights, no max, no argmax, no coarse-graining. The output is the raw sum of

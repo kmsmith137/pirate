@@ -2,7 +2,7 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
-- check_covariance(): the numpy reference against the theory (notes/detrending.tex, "Mask filling"). For a random mask, variances V and
+- check_covariance(): the numpy reference against the theory (notes/tex_sections/detrending_projection.tex). For a random mask, variances V and
   weights W, the test computes the exact covariance matrix of the filled data z and of the output x, by applying the reference to every
   unit vector, and compares it with what the theorems say. This checks every sign, weight and noise variance, to
   float64 precision and without a simulation.

@@ -1473,7 +1473,7 @@ ReferencePfSquare::ReferencePfSquare(long max_kernel_width_, long total_beams_, 
     this->tpad = max(2 * max_kernel_width, 32L);
 
     // Zero-initialized, which is the correct state for ichunk=0: it says that all samples
-    // preceding the stream are zero, matching the convention in the dedispersion tex notes.
+    // preceding the stream are zero, matching the convention in notes/tex_sections/dedispersion_theory.tex.
     this->persistent_state = Array<float> ({total_beams, ndm, tpad}, af_uhost | af_zero);
     this->boxcars = Array<float> ({num_levels+1, tpad + nt_in}, af_uhost | af_zero);
 }
@@ -1535,7 +1535,7 @@ void ReferencePfSquare::apply(Array<double> &acc, const Array<float> &in, long i
             }
 
             // Profiles at level 'lam' (S = 2^lam), from the "Peak-finding kernels" section of
-            // notes/dedispersion.tex, written against the boxcar cascade exactly as the GPU
+            // notes/tex_sections/dedispersion_theory.tex, written against the boxcar cascade exactly as the GPU
             // kernel writes them (see gpu_pf_square_kernel()):
             //
             //   h_{lam,0} = [1]^S                   -> y = b_lam[u]      (lam == 0 only)
@@ -1886,7 +1886,7 @@ gpu_pf_square_kernel(
 
             if (pass) {
                 // Profiles at level 'lam' (S = 2^lam), from the "Peak-finding kernels"
-                // section of notes/dedispersion.tex:
+                // section of notes/tex_sections/dedispersion_theory.tex:
                 //
                 //   h_{lam,0} = [1]^S                   -> y = b_lam[u]
                 //   h_{lam,1} = [1]^2S                  -> y = b_{lam+1}[u]
@@ -2046,7 +2046,7 @@ void GpuPfSquare::allocate(BumpAllocator &allocator)
     long nbytes_before = allocator.get_nbytes_allocated();
 
     // Zero-initialized, which is the correct state for ichunk=0: it says that all samples
-    // preceding the stream are zero, matching the convention in the dedispersion tex notes.
+    // preceding the stream are zero, matching the convention in notes/tex_sections/dedispersion_theory.tex.
     this->persistent_state = allocator.allocate_array<float> ({total_beams, ndm, tpad});
 
     long nbytes_allocated = allocator.get_nbytes_allocated() - nbytes_before;

@@ -94,7 +94,7 @@ def check_covariance(rng, measure=None):
 
       - Among samples of the chunk and its postpadding whose V is above the floor, it is diag(N_out), whatever the mask is.
       - In general it is A (N + M Delta P^T + P Delta M) A, with N = diag(V), A = diag(a) the factors, M the mask, Delta =
-        diag(Nhat - V), and P the matrix of the masked fit (notes/detrending.tex, "A regularized noise model", Proposition R).
+        diag(Nhat - V), and P the matrix of the masked fit (notes/tex_sections/detrending_projection.tex, Proposition R).
         So the variance is N_out (V/Nhat + 2 P_ii (1 - V/Nhat)) at an unmasked sample of the chunk or its postpadding,
         N_out V/Nhat at a masked one, and at most 2 N_out.
       - If the fit has failed, it is diag(a^2 V).
@@ -358,8 +358,8 @@ def check_same_as_mask_filler(rng, measure=None):
     """The two cautious references together, against ReferenceMaskFillingJointDetrender on the same chain of chunks.
 
     V is the same, and the scaled data are the factor a = sqrt(N_out/Nhat) times the mask filler's data z. The mask filler makes the same fit, but
-    to the residual of an earlier fit. That makes no difference if all fits have the same splines (notes/detrending.tex, "Mask filling", "Detrending
-    twice").
+    to the residual of an earlier fit. That makes no difference if all fits have the same splines ("Detrending twice" in
+    notes/tex_sections/detrending_projection.tex).
 
     At least 70% of the samples are good. (With few channels and many masked samples, the first fit explains nearly all data, so V is tiny. Then
     the rounding of two fits in a row is much larger than exact_tolerance(). MEASURED: up to 8 times, in 2 of 3400 chunks with 50% good samples; at most

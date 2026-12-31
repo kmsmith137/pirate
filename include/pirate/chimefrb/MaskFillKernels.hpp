@@ -7,7 +7,8 @@
 //
 // That fit has inverse-variance weights 1/Nhat, with Nhat an estimate of each channel's noise variance V that can't
 // be arbitrarily small. It is made to data to which simulated noise has been added, of variance 2 Nhat - V, which
-// makes up for the variance that the fit removes. notes/detrending.tex, section "Mask filling", explains why.
+// makes up for the variance that the fit removes. The section "Mask filling" in
+// notes/tex_sections/detrending_projection.tex explains why.
 
 #include <cuda_runtime.h>
 

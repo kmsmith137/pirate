@@ -45,8 +45,8 @@ namespace pirate {
 //
 // If pf_rank < dd_rank1, then the argmax tokens contain an extra index 0 <= mu < 2^K,
 // where K = (dd_rank1 - pf_rank) = log2(pf_params.dm_downsampling) - pf_rank. See
-// notes/dedispersion.tex for discussion. The token format (fields t, p, Dcore, m, mu) is
-// described at the top of PeakFindingKernel.hpp.
+// notes/tex_sections/dedispersion_theory.tex for discussion. The token format
+// (fields t, p, Dcore, m, mu) is described at the top of PeakFindingKernel.hpp.
 
 
 struct CoalescedDdKernel2

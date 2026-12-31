@@ -1,0 +1,167 @@
+% A section of notes/pirate.tex, which says what each section is about, and when to read it.
+
+\section{Detrending: numerical pitfalls}
+\label{sec:bd}
+
+In ordinary data, the fit is very accurate: the largest error of any sample is about $2\times10^{-4}$ of the noise rms. This section is about masks for which it is much
+worse.
+\begin{center}
+\small
+\begin{tabular}{l l l l l}
+\toprule
+\S & what goes wrong & size (noise rms = 1) & flagged? & status \\
+\midrule
+\ref{sec:bd_early} & the solver stops before it has converged & 0.3 at single samples, 0.06 in sums & yes & open \\
+\ref{sec:bd_converged} & it has converged, but not well enough & 0.04 of a baseline is left & no & open \\
+\ref{sec:bd_dropped} & splines are dropped & 3 at single samples (noise) & no & by design \\
+\ref{sec:bd_rounding} & rounding errors near convergence & harmless & yes & handled \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+{\bf Test cases.} Names in typewriter are cases of the command {\tt pirate\_frb cfrb fit\_cases}. It runs our kernels on simulated data of CHIME's size, and prints a
+table. The masks {\tt few\_good\_samples\_1} to {\tt \_6} are final RFI masks of difficult chunks, and the others are synthetic. (The source file {\tt fit\_cases.py} says how they are made.) We also use
+real data: three ordinary chunks, six difficult ones, and eight chunks with a simulated bright source or with artificial gaps. The weights are inverse noise variances (nearly, in the real chunks).
+
+{\bf Two kinds of error.} We compare three fits: that of the kernels; the exact one, in float64; and a fit in float64 that drops the same splines as the kernels. The difference between the
+first and the third is the error of the {\em solver}. The difference between the third and the exact fit is the effect of the {\em dropped} splines.
+
+\begin{center}
+\small
+\begin{tabular}{l r r l l l l l}
+\toprule
+ & good & & & & solver: & dropped: & iterations \\
+case & samples & iterations & stopped by & leak & sample / sum & sample / sum & in float64 \\
+\midrule
+{\tt easy} & 63\% & 2 & converged & 0.004 & 0.0001 / 0 & 0 & 6 \\
+{\tt staircase} & 50\% & 20--24 & guard & 0.07 & 0.11 / 0.001 & 2.2 / 0.010 & 92 \\
+{\tt coarse\_staircase} & 46\% & 9--15 & guard & 0.29 & 0.05 / 0.005 & 1.7 / 0.0001 & $>$ 200 \\
+{\tt diagonal\_band} & 8\% & 17--21 & guard & 0.09 & 0.14 / 0.004 & 3.2 / 0.027 & $>$ 200 \\
+{\tt few\_good\_samples\_1} & 13\% & 14--18 & guard & 0.17 & 0.30 / 0.007 & 2.0 / 0.004 & $>$ 200 \\
+{\tt few\_good\_samples\_2} & 17\% & 18--27 & guard & 0.03 & 0.05 / 0.001 & 1.2 / 0.001 & 109 \\
+{\tt few\_good\_samples\_3} & 23\% & 16--27 & guard & 0.14 & 0.06 / 0.002 & 1.5 / 0.011 & $>$ 200 \\
+{\tt few\_good\_samples\_4} & 33\% & 10--20 & guard & 0.03 & 0.03 / 0.002 & 0 & 44 \\
+{\tt few\_good\_samples\_5} & 37\% & 7--15 & guard & 0.03 & 0.01 / 0.002 & 0 & 31 \\
+{\tt few\_good\_samples\_6} & 38\% & 13--20 & guard & 1.8 & 0.07 / 0.003 & 1.8 / 0.007 & $>$ 130 \\
+{\tt linked\_blocks} & 50\% & 2 & converged & 0.04 & 0.001 / 0.0001 & 1.1 / 0 & 5 \\
+{\tt interval\_edges} & 20\% & 6 & converged & 0.04 & 0.001 / 0.0001 & 1.7 / 0.33 & 17 \\
+{\tt sparse\_channels} & 72\% & 3 & converged & 0.002 & 0.001 / 0 & 1.2 / 0.0005 & 7 \\
+{\tt large\_offsets} & 63\% & 2--3 & guard & 0.006 & 0.001 / 0.001 & 0 & 5 \\
+\bottomrule
+\end{tabular}
+\end{center}
+``Leak'': the data are a baseline without noise (offsets of 7 noise rms, splines of 3), and this is the largest sample that is left. The other errors are for data with noise. ``Sample'' is the
+largest error of a single sample. ``Sum'' is the error (rms) of the weighted sum over 1/8 of the band, relative to the noise of this sum, in the worst of the 8 parts. ``0'' means less than
+$10^{-4}$, or that no spline is dropped.
+
+\subsection{The solver stops before it has converged}
+\label{sec:bd_early}
+
+{\bf What happens.} If few samples are good, or if they form an unusual pattern, then the two families of splines are nearly parallel on the good samples ($\mu$ in Proposition~A is tiny), and
+CG converges slowly. In float64, the difficult real chunks need between 24 and more than 400 iterations. In float32, CG can't go on for so long, since the rounding errors
+grow. An example is {\tt few\_good\_samples\_4}. Without the guard, float32 follows float64 for about 24 iterations, down to $\rho = 3\times10^{-5}$. Then
+$\rho$ rises again, to $10^{-2}$ after 36. The guard has to stop CG before this happens, and it stops this fit after 14.
+
+{\bf How large it is.} In the difficult real chunks, the error of the solver is 0.0025 (rms) and 0.3 at the worst sample. But neighboring samples have similar errors. So it
+averages out less than the noise: for sums over 1/8 of the band and 64 samples, it is up to 2\% of the noise, and up to 6\% in the chunks with artificial gaps. After the detrending, there is less noise in such a sum. Compared to
+what is left of it, the error in a subband of our search is 7\% in the hardest real chunk, and up to 24\% with artificial gaps. The sum over the full band is better, with an error of at most 2\% of the noise.
+
+{\bf On which data.} What matters most is how many samples are good. (About 52\% is normal for CHIME.) In 2161 chunks of real data, with the weights of the {\tt aspirational} pipeline:
+\begin{center}
+\small
+\begin{tabular}{l r r r r}
+\toprule
+good samples & chunks & iterations: median & largest & stopped before convergence \\
+\midrule
+more than 50\% & 1859 & 3 & 9 & none \\
+40 to 50\% & 250 & 4.5 & 18 & 1\% \\
+35 to 40\% & 17 & 13 & 18 & 47\% \\
+less than 35\% & 35 & 15 & 24 & 86\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+So this is rare in our data, but in strong RFI it is the rule.
+
+{\bf What protects us.} The guard keeps the errors from growing further. If $\rho > 0.01$ in the end, then the fit has failed, and the chunk is masked (\S\ref{sec:jd_stop}).
+Otherwise, the result is used as it is. The fit is flagged, and {\tt manifest.json} has a list of these chunks.
+
+{\bf How to reproduce it.} {\tt few\_good\_samples\_1} to {\tt \_6}, {\tt staircase}, {\tt coarse\_staircase}, {\tt diagonal\_band}. For other masks and real data, there is the option {\tt --window FILE}.
+
+{\bf Ideas for a cure.} We tried two. (1) A guard of 0.003 instead of 0.03. This is much better in some chunks: one of them (whose mask is {\tt few\_good\_samples\_6}) then converges
+after 63 iterations. In others, it is worse: the hardest real chunk failed in 34 of 40 runs. (2) A second fit, to the output of the first one. Here, it gains little, mostly less than a factor of 2. We haven't tried
+float64 in a part of the iteration, a better preconditioner, or to go back to the iteration with the smallest $\rho$ if CG diverges.
+
+\subsection{The solver has converged, but not well enough}
+\label{sec:bd_converged}
+
+{\bf What happens.} CG stops at $\rho = 3\times10^{-5}$. This limits the residual, but not the error, which can be larger by $\mu^{-1/2}$ (\S\ref{sec:jd_solver}). So if $\mu$ is small, then a visible part of the
+baseline is left, although the fit has converged after a few iterations. {\em Nothing is flagged, and no counter shows it.}
+
+{\bf How large it is.} 0.04 noise rms are left of a baseline of about 10. It is proportional to the size of the baseline.
+
+{\bf On which data.} In the ordinary real chunks, at most 0.008 is left of the same baseline. In the difficult chunks in which all fits had converged, it is up to 0.14.
+
+{\bf What protects us.} Only the tolerance.
+
+{\bf How to reproduce it.} {\tt linked\_blocks} and {\tt interval\_edges}, column ``leak''.
+
+{\bf Ideas for a cure.} We tried two. (1) A tolerance of $10^{-5}$ reduces the leak by a factor of 4 to 20, for at most one more iteration. But rounding errors are of this size, so more fits are flagged without a reason. (2) A second fit, to
+the output of the first one, is much better: the leak falls to 0.001 in {\tt interval\_edges} and to 0.0002 in {\tt linked\_blocks}, and in ordinary real chunks the error of the solver becomes 10 times smaller. In exact
+arithmetic, it would change nothing (``Detrending twice'' in \S\ref{sec:proj_fill}). It would cost about as much time as the first fit.
+
+\subsection{Splines that are dropped, by design}
+\label{sec:bd_dropped}
+
+{\bf What happens.} The kernels leave out splines that only a few good samples constrain (\S\ref{sec:jd_dropped}). The exact fit keeps them, and mostly uses them to fit the noise of
+these samples. Both are valid projections. With fewer splines, a little more noise is left.
+
+{\bf How large it is.} Where this happens, it is the largest difference from the exact fit at single samples: 1 to 3 noise rms in the test cases, and up to 2 in the difficult chunks. In {\tt interval\_edges}, one part
+of the band has only a few good samples, and even the sum over this part changes by 0.33 of its noise.
+
+{\bf Two fits can drop different splines.} {\tt MaskFillingJointDetrender} makes two fits with different weights. If the first one removes a spline that the second one drops, then the noise in this spline is
+not replaced correctly, and the variance depends on the mask. In a small example (64 channels, of which only 16 are good for 16 samples), the variance of single channels was between 0.56 and 1.71 times the right value at these samples. The opposite case
+does no harm.
+
+{\bf On which data.} In the ordinary chunks, no spline is dropped (except those without any good sample). In the hardest real chunk (8\% good samples), it happens to frequency splines at a third of all time samples. At 1\% of the time samples, two fits with the weights $M$ and
+$M\hat N^{-1}$ would drop different ones. In five other difficult real chunks, there was no such sample.
+
+{\bf What protects us.} Proposition~F limits what is left of the baseline. Nothing prevents that two fits drop different splines, but this only affects the time samples where it happens.
+
+{\bf How to reproduce it.} {\tt interval\_edges} with the option {\tt --exact}, column ``subb''. This column contains both kinds of error. In {\tt sparse\_channels}, most of the dropped splines are time splines, in channels
+with 8 good samples each.
+
+{\bf Ideas for a cure.} None is needed. If we wanted to be closer to the exact fit, the cutoff for the time splines could be $10^{-7}$: the 0.33 in {\tt interval\_edges} is then 0.0003, and the leaks grow by a factor of 1.5 at most. (Tried in 7 cases.)
+\S\ref{sec:jd_dropped} explains why it can't be much smaller.
+
+\subsection{Rounding errors near convergence}
+\label{sec:bd_rounding}
+
+{\bf What happens.} In float32, $\rho$ can't get much smaller than $10^{-5}$. After that, CG diverges (``The tolerance'' in \S\ref{sec:jd_stop}). This has three consequences:
+\begin{itemize}
+\item {\em False alarms.} If the channels have large offsets, then the rounding errors are larger than the tolerance. CG gets as far as it can, then the guard stops it. The fit is flagged, but its result is fine.
+\item {\em Divergence, if CG went on.} Without the guard and the tolerance, the error in {\tt easy} is $2\times10^{-6}$ after 2 iterations, $3\times10^{-4}$ after 5, and up to $10^{-2}$ later.
+\item {\em Amplification.} The output of a fit that has diverged can be larger than the data (see the table in \S\ref{sec:jd_stop}).
+\end{itemize}
+
+{\bf How large it is.} In {\tt large\_offsets} (100 noise rms), the error is 0.001 at the worst sample.
+
+{\bf On which data.} In simulations, false alarms start with offsets of about 30 noise rms.
+
+{\bf What protects us.} The tolerance and the guard stop CG in time, and the limit for failed fits separates false alarms from diverged fits.
+
+{\bf How to reproduce it.} {\tt large\_offsets}. To let CG go on, call {\tt joint\_spline\_fit()} with other settings: {\tt tolerance}, {\tt guard} and {\tt nothing\_to\_solve} equal to 0, and {\tt max\_iterations}
+equal to the number of iterations.
+
+{\bf One case is not handled.} If the offsets are about 1000 times the noise rms or more, then the solver decides that there is ``nothing to solve''. Then no frequency splines are fitted, and there is no flag. We don't know
+real data like this. A second fit, to the output of the first one, is a cure, since the offsets are gone then. (Tried with offsets of 1000 and 5000.)
+
+\subsection{Rules for changing the kernels}
+\label{sec:bd_rules}
+
+The first two come from bugs in the first version of the kernels. \S\ref{sec:jd_numerics} has the reasons.
+\begin{itemize}
+\item The matrices $G_a$ need more than float32, both in the sums and in the factorization.
+\item Every spline function needs a small {\em relative} error, also next to a node, where it is tiny.
+\item Don't add iterations ``to be safe''.
+\item Run {\tt fit\_cases} before and after a change. The unit tests use smaller windows, where some of these problems are weaker.
+\end{itemize}

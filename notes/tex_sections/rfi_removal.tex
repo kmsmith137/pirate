@@ -1,0 +1,54 @@
+% A section of notes/pirate.tex, which says what each section is about, and when to read it.
+
+\section{RFI removal (placeholder)}
+\label{sec:rfi}
+
+RFI removal is represented as an {\tt RfiMaskPipeline} object, which contains a sequence of 
+{\tt PipelineTransform} objects:
+
+\begin{itemize}
+
+\item When the {\tt RfiMaskPipeline} starts, it receives a frequency-downsampled copy $I_{\bar ft}$ of the
+intensity data, and a boolean mask $M_{\bar f t}$ which is initialized to the ``packet loss'' mask: a record
+of which data is missing. (When data is missing, it is usually because an $X$-engine node is offline.)
+
+\item Inside the {\tt RfiMaskPipeline}, the {\tt PipelineTransform} objects run in sequence. 
+Each transform can modify the arrays  $(I_{\bar ft}, M_{\bar f t})$ in place. 
+Our current transform chains consist of two types of objects, {\em clippers} and {\em detrenders}.
+Clipper objects enlarge the mask $M_{\bar f t}$, based on computing summary statistics from the
+current masked intensity $(I_{\bar ft}, M_{\bar f t})$, and flagging outliers.
+Detrender objects detrend the intensity data $I_{\bar f t}$ using the current mask $M_{\bar f t}$.
+
+Clippers work best if the data has been properly detrended, but detrenders work best if
+most/all the RFI has been flagged.
+For this reason, a typical transform chain consists of long sequences of clippers, 
+with occasional detrenders.
+
+\item
+At the end of the {\tt RfiMaskPipeline}, the frequency-downsampled copy $I_{\bar ft}$ is discarded,
+and the boolean mask $M_{\bar ft}$ is retained for later use.
+Thus, the {\tt RfiMaskPipeline} is a self-contained ``sub-pipeline'' of the main pipeline, running
+at lower frequency resolution, with a private copy $I_{\bar f t}$ of the intensity array which can
+be modified (detrended) freely.
+
+\end{itemize}
+
+\par\noindent
+We use coarse frequency resolution in the {\tt RfiMaskPipeline} for computational reasons.
+Since realistic RFI mask pipelines consist of many transforms, it would be expensive to run
+at full resolution.
+(Additionally, the joint spline fit in \S\ref{sec:jd} turns out to be faster if the RFI
+mask has coarse frequency resolution.)
+Currently, we degrade resolution in frequency but not time, but this may change in the
+future.
+
+In CHIME, we use $N_{\rm freq}=16384$ for the intensity data $I_{ft}$,
+and $N_{\rm freq}=1024$ for the RFI mask $M_{\bar f t}$.
+This matches the upchannelization structure in the CHIME $X$-engine, where
+1024 frequency channels are received from the $F$-engine, and subsequently
+upchannelized to 16384 channels in the FRB beamformer.
+This matching is convenient, since the packet loss mask ``naturally'' has
+the same frequency resolution as the RFI mask.
+We plan to do something similar in CHORD.
+The planned CHORD upchannelization is frequency-dependent, which may complicate
+some of the transforms.

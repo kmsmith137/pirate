@@ -20,6 +20,10 @@
 - If you need more info on CudaEventRingbuf, then read `notes/cuda_event_ringbuf.md` into context.
 - If you're writing docstrings, or need more info, then read `notes/docstrings.md` into context.
 - If you're editing a gRPC `.proto` file, or creating or modifying a gRPC server, then read `notes/grpc.md` into context.
+- The math behind the code (dedispersion, detrending, variance map, grouper, CHIME pipelines) is in the tex notes.
+  They are long, so don't read all of them. If a task needs them, first read `notes/pirate.tex`: its comments say what
+  each section contains and when to read it. Then read the sections that you need, in `notes/tex_sections/`.
+  If you change a section, check that its comment in `notes/pirate.tex` is still right.
 - If a task mentions the old chime-frb code, then read `notes/chimefrb.md` into context.
 
 ### Style/coding Guidelines

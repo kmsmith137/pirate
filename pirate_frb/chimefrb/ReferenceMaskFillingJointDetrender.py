@@ -1,6 +1,7 @@
 """Numpy reference for MaskFillingJointDetrender, in float64, written for clarity rather than speed.
 
-Also :func:`noise_model`, which :class:`ReferenceCautiousDetrender` uses, too. The theory is in notes/detrending.tex.
+Also :func:`noise_model`, which :class:`ReferenceCautiousDetrender` uses, too. The theory is in
+notes/tex_sections/detrending_implementation.tex.
 """
 
 import numpy as np

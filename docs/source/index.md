@@ -5,11 +5,9 @@ An experimental GPU-based fast transient search for CHORD.
 % Anchor (not a heading) for the sidebar's "Tex notes" dropdown, which links
 % here. A heading would pull the toctree below into a "Tex notes" section.
 (tex-notes)=
-Tex notes -- mathematical details of the search, in four parts:
+Tex notes -- mathematical details of the search, in two documents:
 
-- <a href="_static/dedispersion.pdf" target="_blank" rel="noopener">Dedispersion (PDF)</a> -- tree gridding, tree dedispersion, subband search, peak-finding, downsampled trees and early triggers, and the GPU implementation.
-- <a href="_static/detrending.pdf" target="_blank" rel="noopener">Detrending (PDF)</a> -- the stages of our CHIME pipelines; the theory of projection detrenders, and how filling the RFI mask with noise makes it statistically invisible; the joint fit of splines in time and frequency (equations, solver, stopping rules, GPU kernels), which all our detrenders use; what each detrender computes; and known numerical pitfalls.
-- <a href="_static/variance_map.pdf" target="_blank" rel="noopener">Variance map (PDF)</a> -- the per-output variances used to normalize the peak-finder: their definition, the algorithms that compute them without and with a detrender in front of the dedisperser, and the theorems they rest on.
+- <a href="_static/pirate.pdf" target="_blank" rel="noopener">Pirate (PDF)</a> -- the stages of our CHIME pipelines; detrending (the theory of projection detrenders, how filling the RFI mask with noise makes it statistically invisible, the joint fit of splines in time and frequency, and what each detrender computes); dedispersion (tree gridding, tree dedispersion, subband search, peak-finding, downsampled trees and early triggers, and the GPU implementation); the variance map, which is used to normalize the peak-finder; the grouper; and appendices with derivations, numerical pitfalls and tables of notation.
 - <a href="_static/chimefrb.pdf" target="_blank" rel="noopener">Old CHIME pipeline (PDF)</a> -- the old CHIME FRB search, stage by stage (decoding, RFI removal, mask filling, dedispersion, peak finding, normalization), and what pirate has in place of each stage.
 
 ```{toctree}

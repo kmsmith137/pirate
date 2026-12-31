@@ -916,7 +916,7 @@ void register_core_bindings(pybind11::module &m)
         "than only the full band, improves SNR for bursts that do not span the full\n"
         "frequency range.) A python caller will probably not need to use this class!\n\n"
         "The details of the subband representation are nontrivial to explain -- see the\n"
-        "dedispersion tex notes, section \"Subband search\", whose subsection\n"
+        "pirate tex notes, section \"Subband search\", whose subsection\n"
         "\"Parameterization of subbands\" explains them with examples and plots.\n\n"
         "The low-level C++ class can be constructed in one of four ways::\n\n"
         "    FrequencySubbands()                            # full-band only\n"

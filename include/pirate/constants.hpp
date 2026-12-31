@@ -45,7 +45,8 @@ struct constants
     // Tapers of the two non-boxcar peak-finding profiles: at level lambda (block width
     // w = 2^lambda) the profiles are [xi3]^w [1]^w [xi3]^w and [xi4]^w [1]^2w [xi4]^w.
     // The subscript is the profile's width in blocks, not its q index (pf_xi3 is q=2,
-    // pf_xi4 is q=3). See the "Peak-finding kernels" section of notes/dedispersion.tex.
+    // pf_xi4 is q=3). See the "Peak-finding kernels" section of
+    // notes/tex_sections/dedispersion_theory.tex.
     static constexpr float pf_xi3 = 1.0f / 3.0f;      // following CHIME, may change later
     static constexpr float pf_xi4 = 0.5f;             // following CHIME, may change later
 
@@ -122,8 +123,8 @@ struct constants
                   "max_pf_kernels must be a power of two");
 
     // Outside [0,1] a profile stops being a non-negative sum of co-centered boxcars,
-    // which the variance-map monotonicity result assumes (notes/variance_map.tex,
-    // "Monotonicity of the variance map in the DM bits (no detrender)", Lemma 6).
+    // which the variance-map monotonicity result assumes 
+    // (notes/tex_sections/variance_map_monotonicity.tex, Lemma 6).
     static_assert((pf_xi3 >= 0.0f) && (pf_xi3 <= 1.0f));
     static_assert((pf_xi4 >= 0.0f) && (pf_xi4 <= 1.0f));
 

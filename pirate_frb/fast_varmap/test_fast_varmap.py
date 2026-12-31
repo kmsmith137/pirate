@@ -178,7 +178,7 @@ def test_cpp_detrender_free(verbose=False):
     THE COARSE COMPARISON ALSO RE-CHECKS MONOTONICITY. The C++ varcoarse takes the max over each
     weights-array element explicitly, while VarianceMap(coarse=True) selects the element's first
     row, which equals the max only by the no-detrender monotonicity theorem
-    (notes/variance_map.tex, appendix "Monotonicity of the variance map in the DM bits").
+    (notes/tex_sections/variance_map_monotonicity.tex).
 
     Runs every iteration: measured, the PYTHON reference costs a median of 0.06 s and a max of
     0.13 s on a _random_config() draw, and the C++ side is negligible. No work-proxy cap is needed

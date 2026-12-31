@@ -72,25 +72,21 @@ help:
 
 # Documentation targets
 
-# LaTeX notes: notes/*.tex -> notes/*.pdf via pdflatex. Each .tex is assumed to
-# be a single self-contained source file (no \input, no .bib), so there is no
+# LaTeX notes: notes/*.tex -> notes/*.pdf via pdflatex. There is no .bib, so there is no
 # bibtex pass; we just re-run pdflatex until cross-references (e.g. equation
 # \ref's) stop changing, capped at 5 passes as a safety net. The temp files
 # (*.aux/*.log/*.out/*.toc) and the generated *.pdf are gitignored and removed
 # by 'make clean'.
 #
-# The four sources below are the parts of one set of notes, but they are
-# genuinely independent documents: a pointer from one into another names the
-# target section in prose (the \ddnotes / \dtnotes / \vmnotes / \cfnotes macros
-# in each preamble) rather than using \ref, so no .tex reads another's .aux and
-# the PDFs can be built in any order, or one at a time.
+# There are two independent documents. notes/pirate.tex has one file per section,
+# in notes/tex_sections. notes/chimefrb.tex (the old CHIME search) is a single file.
 #
 # The .tex files to compile are listed EXPLICITLY in TEX_SRCS (not globbed), so a
 # throwaway file like notes/scratch.tex is never compiled by accident. This
 # mirrors notes/*.md, which are only rendered if listed in the docs toctree
 # (docs/source/index.md). The 'tex' recipe warns about any stray .tex on disk
 # that isn't listed here.
-TEX_SRCS := notes/dedispersion.tex notes/detrending.tex notes/variance_map.tex notes/chimefrb.tex
+TEX_SRCS := notes/pirate.tex notes/chimefrb.tex
 TEX_PDFS := $(TEX_SRCS:.tex=.pdf)
 
 # notes/*.tex present on disk but not listed in TEX_SRCS (e.g. scratch files).
@@ -98,6 +94,9 @@ TEX_STRAY := $(filter-out $(TEX_SRCS),$(wildcard notes/*.tex))
 
 tex: $(TEX_PDFS)
 	@$(if $(TEX_STRAY),echo "WARNING: ignoring stray notes/*.tex not listed in TEX_SRCS: $(TEX_STRAY)" >&2,true)
+
+# The files that pirate.tex reads.
+notes/pirate.pdf: $(wildcard notes/tex_sections/*.tex) $(wildcard notes/figs/*.pdf)
 
 notes/%.pdf: notes/%.tex
 	@echo "pdflatex $<"

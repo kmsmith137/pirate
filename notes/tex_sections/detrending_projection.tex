@@ -1,0 +1,420 @@
+% A section of notes/pirate.tex, which says what each section is about, and when to read it.
+
+\section{Detrending part 1: projection detrenders}
+\label{sec:proj}
+
+Before dedispersion, the intensity of each beam must be {\em detrended}: a slowly varying baseline (gain drift,
+bandpass, broadband sky and receiver changes) is subtracted, while short structure such as an FRB is kept. The
+detrender only uses the samples that the RFI mask keeps. The masked samples can then be {\em filled} with
+simulated noise before dedispersion. This section is a mathematical toolkit. It doesn't matter here how the fits are
+computed. That is the subject of \S\ref{sec:jd}, and \S\ref{sec:det} describes the detrenders of our pipelines.
+
+\subsection{Detrending and notation}
+\label{sec:proj_notation}
+
+Throughout this section the data are one beam's intensity, thought of as a vector $d$ indexed by the samples
+$(f,t)$ ($f$ a frequency channel, $t$ a time sample), even though it is a 2-d array $d_{ft}$. Everything also
+applies to a single channel (1-d). Matrices act on such vectors. The matrices called {\em diagonal} below are diagonal
+in the basis of samples, so they commute with each other.
+
+{\bf Detrending.} The data are $d = Ac + \eta$: a slowly varying baseline, plus noise $\eta$ with mean 0 and diagonal,
+positive covariance $N$. The baseline is a linear combination, with unknown coefficients $c$, of a fixed set of slowly
+varying modes, the columns of the matrix $A$. Some samples are masked; no RFI is left on the others. A {\em
+detrender} estimates the baseline by a fit to the samples that are not masked, and subtracts it. Short structure in the data, such as
+an FRB, is mostly kept, since the modes cannot represent it.
+
+{\bf Notation.}
+\begin{itemize}
+\item $N_{ft}$ is the noise variance of sample $(f,t)$. It is defined at masked samples too: there it is the variance
+  that the noise would have without RFI.
+\item $M$ is the diagonal matrix of the RFI mask: $M_{ft} = 0$ if sample $(f,t)$ is masked, and $1$ if it isn't.
+  $1$ denotes the identity matrix.
+\item $X$ is a diagonal, nonnegative {\em weighting} of the samples in a fit. For example, $X = M$ is a fit in which all
+  samples that are not masked count equally, and $X = M N^{-1}$ is an inverse-variance fit to them.
+\item A sample is {\em good} if it has a positive weight in the fit ($X_{ft} > 0$), and {\em bad} otherwise. In both examples, the good
+  samples are those that are not masked.
+\item $B_X$ is the {\em baseline operator} for the weighting $X$: $B_X d$ is the fitted slowly varying baseline,
+  defined at {\em every} sample, bad ones included. A detrender is a definition of $B_X$ for every $X$.
+\item $D_X = 1 - B_X$ is the {\em detrending operator}. For example, $M D_M d$ is the data minus the fit at good samples, and
+  $0$ at masked ones.
+\end{itemize}
+
+\subsection{Projection detrenders}
+\label{sec:proj_def}
+
+{\bf Definition.} Let $A$ be a fixed tall matrix whose columns are the modes to be removed (smooth functions of
+$(f,t)$). The {\em projection detrender} with modes $A$ is
+\begin{equation}
+B_X = A\, G_X^{+} A^T X , \qquad G_X = A^T X A ,
+\label{eq:proj_def}
+\end{equation}
+where $G_X$ is the weighted Gram matrix and $^+$ is the Moore--Penrose pseudo-inverse. $B_X d = A\hat c$ with
+$\hat c = G_X^+ A^T X d$, the minimum-norm minimizer of $\|d - Ac\|_X^2 = \sum_i X_i (d - Ac)_i^2$. Real masks
+make $G_X$ singular (a dead channel, or a spline interval with no good sample, leaves its modes
+unconstrained); the pseudo-inverse drops those directions. Of its properties, only $G^+ G G^+ = G^+$, $G G^+ G = G$ and
+the symmetry of $G^+$ are used below.
+
+{\bf Two families of modes.} In pirate the modes are two families, $A = (A_t, A_f)$: smooth functions of time, for each
+channel separately, and smooth functions of frequency, for each time sample separately (\S\ref{sec:proj_splines}). Fitting
+one family alone is a projection detrender too. It is written with a superscript, $(t)$ or $(f)$:
+\begin{equation}
+B_X^{(t)} = A_t\, (A_t^T X A_t)^{+} A_t^T X , \qquad D_X^{(t)} = 1 - B_X^{(t)} ,
+\label{eq:proj_tf}
+\end{equation}
+and the same with $f$ in place of $t$. The lemmas below apply to each of them, with its own modes. Without a
+superscript, $B_X$ and $D_X$ belong to the {\em joint} fit of both families. Fitting first the one family, then the other one to what
+is left, gives $D_X^{(f)} D_X^{(t)} d$. In general, this is a different operator, and not a projection.
+
+{\bf Lemma 1 (properties of a projection detrender).} For every weighting $X$:
+\begin{itemize}
+\item[(a)] $B_X^2 = B_X$ and $X B_X = B_X^T X$: $B_X$ is the orthogonal projection onto the range of $A$ in the
+  (semi-)inner product $\langle x, y\rangle_X = x^T X y$ (up to vectors of zero norm, which $X$ does not see);
+\item[(b)] $X B_X A = X A$, hence $X D_X A = 0$: the detrender removes every baseline in the span of the modes,
+  at every good sample. In particular $M D_{MN^{-1}} A = 0$, and $W D_W A = 0$ for every $W$;
+\item[(c)] $A^T X D_X = 0$ (the normal equations): the weighted residual $X D_X d$ is orthogonal to every mode.
+\end{itemize}
+
+{\em Proof.} Write $Y = X^{1/2} A$, so $G_X = Y^T Y$. $G_X^+ G_X$ is the orthogonal projector onto the row space
+of $Y$, so $Y G_X^+ G_X = Y$, and transposing, $G_X G_X^+ Y^T = Y^T$. (b): $X B_X A = X A G^+ G = X^{1/2}(Y G^+
+G) = X^{1/2} Y = XA$. (c): $A^T X B_X = G G^+ A^T X = G G^+ Y^T X^{1/2} = Y^T X^{1/2} = A^T X$. (a): $B_X^2 = A
+G^+ (A^T X A) G^+ A^T X = A G^+ G G^+ A^T X = B_X$, and $X B_X = X A G^+ A^T X$ is symmetric, so it equals its
+transpose $B_X^T X$. $\square$
+
+{\bf Lemma 2 (the good part of the fit).} Let $G = G_{MN^{-1}} = A^T M N^{-1} A$ and
+\begin{equation}
+P = M B_{MN^{-1}} = M A\, G^+ A^T M N^{-1} .
+\label{eq:proj_P}
+\end{equation}
+Then $P^2 = P$, $PM = MP = P$, and $PN = M A G^+ A^T M$ is symmetric and positive semidefinite: $P$ is the
+projector onto the range of $MA$ (the modes, seen on the good samples) that is orthogonal in the inner product
+$\langle x, y \rangle_{N^{-1}} = x^T N^{-1} y$. Moreover $M D_{MN^{-1}} = M - P$, which is also idempotent, with
+$(M - P)N$ symmetric.
+
+{\em Proof.} $P^2 = M A G^+ (A^T M N^{-1} M A) G^+ A^T M N^{-1} = M A G^+ G G^+ A^T M N^{-1} = P$, using $M N^{-1} M =
+M N^{-1}$. $MP = P$ because $M^2 = M$, and $PM = P$ because $M$ commutes with $N^{-1}$. The range of $P$ is that of $MA$,
+because $P M A = M B_{MN^{-1}} A = MA$ (Lemma~1(b)). $PN = MAG^+A^TM$ is symmetric and positive semidefinite because
+$G^+$ is. $M D_{MN^{-1}} = M - MB_{MN^{-1}} = M - P$; $(M-P)^2 = M - MP - PM + P^2 =
+M - P$; and $(M - P)N = MN - PN$ is symmetric. $\square$
+
+{\bf Which detrenders are projections.} Our joint spline fit (\S\ref{sec:jd}) is a projection, and so is CHIME's time detrender (a
+degree-4 polynomial per 1024-sample window; it drops some windows of a channel completely, which is the same as masking them). Not
+projections: a fit with a penalty, such as CHIME's frequency spline (its {\tt epsilon} is a penalty on the slope), a moving
+local fit, and any composition of two detrenders with general weights, such as CHIME's sequential
+pair $D_M^{(f)} D_M^{(t)}$ (time, then frequency).
+
+\subsection{Spline modes}
+\label{sec:proj_splines}
+
+The results of \S\ref{sec:proj} hold for any choice of the modes $A$ (where they involve the two families, for any
+functions of time and any functions of frequency). But unless otherwise specified, $A$ is defined by the cubic splines of
+this subsection.
+
+{\bf The baseline.} Suppose that the fit covers $N_f$ frequency channels $f = 0, \ldots, N_f-1$ and $N_w$ time samples $t =
+0, \ldots, N_w-1$. The baseline is a sum of splines in time and splines in frequency:
+\begin{equation}
+(Ac)_{ft} = \sum_{j=0}^{N_a - 1} a_{fj}\, \psi_j(t) \;+\; \sum_{k=0}^{N_b - 1} b_{tk}\, \phi_k(f) ,
+\qquad c = (a, b) .
+\label{eq:proj_model}
+\end{equation}
+\begin{itemize}
+\item The $\psi_j(t)$ are a basis for cubic splines in time, with nodes $h$ samples apart. Each channel $f$ has its own
+  coefficients $a_{fj}$. In matrix language, the columns of $A_t$ are the functions $\delta_{ff'} \psi_j(t)$.
+\item The $\phi_k(f)$ are a basis for cubic splines in frequency, with nodes that divide the band into $J_f$ equal
+  intervals. Each time sample $t$ has its own coefficients $b_{tk}$. The columns of $A_f$ are the functions
+  $\phi_k(f) \delta_{tt'}$.
+\end{itemize}
+The fit with weighting $X$ chooses the coefficients $a_{fj}$ and $b_{tk}$ to minimize
+\begin{equation}
+\sum_{ft} X_{ft} \bigg( d_{ft} - \sum_j a_{fj}\, \psi_j(t) - \sum_k b_{tk}\, \phi_k(f) \bigg)^2 ,
+\label{eq:proj_chi2}
+\end{equation}
+and $D_X d$ is the quantity in parentheses.
+
+{\bf Hermite functions.} A spline is parameterized by its values and slopes at the nodes. On an interval between two
+nodes, at position $u \in [0,1]$ in units of the node spacing, let
+\begin{equation}
+H_0 = 2u^3 - 3u^2 + 1, \qquad H_1 = u^3 - 2u^2 + u, \qquad H_2 = -2u^3 + 3u^2, \qquad H_3 = u^3 - u^2 .
+\label{eq:proj_hermite}
+\end{equation}
+Then the cubic $c_0 H_0 + c_1 H_1 + c_2 H_2 + c_3 H_3$ has value $c_0$ and slope $c_1$ at the left node, and value $c_2$
+and slope $c_3$ at the right node (slopes are with respect to $u$). Neighboring intervals share the value and the slope at
+their common node, so the spline is continuous, with a continuous first derivative ($C^1$). Its second derivative can jump
+at the nodes. With $J$ intervals there are $J+1$ nodes, hence $2(J+1)$ coefficients.
+
+{\bf Time splines.} $N_w$ is a multiple of $h$. There are $J_t = N_w/h$ intervals, with nodes at $nh$ for $n = 0, \ldots,
+J_t$, and $N_a = 2(J_t + 1)$ basis functions. Sample $t$ is at position $t + \frac12$. For $t$ in interval $n$, i.e.\ $nh
+\le t < (n+1)h$, four basis functions are nonzero:
+\begin{equation}
+\psi_{2n+i}(t) = H_i(u) \quad (i = 0,1,2,3), \qquad u = \frac{t + \frac12}{h} - n .
+\label{eq:proj_psi}
+\end{equation}
+So the coefficient of $\psi_{2n}$ is the value of the spline at node $n$, and the coefficient of $\psi_{2n+1}$ is $h$ times
+its slope there (per sample).
+
+{\bf Frequency splines.} These are defined in the same way. There are $J_f$ intervals of $h_f = N_f/J_f$ channels (not
+necessarily an integer), with nodes at $n h_f$ for $n = 0, \ldots, J_f$, and $N_b = 2(J_f + 1)$ basis functions. Channel
+$f$ is at position $f + \frac12$. For $f$ in interval $n$, i.e.\ $n h_f \le f + \frac12 < (n+1) h_f$, the nonzero basis
+functions are
+\begin{equation}
+\phi_{2n+i}(f) = H_i(u) \quad (i = 0,1,2,3), \qquad u = \frac{f + \frac12}{h_f} - n .
+\label{eq:proj_phi}
+\end{equation}
+
+{\bf The two families overlap.} A product $\phi_k(f)\, \psi_j(t)$ belongs to both, so it can be added to the time splines and
+subtracted from the frequency splines without changing the baseline. So $G_X = A^T X A$ is always singular, with at least
+$N_a N_b$ null directions. The coefficients $a_{fj}$, $b_{tk}$ are not unique, but the fitted baseline is unique at every
+good sample.
+
+{\bf Matching spline parameters to CHIME.} The old CHIME search fits a degree-4 polynomial in time, on windows of 1024
+samples, and then a 6-bin cubic spline in frequency (\cfnotes{Back to 16K: applying the mask, and detrending}). The choice
+$h = 512$, $J_f = 6$ removes nearly the same modes:
+\begin{itemize}
+\item {\em Time.} We compare half-power frequencies: the angular frequency at which a detrender without a mask keeps half
+  of the power of a sinusoid, averaged over time samples. It is $0.0122$ rad/sample for CHIME's polynomials, and 1\% higher
+  for our splines, averaged over a chunk of 4096 samples. In the first node interval of a chunk it is 5\% higher, because the
+  fit window starts only one node interval before the chunk (\S\ref{sec:jd_window}).
+\item {\em Frequency.} The splines with $J_f = 6$ span exactly the same functions of frequency as CHIME's 6-bin spline. The
+  only difference is that CHIME's fit has a small penalty on the slope.
+\end{itemize}
+
+\subsection{Mask filling}
+\label{sec:proj_fill}
+
+The masked samples need some value before dedispersion. This subsection shows that if the detrender is a projection, then
+the data can be turned into an array $z$ with ${\rm Cov}(z) = N$ {\em exactly}, for every mask. The {\tt cautious} and the {\tt
+fake-bonsai} pipeline do this (\S\ref{sec:det_cautious}, \S\ref{sec:mf}). The {\tt aspirational} pipeline doesn't: its masked samples are 0, and
+the mask is taken into account in the snrmap weights.
+
+{\bf The goal of mask filling.} We look for a recipe that turns $d$ and the mask into an array $z$, defined at
+{\em every} sample, with the statistics of pure noise:
+\begin{equation}
+{\rm Cov}(z) = N \quad \mbox{for every mask, and $z$ does not depend on the baseline.}
+\label{eq:proj_goal}
+\end{equation}
+So $z$ looks as if there had been neither a baseline nor a mask. The recipe may use simulated noise, but it must keep
+the signal: at good samples, $z$ contains the data minus a fitted baseline.
+
+{\bf Why this would be useful.} Suppose that everything that happens to $z$ afterwards is a {\em fixed} linear map
+${\cal L}$, one that does not depend on the mask: for example a second detrender (\S\ref{sec:pipeline}), dedispersion
+at a trial delay $\delta$, and the convolution with a peak-finding kernel $k_p$. If ${\rm Cov}(z) = N$, then ${\cal L}z$
+has covariance ${\cal L} N {\cal L}^T$, whatever the mask. So the variance that the trigger divides by follows from $N$
+alone, and nothing downstream has to know the mask. We then say that the mask is {\em invisible}. If it isn't, let $R$ be the variance of an output of
+${\cal L}$, divided by its value without a mask. $R > 1$ produces false positives; $R < 1$ costs a little sensitivity but is harmless.
+
+{\bf The recipe.} Let $n'$ and $n''$ be simulated noise vectors with mean 0 and covariance $N$, independent of each
+other and of $\eta$, and let
+\begin{equation}
+z = M D_{MN^{-1}}\, d - M B_{MN^{-1}}\, n'' + (1-M)\, n' .
+\label{eq:proj_z}
+\end{equation}
+In words: a good sample gets the data minus the fitted baseline, minus a random baseline; a masked sample gets
+simulated noise. The fit has removed some of the noise from the good samples, along with the baseline, and the random
+baseline $B_{MN^{-1}} n''$ puts back exactly what is missing. We call this the {\em posterior-sample fill}, since
+$B_{MN^{-1}} (d + n'')$ is a random sample from the posterior distribution of the baseline given the good data (for
+Gaussian noise and a flat prior on $c$).
+
+{\bf Theorem E.} Let $B$ be a projection detrender with modes $A$, $M$ any mask, and $N$ a diagonal, positive
+covariance. Let $d = Ac + \eta$, and let $\eta$, $n'$, $n''$ be independent, with mean 0 and covariance $N$. Then $z$
+has mean 0 and ${\rm Cov}(z) = N$, and $z$ does not depend on $c$.
+
+{\em Proof.} By Lemma~1(b), $M D_{MN^{-1}} A = 0$, so $c$ drops out. By Lemma~2, the three terms of $z$ are $(M -
+P)\,\eta$, $-P\,n''$ and $(1-M)\,n'$. They are independent, so their covariances add. Since $M - P$ and $P$ are
+idempotent, and $(M-P)N$ and $PN$ are symmetric,
+\begin{align*}
+(M-P)\, N\, (M-P)^T &= (M-P)^2 N = MN - PN \\
+P N P^T &= P^2 N = PN \\
+(1-M)\, N\, (1-M)^T &= (1-M) N
+\end{align*}
+The sum is $N$. $\square$
+
+{\bf Computing $z$.} Since $D_X = 1 - B_X$, Eq.\ (\ref{eq:proj_z}) is equivalent to
+\begin{equation}
+z = M \big( d - B_{MN^{-1}} (d + n'') \big) + (1-M)\, n' .
+\label{eq:proj_z2}
+\end{equation}
+So the cost is one fit, to the data plus simulated noise, and that noise is not part of the output. One simulated noise field
+$\epsilon$ of covariance $N$ is enough,
+since $n''$ is only needed at good samples and $n'$ at masked ones: $n'' = M\epsilon$, $n' = (1-M)\epsilon$.
+
+{\bf What the proof uses.}
+\begin{itemize}
+\item {\em The fit must have inverse-variance weights}, $X = MN^{-1}$ (up to a constant). For other weights,
+  $M B_X N$ is not symmetric in general, and ${\rm Cov}(z) \ne N$.
+\item {\em The modes may depend on the mask.} Our solver drops modes that the good samples hardly constrain
+  (\S\ref{sec:jd_dropped}). The fit is then a projection onto the modes that are kept, and ${\rm Cov}(z) = N$ still
+  holds exactly. But a baseline in the dropped modes is not removed.
+\end{itemize}
+
+{\bf Terminology.} If $z$ is detrended again before dedispersion (\S\ref{sec:pipeline}), we call the fit in
+(\ref{eq:proj_z}) the {\em inner} fit, and the second detrender the {\em outer} one.
+
+{\bf Mask filling in practice.} Three results that are useful when $z$ is computed from real data:
+\begin{itemize}
+\item {\em If $N$ is only an estimate.} Suppose that an estimate $N_{\rm est} = N + \Delta N$ is used in place of $N$,
+  both in the weights of the fit and as the covariance of $n'$ and $n''$. Then
+  \begin{equation}
+  {\rm Cov}(z) = N + \Delta N - (M-P)\, \Delta N\, (M-P)^T ,
+  \label{eq:proj_nest}
+  \end{equation}
+  where $P$ is computed with $N_{\rm est}$. ({\em Proof:} if $\eta$ had covariance $N_{\rm est}$, then ${\rm Cov}(z)$ would
+  be $N_{\rm est}$ by Theorem~E. But $\eta$ has covariance $N_{\rm est} - \Delta N$, and it enters $z$ as $(M-P)\eta$.)
+  In particular, the variance at a masked sample is $N_{\rm est}$, not $N$.
+\item {\em Detrending twice.} Let $X$ and $X'$ be two weightings with the same good samples (those that are not masked).
+  Then
+  \begin{equation}
+  M D_X (M D_{X'}\, d) = M D_X\, d .
+  \label{eq:proj_twice}
+  \end{equation}
+  ({\em Proof:} at good samples, the first fit only subtracts a baseline, which the second fit would remove anyway, by
+  Lemma~1(b).) So $N$ can be estimated from the residual of a first fit with other weights, and the fit with weights
+  $MN^{-1}$ can then run on that residual. This assumes that both fits use the same modes. If the solver drops different
+  modes in the two fits, there can be a small error (\S\ref{sec:bd_dropped}).
+\item {\em Chunk boundaries.} Theorem~E is about a single fit. In a real-time search, each chunk has its own fit, and a
+  dispersion track can cross several chunks. Then the variance can depend on the mask near a chunk boundary. The effect
+  is a few tenths of a percent or less, if the fits of consecutive chunks overlap as in \S\ref{sec:jd_window}
+  (measurements in \S\ref{sec:mf_validation}).
+\end{itemize}
+
+\subsection{A regularized noise model}
+\label{app:reg}
+
+The inner fit has weights $MN^{-1}$. This is a problem at samples where the noise variance $N$ is
+zero or very small. In practice $N$ comes from a running estimate for each channel, and some estimates are zero or nearly
+so: a channel that has never been unmasked has no estimate, and an unmasked channel of zeros (or of constant data) has
+an estimate that decays toward 0. Then the weights $MN^{-1}$ would be infinite, or span a huge range. One infinite
+or NaN weight spoils the whole beam, since the frequency splines couple all channels, and a large but
+finite range is hard on the solver, which uses float32 (\S\ref{sec:jd_numerics}).
+
+There are two ways out. One is to give such samples the weight 0. The {\tt aspirational} pipeline does this (\S\ref{ssec:aspirational}). The
+other one is a lower limit for the variance. This is what we do in the pipelines that fill the mask. The inner fit then
+uses a {\em regularized} model $\hat N = \max(N, N_{\rm min})$ of the noise, which is equal to $N$ at most samples. This subsection says how the
+simulated noise must then be drawn, and which limit we use.
+
+{\bf Setting.} $\hat N$ is diagonal and positive, and $\Delta = \hat N - N$ (diagonal; $\Delta \ge 0$ for a lower limit).
+The inner fit is weighted by $M \hat N^{-1}$:
+\begin{equation}
+\hat P = M B_{M\hat N^{-1}} , \qquad
+\hat z = M D_{M\hat N^{-1}}\, d - M B_{M\hat N^{-1}}\, n'' + (1-M)\, n' ,
+\label{eq:proj_zhat}
+\end{equation}
+where $n'$ and $n''$ are independent of each other and of $\eta$, with mean 0 and diagonal covariances $C'$ and $C''$
+that need not be $N$. Lemma~2 holds with $\hat N$ in place of $N$, since its proof uses only that the covariance is
+diagonal and positive: $\hat P^2 = \hat P$, $M \hat P = \hat P M = \hat P$, and $\hat P \hat N$ is symmetric. Let
+${\cal F} = \{ i : M_i = 1,\ \Delta_i \ne 0 \}$ be the good samples at which the model differs from $N$.
+
+{\bf Proposition R (a regularized inner fit).} Let $B$ be a projection detrender with modes $A$, $M$ any mask, $N$
+and $\hat N$ diagonal and positive, and $d = Ac + \eta$ with ${\rm Cov}(\eta) = N$. Then
+\begin{itemize}
+\item[(a)] ${\rm Cov}(\hat z) - N = \hat P\, (C'' - N - 2\Delta)\, \hat P^T + (M \Delta \hat P^T + \hat P \Delta M) +
+  (1-M)(C' - N)(1-M)$;
+\item[(b)] with $C' = N$ and $C'' = N + 2\Delta = 2\hat N - N$ (a covariance if $\hat N \ge N/2$ at good samples,
+  which holds for a lower limit),
+  \begin{equation}
+  {\rm Cov}(\hat z) = N + M \Delta \hat P^T + \hat P \Delta M ,
+  \label{eq:proj_reg}
+  \end{equation}
+  so ${\rm Cov}(\hat z)_{ij} = N_{ij}$ whenever neither $i$ nor $j$ is in ${\cal F}$: the error is confined to the
+  rows and columns of the samples where the model is wrong.
+\end{itemize}
+
+{\em Proof.} By Lemma~1(b), $M D_{M\hat N^{-1}} A = 0$, so the three terms of $\hat z$ are $(M - \hat P)\eta$, $-\hat P
+n''$ and $(1-M)n'$, which are independent. As in the proof of Theorem~E (with $\hat N$), $(M - \hat P)\hat N(M - \hat
+P)^T = M\hat N - \hat P \hat N$ and $\hat P \hat N = \hat P \hat N \hat P^T$. With $N = \hat N - \Delta$ and $M\Delta M
+= M\Delta$,
+\begin{align*}
+(M - \hat P)\, N\, (M - \hat P)^T &= M\hat N - \hat P\hat N - (M - \hat P)\,\Delta\,(M - \hat P)^T \\
+&= MN - \hat P (N + 2\Delta) \hat P^T + M\Delta \hat P^T + \hat P \Delta M .
+\end{align*}
+Adding $\hat P C'' \hat P^T$ and $(1-M)C'(1-M)$, and subtracting $N = MN + (1-M)N(1-M)$, gives (a), and (b) follows
+by substitution. In (\ref{eq:proj_reg}), $(M\Delta\hat P^T)_{ij} = M_i \Delta_i \hat P_{ji}$ vanishes unless $i \in
+{\cal F}$, and $(\hat P \Delta M)_{ij}$ unless $j \in {\cal F}$. $\square$
+
+{\bf Remarks.}
+\begin{itemize}
+\item {\em Other choices are worse.} By (a), drawing $n''$ with variance $N$ or $\hat N$ adds $-2\hat P \Delta \hat P^T$ or $-\hat P \Delta \hat
+  P^T$ to (\ref{eq:proj_reg}). This error reaches every sample that the fit couples to ${\cal F}$. And with variance $\hat N$ for $n'$, the masked
+  samples of a nearly dead channel would get much more noise than its good ones.
+\item {\em The baseline is removed for any $\hat N$} (Lemma~1(b) holds for every weighting).
+\item {\em The error could be avoided completely,} if everything that happens to $\hat z$ afterwards ignores the samples of ${\cal F}$, for example with outer
+  weights that are 0 there. We don't do this, since these weights would then jump. The error is small enough without it (\S\ref{sec:mf}).
+\end{itemize}
+
+{\bf The lower limit in pirate.} {\tt CautiousDetrender} and {\tt MaskFillingJointDetrender} have an estimate $V_{ft}$ of the noise variance, one
+value per channel and vbin, and use
+\begin{equation}
+\hat N_{ft} = \max\!\big(V_{ft},\ f_{\rm floor}\, \bar V\big) \quad \mbox{if } V_{ft} > 0 , \qquad
+\hat N_{ft} = \bar V \quad \mbox{if } V_{ft} = 0 , \qquad f_{\rm floor} = 0.02 .
+\label{eq:proj_floor}
+\end{equation}
+Here $\bar V$ is the median over channels of the estimates at the end of the chunk. (Only channels that have one, $V > 0$.) The parameter $f_{\rm
+floor}$ is called {\tt mask\_fill\_variance\_floor} in the pipeline files. The reasons:
+\begin{itemize}
+\item {\em Most samples keep $\hat N = V$}, so that ${\cal F}$ is small. In six CHIME beams, 0--41 of the 16384
+  channels were below the limit in a chunk (on average 26 in the worst beam, none in the best).
+\item {\em The weights stay in a range that float32 can handle.} No channel's weight is more than $1/f_{\rm floor} =
+  50$ times that of a channel with the median variance. Factors of 30 and 100 were tested on real data, without new problems for the
+  solver. With a factor of 300 or more, some fits of a heavily masked chunk need more than 16 iterations.
+\item {\em $\hat N \ge V$}, so $2\hat N - V$ is positive, and can be the variance of $n''$.
+\item {\em A channel without an estimate} ($V_{ft} = 0$) can have good samples, if its first ones are in the
+  postpadding. It gets a typical weight. The lower limit would give this unknown channel the {\em largest} weight.
+\item {\em The median is robust}, and a single number per beam is simple. If no channel has an estimate yet (the start
+  of a stream), the output is 0.
+\end{itemize}
+
+\subsection{Output variance above the noise variance}
+\label{sec:proj_excess}
+
+A fit removes a part of the noise, together with the baseline. So one would expect that the variance of the output is always less than that
+of the noise. This is only true with inverse-variance weights: then the variance of a good sample is $(MN - PN)_{ii} \le N_{ii}$, since
+$PN$ is positive semidefinite (Lemma~2).
+
+With other weights, the variance of the output can be larger than that of the noise, at good samples whose weight is small compared to their inverse variance. Such a
+sample hardly influences the fit. So its output is its own noise, minus a baseline that was determined by the other samples. The baseline has an
+error, which is nearly independent of the noise of this sample, so the two variances add up. An example (exact, 32 channels $\times$ 256 samples, $h = 64$, $J_f = 3$, a random mask, noise
+with $N = 1$, so that inverse-variance weights are $W = 1$):
+\begin{center}
+\small
+\begin{tabular}{ll}
+\toprule
+weights & largest variance of a good sample \\
+\midrule
+$W = 1$ & 0.81 \\
+$W$ uniform in $[0.5, 1]$ & 0.94 \\
+$W$ uniform in $[0, 1]$, but $10^{-6}$ to $10^{-2}$ at 5\% of the samples & 132--431, and above 1 at 27\% of the good samples \\
+\bottomrule
+\end{tabular}
+\end{center}
+In our pipelines, this effect is small. The fits before the mask filling have inverse-variance weights, except below the lower limit of \S\ref{app:reg}. In the {\tt aspirational} pipeline,
+the weights are nearly inverse variances, and samples with a small weight contribute little to the dedispersed data. In fits with $W =
+1$, the samples in question are those of quiet channels. There, the error of the baseline has a variance of about $N_b/(\mbox{number of good
+channels}) \approx 0.2\%$ of that of a typical channel (a few times more at the edges of the band). So this only matters for nearly dead channels.
+
+\subsection{Phase dependence of the variance}
+\label{sec:bd_phase}
+
+A local projection cannot be stationary (the only stationary orthogonal projections are ideal band
+filters). So even with no mask, the output variance after a peak-finding kernel depends on the kernel's position
+relative to the spline nodes. For one channel, white noise, nodes every 512 samples, and a fit to the whole stream, let $U$ be this variance (exact),
+and $\bar U$ its average over the positions:
+\begin{center}
+\small
+\begin{tabular}{l p{0.19\textwidth} l p{0.3\textwidth}}
+\toprule
+kernel & variance removed by the fit (average) & min -- max of $U/\bar U$ & $7\sigma$ false positives if normalized by $\bar U$: average (worst position) \\
+\midrule
+1 sample & 0.004 & 0.999 -- 1.001 & 1.00 (1.02) \\
+8-sample boxcar & 0.031 & 0.994 -- 1.007 & 1.005 (1.19) \\
+32-sample boxcar & 0.124 & 0.974 -- 1.031 & 1.11 (2.10) \\
+64 samples, tapered & 0.222 & 0.949 -- 1.060 & 1.45 (4.15) \\
+\bottomrule
+\end{tabular}
+\end{center}
+The minimum is at 0.2 and 0.8 of a node interval, the maximum midway. This is not special to our splines. CHIME's polynomials on 1024-sample windows
+are far worse (0.43--1.12 for the 64-sample kernel).
+
+After dedispersion, the effect averages out over channels, except at low DM. (For the full CHORD band, about 1/8 of it
+is left at DM 10. Narrow subbands need DM 100--250.) Our chunks add a second effect, with the period
+$N_u$ of the chunks: in the first node interval of each chunk, the fit removes a little more (\S\ref{sec:proj_splines}). In simulations
+with {\tt MaskFillingJointDetrender} and no mask, the variance after dedispersion varies by at most 1.5\% (maximum over minimum, statistical errors
+included) with the position in the chunk, for DM $\le 10$ and widths up to 48 samples. If this ever matters, one can divide by $U$, from a table of $U$
+against the position. By Theorem~E, such a table does not depend on the mask.

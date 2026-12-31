@@ -712,7 +712,7 @@ void SdPlan::subband_geometry()
         // Case 1 (aligned): I_n is a node of the toplevel tree at level c, so ordinary aligned
         // iteration reproduces the subband's merges. Case 2 (half-aligned, l > 0 and odd index):
         // I_n starts at an odd multiple of 2^(c-1) and is NOT a node of the tree. See
-        // notes/dedispersion.tex, section "Subbanded dedispersion".
+        // notes/tex_sections/dedispersion_theory.tex, section "Subbanded dedispersion".
         case1[n] = ((flo & ((1L << l) - 1)) == 0) ? 1 : 0;
 
         // Exact: I_hi - I_lo = 2^c, and the only branch that reads I_mid has l >= 1 hence c >= 1,
@@ -994,7 +994,7 @@ void SdPlan::tile_pass()
         // merge the lower block with its (absent) left neighbour and the upper with its (absent)
         // right one, producing two tiles that never combine the way the dedisperser combines them.
         // Indexing the pair off the midpoint is the same pair as the "2f+1, 2f+2" of
-        // notes/dedispersion.tex Case 2, without needing that section's 'f' convention. Both halves
+        // notes/tex_sections/dedispersion_theory.tex, Case 2, without needing that section's 'f' convention. Both halves
         // are present by the definition of "straddle", which is what the two asserts say -- the
         // python gets them from get_singleton()'s default allow_none=False.
         long ublk = I_mid[e.n] >> (cc - 1);

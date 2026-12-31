@@ -270,7 +270,7 @@ Array<double> DedispersionConfig::make_channel_map() const
         // of the tree-channel edges: within a frequency channel, an edge is placed at the
         // fraction of the channel measured in freq^(-2), not in frequency. This is what makes
         // the gridding kernel split a straddling frequency channel in proportion to dispersion
-        // delay, the same rule as bonsai; see the dedispersion tex notes ("Tree gridding kernel").
+        // delay, the same rule as bonsai; see notes/tex_sections/dedispersion_theory.tex ("Tree gridding kernel").
         //
         // The two placements differ by at most ~3/8 of a channel's fractional width, i.e. ~1e-5
         // of a channel at CHIME/CHORD resolution, so anything that converts an entry back to a
@@ -555,8 +555,8 @@ void DedispersionConfig::validate() const
         " kernel bank for a given max_width is a PREFIX of the bank for twice that width, so"
         " this rule is what makes every downsampled primary tree's profile set a subset of"
         " primary tree 0's. That containment is what lets a downsampled tree's variance map be"
-        " obtained from tree 0's by selecting rows (notes/variance_map.tex, appendix \"Variance"
-        " maps of a config's trees are row-restrictions of one another\", Proposition 2). With"
+        " obtained from tree 0's by selecting rows (notes/tex_sections/variance_map_tree_restrictions.tex,"
+        " Proposition 2). With"
         " an increasing max_width, a downsampled tree would search profiles that tree 0 does"
         " not, and no such row selection would exist.");
 

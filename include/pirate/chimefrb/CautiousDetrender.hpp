@@ -20,7 +20,7 @@ namespace chimefrb {
 //
 // The python docstring (in src_pybind11/pirate_pybind11_chimefrb.cpp) describes the class. JointFitTransform has what is not
 // specific to it. The numpy reference pirate_frb.chimefrb.ReferenceCautiousDetrender defines the operation. Theory:
-// notes/detrending.tex, sections "Introduction" and "Mask filling".
+// notes/tex_sections/detrending_implementation.tex and notes/tex_sections/introduction.tex.
 //
 // Below, a "vbin" is 32 samples in time, and g is the good fraction of a vbin. Nhat = max(V, floor * Vbar) is the variance that the
 // first fit assumes, where Vbar is the median of V over channels. Before the last detrend, the data are multiplied by the factor

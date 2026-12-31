@@ -367,8 +367,9 @@ class Dedisperser:
         agree at F = 2^R-1, so the full-band output -- and hence the POSTCONDITION above --
         is the same either way; only the subband outputs need the distinction.
 
-        For the underlying math, see the "Subbanded dedispersion" and "The splitting
-        identity" sections of notes/dedispersion.tex.
+        For the underlying math, see "Subbanded dedispersion" in
+        notes/tex_sections/dedispersion_theory.tex, and "The splitting identity" in
+        notes/tex_sections/dedispersion_implementation.tex.
 
         REGISTER INDEX. After step 1's K passes plus l passes of step 3, the register holding
         coarse frequency f_hi, fine DM 0 <= d_lo < 2^l, and extra DM mu is

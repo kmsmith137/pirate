@@ -8,7 +8,7 @@ With the reference classes that are built on it, this file defines what the subc
 - :class:`ReferenceFitWindow`, one chunk of one beam: fits, and what is made of them. It has the methods of the C++ class ``FitWindow``;
 - :class:`ReferenceJointFitTransform`, the base class of the numpy references of the transforms with a joint fit.
 
-The theory is in notes/detrending.tex.
+The theory is in notes/tex_sections/detrending_joint_spline_fit.tex.
 """
 
 import numpy as np
@@ -209,7 +209,7 @@ def one_pass_detrend(d, x, nt_node, nfreq_intervals):
     fit leaves. The arguments are :func:`joint_detrend`'s. Returns ``d`` minus both fits
     where x > 0, and 0 elsewhere.
 
-    In the notation of notes/detrending.tex this is ``D_X^(f) D_X^(t) d``, where ``D_X^(t)`` subtracts the
+    In the notation of notes/tex_sections/detrending_projection.tex this is ``D_X^(f) D_X^(t) d``, where ``D_X^(t)`` subtracts the
     time fit alone, ``D_X^(f)`` the frequency fit alone, and X is the diagonal matrix of the weights x. The
     frequency fit comes last, so its normal equations hold exactly at every sample: A_f^T (x out) = 0. If x
     is a function of channel times a function of time, the result is the joint fit's."""

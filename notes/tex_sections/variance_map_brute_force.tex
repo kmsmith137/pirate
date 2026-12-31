@@ -1,0 +1,194 @@
+% A section of notes/pirate.tex, which says what each section is about, and when to read it.
+
+\section{Variance map: brute-force computation}
+\label{sec:variance_map_bruteforce}
+
+Although Eq.\ (\ref{eq:variance_map_def}) defines $A$ through a random ensemble, $A$ is really just
+a statement about the matrix elements of $L$, and can be computed one column at a time by applying
+$L$ to ``one-hot'' input arrays. This appendix works out that brute-force algorithm, for the
+operator $L$ with no detrender. It is implemented in \verb|pirate_frb/varmap/brute_force.py|.
+
+It is very slow, but it treats every stage of $L$ as a black box -- it runs a real
+dedisperser -- so it needs no new analysis to handle subbands, time-downsampled trees or early
+triggers, and it shares no code with the analytic algorithm of \S\ref{sec:variance_map}. In fact the relationship is
+closer than that: the analytic algorithm {\em is} this algorithm, executed sparsely
+(propagating the one-hot impulse response through the dedispersion steps in compressed form)
+instead of densely. The brute-force version is the dense reference that the sparse version is
+tested against.
+
+{\bf Which dedisperser?} There is one version for the CPU, which runs the reference dedisperser, and one for the GPU. The GPU version
+runs the same kernels as the real-time search, except for the last one. There, the kernel {\tt CoalescedDdKernel2} does both the second stage of dedispersion and
+the peak-finding, and the array $y_{dmp}$ is never written. The sweep has two kernels in its place: {\tt
+GpuSbDedispersionKernel}, and {\tt GpuPfSquare} for the sum of the squares. ({\tt GpuDedisperser} has its own test against the reference dedisperser.)
+
+Besides the parameters of \S\ref{ssec:variance_map_setup}, we will need the max peak-finding kernel
+width $W_{\rm max}$ (\S\ref{sec:peak_finding}).
+
+\subsection{$A$ as a set of column norms}
+
+Write the matrix elements of $L$ as $L_{\alpha t, F t'}$, i.e.
+\begin{equation}
+{\tt out}_\alpha[t] = \sum_{F=0}^{N_{\rm freq}-1} \sum_{t'} L_{\alpha t, F t'} \, {\tt in}[F,t']
+\label{eq:bf_L_matrix}
+\end{equation}
+where $0 \le \alpha < 2^{r-R}MP$ is the flattened output index, $t$ is a downsampled output time,
+and $t'$ is an undownsampled input time. Since the input has covariance
+$\langle {\tt in}[F,t'] \, {\tt in}[F',t''] \rangle = v_F \, \delta_{FF'} \, \delta_{t't''}$,
+\begin{equation}
+y_\alpha = \big\langle {\tt out}_\alpha[t]^2 \big\rangle = \sum_F v_F \sum_{t'} L_{\alpha t, F t'}^2
+\end{equation}
+and comparing with Eq.\ (\ref{eq:variance_map_def}),
+\begin{equation}
+A_{\alpha F} = \sum_{t'} L_{\alpha t, F t'}^2
+\label{eq:bf_A_colnorm}
+\end{equation}
+for any output time $t$ which has reached steady state. That is, {\bf a column of $A$ is a set of
+squared column norms of $L$}, taken over the input time axis at fixed output time.
+
+Now let $e^{(F,t_0)}$ denote the one-hot input array ${\tt in}[F',t'] = \delta_{FF'} \delta_{t't_0}$.
+Applying $L$ to it picks out a {\em row} of $L$, not a column:
+\begin{equation}
+\big( L \, e^{(F,t_0)} \big)_\alpha[t] = L_{\alpha t, F t_0}
+\hspace{1.2cm}\Longrightarrow\hspace{1.2cm}
+\sum_t \big( L \, e^{(F,t_0)} \big)_\alpha[t]^2 = \sum_t L_{\alpha t, F t_0}^2
+\label{eq:bf_rownorm}
+\end{equation}
+So the proposed algorithm computes a {\em row} norm where Eq.\ (\ref{eq:bf_A_colnorm}) asks for a
+{\em column} norm. The two agree by time-translation invariance -- but the details differ between
+$\gamma=0$ and $\gamma>0$.
+
+\subsection{Undownsampled trees ($\gamma=0$)}
+
+Every stage of $L$ is time-translation invariant: tree gridding acts only on the frequency axis,
+and tree dedispersion and the peak-finding convolutions are sums of lagged copies. Therefore
+\begin{equation}
+L_{\alpha t, F t'} = \ell_{\alpha F}[t-t']
+\end{equation}
+and Eqs.\ (\ref{eq:bf_A_colnorm}), (\ref{eq:bf_rownorm}) both collapse to
+$\sum_u \ell_{\alpha F}[u]^2$. Hence, for any $t_0$ satisfying the support conditions of
+\S\ref{ssec:bf_sizing} below,
+\begin{equation}
+A_{\alpha F} = \sum_t \big( L \, e^{(F,t_0)} \big)_\alpha[t]^2
+\label{eq:bf_master}
+\end{equation}
+i.e.\ apply $L$ to a one-hot input, square, and sum over the output time axis. One pass per input
+channel gives all $N_{\rm freq}$ columns of $A$.
+
+\subsection{Downsampled trees ($\gamma>0$)}
+
+For $\gamma>0$, the operator $L$ contains a time-downsampling stage $\TDS(\gamma)$
+(\S\ref{ssec:lagged_downsampler}) in front of the tree, and is therefore
+invariant only under input shifts by $2^\gamma$ samples. The general treatment is a {\em
+polyphase} decomposition of the input time index, $t' = 2^\gamma s + c$ with
+$0 \le c < 2^\gamma$, under which Eq.\ (\ref{eq:bf_A_colnorm}) becomes a sum of $2^\gamma$
+squared impulse-response norms $\|\ell^{(c)}_{\alpha F}\|^2$, one per phase $c$, while a single
+one-hot at input time $t_0$ sees only the phase $c = t_0 \bmod 2^\gamma$.
+
+With no detrender, the part of $L$ upstream of $\TDS(\gamma)$ is {\em instantaneous} in time, so
+$\TDS(\gamma)$ maps $e^{(F, 2^\gamma s + c)}$ to the {\em same} downsampled array for every $c$:
+the $2^\gamma$ phases coincide, and one pass suffices,
+\begin{equation}
+A_{\alpha F} = 2^\gamma \sum_t \big( L \, e^{(F,t_0)} \big)_\alpha[t]^2
+\label{eq:bf_master_ds}
+\end{equation}
+This is the familiar statement that downsampling with a $2^{-\gamma/2}$ normalization leaves the
+variance unchanged (\S\ref{sec:downsampled_early}). It is checked by a unit
+test ({\tt test\_sweep\_phase\_collapse}): the $2^\gamma$ phase outputs agree to roundoff.
+
+\subsection{Placing the one-hot, and sizing $N_{\rm time}$}
+\label{ssec:bf_sizing}
+
+Eqs.\ (\ref{eq:bf_master}), (\ref{eq:bf_master_ds}) are exact only if the {\em entire} impulse
+response is emitted: anything clipped at either end of the array is silently dropped from the sum
+of squares, and the result is an underestimate with no error indication. Two conditions.
+
+\begin{itemize}
+
+\item {\bf No negative times.} Tree dedispersion defines ${\tt in}[\cdots,t] = 0$ for $t<0$
+(\S\ref{sec:tree_dedispersion}), so a response reaching back before the start of the stream would
+be truncated -- equivalently, we would be computing a non-steady-state variance
+(cf.\ the footnote to Eq.\ \ref{eq:avar_master}). The response starts at the one-hot itself, so
+$t_0 \ge 0$ suffices.
+
+\item {\bf Enough room downstream.} Going forward from the one-hot, the response is spread by
+two stages:
+\begin{itemize}
+\item (subbanded) tree dedispersion, by at most $\Delta_{\rm dd}$ downsampled samples, where
+\begin{equation}
+\Delta_{\rm dd} \equiv \begin{cases} 2^r & \mbox{if } \gamma = 0 \\
+                                     2^{r+1} & \mbox{if } \gamma > 0 \end{cases}
+\label{eq:bf_ddspread}
+\end{equation}
+\item the peak-finding convolution, by at most $T_{\rm max} - 1 = 2W_{\rm max}-1$ downsampled
+samples (\S\ref{sec:avar_convolver}). If the kernel applies a per-profile time shift
+(\S\ref{ssec:dedispersion_output_arrays}), that only translates the response, which is harmless
+here.
+\end{itemize}
+\end{itemize}
+\par\noindent
+Eq.\ (\ref{eq:bf_ddspread}) deserves a comment. $\Delta_{\rm dd}$ is simply the largest full-band
+delay searched by the tree, because the output time index is by construction the arrival time
+extrapolated to the lowest radio frequency of the tree's own band (\S\ref{sec:subband_search}) -- so the per-subband
+time lags $T$ do not {\em add} to this bound, they are part of it. Concretely, in Case 1 of
+subbanded dedispersion (\S\ref{sec:subband_search}) the total lag from tree-freq $f$ to the
+output is at most
+\begin{equation}
+\underbrace{T}_{= \, d_{\rm hi}2^l(2^{R-l}-1-f)} + \underbrace{d}_{= \, d_{\rm hi}2^l + d_{\rm lo}}
+\ \le \ d_{\rm hi} 2^R + d_{\rm lo} \ \le \ (2^{r-R}-1)2^R + (2^l-1) \ < \ 2^r
+\end{equation}
+(maximized at $f=0$, and using the fact that the largest within-subband lag is
+$L_{r-R+l}(0,d) = d$), and Case 2 is the same. The two cases in Eq.\ (\ref{eq:bf_ddspread}) differ
+because for $\gamma>0$ the tree keeps only the upper DM half (\S\ref{sec:downsampled_early}), so
+the tree rank $r$ is one less than the rank of the underlying $\DD$: in the code,
+$r = {\tt tree\_rank} = r_{\rm top} - e - [\gamma>0]$, and $\Delta_{\rm dd} = 2^{r_{\rm top}-e}$
+downsampled samples in both cases.
+
+Adding the contributions, the response occupies at most $\Delta_{\rm dd} + 2 W_{\rm max}$
+downsampled output samples starting from the one-hot, so it suffices to take
+\begin{equation}
+0 \le t_0 < 2^{\gamma_{\rm max}}
+  \hspace{1.5cm}
+N_{\rm time} \ \ge \ 2^{\gamma_{\rm max}} + 2^\gamma \big( \Delta_{\rm dd} + 2W_{\rm max} \big)
+\label{eq:bf_ntime}
+\end{equation}
+for every tree, where $\gamma_{\rm max}$ is the largest $\gamma$ of the config: all trees share one
+input stream, and the first term leaves room for a one-hot placed at any phase, which
+{\tt test\_sweep\_phase\_collapse} uses.
+
+Two practical remarks. First, because the answer is a sum over {\em all} output times, the
+algorithm is insensitive to how the stream is chunked: one may equally run the dedisperser over
+several chunks totalling $N_{\rm time}$ samples and accumulate $\sum_t(\cdots)^2$ across them, and
+there is no need to know when each DM row reaches steady state. Second, the cheapest guard against
+a mis-sized array is to assert that one extra chunk of emitted output after the response is
+identically zero (the code's ``guard chunk''); Eq.\ (\ref{eq:bf_ntime}) is a bound, not a tight
+estimate, and it is easy to get wrong by a factor of $2^\gamma$.
+
+\subsection{Cost, and relation to the other algorithms}
+
+Each pass costs one full evaluation of $L$ on an $(N_{\rm freq}, N_{\rm time})$ array, and
+$N_{\rm freq}$ passes are needed in all (the trees share one dedisperser, so one pass serves
+every tree). A pass must be long enough for the slowest tree, and a downsampled tree needs $2^\gamma$
+times as many input samples, so on one GPU a pass takes about $8$ seconds for {\tt chord\_sb2\_et.yml}
+($\gamma \le 3$) and $2$ for {\tt chime\_sb2\_et.yml}: the full matrix takes hours to days. Brute force is a
+reference implementation, not a production algorithm. It has two uses:
+\begin{itemize}
+
+\item {\bf It is the ground truth for \S\ref{sec:variance_map}.} Eq.\ (\ref{eq:bf_master})
+must reproduce Eq.\ (\ref{eq:avar_master}) column by column: indeed
+$A_{(d,p),F} = \|h_p * G_{Fd}\|^2$ is exactly the statement that the two agree. The two
+computations share no code, so this is the strongest end-to-end test we have
+(\S\ref{sec:avar_validation}).
+
+\item {\bf It generalizes the Monte Carlo check} ({\tt pirate\_frb varmap mc}), which feeds random
+Gaussian noise with per-channel variance $v_F$ through the dedisperser and compares empirical
+variances against $Av$. The brute-force algorithm runs the same forward machinery, but replaces
+the random ensemble by the deterministic standard basis $\{e^{(F,t_0)}\}$ -- so the result is
+exact rather than noisy, and it yields the columns of $A$ rather than a single product $Av$.
+
+\end{itemize}
+\par\noindent
+Finally, three checks worth asserting in any implementation. Every entry of $A$ is a sum of
+squares, so $A_{\alpha F} \ge 0$ identically. For an early-triggered tree ($e>0$, and likewise for
+a tree whose subbands do not span the full band), the columns of all input channels outside the
+tree's frequency range must vanish identically. And the accumulation should be done in float64,
+since the one-hot response has amplitude $O(2^{-r/2})$ before squaring.

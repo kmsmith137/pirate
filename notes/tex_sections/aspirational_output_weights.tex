@@ -1,0 +1,1010 @@
+% A section of notes/pirate.tex, which says what each section is about, and when to read it.
+
+\section{AspirationalPipeline: output weights with a detrender (proposed)}
+\label{sec:detrended_weights}
+
+\noindent
+\fbox{\parbox{0.97\textwidth}{
+{\bf Note, 2026-12-24: this section describes ``newpipe v1'', and may be out of date.} Newpipe v1 is
+the state of the CHIME pipeline on 2026-12-23. The pipeline is changing quickly. In newpipe v2
+(2026-12-24), the output weights are computed from $V$, $W$ and the RFI mask alone, without the
+measured power of $x$, and masked samples are no longer filled with simulated noise. The current
+description of all versions is in {\tt \~{}/ch/scratch/newpipe/README.md}. The file {\tt v1.md} next
+to it lists where the tested v1 code differs from this section.
+}}
+
+\medskip
+{\bf Status.} This section describes a proposed algorithm. It is not implemented in pirate in this form. But the {\tt aspirational} pipeline
+(\S\ref{ssec:aspirational}) has a later version, for another detrender: the class {\tt AspirationalSnrmapWeights}, with the
+tables of {\tt DetrenderLossTable}. This version also has the 144 functions, the ratio $q$, the three sums and the correction $s$ (called
+$c_\beta$ there), but the power of $x$ is predicted, not measured. The accuracy and cost figures come from a python prototype, tested on CHIME data.
+
+\subsection{What is computed, and why}
+\label{ssec:dw_intro}
+
+The weight of a dedispersion output is $w = 1/\sigma$, where $\sigma^2$ is the variance of the
+output for noise alone. \S\ref{sec:variance_map} computes $\sigma^2$ under the assumption that no
+detrender acts on the data. In the CHIME pipeline this assumption fails: the last step before the
+dedisperser is the {\em outer operator} ${\cal O}$ of {\tt MaskFillingJointDetrender}, which
+subtracts a smooth function of time from each channel, and then a smooth function of frequency
+from each time sample. An output that varies slowly, because the kernel is wide or the DM is low,
+loses most of its variance. For the widest kernel (64 samples) and the full band, 96\% is lost at
+DM 12, 43\% at DM 107, and 24\% at DM 1656.
+
+This section computes the variance {\em after} ${\cal O}$, fast enough to follow the noise level,
+the input weights and the RFI mask in real time. The result has four parts:
+\begin{enumerate}
+\item {\bf The mask drops out.} The noise that enters ${\cal O}$ is independent between samples,
+  with the variance $V_F$ of its channel, whatever the mask was (\S\ref{ssec:dw_review}). So the
+  output variance follows from linear algebra.
+\item {\bf A larger variance map.} With the detrender, the output variance is still a {\em fixed}
+  linear map, applied to a somewhat larger input: instead of the channel variances, 144 weighted
+  sums $\nu_k$ of them, and a symmetric $144 \times 144$ matrix $Z_{kk'}$ made from the input
+  weights and the variances (\S\ref{ssec:dw_exact}, \S\ref{ssec:dw_tables}). We only need it as a
+  ratio $q$, the fraction of the variance that survives (\S\ref{ssec:dw_q}).
+\item {\bf Time dependence.} A pulse at high DM can take minutes to cross the band, so different
+  channels contribute their noise at different times. This is handled by measuring the power
+  $\langle x_F^2 \rangle$ of the dedisperser's input, and summing it along the dispersion track.
+  Only three sums over channels are needed, and all subbands share them
+  (\S\ref{ssec:dw_transport}).
+\item {\bf A small fixed correction} $s$ (1.00--1.08), for pairs of channels that the channelizer
+  correlates (\S\ref{ssec:dw_s}).
+\end{enumerate}
+For an element $\beta$ of the weights array (coarse DM, subband, kernel), the weight is then
+\begin{equation}
+\boxed{\;
+w_\beta^{-2} \;=\; s_\beta \; q^x_\beta \; \max_{\rm cell} \; y^x_\beta
+\;}
+\label{eq:dw_result}
+\end{equation}
+where $y^x_\beta$ is the measured power, summed along the track, $q^x_\beta$ is the surviving
+fraction, recomputed once per 4-s chunk at low DM, and the maximum runs over the DMs and times
+that the element covers. \S\ref{ssec:dw_final} gives the precise form.
+
+{\bf Assumptions.}
+\begin{itemize}
+\item {\em The noise is independent} between channels and between samples. The exception is the
+  fixed correction $s$.
+\item {\em The noise variance $V_F$ is known.} In practice it is a running estimate. It enters
+  only the factor $q$, where a common error of all channels cancels. The overall level comes from
+  the measured power.
+\item {\em $V_F$ and the input weights $W_F$ are constant} over the detrender's fit window (5.5 s)
+  and over the track, for the computation of $q$. \S\ref{ssec:dw_perblock} relaxes this.
+\end{itemize}
+
+{\bf What is not covered: noise that is correlated between channels,} such as residual RFI that is
+coherent over a TV channel. No quantity that is computed per channel can see it, and it can exceed
+the predicted variance of wide kernels by large factors. It must be removed before the
+dedisperser. The weights of this section are right only for what is left.
+
+\subsection{Review of results on detrending}
+\label{ssec:dw_review}
+
+This subsection defines everything that we need from \S\ref{sec:pipeline}--\ref{sec:det}. Several of their
+symbols have another meaning in the sections on dedispersion and the variance map, so we rename them:
+\begin{center}
+\small
+\begin{tabular}{lll}
+\toprule
+here & in \S\ref{sec:pipeline}--\ref{sec:det} & meaning \\
+\midrule
+$F$, \ $N_{\rm freq}$ & $f$, \ $N_f$ & frequency channel, $0 \le F < N_{\rm freq}$ ($f$ is a
+  tree-freq channel here) \\
+$t$ & $t$ & time sample, at the full time resolution \\
+$I_{Ft}$ & $d_{ft}$ & intensity before the mask fill ($d$ is a DM index here) \\
+${\cal M}_{Ft}$ & $M_{ft}$ & RFI mask: 1 = valid, 0 = masked ($M$ is the number of multiplets
+  here) \\
+$V_F$ & $N_{ft}$, $V_{ft}$ & noise variance per sample, and the running estimate of it \\
+$W_F$ & $W_{ft}$ & input weight, $W_F \ge 0$ (not the factor $W$ of \S\ref{ssec:df_factorize}) \\
+$z_{Ft}$, \ $x_{Ft}$ & $z$, \ $x$ & output of the mask fill; output of ${\cal O}$ = input of the
+  dedisperser \\
+$N_u = 4096$ & $N_u$ & samples per chunk (4.0 s for CHIME) \\
+$N_h = 512$ & $h$ & samples between two nodes of the time splines ($h_p$ is a kernel here) \\
+$N_p = 1024$ & $N_p$ & postpadding, in samples \\
+$N_w = 5632$ & $N_w$ & samples per fit window, $N_w = N_h + N_u + N_p$ \\
+$\psi_j(t)$ & $\psi_j(t)$ & time splines, 24 functions on the window \\
+$\phi_F \in \mathbb{R}^{14}$ & $\phi_k(f)$ & values of the 14 frequency splines at channel $F$ \\
+$G$ & $G_b$ & weighted $14 \times 14$ Gram matrix of the frequency splines, Eq.\
+  (\ref{eq:dw_GB}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+The numbers are those of the CHIME chain. In this section, $A$ always means the variance map with
+{\em no} detrender, and $L$ with two indices, $L_{Ft}$, is a matrix element of the dedispersion
+transform.
+
+{\bf The mask fill} (\S\ref{sec:proj_fill}). The intensity is $I_{Ft} = $ (smooth
+baseline) $+$ (independent noise of variance $V_F$). A smooth baseline is a sum of time splines,
+with separate coefficients in each channel, and of frequency splines, with separate coefficients
+at each time sample. Let $B_{\rm in}$ be the linear operator that fits such a baseline to the
+valid samples, by least squares with weights ${\cal M}_{Ft} / V_F$, and evaluates it at every
+sample. Let $n'$ and $n''$ be simulated noise, independent, with variance $V_F$. The filled array
+is
+\begin{equation}
+z \;=\; {\cal M} (1 - B_{\rm in}) \, I \;-\; {\cal M} B_{\rm in} \, n'' \;+\; (1 - {\cal M}) \,
+  n' ,
+\label{eq:dw_z}
+\end{equation}
+where ${\cal M}$ acts as a diagonal matrix. In words: a valid sample gets the intensity minus the
+fitted baseline, minus a random baseline; a masked sample gets simulated noise.
+
+{\bf Theorem} (\S\ref{sec:proj_fill}). {\em For every mask,}
+\begin{equation}
+{\rm Cov}\big( z_{Ft}, \, z_{F't'} \big) \;=\; V_F \, \delta_{FF'} \, \delta_{tt'} ,
+\label{eq:dw_covz}
+\end{equation}
+{\em and $z$ does not depend on the baseline.}
+
+{\em Reason.} Write $V$ for the diagonal matrix of the variances. Because the fit has
+inverse-variance weights, the operator ${\cal P} \equiv {\cal M} B_{\rm in}$ is an orthogonal
+projection in the inner product defined by $V^{-1}$. This means ${\cal P}^2 = {\cal P}$, with
+${\cal P} V$ symmetric. It also satisfies ${\cal P}{\cal M} = {\cal M}{\cal P} = {\cal P}$. The
+three terms of (\ref{eq:dw_z}) are then independent, with covariances ${\cal M} V - {\cal P} V$,
+${\cal P} V$ and $(1 - {\cal M}) V$, and these add up to $V$: the random baseline puts back
+exactly the noise that the fit removed. $\square$
+
+In practice there are small deviations (\S\ref{sec:proj_fill}). The seams between
+chunks, and channels whose estimated variance is nearly 0, change the output variance by a few
+tenths of a percent at most. Also, the simulated noise at masked samples has the {\em estimated}
+variance, which can differ from the true one.
+
+{\bf The outer operator} (\S\ref{sec:pipeline}). The dedisperser's input is $x = {\cal O}
+z$, with
+\begin{equation}
+{\cal O} \;=\; W \, D_W^{(f)} \, D_W^{(t)} .
+\label{eq:dw_outer}
+\end{equation}
+$D_W^{(t)}$ subtracts from each channel the least-squares fit of the time splines, $D_W^{(f)}$
+subtracts from each time sample the least-squares fit of the frequency splines, both fits have
+weights $W_F$, and the leading $W$ multiplies channel $F$ by $W_F$. The mask does not appear:
+${\cal O}$ is a fixed linear map, as long as the $W_F$ are fixed. In pirate, $W_F$ follows the
+unmasked fraction of the channel, and it changes by at most 0.01 per chunk.
+
+{\em Splines} (\S\ref{sec:proj_splines}). Both families consist of cubic polynomials between equally
+spaced nodes, with a continuous first derivative. The time splines have a node every $N_h = 512$
+samples. The frequency splines have 6 intervals across the band, equally spaced in channel index.
+All we need below is that they are fixed functions, and that the constant function is in the span
+of each family.
+
+{\em Chunks and windows} (\S\ref{sec:jd_window}). The time axis is
+divided into chunks $b$ of $N_u$ samples. The output of chunk $b$ comes from fits on a window that
+starts $N_h$ samples before the chunk and ends $N_p$ samples after it. We write $b(t)$ for the
+chunk that contains sample $t$, $t_b = b N_u - N_h$ for the start of the window of chunk $b$, and
+${\cal W}_b = [\,t_b, \, t_b + N_w)$ for the window.
+
+\subsection{The exact variance}
+\label{ssec:dw_exact}
+
+{\bf One output as a linear functional.} Consider one output of the dedispersion transform, before
+the weights are applied. It is specified by $\alpha = (d,m,p)$ (coarse DM, multiplet, kernel), and
+by an output time $t_0$. It is linear in the dedisperser's input,
+\begin{equation}
+u \;=\; \sum_{Ft} L_{Ft} \, x_{Ft} ,
+\label{eq:dw_u}
+\end{equation}
+where $L_{Ft} \equiv L_{\alpha t_0, Ft}$ is the matrix element of Eq.\ (\ref{eq:bf_L_matrix}). It
+contains everything that the dedisperser does: tree gridding, the lags of tree dedispersion, the
+subband, the downsampling by $2^\gamma$, and the kernel $h_p$. We drop the indices $\alpha$ and
+$t_0$ until we need them. By (\ref{eq:dw_covz}), and since $u = L^T {\cal O} z$,
+\begin{equation}
+{\rm Var}(u) \;=\; \sum_{Ft} V_F \, \big( {\cal O}^T L \big)_{Ft}^2 .
+\label{eq:dw_var_exact0}
+\end{equation}
+This is exact, but it looks like a new computation for every output and for every set of weights
+$W_F$. The next two steps evaluate it.
+
+{\bf Step 1: the time fit only changes $L$.} The weights $W_F$ do not depend on time within a
+window, so they cancel in the time fit: it is the same projection for every channel with $W_F >
+0$, and channels with $W_F = 0$ do not contribute to $x$. Let $\Psi_{tj} = \psi_j(t)$, a $5632
+\times 24$ matrix. Then
+\begin{equation}
+\Pi \;=\; \Psi \, (\Psi^T \Psi)^{-1} \, \Psi^T
+\label{eq:dw_Pi}
+\end{equation}
+is the orthogonal projection onto the time splines of one window, and the time fit is $(D^{(t)}
+z)_{Ft} = \sum_{t'} D_{tt'} z_{Ft'}$ with
+\begin{equation}
+D_{tt'} \;=\; \delta_{tt'} \;-\;
+\begin{cases}
+\Pi_{\,t - t_b, \; t' - t_b} & \mbox{if } t' \in {\cal W}_b \\
+0 & \mbox{otherwise}
+\end{cases}
+\hspace{1cm} \mbox{where } b = b(t).
+\label{eq:dw_D}
+\end{equation}
+$D$ is a fixed matrix. It is not symmetric, because each window keeps only the output of its own
+chunk. For any function $a_t$ of time we write
+\begin{equation}
+\tilde a_{t'} \;\equiv\; \sum_t a_t \, D_{tt'} \;=\; a_{t'} \;-\; \sum_{b \,:\; t' \in {\cal
+  W}_b} \;
+\sum_{t \in {\rm chunk}\ b} a_t \; \Pi_{\,t - t_b, \; t' - t_b} .
+\label{eq:dw_DT}
+\end{equation}
+So $\tilde L_{Ft}$ is $L_{Ft}$ with the time detrender's adjoint applied. It does not depend on
+$W$ or $V$.
+
+{\bf Step 2: the frequency fit acts through 14-component vectors.} Define the variance of channel
+$F$ if there were no detrender,
+\begin{equation}
+v_F \;=\; W_F^2 \, V_F ,
+\label{eq:dw_v}
+\end{equation}
+two symmetric $14 \times 14$ matrices
+\begin{equation}
+G \;=\; \sum_F W_F \, \phi_F \phi_F^T , \hspace{1.5cm}
+B \;=\; \sum_F v_F \, \phi_F \phi_F^T ,
+\label{eq:dw_GB}
+\end{equation}
+and, for each time sample, two 14-component vectors
+\begin{equation}
+\eta_t \;=\; \sum_F W_F \, \phi_F \, L_{Ft} , \hspace{1.5cm}
+\zeta_t \;=\; \sum_F v_F \, \phi_F \, L_{Ft} .
+\label{eq:dw_etazeta}
+\end{equation}
+We assume that $G$ is invertible, which holds in practice. ($G$ is far from singular for all real
+weights that were checked: in 5135 chunks of 19 CHIME beams, the smallest eigenvalue of $G$, scaled
+to unit diagonal, was at least 0.011.)
+
+{\bf Proposition W1 (exact variance).} {\em Let $W_F$ and $V_F$ be constant in time. Then}
+\begin{align}
+{\rm Var}(u) &= \sum_{Ft} v_F \, \big( \tilde L_{Ft} - \phi_F^T G^{-1} \tilde\eta_t \big)^2
+\label{eq:dw_square} \\
+&= \underbrace{\sum_F v_F \sum_t \tilde L_{Ft}^2}_{\mbox{\footnotesize after the time fit}}
+\;-\; \underbrace{\bigg( 2 \sum_t \tilde\zeta_t^{\,T} G^{-1} \tilde\eta_t
+\;-\; \sum_t \tilde\eta_t^{\,T} \, G^{-1} B \, G^{-1} \, \tilde\eta_t
+  \bigg)}_{\mbox{\footnotesize removed by the frequency fit}} .
+\label{eq:dw_T123}
+\end{align}
+
+{\em Proof.} Let $y = D^{(t)} z$. The weighted fit of the frequency splines to $y$ at time $t$ has
+coefficients $G^{-1} \sum_{F'} W_{F'} \phi_{F'} y_{F't}$, so
+\begin{equation}
+x_{Ft} \;=\; W_F \Big( y_{Ft} \;-\; \phi_F^T \, G^{-1} \sum_{F'} W_{F'} \, \phi_{F'} \, y_{F't}
+  \Big) .
+\label{eq:dw_x}
+\end{equation}
+Insert this into (\ref{eq:dw_u}), and exchange the names $F$ and $F'$ in the second term:
+\begin{equation}
+u \;=\; \sum_{Ft} W_F \, \big( L_{Ft} - \phi_F^T G^{-1} \eta_t \big) \; y_{Ft} .
+\end{equation}
+Now insert $y_{Ft} = \sum_{t'} D_{tt'} z_{Ft'}$. By (\ref{eq:dw_DT}), the sum over $t$ puts a
+tilde on every function of $t$. Since $\eta_t$ is a sum over channels of $L_{Ft}$, with
+coefficients that do not depend on time, its tilde is $\tilde\eta_t = \sum_F W_F \phi_F \tilde
+L_{Ft}$. Hence
+\begin{equation}
+u \;=\; \sum_{Ft} W_F \, \big( \tilde L_{Ft} - \phi_F^T G^{-1} \tilde\eta_t \big) \; z_{Ft} .
+\label{eq:dw_uz}
+\end{equation}
+The $z_{Ft}$ are independent with variance $V_F$, which gives (\ref{eq:dw_square}). Now expand the
+square. The sum over $F$ of $v_F \phi_F \tilde L_{Ft}$, in the cross term, is $\tilde\zeta_t$. The
+sum over $F$ of $v_F \phi_F \phi_F^T$, in the last term, is $B$. This gives (\ref{eq:dw_T123}).
+$\square$
+
+{\bf Remarks.}
+\begin{itemize}
+\item {\em Why the detrender removes so little at high DM.} The frequency fit can remove only what
+  looks smooth across the band at one instant. At high DM, a pulse covers a narrow piece of the
+  band at any moment, and has little overlap with the smooth functions. In the opposite case, DM 0
+  in the full band, $L_{Ft}$ does not depend on $F$, the fit reproduces it exactly, and ${\rm
+  Var}(u) = 0$.
+\item {\em Inverse-variance weights.} If $W_F = 1/V_F$, then $v_F = W_F$, $\zeta_t = \eta_t$ and
+  $B = G$, and the removed part is $\sum_t \tilde\eta_t^{\,T} G^{-1} \tilde\eta_t \ge 0$.
+\item {\em For other weights, the frequency fit can increase the variance.} The fitted baseline
+  carries noise from the whole band, and it adds up coherently over the channels of a subband. If
+  a subband has a much smaller $W_F$ than the rest of the band, this noise can exceed the
+  subband's own.
+\item {\em For fixed $W$, the variance is linear in $V$,} with coefficients that are $\ge 0$ by
+  (\ref{eq:dw_square}). We use this in \S\ref{ssec:dw_perblock}. In $W$ it is not linear.
+\end{itemize}
+
+\subsection{Fixed tables, and a small state}
+\label{ssec:dw_tables}
+
+Eq.\ (\ref{eq:dw_T123}) still mixes the output (through $L$) with the state of the noise (through
+$W$ and $V$), inside the sums over channels. We now separate them. The idea: $L$ varies in a
+simple way along the dispersion track, so its channel dependence can be described by a small
+number of fixed functions of frequency.
+
+{\bf Triangular functions.} Tree-freq channels are equally spaced in dispersion delay, so we place
+the functions there. Let $r_{\rm top}$ be the rank of the config's toplevel tree. Divide the
+$2^{r_{\rm top}}$ tree-freq channels into 16 equal {\em segments} $0 \le i < 16$. (Every subband
+is a union of segments, since $R \le 4$.) Let $w_{fF}$ be the tree-gridding weights of
+\S\ref{sec:avar_statement}, with $\sum_f w_{fF} = 1$. The share of channel $F$ in segment $i$, and
+the position of that share within the segment, on a scale from 0 to 8, are
+\begin{equation}
+g_{iF} \;=\; \sum_{f \in {\rm segment}\ i} w_{fF} , \hspace{1.2cm}
+\chi_{iF} \;=\; 8 \left( \frac{1}{2^{r_{\rm top}-4} \, g_{iF}} \sum_{f \in {\rm segment}\ i}
+  w_{fF} \,
+\big( f + \tfrac12 \big) \;-\; i \right) .
+\label{eq:dw_share}
+\end{equation}
+Each segment has 9 nodes, at $\chi = 0, 1, \ldots, 8$, and one triangular function per node:
+\begin{equation}
+\Lambda_k(F) \;=\; g_{iF} \; \max\big( 0, \; 1 - | \chi_{iF} - i' | \big) ,
+\hspace{1cm} k = 9i + i' , \quad 0 \le i' \le 8 .
+\label{eq:dw_Lambda}
+\end{equation}
+There are $N_\Lambda = 144$ of them. They are non-negative, and $\sum_k \Lambda_k(F) = 1$ for
+every channel. A combination $\sum_k a_k \Lambda_k(F)$ is linear between the nodes of a segment,
+and may jump from one segment to the next. The jumps matter: $L_{Ft}$ is 0 outside its subband,
+and continuous functions cannot represent that edge.
+
+For a function $a_F$ of the channel, let $\sum_k \hat a_k \Lambda_k(F)$ be its least-squares
+approximation. The coefficients are
+\begin{equation}
+\hat a_k \;=\; \sum_F \Lambda^+_{kF} \, a_F , \hspace{1.5cm}
+\Lambda^+ \;=\; (\Lambda \Lambda^T)^{+} \, \Lambda ,
+\label{eq:dw_Lplus}
+\end{equation}
+where $\Lambda$ is the $N_\Lambda \times N_{\rm freq}$ matrix $\Lambda_k(F)$, and $(\cdot)^+$ is
+the pseudo-inverse.
+
+{\bf The tables} depend on the output only. They are
+\begin{align}
+\ell_k(t) &= \sum_F \Lambda^+_{kF} \, L_{Ft} , \label{eq:dw_ell} \\
+\kappa_k &= \sum_F \Lambda^+_{kF} \sum_t \tilde L_{Ft}^2 , \label{eq:dw_kappa} \\
+S_{kk'} &= \sum_t \tilde\ell_k(t) \, \tilde\ell_{k'}(t) . \label{eq:dw_S}
+\end{align}
+
+{\bf The state} depends on $W$ and $V$ only. It consists of $N_\Lambda$ numbers $\nu_k$ and a
+symmetric $N_\Lambda \times N_\Lambda$ matrix $Z$, built from two sets of 14-component vectors
+$X_k$ and $Y_k$:
+\begin{equation}
+\nu_k = \sum_F \Lambda_k(F) \, v_F , \hspace{0.8cm}
+X_k = \sum_F \Lambda_k(F) \, W_F \, \phi_F , \hspace{0.8cm}
+Y_k = \sum_F \Lambda_k(F) \, v_F \, \phi_F ,
+\label{eq:dw_nu}
+\end{equation}
+\begin{equation}
+Z_{kk'} \;=\; Y_k^T G^{-1} X_{k'} \;+\; X_k^T G^{-1} Y_{k'} \;-\; X_k^T \, G^{-1} B \, G^{-1}
+  X_{k'} .
+\label{eq:dw_Z}
+\end{equation}
+
+{\bf Proposition W2 (separation).} {\em If $\sum_t \tilde L_{Ft}^2$ and $L_{Ft}$ are replaced by
+their approximations $\sum_k \kappa_k \Lambda_k(F)$ and $\sum_k \ell_k(t) \Lambda_k(F)$, in the
+first and in the other terms of Eq.\ (\ref{eq:dw_T123}) respectively, then}
+\begin{equation}
+{\rm Var}(u_\alpha) \;=\; \sum_k \kappa_{\alpha k} \, \nu_k \;-\; \sum_{kk'} S_{\alpha, kk'} \,
+  Z_{kk'} .
+\label{eq:dw_tables}
+\end{equation}
+
+{\em Proof.} The first term is $\sum_F v_F \sum_k \kappa_k \Lambda_k(F) = \sum_k \kappa_k \nu_k$.
+For the other terms, insert the approximation of $L_{Ft}$ into (\ref{eq:dw_etazeta}). The tilde
+acts on $t$ alone, so
+\begin{equation}
+\tilde\eta_t = \sum_F W_F \, \phi_F \sum_k \tilde\ell_k(t) \, \Lambda_k(F) = \sum_k X_k \,
+  \tilde\ell_k(t) ,
+\hspace{1.2cm} \tilde\zeta_t = \sum_k Y_k \, \tilde\ell_k(t) .
+\end{equation}
+Inserting these into (\ref{eq:dw_T123}), each sum over $t$ becomes $S_{kk'}$:
+\begin{equation}
+2 \sum_t \tilde\zeta_t^{\,T} G^{-1} \tilde\eta_t = 2 \sum_{kk'} S_{kk'} \, Y_k^T G^{-1} X_{k'} ,
+  \qquad
+\sum_t \tilde\eta_t^{\,T} G^{-1} B G^{-1} \tilde\eta_t = \sum_{kk'} S_{kk'} \, X_k^T G^{-1} B
+  G^{-1} X_{k'} .
+\end{equation}
+Since $S$ is symmetric, $2 Y_k^T G^{-1} X_{k'}$ may be replaced by its symmetric part, and the
+difference of the two is $\sum_{kk'} S_{kk'} Z_{kk'}$. $\square$
+
+So the output variance is a fixed linear map of the state $(\nu, Z)$. This has the form of the
+variance map, $y_\alpha = \sum_F A_{\alpha F} v_F$, with a larger input.
+
+{\bf When is the approximation good?} Not because $L_{Ft}$ itself is smooth in $F$ at fixed $t$.
+For a narrow kernel it is not: it is a spike that moves through the band. But $L$ enters
+(\ref{eq:dw_etazeta}) only through sums over channels. Replacing $L$ by its least-squares
+approximation there is the same as replacing the functions $W_F \phi_F$ and $v_F \phi_F$ by
+theirs. So the last two terms of (\ref{eq:dw_T123}) are exact if these functions are linear
+between the nodes. If $W_F$ and $v_F$ jump from channel to channel, as they do with a real mask,
+they are replaced by local averages over $1/128$ of the band.
+
+{\bf Calibration.} To absorb most of the remaining error, $\kappa_\alpha$ and $S_\alpha$ are
+multiplied by one constant per output $\alpha$, chosen so that Eq.\ (\ref{eq:dw_tables})
+reproduces the exact variance on average over four reference states $(W,V)$. The constants differ
+from 1 by 1\% (rms) above DM 3, and by up to 21\% for a few outputs at the lowest DMs.
+
+{\bf Average over the output phase.} Because of the chunks, the variance also depends on the
+position of the output time $t_0$ within its chunk. (The same effect for a single channel is
+described in \S\ref{sec:bd_phase}.) Eq.\ (\ref{eq:dw_tables}) is linear in
+the tables, so averaging the variance over $t_0$ is the same as averaging the tables. We do this,
+which neglects a modulation of about 1\% of the variance in the full band. In subbands, for the
+widest kernel, it reaches 2--3\% at DM 10--30, and $-5$ to $+7\%$ below DM 3. A practical warning:
+the phases to average over must not form a regular grid with a step of, say, 256 samples. Such a
+grid falls on the same positions relative to the spline nodes again and again, which gave errors
+of up to 2\%.
+
+{\bf Positivity.} The exact variance (\ref{eq:dw_square}) is a sum of squares. For Eq.\
+(\ref{eq:dw_tables}), write $\hat L_{Ft} = \sum_k \ell_k(t) \Lambda_k(F)$ and $\hat\eta_t = \sum_F
+W_F \phi_F \hat L_{Ft}$. Completing the square gives
+\begin{equation}
+\sum_k \kappa_k \nu_k - \sum_{kk'} S_{kk'} Z_{kk'}
+\;=\; \bigg[ \sum_k \kappa_k \nu_k - \sum_{Ft} v_F \, \tilde{\hat L}_{Ft}^2 \bigg]
+\;+\; \sum_{Ft} v_F \, \Big( \tilde{\hat L}_{Ft} - \phi_F^T G^{-1} \tilde{\hat\eta}_t \Big)^2 .
+\label{eq:dw_positive}
+\end{equation}
+If $v_F$ is the same for all channels, the bracket is $\ge 0$, because a least-squares
+approximation cannot increase the sum of squares. For a general $v_F$ there is no such guarantee.
+For 190 real states $(W,V)$, the result was positive for every output with a nonzero variance. But
+the approximation breaks down if only a few narrow groups of channels are alive, because $W_F$
+then varies strongly within one triangular function. With an additional 50--95\% of the band
+masked, in random groups of 64 channels, about 1\% of the values were negative. Most of them were
+below DM 13, in subbands that had lost more than 90\% of their power. So an implementation needs a
+lower limit for the result (\S\ref{ssec:dw_final}).
+
+{\bf Low rank.} The fixed map from $(\nu, Z)$ to the variances of all outputs has $144 + \frac12
+\cdot 144 \cdot 145 = 10{,}584$ input numbers, but its numerical rank is much smaller. With an
+SVD, on 190 real states and above DM 1, 48 terms give $\sigma$ to 0.3--0.8\% (rms, depending on
+DM; 5\% in the worst case), and 96 terms to 0.05--0.24\% (1.6\%). (Measured with 4 subbands, and
+with 129 triangular functions that were not cut into segments.) This is an optional compression.
+The tables without it take 0.45 GB for the outputs that need them (\S\ref{ssec:dw_final}).
+
+\subsection{The surviving fraction}
+\label{ssec:dw_q}
+
+{\bf Relative to the variance without a detrender.} The surviving fraction of output $\alpha$ is
+\begin{equation}
+q_\alpha \;=\; \frac{{\rm Var}(u_\alpha)}{\sum_F A_{\alpha F} \, v_F} .
+\label{eq:dw_q}
+\end{equation}
+The denominator is the detrender-free variance, with $A_{\alpha F} = \sum_t L_{Ft}^2$ as in Eq.\
+(\ref{eq:bf_A_colnorm}). Typical values for CHIME are (full band, median over 8 states; the
+effective width of a kernel is $(\sum h_p)^2 / \sum h_p^2$):
+\begin{center}
+\small
+\begin{tabular}{rlllll}
+\toprule
+ & $p=0$ & $p=6$ & $p=9$ & $p=12$ & $p=15$ \\
+DM & 1 ms & 7 ms & 14 ms & 28 ms & 57 ms \\
+\midrule
+1.2 & 0.40 & 0.03 & 0.02 & 0.01 & 0.005 \\
+11.7 & 0.88 & 0.54 & 0.32 & 0.12 & 0.035 \\
+31 & 0.95 & 0.76 & 0.62 & 0.42 & 0.20 \\
+107 & 0.98 & 0.90 & 0.83 & 0.73 & 0.57 \\
+371 & 0.991 & 0.95 & 0.91 & 0.84 & 0.71 \\
+1656 & 0.990 & 0.966 & 0.936 & 0.876 & 0.762 \\
+\midrule
+time fit alone & 0.996 & 0.972 & 0.944 & 0.888 & 0.778 \\
+\bottomrule
+\end{tabular}
+\end{center}
+At high DM, $q$ is a constant for each kernel, due to the time fit. At low DM the frequency fit
+dominates, and there $q$ depends on the state $(W,V)$.
+
+{\bf Relative to the measured power.} In \S\ref{ssec:dw_transport} we replace $v_F$ by the
+measured power of $x$. But $x$ is already detrended, so its power is not $v_F$, and the ratio must
+be defined accordingly.
+
+{\bf Proposition W3 (expected power of $x$).} {\em Let $W_F$ and $V_F$ be constant in time.
+Averaged over the samples of a chunk,}
+\begin{equation}
+\langle x_F^2 \rangle \;=\; \theta_0 \, \Big[ \, v_F \, \big( 1 - 2 \, W_F \, \phi_F^T G^{-1}
+  \phi_F \big)
+\;+\; W_F^2 \; \phi_F^T \, G^{-1} B \, G^{-1} \phi_F \, \Big] ,
+\label{eq:dw_power}
+\end{equation}
+\begin{equation}
+\theta_0 \;=\; \frac{1}{N_u} \sum_{t \in {\rm chunk}} \, \sum_{t'} D_{tt'}^2
+\;=\; 1 - \frac{1}{N_u} \sum_{t \in {\rm chunk}} \Pi_{\,t-t_b, \; t-t_b} \;=\; 0.996 .
+\label{eq:dw_theta}
+\end{equation}
+
+{\em Proof.} By (\ref{eq:dw_x}), $x_{Ft} = \sum_{F't'} W_F \, ( \delta_{FF'} - \phi_F^T G^{-1}
+\phi_{F'} W_{F'} ) \, D_{tt'} \, z_{F't'}$. The $z_{F't'}$ are independent with variance $V_{F'}$,
+so $\langle x_{Ft}^2 \rangle$ is a product of a sum over $F'$ and a sum over $t'$. The sum over
+$F'$ is
+\begin{equation}
+W_F^2 \sum_{F'} V_{F'} \, \big( \delta_{FF'} - \phi_F^T G^{-1} \phi_{F'} W_{F'} \big)^2
+\;=\; v_F - 2 v_F W_F \, \phi_F^T G^{-1} \phi_F + W_F^2 \, \phi_F^T G^{-1} B G^{-1} \phi_F .
+\end{equation}
+The sum over $t'$ is $\sum_{t'} D_{tt'}^2 = 1 - 2 \Pi_{tt} + (\Pi\Pi^T)_{tt} = 1 - \Pi_{tt}$, with
+the indices of $\Pi$ counted from $t_b$, since $\Pi$ is an orthogonal projection. $\square$
+
+The corrections in the bracket are small on average: $\sum_F W_F \phi_F^T G^{-1} \phi_F = {\rm
+tr}(G^{-1} G) = 14$, spread over 16384 channels. They matter for single channels whose variance is
+far below that of the others.
+
+The surviving fraction relative to the power of $x$ is
+\begin{equation}
+q^x_\alpha \;=\; \frac{{\rm Var}(u_\alpha)}{\sum_F A_{\alpha F} \, \langle x_F^2 \rangle}
+\;=\; \frac{ \sum_k \kappa_{\alpha k} \, \nu_k - \sum_{kk'} S_{\alpha,kk'} \, Z_{kk'} }
+           { \sum_k \kappa^0_{\alpha k} \, \nu^x_k } ,
+\label{eq:dw_qx}
+\end{equation}
+with $\langle x_F^2 \rangle$ from (\ref{eq:dw_power}), a second state vector, and a third table:
+\begin{equation}
+\nu^x_k \;=\; \sum_F \Lambda_k(F) \, \langle x_F^2 \rangle , \hspace{1.5cm}
+\kappa^0_{\alpha k} \;=\; \sum_F \Lambda^+_{kF} \, A_{\alpha F} .
+\label{eq:dw_nux}
+\end{equation}
+Note that $q^x$ does not change if all $W_F$, or all $V_F$, are multiplied by a constant. It is
+typically below 1, but it can exceed 1 in a subband whose $W_F$ is far below the rest of the band
+(third remark of \S\ref{ssec:dw_exact}); values up to 3 were seen.
+
+{\bf From outputs to weights-array elements.} An element $\beta = (d_c, n, p)$ of the weights
+array covers many outputs $\alpha$. We take $q^x_\beta = \max_{\alpha \in \beta} q^x_\alpha$. With
+a detrender the maximum is not attained at the first row of the cell
+(\S\ref{ssec:dyadic_sharpness}), so it must be computed. The tables are stored for about 50 DMs
+per subband, dense at low DM. In between, $q^x$ is interpolated linearly in $\log(1 +
+\mbox{delay})$, at every fourth tree DM of the cell. $q$ varies quickly at low DM, so the cells
+should not be too large: with cells of 64 tree DMs (3.2 pc cm$^{-3}$), the SNR is 9--17\% lower
+below DM 3, and 1--3\% lower at DM 13--26, than with cells of 16.
+
+\subsection{Time dependence: summing the measured power along the track}
+\label{ssec:dw_transport}
+
+So far, $V_F$ and $W_F$ were constant. Now let the channel variances change with time. This
+subsection has no detrender in it: it computes the denominator of $q^x$.
+
+{\bf The lags.} If the input of the dedisperser is independent noise with variance $v_{Ft}$, then
+the output at time $t_0$ has variance $\sum_{Ft} L_{Ft}^2 \, v_{Ft}$, exactly. At fixed $F$,
+$L_{Ft}$ is nonzero only during the short time when the dispersion track crosses channel $F$. If
+$v_{Ft}$ is nearly constant during that time, then
+\begin{equation}
+y_\alpha(t_0) \;=\; \sum_F A_{\alpha F} \; v_{F, \; t_0 - \tau_F} ,
+\hspace{1.2cm}
+\tau_F \;=\; \Delta \left( 1 - \frac{\bar f_F}{2^{\hat r}} \right) + \tau_0 .
+\label{eq:dw_transport}
+\end{equation}
+Here $\hat r = r_{\rm top} - e$ is the rank of the dedispersion that the tree performs ($e$ is its
+early-trigger level), $\Delta$ is the delay across the $2^{\hat r}$ tree-freq channels of the
+tree's band, in input samples, $\bar f_F = \sum_f w_{fF} (f + \frac12)$ is the position of channel
+$F$ in tree-freq channels, and $\tau_0$ is a typical delay of the kernels. (The prototype uses 8
+tree samples for all kernels.) The same lag holds for every subband, because the output time is
+always the arrival time extrapolated to the bottom of the tree's band (\S\ref{sssec:subbanded_dedispersion}).
+
+{\bf All subbands share one frequency dependence.} Computing (\ref{eq:dw_transport}) with the full
+matrix $A$ would be expensive, and a low-rank factorization of the whole of $A$ needs many terms
+(\S\ref{ssec:df_factorize}). But most of that rank comes from the edges of the subbands. Inside a
+subband, $A$ is simple. To state this, define for each channel $F$, kernel $p$, and delay $\delta$
+across the tree's band (an integer, $0 \le \delta < 2^{\hat r}$, in the tree's own time samples,
+so $\delta = \Delta / 2^\gamma$)
+\begin{equation}
+r_p(\delta, F) \;=\; \frac{1}{\|h_p\|^2} \sum_{ff'} w_{fF} \, w_{f'F} \;
+A_p\big( L_{\hat r}(f, \delta) - L_{\hat r}(f', \delta) \big) .
+\label{eq:dw_r}
+\end{equation}
+$L_{\hat r}(f,\delta)$ is the lag function (\S\ref{ssec:nonrecursive}), $A_p$ is the autocorrelation of $h_p$ and $\|h_p\|^2 = A_p(0)$. So $r_p$ describes
+the smearing inside one channel. By Lemma 6 of \S\ref{ssec:dyadic_kernel} and $\sum_f w_{fF} = 1$,
+we have $0 \le r_p \le 1$, and $r_p = 1$ if the dispersion delay inside the channel is zero.
+
+{\bf Proposition W4 (one frequency dependence for all subbands).} {\em Let $n$ be a subband with
+$2^{c_n}$ tree-freq channels, and let $F$ be a channel whose gridding footprint lies inside $n$.
+Then the coarse-grained variance map (\ref{eq:coarse_grain_def}) is}
+\begin{equation}
+\bar A_{\beta F} \;=\; 2^{-c_n} \, \|h_p\|^2 \; r_p(\delta_\beta, F) ,
+\label{eq:dw_Afactor}
+\end{equation}
+{\em where $\delta_\beta$ is the delay $\delta$ at the first row of $\beta$. It depends on the
+coarse DM of $\beta$, but not on $n$.}
+
+{\em Proof.} By \S\ref{ssec:df_rowtables}, $\bar A_{\beta F}$ is the value at the first row of the
+cell, and by Eq.\ (\ref{eq:restriction_closedform}) it is
+\begin{equation}
+2^{-c_n} \sum_{ff'} w_{fF} \, w_{f'F} \, A_p\big( L_{c_n}(f - a, \, d_m) - L_{c_n}(f' - a, \,
+  d_m) \big) ,
+\end{equation}
+where $a$ is the first tree-freq channel of the subband, and $d_m$ is the delay across the subband
+at that row. The delay across the tree's band is $\delta_\beta = 2^{\hat r - c_n} d_m$. We must
+show that the lag {\em differences} do not change if $L_{c_n}(f - a, d_m)$ is replaced by $L_{\hat
+r}(f, \delta_\beta)$.
+
+{\em Aligned subbands.} Here $a$ is a multiple of $2^{c_n}$, so $f = 2^{c_n} \bar u + u'$ with $u'
+= f - a$, and $\bar u$ is the same for all channels of the subband. Eq.\ (\ref{eq:dyadic_split}),
+with $K \to \hat r$, $k \to \hat r - c_n$, $j \to d_m$ and $i \to 0$, gives
+\begin{equation}
+L_{\hat r}\big( f, \, 2^{\hat r - c_n} d_m \big) \;=\; L_{c_n}(f - a, \, d_m) \;+\;
+\big( 2^{\hat r - c_n} - 1 - \bar u \big) \, d_m .
+\label{eq:dw_lagsplit}
+\end{equation}
+The last term is the same for $f$ and $f'$, so it cancels in the difference.
+
+{\em Half-aligned subbands.} Such a subband consists of two aligned halves, with $2^{c_n-1}$
+channels each. At the first row of a cell, $d_m$ is even (for $\gamma > 0$, this needs $c_n \ge
+2$, which holds in every real config); write $d_m = 2j$. Within either half, the argument above
+applies twice (once to $L_{\hat r}$ and once to $L_{c_n}$), and both lags are $L_{c_n-1}(\cdot,
+j)$ plus a constant. For $f$ in the lower half and $f'$ in the upper half, the constants matter.
+In both cases, by the same identity, the constant of the lower half exceeds that of the upper half
+by $j$. So the differences agree. $\square$
+
+(For the fine map $A$ there is one exception: at odd $d_m$, a channel across the midpoint of a
+half-aligned subband. There, the two sides differ by one sample of lag.)
+
+{\bf Three terms are enough.} The delay inside channel $F$ is $\Delta$ times the fraction of the
+band's total delay that falls into the channel. So $r_p(\delta, F)$ is essentially a smooth
+function of one variable, the product of a factor that depends on $(\delta, p)$ (the delay in
+units of the kernel's width) and a factor that depends on $F$. Such a function is close to a sum
+of a few products:
+\begin{equation}
+r_p(\delta, F) \;\approx\; \sum_{a=1}^{3} U_a(\delta, p) \, E_a(F) , \hspace{1.5cm} U_a, E_a \ge
+  0 .
+\label{eq:dw_lowrank}
+\end{equation}
+The factors come from a weighted non-negative least-squares fit of the {\em relative} error. This
+is the right norm: if the relative error of (\ref{eq:dw_lowrank}) is at most $\varepsilon$ for
+every channel, then the relative error of $\sum_F \bar A_{\beta F} v_F$ is at most $\varepsilon$
+for {\em every} $v_F \ge 0$. And because all factors are non-negative, the result cannot become
+negative. By Proposition 2 of \S\ref{sec:tree_restrictions}, all trees of a config can use the
+same $E_a(F)$.
+
+{\bf Measured power instead of a variance estimate.} What should we use for $v_{Ft}$? One choice
+is $W_F^2 V_F$, but $V_F$ is a running estimate, and lags behind sudden changes. We use the power
+of the dedisperser's input itself,
+\begin{equation}
+{\cal P}_F(\bar t) \;=\; \mbox{mean of } x_{Ft}^2 \mbox{ over the time step } \bar t ,
+\label{eq:dw_P}
+\end{equation}
+in time steps of $N_s = 128$ samples. It has no lag, and it follows every change of the mask, the
+gain and the weights. Its statistical error is large for one channel ($\sqrt{2/128} = 12\%$), but
+it averages out over the hundreds or thousands of channels of a subband. A pulse is spread over so
+many channels that it barely raises the power: at SNR 86, a pulse lowered its own weight by at
+most 0.16\%. (This was measured with steps of 512 samples. With 128 samples, the effect can be
+four times larger.) The time step should not be much longer than 128 samples: with 512, bursts of
+64--128 ms in the noise power are averaged away, and gave false events in simulations.
+
+One caveat. $r_p$ assumes noise that is white in time. For RFI that lasts longer than the delay
+inside a channel, there is no smearing loss ($r_p$ should be 1), and the predicted variance is too
+small for narrow kernels at high DM, by up to a factor $1/r_p \approx 5$.
+
+{\bf Groups of tree-freq channels.} The lag varies slowly with frequency, so channels can be
+combined before the sum along the track. Divide the $2^{r_{\rm top}}$ tree-freq channels into $N_J
+= 256$ equal groups $j$, and let $g_{jF} = \sum_{f \in {\rm group}\ j} w_{fF}$ be the share of
+channel $F$ in group $j$. Once per time step, compute
+\begin{equation}
+{\cal C}_{aj}(\bar t) \;=\; \sum_F g_{jF} \, E_a(F) \, {\cal P}_F(\bar t) ,
+\label{eq:dw_group_power}
+\end{equation}
+which is $3 \times 256$ numbers, and keep it in a ring buffer that is as long as the longest
+delay. The sum along the track is then, for subband $n$, delay $\Delta$ and output time $t$,
+\begin{equation}
+{\cal T}_{an}(\Delta, t) \;=\; 2^{-c_n} \sum_{j \in n} {\cal C}_{aj}\big( t - \tau_j(\Delta)
+  \big) ,
+\hspace{1.2cm}
+\tau_j(\Delta) \;=\; \Delta \left( 1 - \frac{j + \frac12}{2^{-e} N_J} \right) + \tau_0 ,
+\label{eq:dw_T}
+\end{equation}
+where $j$ runs over the groups inside subband $n$, and ${\cal C}_{aj}$ is interpolated linearly
+between the centers of the time steps. (After the last center, the newest value is held.) Finally,
+\begin{equation}
+y^x_\beta(\Delta, t) \;=\; \sum_{a=1}^3 \hat U_{\beta a} \, {\cal T}_{an}(\Delta, t) .
+\label{eq:dw_y}
+\end{equation}
+The table $\hat U_{\beta a}$ is $\|h_p\|^2 \, U_a(\delta_\beta, p)$ times one constant per
+$\beta$, chosen so that $y^x_\beta$ equals the exact $\sum_F \bar A_{\beta F}$ if ${\cal P}_F(\bar
+t) = 1$ for all channels and times. This also corrects, on average, for the channels at the
+subband's edges, which Proposition W4 does not cover.
+
+A direct evaluation of (\ref{eq:dw_T}) is cheap, because the frequency axis has only 256 groups.
+No tree dedispersion of auxiliary arrays is needed.
+
+\subsection{Correlated channels: the table $s$}
+\label{ssec:dw_s}
+
+In CHIME, the channelizer correlates the noise of fine channels $F$ and $F+16$, which have the
+same position in neighbouring coarse channels. The correlation is at most 0.19, and it is present
+only near the edges of the coarse channels. In general, let $\rho_{FF'}$ be the correlation
+coefficient of $x_{Ft}$ and $x_{F't}$, for the same time $t$. Neglect the smearing inside the
+channels, so that $L_{Ft} = 2^{-c_n/2} \, h_p[t_0 - \tau_F - t]$ for $F$ in subband $n$. Then
+\begin{equation}
+\sum_{FF't} L_{Ft} \, L_{F't} \, \rho_{FF'} \sqrt{v_F v_{F'}}
+\;=\; 2^{-c_n} \sum_{FF'} \rho_{FF'} \sqrt{v_F v_{F'}} \; A_p(\tau_F - \tau_{F'}) .
+\end{equation}
+Dividing by the terms with $F = F'$ gives the factor by which the correlation raises the variance:
+\begin{equation}
+s_\beta \;=\; 1 \;+\; \frac{ 2 \sum_{F < F'} \rho_{FF'} \sqrt{v_F v_{F'}} \; A_p(\tau_F -
+  \tau_{F'}) }
+{ \|h_p\|^2 \sum_F v_F } .
+\label{eq:dw_s}
+\end{equation}
+All sums run over the channels of the subband. The factor approaches 1 when the delay between the
+two channels exceeds the kernel. It hardly depends on the state (less than 0.25\% in $\sigma$), so
+$s_\beta$ is a fixed table, computed for a typical $v_F$. For CHIME it lies between 1.00 and 1.08.
+We assume that the detrender removes the same fraction of these terms as of the others.
+
+\subsection{The weights: simple version}
+\label{ssec:dw_final}
+
+This is the recommended version, for today's slowly varying input weights $W_F$. Collecting the
+pieces, the weight of element $\beta$, for the weights-array cell that starts at output time
+$t_c$, is
+\begin{equation}
+w_\beta(t_c)^{-2} \;=\; s_\beta \;\, q^x_\beta(b) \;
+\sum_{a=1}^3 \hat U_{\beta a} \, \max_{(\Delta, t)\, \in\, {\rm cell}} {\cal T}_{an}(\Delta, t) .
+\label{eq:dw_final}
+\end{equation}
+If the state is constant, the measured power has the expectation (\ref{eq:dw_power}). Then
+$y^x_\beta$ is the denominator of (\ref{eq:dw_qx}), and the product $q^x_\beta y^x_\beta$ is the
+exact variance, up to the approximations of the tables.
+
+{\bf Which $q^x$.} $q^x_\beta(b)$ is computed from $W_F$ and $V_F$ of the current chunk $b$, for
+the elements of the $\gamma = 0$ tree below DM 207. All others use a fixed table, computed once
+for a typical state. The reason is in the following table. It gives $\ln(w\sigma)$ for wide
+kernels ($\ge 16$ ms), if $q^x$ is taken from another state: the 99.9\% quantile and the largest
+value over 21{,}448 real chunks.
+\begin{center}
+\small
+\begin{tabular}{lccccc}
+\toprule
+$q^x$ taken from & DM 0--3 & 6--13 & 26--52 & 104--207 & $> 207$ \\
+\midrule
+one fixed state & 0.40 / 0.44 & 0.29 / 0.36 & 0.18 / 0.29 & 0.04 / 0.08 & 0.02 / 0.05 \\
+up to 1 minute earlier & 0.13 / 0.35 & 0.08 / 0.25 & 0.04 / 0.15 & 0.015 / 0.09 & 0.008 / 0.06 \\
+the previous chunk & 0.017 / 0.34 & 0.010 / 0.25 & 0.005 / 0.10 & 0.002 / 0.01 & 0.001 / 0.008 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Positive values mean that $\sigma$ is underestimated, which is the dangerous direction
+(\S\ref{ssec:variance_map_setup}). So the fixed table is good to 5\% above DM 207, and not safe
+below.
+
+{\bf A lower limit for $q^x$.} Since Eq.\ (\ref{eq:dw_tables}) can be far too small when most of
+the band is masked, $q^x_\beta(b)$ should be replaced by half of its typical value (the fixed
+table) if it is smaller than that. In a check with 95 real states, $q^x_\beta$ was never that
+small, so the limit should cost nothing in normal operation. Without it, when 80--95\% of the band
+is masked, 0.35\% of the elements below DM 207 would get a meaningless weight, which can be much
+too large. The prototype of the simple version was tested {\em without} this limit. The version of
+\S\ref{ssec:dw_perblock} was tested with it.
+
+{\bf Why $q^x$ needs no lags.} $q^x$ is computed for the present state, but it multiplies power
+that was recorded earlier along the track. This is harmless for two reasons. Where $q^x$ depends
+on the state (DM below about 300), the track is shorter than 6 s, and $W_F$ changes by at most
+0.01 per chunk. At higher DM, where the track is long, $q^x$ hardly depends on the state. (The
+argument does not cover a sudden change of $V_F$; see the third row of the last table in
+\S\ref{ssec:dw_accuracy}.)
+
+{\bf The maximum over the cell.} The time and DM of an output vary within the cell, and with them
+the power along the track. The maximum is taken over the two DM edges of the cell, and over output
+times in steps of 128 samples from the start to the end of the cell, both included. (A cell has
+512 input samples.) It is taken for each term $a$ separately. Since $\hat U_{\beta a} \ge 0$, this
+is an upper bound on the maximum of the sum, and a tight one, because the three terms are nearly
+proportional.
+
+{\bf Where the weight is zero.} $w_\beta = 0$ if one of the following holds:
+\begin{itemize}
+\item {\em The track is not filled.} The lowest frequency of the subband is the last to arrive,
+  and its highest frequency was recorded a time $\Delta \, (1 - a_n / 2^{\hat r})$ before the
+  output time, where $a_n$ is the first tree-freq channel of subband $n$. The cell must start at
+  least this time, for its largest $\Delta$, plus $64 + 512$ samples (kernel length and a margin),
+  after the start of the stream. An incomplete track is dangerous, because the frequency fit does
+  not suppress it: $q^x$ would be too small.
+\item {\em The subband is dead.} $y^x_\beta$ is below $10^{-3}$ of its value for a flat band,
+  which has the mean power of the live channels in every channel.
+\end{itemize}
+
+\subsection{Input weights that jump: one $q$ per chunk}
+\label{ssec:dw_perblock}
+
+A possible future choice of input weight is $W_F = \Gamma_F / \sqrt{V_F}$, where $\Gamma_F$ is the
+fraction of good samples in the chunk. It gains 3.6\% in SNR (median over 28 pulsar fields), but
+it makes $W_F$ jump at chunk boundaries. A whole subband can then be alive in one chunk and dead
+in the next. The simple version is not safe in this case.
+
+{\bf What goes wrong.} Suppose that a subband is alive in chunk $b-1$ and dead in chunk $b$. An
+output in chunk $b$ still sums power from chunk $b-1$, so $y^x_\beta$ is large. But $q^x_\beta(b)$
+is computed from the state of chunk $b$. Its numerator and denominator are both nearly 0, so their
+ratio is meaningless. If it happens to be small, the weight is far too large. In a test on real
+data, weights came out up to 1000 times too large.
+
+{\bf The rule.} {\em Every measured power must be multiplied by a $q$ that was computed from the
+state of the chunk in which the power was recorded.} Then a dead chunk contributes nothing,
+whatever its $q$ is. More precisely, let $y_b$ be the part of $y^x_\beta$ that was recorded in
+chunk $b$, $q_b$ the value that we use, and $q_b^{\rm true}$ the right one. The relative error of
+the variance is
+\begin{equation}
+\frac{\sum_b y_b \, q_b}{\sum_b y_b \, q_b^{\rm true}} - 1
+\;=\; \frac{\sum_b \, (y_b \, q_b^{\rm true}) \, \big( q_b / q_b^{\rm true} - 1 \big)}{\sum_b
+  y_b \, q_b^{\rm true}} ,
+\end{equation}
+which is a weighted average of the relative errors of the $q_b$, and cannot exceed the largest of
+them. With a single $q$ for the whole sum there is no such bound.
+
+{\bf One $q$ per segment.} At a given output time, different parts of the subband come from
+different chunks. So $q$ must also be split in frequency. We use the 16 segments $i$ of
+\S\ref{ssec:dw_tables}. For fixed $W$ the variance is linear in $V$, hence it is the sum of the
+contributions of the noise in each segment, ${\rm Var}(u) = \sum_i {\rm Var}_i(u)$, and each
+contribution is $\ge 0$ by (\ref{eq:dw_square}). It is given by the same tables,
+\begin{equation}
+{\rm Var}_i(u_\alpha) \;=\; \sum_k \kappa_{\alpha k} \, \nu^{(i)}_k - \sum_{kk'} S_{\alpha,kk'}
+  \, Z^{(i)}_{kk'} ,
+\label{eq:dw_varc}
+\end{equation}
+\begin{equation}
+Z^{(i)}_{kk'} \;=\; Y_k^{(i)T} G^{-1} X_{k'} + X_k^T G^{-1} Y^{(i)}_{k'} - X_k^T G^{-1} B^{(i)}
+  G^{-1} X_{k'} ,
+\label{eq:dw_Zc}
+\end{equation}
+where $\nu^{(i)}$, $Y^{(i)}$ and $B^{(i)}$ are defined like $\nu$, $Y$ and $B$, with $v_F$
+replaced by $g_{iF} v_F$. $X$ and $G$ contain only $W$, and are not split. Let $y_i = \sum_F
+A_{\alpha F} \, g_{iF} \langle x_F^2 \rangle$ be the expected power of segment $i$. For the
+segments of subband $n$, define
+\begin{equation}
+q_{\alpha i} \;=\; \frac{{\rm Var}_i(u_\alpha)}{y_i} \;+\;
+\frac{\sum_{i' \notin n} {\rm Var}_{i'}(u_\alpha)}{\sum_{i' \in n} y_{i'}} .
+\label{eq:dw_qc}
+\end{equation}
+The second term is noise from {\em outside} the subband, which enters through the frequency fit.
+It is spread over the segments in proportion to their power. By construction, $\sum_{i \in n} y_i
+\, q_{\alpha i} = {\rm Var}(u_\alpha)$ if the state is constant. As before, $q_{\beta i} =
+\max_{\alpha \in \beta} q_{\alpha i}$. The weight is
+\begin{equation}
+w_\beta(t_c)^{-2} \;=\; s_\beta \max_{(\Delta, t)\, \in\, {\rm cell}} \; 2^{-c_n} \sum_{j \in n}
+\bigg[ \sum_{a=1}^3 \hat U_{\beta a} \, {\cal C}_{aj}(t_j) \bigg] \; q_{\beta, i(j)}\big( b(t_j)
+  \big) ,
+\hspace{1cm} t_j = t - \tau_j(\Delta) ,
+\label{eq:dw_perblock}
+\end{equation}
+where $i(j)$ is the segment that contains group $j$, and $b(t_j)$ is the chunk that contains the
+time $t_j$. Here ${\cal C}_{aj}$ must not be interpolated between time steps, since this would mix
+two chunks.
+
+{\bf A bound on the weights.} Two safeguards make a bound possible. First, $q_{\beta i}$ is not
+allowed below $\frac12 q^{\rm typ}_{\beta i}$, where $q^{\rm typ}$ is the fixed table for a
+typical state. Second, $w_\beta = 0$ if the summed power $Y_\beta$, which is Eq.\
+(\ref{eq:dw_perblock}) with $s = q = 1$, is below a fixed threshold $Y^{\rm min}_\beta$, a quarter
+of its typical value. Every $q$ in (\ref{eq:dw_perblock}) is then at least $\frac12 \min_i q^{\rm
+typ}_{\beta i}$, and what remains is at least $s_\beta Y^{\rm min}_\beta$. So
+\begin{equation}
+w_\beta \;\le\; \Big[ \, \tfrac12 \, s_\beta \, \min_{i \in n} q^{\rm typ}_{\beta i} \; Y^{\rm
+  min}_\beta \, \Big]^{-1/2}
+\label{eq:dw_wbound}
+\end{equation}
+for any data whatever. The bound is 2.9 times the typical weight in the median over $\beta$.
+
+{\bf Limits.} The derivation neglects that the fit window of a chunk reaches into the neighbouring
+chunks. If the variance of {\em all} channels jumps by a factor of 4 (10) at a chunk boundary,
+weights of wide kernels at DM 1--3 are up to 7\% (17\%) too large within about 100 samples of the
+boundary. Also, the steps of $t$ in the maximum must be fine at low DM (2 samples below DM 26, and
+8 below DM 414). Suppose that the upper part of a subband is alive in one chunk, and the lower
+part in the next. The track then has its full power only for a moment, and a coarse grid can miss
+it: with steps of 64 samples, weights were up to 39\% too large. As written, the prototype of this
+version is much too slow for real time.
+
+\subsection{Summary of the algorithm}
+\label{ssec:dw_summary}
+
+This is the simple version, Eq.\ (\ref{eq:dw_final}). The numbers are for CHIME with 16 subbands
+({\tt chime\_sb2\_et.yml}, 10 trees, $N_{\rm freq} = 16384$), chunks of 4096 samples, and
+weights-array cells of 16 tree DMs $\times$ 512 input samples. In the trees with $\gamma > 0$, the
+weights are computed for every 64 tree DMs, and repeated.
+
+{\bf Once per config:}
+\begin{center}
+\small
+\begin{tabular}{l l l}
+\toprule
+array & shape & definition \\
+\midrule
+$\Lambda_k(F)$, $\phi_F$ & $(144, N_{\rm freq})$ sparse; $(N_{\rm freq}, 14)$ & Eq.\
+  (\ref{eq:dw_Lambda}); \S\ref{ssec:dw_review} \\
+$\kappa$, $\kappa^0$ & $(680, 16, 144)$ each: (trial DM and subband, $p$, $k$) & Eqs.\
+  (\ref{eq:dw_kappa}), (\ref{eq:dw_nux}) \\
+$S$ & $(680, 16, 10440)$: (same, same, pair $k \le k'$) & Eq.\ (\ref{eq:dw_S}) \\
+$g_{jF} E_a(F)$ & $(3, 256, N_{\rm freq})$ sparse & Eqs.\ (\ref{eq:dw_lowrank}),
+  (\ref{eq:dw_group_power}) \\
+$\hat U_{\beta a}$ & (coarse DM, $N$, $P$, 3) per tree; $(2048, 16, 16, 3)$ for $\gamma = 0$ &
+  Eq.\ (\ref{eq:dw_y}) \\
+$s_\beta$, fixed $q^x_\beta$ & (coarse DM, $N$, $P$) per tree & Eqs.\ (\ref{eq:dw_s}),
+  (\ref{eq:dw_qx}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+The 680 trials are those of the $\gamma = 0$ tree below DM 207. The tables $\kappa$ and $S$ need
+the vectors $L_{Ft}$, one trial at a time, which are known in closed form from the lags of tree
+dedispersion. By Proposition 1 of \S\ref{sec:tree_restrictions}, the outputs of an early-trigger
+tree are also outputs of its parent tree, so it needs no $q^x$ table of its own.
+
+{\bf Once per chunk and beam:}
+\begin{center}
+\small
+\begin{tabular}{l l r}
+\toprule
+step & output shape & multiply-adds \\
+\midrule
+1. power ${\cal P}_F(\bar t)$ of $x$ & $(N_{\rm freq}, 32)$ & $7 \times 10^7$ \\
+2. group power ${\cal C}_{aj}(\bar t)$, into the ring buffer & $(3, 256, 32)$ & $2 \times 10^6$ \\
+3. state: $G$, $B$, $X_k$, $Y_k$, $\nu_k$, $\nu^x_k$, then $Z_{kk'}$ & $(144)$, $(144)$,
+  $(10440)$ & $\sim 10^7$ \\
+4. $q^x$ at the trials, Eq.\ (\ref{eq:dw_qx}) & $(680, 16)$ & $1 \times 10^8$ \\
+5. $q^x_\beta$: interpolation, maximum over the cell, lower limit & $(256, 16, 16)$ & $\sim
+  10^6$ \\
+6. sums along the track ${\cal T}_{an}(\Delta, t)$, all trees & (3, DM edges, 33, $N$) per tree
+  & $1 \times 10^8$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+{\bf Once per element of the weights array:} the maximum over the cell for each of the 3 terms, 3
+multiply-adds, the factor $s_\beta q^x_\beta$, and one inverse square root. There are $5.5 \times
+10^6$ elements to compute per beam and chunk.
+
+{\bf Measured cost} (prototype, one L40S GPU, per beam and 4-s chunk): 0.35 ms for step 1, which
+is a separate pass over $x$ that the gridding kernel could absorb; 0.04 ms for step 2; 0.12 ms for
+steps 3--4; 0.38 ms for step 6 and the weights themselves. (Step 5 was not timed separately.) The
+total of 0.9 ms is 4.4\% of the GPU for 200 beams. The ring buffer takes 6.6 MB per beam.
+
+\subsection{Accuracy}
+\label{ssec:dw_accuracy}
+
+{\bf Exact formula and tables} (constant state, relative to ${\rm Var}(u)$ unless stated
+otherwise):
+\begin{center}
+\small
+\begin{tabular}{p{0.60\textwidth} p{0.33\textwidth}}
+\toprule
+check & result \\
+\midrule
+Eq.\ (\ref{eq:dw_T123}) in float32, against ${\cal O}^T L$ in float64 by an independent code; DM
+  0.05--33 &
+  $10^{-4}$ or better ($10^{-3}$ where $q = 4 \times 10^{-4}$) \\
+Eq.\ (\ref{eq:dw_T123}), with $W_{F}$ drifting at the largest speed that pirate allows, instead
+  of constant $W_F$ &
+  $q$ changes by $< 2 \times 10^{-4}$ \\
+Eq.\ (\ref{eq:dw_T123}), against simulated noise with real masks, sent through {\tt
+  MaskFillingJointDetrender} and the GPU dedisperser; 50 trials &
+  mean $-0.01\%$, rms 0.15\% (simulation error 0.09\%) \\
+Eq.\ (\ref{eq:dw_tables}), against the same simulation, all 63{,}488 weights-array elements of a
+  config with 4 subbands &
+  rms 0.1--0.6\%, depending on DM; up to 3\% below DM 3 \\
+Eq.\ (\ref{eq:dw_tables}), against Eq.\ (\ref{eq:dw_T123}), 16 subbands, 6 real states: error of
+  $\sigma$ for single outputs, at the DMs of the tables &
+  rms 0.3\% above DM 3 (range $-2$ to $+4\%$); rms 0.9\% below DM 3 (range $-17$ to $+3\%$) \\
+the same, between the DMs of the tables, 4 states with $W_F = 1/\sqrt{V_F}$ &
+  rms $\le 0.8\%$ above DM 4; up to 2.5\% at DM 0.5--2.5 \\
+$s_\beta$, against the measured variance of 13 real beams, above DM 13: error of $\sigma$ & mean
+  $+0.6\%$, rms 0.4\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent
+\begin{minipage}{\textwidth}   % keeps the heading with its table
+{\bf Sum along the track} (no detrender; error of $y$):
+\begin{center}
+\small
+\begin{tabular}{p{0.60\textwidth} p{0.33\textwidth}}
+\toprule
+check & result \\
+\midrule
+3 terms, 128 groups, steps of 512 samples, against the exact $\bar A$ and exact lags, for the
+  variances of a real CHIME beam, 4 subbands &
+  rms 0.2\% ($p = 0$), 0.06\% ($p \ge 4$); worst 1.0\% \\
+the same for synthetic data with blocks of channels that switch on and off, 16 subbands & rms
+  0.3\%; worst 6\% \\
+the same for CHORD (25 subbands) & rms 0.3--0.7\%; worst 9\% \\
+measured against predicted variance in an RFI-heavy beam, $p = 0$, at a delay of 197 s: scatter
+  between chunks &
+  5.6\% with $V_F$ at the output time, 1.1\% with lags (statistical limit: 0.9\%) \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}
+
+\medskip
+{\bf The weights} (the table gives $\ln(w\sigma)$, which should be 0; positive values are
+dangerous):
+\begin{center}
+\small
+\begin{tabular}{p{0.60\textwidth} p{0.33\textwidth}}
+\toprule
+check & result \\
+\midrule
+simple version, against the exact variance of single trials ($\gamma = 0$ tree, 850 trials
+  $\times$ 16 kernels), for real $W_F$ and $V_F$, and for subbands whose $W_F$ ramps to or from
+  0,
+  or is constant at 3--50\% of its normal value & 99\% below 0.044, largest 0.056 \\
+the same, with $V_F$ raised by factors of 3--100 in a band of 5--60 MHz & up to 0.13 below DM
+  13, 0.04 above \\
+simple version, power of all channels doubles within a chunk (simulation) & up to 0.26 below DM
+  3, 0.13 at DM 10--47 \\
+simple version, on 12.5 beam-hours of real data, through the server's dedispersion kernel & no
+  false event due to a wrong weight \\
+version with one $q$ per chunk, 960 trials, with a random mask in every chunk & 99.9\% below
+  0.015, largest 0.025 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The simple version is on the safe side ($\ln(w\sigma) < 0$) for most outputs at low DM, because
+one weight covers a cell in which $\sigma$ varies.
+
+{\bf Not tested.} CHORD needs its own tables $\kappa$, $S$ and $s$. They were not built, and CHORD
+has no final detrender configuration yet. The real data come from two dates.

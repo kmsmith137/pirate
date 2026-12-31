@@ -346,8 +346,8 @@ of the last detrender and `BonsaiMaskFiller` together, in [`configs/chimefrb/pip
 other two fake-bonsai pipelines the detrender runs first and noise is then put under the mask. That noise has not gone
 through the detrender, so the variance of a dedispersed sum depends on how much of it is masked. The
 new class combines the two steps, in three spline fits, so that the mask leaves no trace in the variance. The class
-docstring describes the fits, and a known limit. `notes/detrending.tex` has the theory, and the test of the numpy
-reference `ReferenceMaskFillingJointDetrender` checks it by computing covariances exactly.
+docstring describes the fits, and a known limit. `notes/tex_sections/detrending_implementation.tex`
+has the theory, and the test of the numpy reference `ReferenceMaskFillingJointDetrender` checks it by computing covariances exactly.
 
 **Transforms with a joint spline fit.** `MaskFillingJointDetrender` is a subclass of `JointFitTransform`, the base class of all
 transforms that fit splines in time and in frequency together. (Another one is `JointDetrender`, which just subtracts the
@@ -510,8 +510,8 @@ it tends to E[m]^(-1/2) whatever the (constant) record.
 
 **The cautious pipeline.** The pipeline [`configs/chimefrb/pipeline_cautious.yml`](../configs/chimefrb/pipeline_cautious.yml) has none of the pieces of the last few
 paragraphs, except `ChimeDedisperser`. In place of a mask filler and `BonsaiSnrmapWeights`, it has three transforms that are not
-ports. The theory is in `notes/detrending.tex`, section "Introduction", and in `notes/variance_map.tex`, section "Variance map
-part 2: including a detrender".
+ports. The theory is in `notes/tex_sections/introduction.tex` and
+`notes/tex_sections/cautious_variance_map.tex`.
 
   - `CautiousVarianceEstimator` (C++) estimates the noise variance of every channel: a joint spline fit removes the baseline,
     and bonsai's running mean averages the squares of what is left, over 3.4 s of good samples. It leaves the
@@ -534,7 +534,7 @@ treats the chunk and its postpadding as fully masked, and clears the RFI mask.
 **The aspirational pipeline.** The pipeline [`configs/chimefrb/pipeline_aspirational.yml`](../configs/chimefrb/pipeline_aspirational.yml) also predicts the
 weights, but it doesn't bring the channels to a variance of its own choice. Each channel is weighted by the inverse of its noise
 variance, which may jump from one moment to the next, and masked samples are 0. Again, there are three transforms that are not
-ports. The theory is in `notes/detrending.tex`, section "Introduction".
+ports. The theory is in `notes/tex_sections/introduction.tex`.
 
   - `AspirationalVarianceEstimator` (C++) estimates the noise variance V of every channel, every 32 samples, from the raw data
     within 0.8 s. It creates the globals `V` and `W`. The weight W is 1/V times a power of the frequency, or 0 where V is not

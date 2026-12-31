@@ -3,7 +3,7 @@
 The variance map A of a DedispersionTree is defined by ``y_alpha = sum_F A[alpha,F] v_F``,
 where ``v_F`` is the input variance of frequency channel F and ``y_alpha`` is the variance of
 peak-finding output element alpha. Writing the dedisperser's linear operator as
-``L[alpha t, F t']``, notes/variance_map.tex shows that
+``L[alpha t, F t']``, notes/tex_sections/variance_map_brute_force.tex shows that
 
     A[alpha,F] = sum_{t'} L[alpha t, F t']^2 = sum_c sum_t (L e^{(F,t_c)})_alpha[t]^2
 
@@ -106,7 +106,7 @@ class _SweepGeometry:
                                ' DedispersionConfig before building the plan')
 
         # Per-tree geometry. 'gamma' is the input time-downsampling exponent of the tree, and
-        # 'ddspread' is Delta_dd from notes/variance_map.tex: the largest full-band delay
+        # 'ddspread' is Delta_dd from notes/tex_sections/variance_map_brute_force.tex: the largest full-band delay
         # searched by the tree, in downsampled samples. (Per-subband lags do not add to this
         # -- the output time index is the arrival time extrapolated to the bottom of the
         # tree's own band, i.e. to its lowest radio frequency, which is its highest tree-freq
@@ -154,7 +154,7 @@ class _SweepGeometry:
             self.tree_D.append(1 << (r - R))
             self.tree_nalpha.append(self.tree_D[-1] * int(fs.M) * int(t.nprofiles))
             self.tree_nt_ds.append(int(t.nt_ds))
-            # Eq. (bf_ntime) of notes/variance_map.tex, generalized to a stream shared by all
+            # Eq. (bf_ntime) of notes/tex_sections/variance_map_brute_force.tex, generalized to a stream shared by all
             # trees: the one-hot sits at t0 = c with 0 <= c < 2^gamma_max (the polyphase
             # offset that _CpuSweep.run_pass() accepts), and this tree spreads the response
             # over (Delta_dd + 2*Wmax) downsampled samples, i.e. 2^gamma times as many input

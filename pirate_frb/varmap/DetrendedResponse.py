@@ -11,8 +11,7 @@ There are two ways to get the A_F, and both start from the arrays of this class:
   ExactDetrendedRows.py      a few outputs, exactly
   DetrendedVarianceMap.py    all outputs, approximately, in a few seconds
 
-Notation and derivation: notes/variance_map.tex, section "Variance map part 2: including a
-detrender", called "the notes" in these three files.
+Notation and derivation: notes/tex_sections/cautious_variance_map.tex, called "the notes" in these three files.
 """
 
 import numpy as np
@@ -27,8 +26,8 @@ def lag_function(r, f, delta):
     """The lag L_r(f, delta) at which rank-r tree dedispersion with delay 'delta' reads tree-freq channel f.
 
     Both arguments are integers or integer arrays, 0 <= f, delta < 2^r. The lag is ``delta`` at
-    f = 0 (the highest frequency), and 0 at f = 2^r - 1. This is Lemma 2 of the appendix
-    "Monotonicity of the variance map in the DM bits" of the notes.
+    f = 0 (the highest frequency), and 0 at f = 2^r - 1. This is Lemma 2 of
+    notes/tex_sections/variance_map_monotonicity.tex.
     """
     return sum((1 - ((f >> (r-1-m)) & 1)) * ((delta >> (m+1)) + ((delta >> m) & 1)) for m in range(r))
 

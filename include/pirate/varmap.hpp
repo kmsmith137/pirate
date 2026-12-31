@@ -18,8 +18,8 @@ namespace pirate {
 #endif
 
 
-// C++ port of (a subset of) pirate_frb/varmap/. See those files and notes/variance_map.tex,
-// section "Variance map part 1: detrender-free case", for the math.
+// C++ port of (a subset of) pirate_frb/varmap/. See those files and
+// notes/tex_sections/variance_map.tex for the math.
 //
 // Contents, in dependency order:
 //
@@ -197,8 +197,7 @@ struct PfVarianceConvolver
 //
 //     y_alpha = sum_F A[alpha, F] v_F,
 //
-// where A is the tree's variance map (notes/variance_map.tex, section "Variance map part 1:
-// detrender-free case"), v_F is the noise variance of input channel F, and y_alpha is the variance
+// where A is the tree's variance map (notes/tex_sections/variance_map.tex), v_F is the noise variance of input channel F, and y_alpha is the variance
 // of peak-finding output alpha. It is the A v route through pirate_frb/varmap/detrender_free.py;
 // see that file's module docstring for the algorithm.
 //
@@ -230,8 +229,8 @@ public:
     //    sbits = bit n set iff subband n is served by this term
     //    dbits = the delay-bit mask, IN THE LEVEL-r LABELLING (see emit())
     //
-    // The split is chosen so the key fits a uint64_t: N <= 42 subbands (notes/dedispersion.tex,
-    // section "Subbanded dedispersion", at R <= constants::max_peak_finding_rank == 4) and
+    // The split is chosen so the key fits a uint64_t: N <= 42 subbands 
+    // (notes/tex_sections/dedispersion_theory.tex, section "Subbanded dedispersion", at R <= constants::max_peak_finding_rank == 4) and
     // r <= 16 (constants::max_tree_rank), so 42 + 16 < 64. The constructor asserts both bounds up
     // front, because raising either would silently corrupt keys rather than fail.
     static constexpr int sbits_width = 42;
@@ -376,9 +375,8 @@ extern ksgpu::Array<double> coarse_grain_vector(const DedispersionTree &tree,
 //
 // 'per_primary' is one flat, length-nalpha array per primary tree, in gamma order.
 //
-// THE CHILD TREES COME FROM PROPOSITION 1 of the appendix "Variance maps of a config's trees are
-// row-restrictions of one another" in notes/variance_map.tex: an early-trigger tree's map is a
-// subset of its parent's ROWS, and row selection commutes with A @ v, so its result is the
+// THE CHILD TREES COME FROM PROPOSITION 1 of notes/tex_sections/variance_map_tree_restrictions.tex:
+// an early-trigger tree's map is a subset of its parent's ROWS, and row selection commutes with A @ v, so its result is the
 // corresponding subset of the parent's. Nothing here assumes anything about the upstream chain, so
 // unlike Proposition 2 this holds with a detrender too.
 //
@@ -401,13 +399,12 @@ expand_fine_vectors(const DedispersionPlan &plan,
 // Returns a length-ntrees vector of (2^(r-R), M, P) arrays INDEXED BY ITREE, each in its own tree's
 // geometry: y_alpha = sum_F A[alpha, F] v_F, as at the top of this section. The python counterpart
 // is VarianceMap(config, coarse=False).apply(v). The other trees come from the base tree by the
-// two propositions of notes/variance_map.tex, appendix "Variance maps of a config's trees are
-// row-restrictions of one another".
+// two propositions of notes/tex_sections/variance_map_tree_restrictions.tex.
 //
 // THE NO-DETRENDER HYPOTHESIS IS LOAD-BEARING. The step from the base tree to the other PRIMARY
 // trees is Proposition 2, which is FALSE with a detrender in front: the variances can then be wrong
-// by 10% or more (notes/variance_map.tex, section "Every tree, at either granularity, as rows of the
-// base tree's map"). So don't use this function if there is a detrender.
+// by 10% or more (notes/tex_sections/variance_map.tex, section "Every tree, at either
+// granularity, as rows of the base tree's map"). So don't use this function if there is a detrender.
 extern std::vector<ksgpu::Array<double>>
 compute_detrender_free_varfine(const DedispersionPlan &plan,
                                const ksgpu::Array<double> &freq_variances);
@@ -427,7 +424,7 @@ compute_detrender_free_varfine(const DedispersionPlan &plan,
 //
 // The python counterpart is VarianceMap(config, coarse=True).apply(v), which selects each
 // element's first row instead of taking the max; with no detrender and v >= 0 the two agree
-// (notes/variance_map.tex, appendix "Monotonicity of the variance map in the DM bits").
+// (notes/tex_sections/variance_map_monotonicity.tex).
 extern std::vector<ksgpu::Array<double>>
 compute_detrender_free_varcoarse(const DedispersionPlan &plan,
                                  const ksgpu::Array<double> &freq_variances);

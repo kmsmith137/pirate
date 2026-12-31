@@ -17,7 +17,8 @@ namespace chimefrb {
 // which an earlier transform has created as a global (for example AspirationalVarianceEstimator).
 //
 // The python docstring (in src_pybind11/pirate_pybind11_chimefrb.cpp) describes the class. JointFitTransform has what is not
-// specific to it. The numpy reference pirate_frb.chimefrb.ReferenceJointDetrender defines the operation. Theory: notes/detrending.tex.
+// specific to it. The numpy reference pirate_frb.chimefrb.ReferenceJointDetrender defines the operation. Theory:
+// notes/tex_sections/detrending_implementation.tex.
 
 struct JointDetrender : public JointFitTransform
 {

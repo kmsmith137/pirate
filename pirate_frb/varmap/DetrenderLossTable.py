@@ -15,7 +15,7 @@ variance (averaged over the position of the output in the detrender's chunk)
   phi_F     the frequency splines, a vector for each channel
   G, B      sum_F W_F phi_F phi_F^T,  sum_F v_F phi_F phi_F^T:  small matrices
   Xi_FF'    overlap of the output's responses to the channels F and F', after the time fit. It does not depend on
-            the noise or on the weights. See notes/variance_map.tex, Eq. (lr_xi), here with the factor 2^(-c_n).
+            the noise or on the weights. See notes/tex_sections/cautious_variance_map.tex, Eq. (lr_xi), here with the factor 2^(-c_n).
 
 The first sum is what the time fit leaves, and the second is what the frequency fit takes away.
 

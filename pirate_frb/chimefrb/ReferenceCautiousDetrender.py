@@ -20,7 +20,7 @@ class ReferenceCautiousDetrender(ReferenceJointFitTransform):
     **Below the floor,** where V < Nhat, the variance of the scaled data is not ``N_out``. It is ``N_out V/Nhat`` at a masked
     sample, and ``N_out (V/Nhat + 2 P (1 - V/Nhat))`` at a good one. P is the leverage of the sample in the fit, between 0
     and 1: about (number of modes) / (number of samples) in ordinary data, and nearly 1 if only a few samples of the
-    channel are good. See notes/detrending.tex, "A regularized noise model", Proposition R.
+    channel are good. See notes/tex_sections/detrending_projection.tex, Proposition R.
 
     **Persistent state**, besides the lookback. On the last ``nt_node`` samples of the chunk: ``V``; and ``scale``, the factor a of
     :meth:`output_variance`. The factor itself is kept, since Vbar, and so Nhat, changes from chunk to chunk, but a sample must be

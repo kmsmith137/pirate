@@ -1,8 +1,8 @@
 """The analytic variance map of a DedispersionConfig's base tree, with no detrender.
 
 The base tree is the one with (primary_tree_index, early_trigger_level) == (0, 0). With no
-detrender every other tree's map is a subset of the base tree's ROWS (notes/variance_map.tex,
-appendix "Variance maps of a config's trees are row-restrictions of one another"), so the base
+detrender every other tree's map is a subset of the base tree's ROWS 
+(notes/tex_sections/variance_map_tree_restrictions.tex), so the base
 tree's map determines them all; VarianceMap (VarianceMap.py) does that bookkeeping. This file
 computes the base tree's map -- no dedisperser run and no GPU -- in the form class SdPlan
 stores it.
@@ -49,8 +49,8 @@ from ..utils import atomic_print
 
 
 # The sdbits key is (dbits << _SBITS_WIDTH) | sbits. The split is chosen so the key would
-# still fit a uint64 in a future C++ port: N <= 42 subbands (notes/dedispersion.tex, section
-# "Subbanded dedispersion", at R <= constants::max_peak_finding_rank == 4) and r <= 16
+# still fit a uint64 in a future C++ port: N <= 42 subbands 
+# (notes/tex_sections/dedispersion_theory.tex, section "Subbanded dedispersion", at R <= constants::max_peak_finding_rank == 4) and r <= 16
 # (constants::max_tree_rank), so 42 + 16 < 64. SdPlan asserts both bounds up front, because
 # raising either would silently corrupt keys rather than fail.
 _SBITS_WIDTH = 42
@@ -278,7 +278,7 @@ class SdPlan:
         # Case 1 (aligned): I_n is a node of the toplevel tree at level c, so ordinary aligned
         # iteration reproduces the subband's merges. Case 2 (half-aligned, l > 0 and odd
         # index): I_n starts at an odd multiple of 2^(c-1) and is NOT a node of the tree. See
-        # notes/dedispersion.tex, section "Subbanded dedispersion".
+        # notes/tex_sections/dedispersion_theory.tex, section "Subbanded dedispersion".
         self.case1 = (flo & ((1 << self.lev) - 1)) == 0
 
         # Exact: I_hi - I_lo = 2^c, and the only branch that reads I_mid has l >= 1 hence
@@ -539,8 +539,8 @@ class SdPlan:
             # iteration would merge the lower block with its (absent) left neighbour and the
             # upper with its (absent) right one, producing two tiles that never combine the
             # way the dedisperser combines them. Indexing the pair off the midpoint is the
-            # same pair as the "2f+1, 2f+2" of notes/dedispersion.tex Case 2, without needing
-            # that section's 'f' convention. Both halves are present by the definition of
+            # same pair as the "2f+1, 2f+2" of Case 2 in
+            # notes/tex_sections/dedispersion_theory.tex, without needing that section's 'f' convention. Both halves are present by the definition of
             # "straddle", which the default allow_none=False makes an implicit assertion.
             ublk = int(self.I_mid[n]) >> (cc - 1)
             lower = tri.get_singleton(ublk - 1)

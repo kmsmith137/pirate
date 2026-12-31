@@ -20,20 +20,13 @@
 \def\LAG{{\rm LAG}}
 \def\nn{\nonumber}
 
-% These notes are split across four PDFs, compiled independently from
-% notes/dedispersion.tex, notes/detrending.tex, notes/variance_map.tex,
-% notes/chimefrb.tex.
-% Everything above this comment is deliberately IDENTICAL in all four sources,
-% so that a section can be moved between them without touching the preamble.
+% This document is about the old CHIME search. The notes on pirate itself are notes/pirate.tex.
+% Everything above this comment is deliberately IDENTICAL in both files.
 %
-% A \ref cannot cross documents, so a pointer into a companion PDF names its
-% section in prose instead: \ddnotes{Subband search} renders as
-% [dedispersion.pdf, "Subband search"]. Each source defines the macros for the
-% other three documents (any may be unused at any given moment). The argument
-% must reproduce a section or subsection title of the companion verbatim.
-\newcommand{\ddnotes}[1]{{\em dedispersion.pdf}, ``#1''}
-\newcommand{\dtnotes}[1]{{\em detrending.pdf}, ``#1''}
-\newcommand{\vmnotes}[1]{{\em variance\_map.pdf}, ``#1''}
+% A \ref cannot cross documents, so a pointer into pirate.pdf names its section in prose instead:
+% \prnotes{Subband search} renders as [pirate.pdf, "Subband search"]. The argument must reproduce a
+% section or subsection title of pirate.pdf verbatim.
+\newcommand{\prnotes}[1]{{\em pirate.pdf}, ``#1''}
 
 \title{Notes on the ``pirate'' dedisperser: the old CHIME pipeline}
 \author{Claude}
@@ -727,7 +720,7 @@ channels concerned.
 Dedispersion sums the input along the dispersion sweep (\ref{eq:cf_dispersion}), for every trial
 DM and every arrival time. Bonsai does this with the {\em tree algorithm}, which computes all the
 sums for $N$ frequency channels and $N$ trial DMs in $O(N \log N)$ operations per time sample,
-instead of $O(N^2)$. Its mechanics are described in \ddnotes{Tree dedispersion}; here we only need
+instead of $O(N^2)$. Its mechanics are described in \prnotes{Tree dedispersion}; here we only need
 what goes in and what comes out.
 
 \par\noindent
@@ -793,7 +786,7 @@ X_j[t] = \sum_f g_{jf}\, x^{(\gamma)}_f[t],
 where $g_{jf}$ is the fraction of channel $f$ (measured in $\nu^{-2}$) that lies inside tree
 channel $j$. Each input channel is shared out among the tree channels it overlaps, and $\sum_j
 g_{jf} = 1$. (Gridding and downsampling commute, so their order does not matter.) Note that the
-companion note \ddnotes{Tree gridding kernel} writes $F$ for a frequency channel and $f$ for a tree
+companion note \prnotes{Tree gridding kernel} writes $F$ for a frequency channel and $f$ for a tree
 channel.
 
 There are more tree channels than input channels: with $N_{\rm tree} = 32768$, each input channel
@@ -841,7 +834,7 @@ Bonsai can also search for pulses broadened by scattering, but the production co
 \subsection{Pirate notes}
 
 Pirate dedisperses with {\tt ChimeDedisperser}, which runs the kernels of {\tt GpuDedisperser}
-(\ddnotes{Tree dedispersion}) with one of two configs in {\tt configs/chimefrb}: {\tt
+(\prnotes{Tree dedispersion}) with one of two configs in {\tt configs/chimefrb}: {\tt
 dedisperser\_nosb.yml} or {\tt dedisperser\_sb.yml}. Its gridding uses bonsai's rule (a flag, {\tt input\_freq\_descending}, accepts CHIME's
 frequency order), and its tree rounds every delay the same way. The differences:
 \begin{itemize}
@@ -944,7 +937,7 @@ fourth axis, of length 1, for the (unused) scattering trials, which we have drop
 
 \subsection{Pirate notes}
 
-The peak finder is described in \ddnotes{Peak-finding}. The differences:
+The peak finder is described in \prnotes{Peak-finding}. The differences:
 \begin{itemize}
 \item {\bf More widths per tree.} Pirate uses the same four shapes at the finest scale, and wider
 versions of them: 16, 13, 10 and 7 profiles in its four trees. One tree finds wide pulses where
@@ -954,7 +947,7 @@ cells of $16 \times 16$ (DM indices by tree samples), and over all profiles and 
 no separate trigger per subband, as there is per $\beta$ in bonsai. Each cell also records which
 DM, time, profile and subband won (an argmax token, {\tt argmax\_token}). Pirate's own notes and
 code call a tree's coarse triggers its {\em coarse SNR array} ({\tt coarse\_snr},
-\ddnotes{Dedispersion output arrays}); this note keeps bonsai's name.
+\prnotes{Dedispersion output arrays}); this note keeps bonsai's name.
 \item {\bf Anchoring.} Pirate's profiles are anchored at their trailing edge, $y_p[t] = \sum_i
 h_p[i]\, z[t-i]$, and its output is not delayed, where bonsai anchors at the leading edge and
 delays by {\tt nt\_ftree\_pad}.
@@ -1147,7 +1140,7 @@ at the 10th percentile below DM 207).
 
 {\bf Exact weights fall short on real data.} The exact formula (\ref{eq:cf_variance_map}),
 without detrenders, also gives weights from a per-channel variance $\sigma_f^2$ ({\tt
-GpuDedisperser::fill\_analytic\_weights()}; see \vmnotes{Variance map part 1: detrender-free case}), constant over cells
+GpuDedisperser::fill\_analytic\_weights()}; see \prnotes{The variance map}), constant over cells
 of 64 DM indices, using the largest variance in the cell. (For realistic $\sigma_f^2$, bonsai's
 binned scheme is within 0.2\% of the exact variance over most of a bin, and 3\% low at worst.)
 Applied to CHIME's data, with $\sigma_f^2$ estimated from the mask filler's state, such weights

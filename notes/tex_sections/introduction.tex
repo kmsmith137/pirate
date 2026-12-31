@@ -1,0 +1,452 @@
+% A section of notes/pirate.tex, which says what each section is about, and when to read it.
+
+\section{Introduction}
+\label{sec:pipeline}
+
+\subsection{Pipeline diagram}
+
+The real-time pipeline is currently in a state of experimentation.
+We have a few different prototype pipelines exploring different ideas:
+\begin{itemize}
+\item The {\tt fake-bonsai} pipeline, which is intended to be as similar as possible to the CHIME/bonsai
+ code written in 2018, within differences imposed by the old/new code (e.g.\ {\tt bonsai} uses trial spectral
+ indices, whereas {\tt pirate} uses a subbanded search).
+\item The {\tt cautious} pipeline, which applies smoothing operations to the data (in the ``final detrend'' stage 
+ in Fig.\ \ref{fig:pipeline}) in order to make snrmap weight estimation more robust.
+\item The {\tt aspirational} pipeline, which filters the data in a way which is in principle more optimal,
+ but may make snrmap weight estimation more approximate and/or unreliable.
+\end{itemize}
+The general sequence of steps is pinned down pretty well (Fig.~\ref{fig:pipeline}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    sbox/.style={draw, thick, rounded corners, align=center, text width=5.7cm, inner sep=5pt, font=\small},
+    arr/.style={-{Stealth}, thick},
+    lab/.style={font=\small, align=center, inner sep=3pt}
+]
+\node (in) at (0,1.7) {\small raw intensity $I_{ft}$};
+\node[sbox] (rfi) at (0,0) {{\bf RFI removal}\\[2pt] Computes mask $M_{\bar f t}$};
+\node[sbox] (var) at (0,-2.2) {{\bf Variance estimation}\\[2pt] Computes varest arrays $V_{f\bar t}$, $W_{f\bar t}$, $\cdots$};
+\node[sbox] (det) at (-4.0,-5.4) {{\bf Final detrend}\\[2pt] Computes detrended intensity $x_{ft}$};
+\node[sbox] (wt) at (4.0,-5.4) {{\bf Snrmap weights}\\[2pt] Computes weights $w_{\beta\bar t}$};
+\node[sbox] (dd) at (0,-8.5) {{\bf Dedispersion}\\[2pt] Computes snrmap $y_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
+\node[sbox] (grp) at (0,-10.8) {{\bf Grouping}\\[2pt] Computes list of events};
+\draw[arr] (in) -- (rfi);
+\draw[arr] (rfi) -- node[right,lab]{$I_{ft}$, $M_{\bar f t}$} (var);
+\draw[arr] ([xshift=-10mm]var.south) -- ++(0,-0.8) -| node[pos=0.5,above left,lab]{$I_{ft}$, $M_{\bar f t}$, $V_{f\bar t}$, $W_{f\bar t}$, $\cdots$} (det.north);
+\draw[arr] ([xshift=10mm]var.south) -- ++(0,-0.8) -| node[pos=0.5,above right,lab]{$M_{\bar f t}$, $V_{f\bar t}$, $W_{f\bar t}$, $\cdots$} (wt.north);
+\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{ft}$} (dd.west);
+\draw[arr] (wt.south) |- node[pos=0.25,right,lab]{$w_{\beta\bar t}$} (dd.east);
+\draw[arr, dashed] (dd.north) |- node[pos=0.25,left,lab,font=\footnotesize]{output variances,\\ previous chunk?} (wt.west);
+\draw[arr] (dd) -- node[right,lab]{$y_{\bar d\bar t}$, $\Theta_{\bar d\bar t}$} (grp);
+\end{tikzpicture}
+\caption{The stages of the real-time pipeline, for one beam. Arrows show the arrays that flow from one stage to the next.
+The dashed arrow is only present in some prototype pipelines.}
+\label{fig:pipeline}
+\end{figure}
+
+\clearpage
+
+\subsection{Overview of each stage}
+
+\par\noindent
+{\bf RFI removal.} 
+
+\begin{itemize}
+
+\item
+Starting from the raw intensity $I_{ft}$, compute a boolean RFI mask $M_{\bar f t}$.
+The RFI mask is downsampled in frequency, relative to the intensity (e.g.\ in CHIME we use $N_{\rm freq}=16384$
+for $I_{ft}$ and $N_{\rm freq}=1024$ for $M_{\bar f t}$).
+
+\end{itemize}
+
+\par\noindent
+{\bf Variance estimation and ``varest'' arrays.} 
+
+\begin{itemize}
+
+\item
+Starting from $I_{ft}$ and $M_{\bar f t}$, we estimate the variance
+$V_{f \bar t}$. The $V$ array is downsampled in time, relative to the intensity (currently by a factor 32).
+The 32-sample time bin in which $V$ is constant is called a ``vbin''.
+
+\item
+The output of this step consists of one or more ``varest'' arrays.
+We define a varest array to be any array which has shape $(N_{\rm freq}, N_{\rm time}/32)$.
+The details of the varest arrays depend on the specific pipeline.
+For example, a pipeline may emit $V,W$, where $W$ is a ``data weights'' array which will be applied
+to the intensity $I_{ft}$ before dedispersion.
+
+\item
+This step is more complicated than it sounds! Some issues to think about include the following.
+Should we try to weight channels by inverse variance (more optimal) or not (more robust to dead channels)?
+How should we handle vbins where the variance estimate is unreliable (too much RFI masking or dead channel detected)?
+(One approach is to set $W=0$ for the vbin, which we refer to as ``zero-weighting'', since we try to reserve
+the term  ``masking'' to refer to the RFI mask.)
+Zero-weighting is critical if we're inverse variance weighting.
+Must $V$ and $W$ be slowly varying in time?
+
+\end{itemize}
+
+\par\noindent
+{\bf Final detrend.}
+
+\begin{itemize}
+
+\item
+We go back to the original raw intensity data $I_{ft}$ and apply a detrending operation that depends
+on the mask $M_{\bar f t}$ and the weights $W_{f \bar t}$. Here there are a few possibilities, which
+we write in the notation of \S\ref{sec:proj}. (Briefly, the operator $D_X$ subtracts a smooth baseline, obtained from a
+least-squares fit with weights $X$. The baseline is a sum of smooth functions of time and smooth functions of frequency. In
+$D_X^{(t)}$ or $D_X^{(f)}$, only one of the two is fitted.) 
+
+\item
+The simplest choice is just the joint detrender:
+\begin{equation}
+x = MW D_{MW} I
+\end{equation}
+
+\item
+Another possibility is to detrend in time, then detrend in frequency, without doing the full-blown joint fit.
+\begin{equation}
+x = MW D_{MW}^{(f)} D_{MW}^{(t)} I
+\end{equation}
+The joint fit $X D_X$ removes every baseline exactly, but it needs an iterative solver,
+which can fail to converge. The sequential fit $X D_X^{(f)} D_X^{(t)}$ needs no iteration. The two are equal if $X$ is
+separable, $X_{ft} = u_f v_t$, since the time and frequency projections then commute. Otherwise, the sequential fit
+removes frequency baselines only approximately.
+
+\item
+Finally, another possibility is to perform the ``mask fill'' (\S\ref{sec:proj_fill}) and add Gaussian noise, as
+\begin{equation}
+x = {\mathcal O} z  \hspace{1.5cm} \mbox{where } z = M D_{MN^{-1}} I - M B_{MN^{-1}} n'' + (1-M) n'
+\label{eq:pipeline_fill}
+\end{equation}
+where $\mathcal O = W D_W$ or $\mathcal O = W D_W^{(f)} D_W^{(t)}$. Note that $\mathcal O$ does not contain the mask.
+Here, $N$ is the noise covariance (estimated by $V$), and $n',n''$ are simulated noise.
+
+In the {\tt cautious} pipeline, the outer operator also rescales each channel, from its variance $N$ to a
+variance $N_{\rm out}$ which we choose, and which varies slowly in time:
+\begin{equation}
+{\mathcal O} = D_1^{(f)} D_1^{(t)} \left( \frac{N_{\rm out}}{N} \right)^{1/2}
+\label{eq:cautious_outer}
+\end{equation}
+(In the few channels where $N$ is below a lower limit, the limit takes the place of $N$: this is $\hat N$ in \S\ref{app:reg}.)
+The last two steps have equal weights in all channels ($W=1$), so they are a fixed linear operation. Then the variance of
+the dedispersion output follows from $N_{\rm out}$ alone
+(Appendix \ref{sec:lr_varmap}).
+\S\ref{ssec:cautious} has the details.
+
+\end{itemize}
+
+\par\noindent
+{\bf Snrmap weights.}
+
+\begin{itemize}
+
+\item
+The $x_{ft}$ array is one of two inputs to the dedispersion transform.
+The other input is the ``snrmap weight'' array $w_{\beta\bar t}$,
+which ensures that the dedispersion transform output is an snrmap which is correctly
+normalized to ``sigmas''.
+See \S\ref{sec:peak_finding} for notation; for now we just remark that $\bar t$ is a
+downsampled time, and $\beta$ is a ``flattened'' index which represents a coarse DM, 
+a frequency subband, and a peak-finding width.
+The level of time downsampling in $w_{\beta\bar t}$ is currently unrelated to the level of
+downsampling in the variance estimation stage, but I may change this.
+
+\item
+Computing $w_{\beta\bar t}$ is a major challenge.
+Indeed, this is the hardest problem that we need to solve!
+I'd say we have some promising candidates for algorithms, but I wouldn't say we've 
+conclusively solved this problem yet.
+Our different prototype pipelines use different approaches.
+The {\tt fake-bonsai} pipeline measures the variance of the dedispersion output in the previous chunks (4 seconds of data each), and
+compares it with a prediction. The {\tt cautious} pipeline only predicts it, from $N_{\rm out}$ and the variance map. The {\tt aspirational}
+pipeline also only predicts it, from $M$, $V$ and $W$.
+Some general considerations follow.
+
+\item
+Generally speaking, it's okay if we underestimate $w_{\beta \bar t}$ in ``atypical'' situations,
+as long as $w_{\beta \bar t}$ is accurate in typical situations, but overestimating $w_{\beta \bar t}$
+leads to false positives.
+(In particular, since very low DMs turn out to be the most difficult, it may be helpful to deliberately
+underestimate $w_{\beta \bar t}$ at low DM, in order to accommodate an approximate calculation. Note
+that setting snrmap weights to zero is an extreme case that corresponds to masking low DMs completely.)
+
+\item
+Generally speaking, snrmap weight estimation is more difficult if the statistics of the $x$-array
+are rapidly varying. (For example, if the variance estimation stage includes a data weights array $W$,
+there may be a tradeoff where choosing slowly varying $W$ is less optimal, but results in more accurate
+snrmap weights downstream.)
+
+\item
+One approach is to compute $w_{\beta \bar t}$ based on the mask $M$ and varest arrays $V,W,\cdots$,
+which represent variance estimates of the intensity data $I_{ft}$ (and closely related quantities).
+Another approach is to ``fold in'' variance estimates of the dedispersion {\em output} from the
+previous time chunk.
+If this latter approach is used, then one challenge is keeping the statistics sufficiently slowly 
+varying that running estimates are valid.
+The mask-filling machinery from \S\ref{sec:proj_fill} is intended to help with this.
+
+\item
+The variance map (``varmap'') machinery (\S\ref{sec:variance_map}) is intended to be a low-level ``building block'',
+to help build algorithms for estimating snrmap weights. (I'll elaborate on this later.)
+
+\end{itemize}
+
+\par\noindent
+{\bf Dedispersion.}
+
+\begin{itemize}
+
+\item
+We pass $x_{ft}$ and $w_{\beta \bar t}$ to the dedispersion transform,
+and obtain an output array (or ``coarse-grained snrmap'')
+$y_{\bar d \bar t}$, where $(\bar d,\bar t)$ are downsampled DM and time. 
+The level of time downsampling here is independent of previous stages.
+The dedispersion transform also outputs an array $\Theta_{\bar d \bar t}$ of ``argmax tokens'', which encode the
+parameters (e.g.\ frequency subband and pulse width) that maximize the SNR in each coarse-grained pixel
+(\S\ref{sssec:argmax_token}).
+(I'll include more details later.)
+
+\end{itemize}
+
+\par\noindent
+{\bf Grouping.}
+
+\begin{itemize}
+
+\item
+Starting from the coarse-grained snrmap $y_{\bar d \bar t}$, and the associated
+array $\Theta_{\bar d \bar t}$ of argmax tokens, we identify peaks
+in the (DM, time) plane above a threshold (typically 9$\sigma$), and output a
+list of events.
+
+\end{itemize}
+
+\subsection{The ``cautious'' pipeline}
+\label{ssec:cautious}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    sbox/.style={draw, thick, rounded corners, align=center, text width=5.7cm, inner sep=5pt, font=\small},
+    arr/.style={-{Stealth}, thick},
+    lab/.style={font=\small, align=center, inner sep=3pt}
+]
+\node (in) at (0,1.9) {\small raw intensity $I_{ft}$, RFI mask $M_{\bar f t}$};
+\node[sbox] (var) at (0,0) {{\bf Variance estimation}\\[2pt] {\tt CautiousVarianceEstimator}\\[2pt] Computes noise variance $V_{f\bar t}$};
+\node[sbox] (det) at (-4.0,-3.6) {{\bf Final detrend}\\[2pt] {\tt CautiousDetrender}\\[2pt] Computes detrended intensity $x_{ft}$,\\ channel variances $(N_{\rm out})_{f\bar t}$};
+\node[sbox] (wt) at (4.0,-3.6) {{\bf Snrmap weights}\\[2pt] {\tt CautiousSnrmapWeights}\\[2pt] Computes weights $w_{\beta\bar t}$};
+\node[sbox] (dd) at (0,-7.0) {{\bf Dedispersion}\\[2pt] Computes snrmap $y_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
+\node (out) at (0,-8.9) {\small $y_{\bar d\bar t}$, $\Theta_{\bar d\bar t}$};
+\draw[arr] (in) -- (var);
+\draw[arr] (var.south) -- ++(0,-0.7) -| node[pos=0.5,above left,lab]{$I_{ft}$, $M_{\bar f t}$, $V_{f\bar t}$} (det.north);
+\draw[arr] (det.east) -- node[above,lab]{$(N_{\rm out})_{f\bar t}$} (wt.west);
+\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{ft}$} (dd.west);
+\draw[arr] (wt.south) |- node[pos=0.25,right,lab]{$w_{\beta\bar t}$} (dd.east);
+\draw[arr] (dd) -- (out);
+\end{tikzpicture}
+\caption{The {\tt cautious} pipeline, between RFI removal and grouping. In contrast to Fig.\ \ref{fig:pipeline}, the snrmap
+weights only depend on $N_{\rm out}$, the variance to which the detrender scales each channel, and nothing comes back from the
+dedispersion output. In the code, $V$, $N_{\rm out}$, $w$, $y$, $\Theta$ are the global pipeline arrays {\tt V}, {\tt N\_out}, {\tt
+snrmap\_weights\_}$i$, {\tt coarse\_snr\_}$i$, {\tt argmax\_token\_}$i$, where $i$ is the dedispersion tree. The detrended
+intensity $x$ is written over $I$.}
+\label{fig:cautious}
+\end{figure}
+
+The stages of the {\tt cautious} pipeline are shown in Fig.\ \ref{fig:cautious}.
+
+{\bf Variance estimation.} {\tt CautiousVarianceEstimator} subtracts a joint fit with weights $M$, and averages the square of
+the residual over the last 3.4 seconds of good samples. This is $V$, one value per channel and vbin. (It is multiplied by 1.0044,
+since the fit removes a little noise together with the baseline.) The residual is then thrown away.
+
+{\bf Final detrend.} {\tt CautiousDetrender} starts again from the raw intensity $I$. With a second joint fit, it computes the
+data $z$ of Eq.\ (\ref{eq:pipeline_fill}), which have no baseline, and simulated noise in place of the masked samples. In this
+equation, $N$ is given by $V$. (More precisely by $\hat N$, which is $V$ with a lower limit of 0.02 times its median over channels.)
+Then it chooses $N_{\rm out}$, and applies the outer operator (\ref{eq:cautious_outer}): every channel is scaled to the variance
+$N_{\rm out}$, and detrended once more, with equal weights in all channels.
+
+The choice of $N_{\rm out}$ is as follows. Let $g$ be the good fraction of the 32 samples in a vbin, and let $\langle \cdot \rangle$ be a
+running average with a time constant of 8 seconds, separately in every channel. Then
+\begin{equation}
+N_{\rm out} \;=\; \langle g \rangle \, \bigg\langle \frac{g}{\hat N} \bigg\rangle \, \left( \frac{\nu_f}{\nu_{\rm mid}} \right)^{2\alpha} .
+\end{equation}
+If a constant fraction $g$ of the samples is good, and $\alpha = 0$, this is $g^2/N$. In words: every channel gets the variance that it
+would have after weighting it with $g/N$, so that noisy channels, and channels that are often masked, contribute little. Since $N_{\rm
+out}$ is an average over the past, it changes slowly even if the mask jumps. A channel that gets masked fades out: in one second,
+$N_{\rm out}$ can fall by at most 22\%. In the last factor, $\nu_f$ is the frequency of the channel, $\nu_{\rm mid}$ the
+geometric mean of the band's edges, and $\alpha$ a parameter, which favors bursts with this spectral index. (Currently $\alpha = -1$.)
+
+Note that $N_{\rm out}$ is a choice, not an estimate. Whatever its value is, the rescaled data have this variance, as long as
+$V$ is right.
+
+{\bf Snrmap weights.} {\tt CautiousSnrmapWeights} predicts the variance of every dedispersed output from $N_{\rm out}$, and the weight
+is 1 over the square root. A pulse with a high DM can take minutes to cross the band. So each channel contributes the $N_{\rm out}$ of
+the time when the pulse was there (Appendix \ref{sec:lr_varmap}).
+
+\subsection{The ``aspirational'' pipeline}
+\label{ssec:aspirational}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    sbox/.style={draw, thick, rounded corners, align=center, text width=5.7cm, inner sep=5pt, font=\small},
+    arr/.style={-{Stealth}, thick},
+    lab/.style={font=\small, align=center, inner sep=3pt}
+]
+\node (in) at (0,1.9) {\small raw intensity $I_{ft}$, RFI mask $M_{\bar f t}$};
+\node[sbox] (var) at (0,0) {{\bf Variance estimation}\\[2pt] {\tt AspirationalVarianceEstimator}\\[2pt] Computes noise variance $V_{f\bar t}$,\\ data weights $W_{f\bar t}$};
+\node[sbox] (det) at (-4.0,-3.8) {{\bf Final detrend}\\[2pt] {\tt JointDetrender}\\[2pt] Computes detrended intensity $x_{ft}$};
+\node[sbox] (wt) at (4.0,-3.8) {{\bf Snrmap weights}\\[2pt] {\tt AspirationalSnrmapWeights}\\[2pt] Computes weights $w_{\beta\bar t}$};
+\node[sbox] (dd) at (0,-7.0) {{\bf Dedispersion}\\[2pt] Computes snrmap $y_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
+\node (out) at (0,-8.9) {\small $y_{\bar d\bar t}$, $\Theta_{\bar d\bar t}$};
+\draw[arr] (in) -- (var);
+\draw[arr] ([xshift=-10mm]var.south) -- ++(0,-0.7) -| node[pos=0.5,above left,lab]{$I_{ft}$, $M_{\bar f t}$, $W_{f\bar t}$} (det.north);
+\draw[arr] ([xshift=10mm]var.south) -- ++(0,-0.7) -| node[pos=0.5,above right,lab]{$M_{\bar f t}$, $V_{f\bar t}$, $W_{f\bar t}$} (wt.north);
+\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{ft}$} (dd.west);
+\draw[arr] (wt.south) |- node[pos=0.25,right,lab]{$w_{\beta\bar t}$} (dd.east);
+\draw[arr] (dd) -- (out);
+\end{tikzpicture}
+\caption{The {\tt aspirational} pipeline, between RFI removal and grouping. This is Fig.\ \ref{fig:pipeline} without the dashed
+arrow. The two stages in the middle need nothing from each other. In the code, $V$, $W$, $w$, $y$, $\Theta$ are the global pipeline
+arrays {\tt V}, {\tt W}, {\tt snrmap\_weights\_}$i$, {\tt coarse\_snr\_}$i$, {\tt argmax\_token\_}$i$, where $i$ is the dedispersion
+tree. The detrended intensity $x$ is written over $I$.}
+\label{fig:aspirational}
+\end{figure}
+
+The stages of the {\tt aspirational} pipeline are shown in Fig.\ \ref{fig:aspirational}. The data are weighted by the inverse of
+their noise variance, and the weights may jump from one vbin to the next. Masked samples are 0. There is no simulated noise.
+
+{\bf Variance estimation.} {\tt AspirationalVarianceEstimator} works on the raw intensity. In each vbin, let $S$ be the sum of
+squares of the good samples, after subtracting their mean, and let $n$ be the number of good samples minus 1. Then $S/n$ is an
+estimate of the noise variance. (We don't detrend first, since the baseline hardly changes within a vbin.) To make it less
+noisy, we fit a straight line in time to the values $S/n$, with weights $n$, separately in every channel. The fit uses the vbins $s$
+within 0.8 seconds of the vbin $\bar t$ where we want $V$. Let $\tau_s$ be the time from $\bar t$ to $s$, let $R = 0.5$ per second be
+the fastest fractional change of the noise that we expect from a source in the beam, and
+\begin{equation}
+G_k = \sum_s n_s\, (R\tau_s)^k , \qquad
+Y_k = \sum_s S_s\, (R\tau_s)^k , \qquad
+\Delta = G_0 G_2 - G_1^2 .
+\end{equation}
+The line has the value $b$ at $\bar t$, with relative error $\sigma$ (for Gaussian noise), and we define $V$ by
+\begin{equation}
+b = \frac{G_2 Y_0 - G_1 Y_1}{\Delta} , \qquad
+\sigma^2 = \frac{2\,G_2}{\Delta} , \qquad
+V = \max\left( b ,\ \frac{Y_0}{\sum_s n_s\, e^{R|\tau_s|}} \right) e^{\sigma^2} .
+\label{eq:asp_V}
+\end{equation}
+The second argument of the maximum is a lower limit: the variance at $\bar t$ that follows from the total power $Y_0$, if the noise
+increases at the rate $R$ in both directions. It matters next to unmasked RFI, where the line can point to zero, or below.
+The factor $e^{\sigma^2}$ is there because the data are multiplied by $1/V$, and the output variance is also predicted from $V$, with
+the same error. Without the factor, the prediction would be too low by a factor $1+2\sigma^2$ for pulses of one vbin or longer, and right for
+much shorter ones. We take the middle.
+
+The weights are
+\begin{equation}
+W = \left( \frac{\nu_f}{\nu_{\rm mid}} \right)^{\!\alpha} \frac{1}{V} ,
+\end{equation}
+with $\nu_f$, $\nu_{\rm mid}$ and $\alpha = -1$ as in the {\tt cautious} pipeline. But a vbin is zero-weighted ($W=0$) in two cases:
+\begin{itemize}
+\item {\em We don't know $V$.} The vbin has less than two good samples, or $\sigma \ge 0.15$, i.e.\ there are too few good samples
+ nearby. (Note that $\sigma$ only depends on the mask.)
+\item {\em The channel is dead.} $V$ is less than 0.1 times its median over the channels within 12.5 MHz, or less than 0.0003
+ times its median over the band.
+\end{itemize}
+
+{\bf Final detrend.} {\tt JointDetrender} makes one joint fit (\S\ref{sec:jd}) with the weights $W$, and computes
+\begin{equation}
+x = M W D_{MW} I .
+\label{eq:asp_x}
+\end{equation}
+The weights in the fit are the ones that multiply the residual. So $\sum_f \phi(f)\, x_{ft} = 0$ for every frequency spline $\phi$ and
+every $t$, whatever $W$ is (Lemma 1(c) in \S\ref{sec:proj_def}). In particular, the sum of $x$ over the band is 0. With other
+weights, a part of the baseline could be left in this sum. If the fit fails, then the whole chunk counts as masked: $x = 0$, and the
+snrmap weights know about it (\S\ref{sec:jd_stop}).
+
+{\bf Snrmap weights.} {\tt AspirationalSnrmapWeights} predicts the variance of every dedispersed output. Let $g$ be the good
+fraction of a vbin. Averaged over the vbin, the variance of $MWI$ is
+\begin{equation}
+v_f(t) = g_{f\bar t}\, W_{f\bar t}^2\, V_{f\bar t} ,
+\end{equation}
+where $\bar t$ is the vbin that contains $t$. A pulse with a high DM can take minutes to cross the band. So each channel contributes
+the $v_f$ of the time when the pulse was there:
+\begin{equation}
+w_{\beta\bar t} = \Big( c_\beta\; q_\beta\; \max_t \, Y_\beta(t) \Big)^{-1/2} , \qquad
+Y_\beta(t) = \sum_f A_{\beta f}\, v_f(t - \ell_{\beta f}) .
+\label{eq:asp_w}
+\end{equation}
+Here, $A$ is the variance map without a detrender (\S\ref{sec:variance_map}), and $\ell_{\beta f}$ is the
+time that the pulse needs from channel $f$ to the lowest frequency of the tree, plus the mean delay of the peak-finding kernel. The
+maximum is over the times (and the DMs) that share the weight. In the code, the sum is not over channels, but over 256 groups of channels
+with equal steps of delay. The constant $c_\beta$ (1.00 to 1.08) accounts for the correlation between neighboring coarse channels.
+
+The factor $q_\beta$ is the share of the noise that survives the detrender. For long pulses at low DM, it is much smaller than
+1. It depends on $W$, so we can't use a fixed variance map with a detrender, as in the {\tt cautious} pipeline. But the fast changes
+of the noise are already in $Y_\beta$. So we compute $q_\beta$ only once per chunk, as if $W$ and the noise were constant in time, and
+nothing were masked:
+\begin{equation}
+q_\beta = \frac{\big( L\, \bar W D_{\bar W}\, \bar N\, D_{\bar W}^T \bar W L^T \big)_{\beta\beta}}
+{\big( L\, \bar W \bar N \bar W L^T \big)_{\beta\beta}} , \qquad
+\bar W = \langle g W \rangle , \qquad
+\bar W^2 \bar N = \langle v \rangle .
+\label{eq:asp_q}
+\end{equation}
+Here, $L$ is the dedispersion transform, and $\langle\cdot\rangle$ is the average over the chunk. With weights that are constant in
+time, the joint fit is just a time fit followed by a frequency fit, and $q_\beta$ follows from tables that only depend on the
+configuration. (The source file of the class {\tt DetrenderLossTable} has the formulas.) We only do this in the trees that start at DM 0,
+where we also don't let $q_\beta$ fall below half of its value for an ordinary beam. In the other trees, $q_\beta$ is closer to 1, and
+depends little on the noise. There it is a constant, computed for the noise of an ordinary beam.
+
+We set $w_{\beta\bar t} = 0$ if the sweep starts before the beginning of the data, or if the noise comes from only a few channels: if the
+effective number of channels along the sweep, $(\sum_f v_f)^2 / \sum_f v_f^2$, is less than 10\% of the channels in the subband.
+
+{\bf How good is the prediction?} In three beams of real data, the measured output variance is 6 to 8\% below the prediction at DM 0 to
+26, 1 to 3\% at DM 26 to 52, and 0 to 2.5\% at higher DMs. If half of the data are masked, in gaps of up to a few seconds and in many channels
+at once, the difference can be much larger. These errors cost sensitivity, but they don't lead to false positives.
+
+\subsection{The ``fake-bonsai'' pipeline}
+\label{ssec:fake_bonsai}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    sbox/.style={draw, thick, rounded corners, align=center, text width=5.7cm, inner sep=5pt, font=\small},
+    arr/.style={-{Stealth}, thick},
+    lab/.style={font=\small, align=center, inner sep=3pt}
+]
+\draw[gray, thick, dotted, rounded corners] (-7.5,1.6) rectangle (-0.5,-4.5);   % the transform that does two stages
+\node[lab, below] at (-4.0,1.5) {{\tt MaskFillingJointDetrender}};
+\node (in) at (-4.0,2.6) {\small raw intensity $I_{ft}$, RFI mask $M_{\bar f t}$};
+\node[sbox] (var) at (-4.0,0) {{\bf Variance estimation}\\[2pt] Computes noise variance $V_{f\bar t}$,\\ data weights $W_{f\bar t}$};
+\node[sbox] (det) at (-4.0,-3.6) {{\bf Final detrend}\\[2pt] Computes detrended intensity $x_{ft}$};
+\node[sbox] (wt) at (4.0,-3.6) {{\bf Snrmap weights}\\[2pt] {\tt BonsaiSnrmapWeights}\\[2pt] Computes weights $w_{\beta\bar t}$};
+\node[sbox] (dd) at (0,-7.0) {{\bf Dedispersion}\\[2pt] Computes snrmap $y_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
+\node (out) at (0,-8.9) {\small $y_{\bar d\bar t}$, $\Theta_{\bar d\bar t}$};
+\draw[arr] (in) -- (-4.0,1.6);
+\draw[arr] (var) -- node[right,lab]{$I_{ft}$, $M_{\bar f t}$, $V_{f\bar t}$, $W_{f\bar t}$} (det);
+\draw[arr] (var.east) -| node[pos=0.5,above left,lab]{$V_{f\bar t}$, $W_{f\bar t}$} (wt.north);
+\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{ft}$} (dd.west);
+\draw[arr] (wt.south) |- node[pos=0.25,right,lab]{$w_{\beta\bar t}$} (dd.east);
+\draw[arr, dashed] (dd.north) |- node[pos=0.25,right,lab,font=\footnotesize]{output variances,\\ previous chunk} (wt.west);
+\draw[arr] (dd) -- (out);
+\end{tikzpicture}
+\caption{The {\tt fake-bonsai} pipeline, between RFI removal and grouping. One transform (dotted frame) does both the variance
+estimation and the final detrend. The dashed arrow of Fig.\ \ref{fig:pipeline} is present here: the snrmap weights depend on the
+measured variance of the dedispersion output in previous chunks. In the code, $V$, $W$, $w$, $y$, $\Theta$ are the global pipeline
+arrays {\tt V}, {\tt W}, {\tt snrmap\_weights\_}$i$, {\tt coarse\_snr\_}$i$, {\tt argmax\_token\_}$i$, and the output variances are
+{\tt output\_variance\_}$i$, where $i$ is the dedispersion tree. The detrended intensity $x$ is written over $I$.}
+\label{fig:fake_bonsai}
+\end{figure}
+
+The stages of the {\tt fake-bonsai} pipeline are shown in Fig.\ \ref{fig:fake_bonsai}. This is its main version, which is
+described by {\tt pipeline\_fake\_bonsai.yml}. There are two other versions, for comparisons. They have the two stages in the dotted frame in the
+opposite order: the data are detrended, then the variance is estimated from the result, and used to fill the mask.
+\begin{itemize}
+\item {\tt pipeline\_fake\_bonsai\_joint\_detrender.yml}: a joint fit without weights ({\tt JointDetrender}), then {\tt BonsaiMaskFiller}.
+\item {\tt pipeline\_fake\_bonsai\_original.yml}, the closest to the 2018 code: {\tt GpuPolynomialDetrender} (in time), {\tt
+ GpuSplineDetrender} (in frequency), then {\tt BonsaiMaskFiller}.
+\end{itemize}

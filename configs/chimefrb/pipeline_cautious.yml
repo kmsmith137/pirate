@@ -1,7 +1,7 @@
 # The "cautious" pipeline: RFI removal, detrending and dedispersion, where the peak finder's weights are not measured but
 # predicted. Every channel is scaled to a noise variance N_out that we choose, and that changes slowly in time. The last
 # detrender gives all channels the same weight, so that the variance of the dedispersed data follows from N_out alone.
-# notes/detrending.tex, section 1, compares our pipelines.
+# notes/tex_sections/introduction.tex compares our pipelines.
 #
 #   pirate_frb cfrb run_acq configs/chimefrb/pipeline_cautious.yml ACQDIR --outdir OUTDIR \
 #       --dedispersion configs/chimefrb/dedisperser_sb2_et_wt64.yml

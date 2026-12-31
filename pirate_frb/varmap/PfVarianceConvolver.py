@@ -3,7 +3,7 @@
 The peak-finding kernels h_p are fixed by the config's max_kernel_width, and the variance of
 (h_p * x) for an uncorrelated x is a fixed quadratic form in x -- so it can be read off a
 precomputed autocorrelation table rather than by convolving.  That table, and the evaluation,
-are all this class is.  See notes/variance_map.tex, "Variance from autocorrelations".
+are all this class is.  See notes/tex_sections/variance_map.tex, "Variance from autocorrelations".
 
 Used by varmap/detrender_free.py (SdPlan._emit) and, on the C++ side, by both SdPlan and
 PeakFindingKernel.cu's bare-kernel weights.  The C++ twin is in src_lib/varmap.cpp and
@@ -148,8 +148,7 @@ class PfVarianceConvolver:
 
         This property ("unimodality" of the kernel autocorrelations) is load-bearing, not a
         curiosity: it is one of the two hypotheses of the variance-map monotonicity result in
-        notes/variance_map.tex, appendix "Monotonicity of the variance map in the DM bits
-        (no detrender)". It holds because every current profile is a co-centered, non-negative
+        notes/tex_sections/variance_map_monotonicity.tex. It holds because every current profile is a co-centered, non-negative
         sum of boxcars. A profile which is not -- say a matched filter for a scattered or
         multi-component pulse -- would break that result itself, not merely its proof, so this
         test exists to fail loudly (with an explanation) if the kernel bank ever changes that way.
@@ -159,10 +158,8 @@ class PfVarianceConvolver:
 
         pfv = PfVarianceConvolver()
 
-        # Where to send the reader of a failure. (Section titles, not numbers: the appendix has
-        # moved once already, and the lemma numbering is by hand.)
-        appendix = ('notes/variance_map.tex, appendix "Monotonicity of the variance map in\n'
-                    '  the DM bits (no detrender)"')
+        # Where to send the reader of a failure.
+        appendix = 'notes/tex_sections/variance_map_monotonicity.tex'
 
         def fmt(h):
             """Format a kernel for an error message (they can be thousands of samples long)."""

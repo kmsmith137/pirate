@@ -17,7 +17,7 @@ namespace chimefrb {
 //
 // The python docstring (in src_pybind11/pirate_pybind11_chimefrb.cpp) describes the class, with its three fits. JointFitTransform has
 // what is not specific to it. The numpy reference pirate_frb.chimefrb.ReferenceMaskFillingJointDetrender defines the operation.
-// Theory: notes/detrending.tex.
+// Theory: notes/tex_sections/detrending_implementation.tex.
 //
 // Below, V is the running variance and W the running weight of BonsaiMaskFillingKernel. Nhat = max(V, floor * Vbar) is the
 // variance that fit 2 assumes, where Vbar is the median of V over channels. A vbin is 32 samples in time.

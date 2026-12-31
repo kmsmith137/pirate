@@ -276,9 +276,8 @@ def test_frequency_subbands_parity(nrandom=400, sweep_low_ranks=True):
 #
 # Property (*): bands(ipri,iet) <= bands(ipri,0) == bands(0,0).
 #
-# This is a property of the config-to-tree construction, and notes/variance_map.tex derives it
-# there (appendix "Variance maps of a config's trees are row-restrictions of one another",
-# fact (F2)), so the test is not establishing something that might have turned out otherwise.
+# This is a property of the config-to-tree construction, and the notes derive it
+# (notes/tex_sections/variance_map_tree_restrictions.tex, fact (F2)), so the test is not establishing something that might have turned out otherwise.
 # What it checks is that DedispersionPlan.{n,m}_index_mapping() -- which every caller of the
 # property goes through -- implement the containment correctly, in both directions, over a
 # wide spread of configs. The appendix cites this test as its witness, which is now

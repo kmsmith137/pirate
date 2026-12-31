@@ -183,7 +183,7 @@ class PythonGrouperInjections:
         band, so they can lie outside the chunk's time window -- in the future (early
         triggers), or slightly before the chunk start (finite peak-finder kernel widths shift
         the estimated pulse-center time earlier than the detection sample). For more info,
-        see notes/grouper_interface.md, and/or the dedispersion tex notes.
+        see notes/grouper_interface.md, and/or the pirate tex notes.
 
         The per-event arrays (itrees, ibeams, idm, itime, snr, argmax_token) must all be 1-d
         arrays of the same length -- one event per element. Each may be a cupy array (copied to

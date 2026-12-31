@@ -99,8 +99,8 @@ def _restriction_pairs(config):
 
     THE ROW MAP IS REBUILT HERE from toplevel band ranges, not taken from a production index
     mapping, and that is what makes its two callers tests of Proposition 1 (see
-    notes/variance_map.tex) rather than tests of the plumbing. A map that is not the
-    contiguous prefix 0, 1, ... is where a wrong row map would show up at all, so a caller
+    notes/tex_sections/variance_map_tree_restrictions.tex) rather than tests of the plumbing.
+    A map that is not the contiguous prefix 0, 1, ... is where a wrong row map would show up at all, so a caller
     that cares reports how many of its pairs have one.
     """
 
@@ -398,8 +398,8 @@ def test_variance_map(verbose=True):
     every column of the coarse map's dense() must equal coarse_grain_vector() of the same
     column of the fine map's, at the tree's own L = log2(wt_dm_downsampling). The coarse map
     selects each element's first row rather than taking a max, so this is the per-channel test
-    of the no-detrender monotonicity theorem (notes/variance_map.tex, appendix "Monotonicity of the
-    variance map in the DM bits") at whatever L each drawn config has. coarse_grain_vector() itself
+    of the no-detrender monotonicity theorem 
+    (notes/tex_sections/variance_map_monotonicity.tex) at whatever L each drawn config has. coarse_grain_vector() itself
     is checked against an independent label oracle in test_index_arithmetic(). A failure here is a
     failure of the theorem or of the coarse row tables, never a tolerance problem. The coarse shape
     is read back from the TREE, (ndm_wt, N, P), since that is where the weights array gets its shape.
@@ -550,7 +550,7 @@ def test_variance_map(verbose=True):
 def test_apply_restriction():
     """The row map of Proposition 1, as restrict_fine_vector() and VarianceMap apply it. No GPU.
 
-    Proposition 1 (notes/variance_map.tex): an early-trigger tree's map is a subset of its
+    Proposition 1 (notes/tex_sections/variance_map_tree_restrictions.tex): an early-trigger tree's map is a subset of its
     parent's ROWS. Whether that is TRUE is checked against the brute-force sweep by
     test_varmap_vs_sweep(); this test checks the index bookkeeping, with no dedisperser in the
     loop. The row map is rebuilt here from toplevel band ranges (_restriction_pairs()), so the
@@ -1169,7 +1169,8 @@ def test_varmap_vs_sweep(device='gpu', nrandom=5, verbose=True):
     The floor is between 1e-6 and 1e-4 on a single-channel error, and nothing structural
     lives in that band. If the bars here are ever revisited, redo that measurement.
 
-    It is also the only check on Proposition 2 of notes/variance_map.tex against the sweep,
+    It is also the only check on Proposition 2 of
+    notes/tex_sections/variance_map_tree_restrictions.tex against the sweep,
     since the downsampled primary trees' rows are a slice of the base tree's.
 
     'device' selects which sweep is checked. The GPU sweep is the default because it is 36x
@@ -1455,7 +1456,7 @@ def _abcd_all(config, As):
 def test_sweep_phase_collapse(r=7, verbose=True):
     """With no detrender, the 2^gamma polyphase passes of a time-downsampled tree must agree.
 
-    That is notes/variance_map.tex: everything upstream of the downsampler is instantaneous in
+    That is notes/tex_sections/variance_map_brute_force.tex: everything upstream of the downsampler is instantaneous in
     time. This is the sharpest available test of the polyphase logic, and of the single-pass
     shortcut the sweep takes when there is no detrender.
 

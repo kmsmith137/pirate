@@ -29,7 +29,7 @@ WHAT IS COMPARED:
 THE TWO NORMALIZATIONS DIFFER, by a factor that is measured per profile and asserted:
 
   - The tree: pirate's merges each pair of partial sums with a factor 1/sqrt(2)
-    (notes/dedispersion.tex), bonsai's adds them. So pirate's variance is 2^-r of bonsai's,
+    (notes/tex_sections/dedispersion_theory.tex), bonsai's adds them. So pirate's variance is 2^-r of bonsai's,
     for a tree of rank r: 2048 here.
   - The profiles: bonsai's are [1], [1,1], [1,3,1], [1,2,2,1], and pirate's are the same divided
     by their largest entry (the peak_finding spot check, which also fixed the order). That

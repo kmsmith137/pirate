@@ -150,7 +150,7 @@ struct DedispersionPlan
     // winning trial parameters, i.e. the (subband, peak-finding profile, fine-grained dm,
     // fine-grained arrival time) responsible for the corresponding 'coarse_snr' element.
     //
-    // Inputs (see notes/dedispersion.tex for details of the argmax token format):
+    // Inputs (see notes/tex_sections/dedispersion_theory.tex for details of the argmax token format):
     //
     //   argmax_token = uint32 token from trees[itree]'s argmax_token array.
     //   0 <= itree < ntrees

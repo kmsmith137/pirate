@@ -1,7 +1,8 @@
 """class ExactDetrendedRows: the variance of single outputs of the dedisperser, with a detrender, exactly.
 
 For tests only: it is what DetrendedVarianceMap is compared with, and too slow for a whole map.
-Notation and formulas: notes/variance_map.tex, section "The exact variance, averaged over the chunk".
+Notation and formulas: notes/tex_sections/cautious_variance_map.tex, section "The exact variance,
+averaged over the chunk".
 """
 
 import numpy as np

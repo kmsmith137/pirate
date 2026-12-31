@@ -5,7 +5,7 @@ The variance map A of one dedispersion tree is the nonnegative matrix with
     y_alpha = sum_F A[alpha, F] v_F,
 
 where v_F is the noise variance of input channel F and y_alpha is the variance of peak-finding
-output alpha. See notes/variance_map.tex, section "Variance map part 1: detrender-free case".
+output alpha. See notes/tex_sections/variance_map.tex.
 
 Index conventions, which nothing else in this package restates
 --------------------------------------------------------------
@@ -114,8 +114,8 @@ def restrict_fine_vector(y, plan, iparent, ichild):
     value is the child's ``(D, M_child, P)`` array, i.e. the same convention with the multiplet
     axis restricted. 'plan' may have any completeness: only its trees are read.
 
-    This is the row map of Proposition 1 of the appendix "Variance maps of a config's trees
-    are row-restrictions of one another" in notes/variance_map.tex: the child's variance map
+    This is the row map of Proposition 1 of
+    notes/tex_sections/variance_map_tree_restrictions.tex: the child's variance map
     is a subset of the parent's ROWS, so anything indexed by the parent's rows (A v, a column
     of A, a table of row indices) restricts to the child by the same gather.
 
@@ -160,8 +160,8 @@ def expand_fine_vectors(plan, per_primary):
     result is indexed by ITREE, and each entry is in its own tree's geometry. A parent's
     entry is a reshaped view of what the caller passed in, and a child's is a copy.
 
-    THE CHILD TREES COME FROM PROPOSITION 1 of the appendix "Variance maps of a config's trees
-    are row-restrictions of one another" in notes/variance_map.tex: an early-trigger tree's
+    THE CHILD TREES COME FROM PROPOSITION 1 of
+    notes/tex_sections/variance_map_tree_restrictions.tex: an early-trigger tree's
     map is a subset of its parent's ROWS. See restrict_fine_vector(), which is the row map.
     Nothing here assumes anything about the upstream chain, so unlike Proposition 2 this
     holds with a detrender too.
@@ -248,8 +248,9 @@ class VarianceMap:
     both granularities, build two objects.
 
     NO DETRENDER is assumed upstream of the dedisperser, and two facts the representation is
-    built on depend on that (notes/variance_map.tex, appendices "Variance maps of a config's trees
-    are row-restrictions of one another" and "Monotonicity of the variance map"). Every tree's map is
+    built on depend on that 
+    (notes/tex_sections/variance_map_tree_restrictions.tex and
+    notes/tex_sections/variance_map_monotonicity.tex). Every tree's map is
     a subset of the ROWS of the base tree's map A_0, the map of the tree with
     (primary_tree_index, early_trigger_level) == (0, 0). And the max over a weights-array
     element's rows is attained at its first row (lowest coarse DM, first multiplet of the
@@ -320,8 +321,8 @@ class VarianceMap:
         """Each tree's fine rows as row indices of A_0, in the tree's (2^(r-R), M, P) shape.
 
         Proposition 2 gives the primary trees and Proposition 1 (expand_fine_vectors()) the
-        early-trigger trees; see notes/variance_map.tex, appendix "Variance maps of a config's
-        trees are row-restrictions of one another". Both are row selections, so applying them
+        early-trigger trees; see
+        notes/tex_sections/variance_map_tree_restrictions.tex. Both are row selections, so applying them
         to the base tree's table of row indices gives each tree's table.
         """
 
@@ -358,8 +359,8 @@ class VarianceMap:
 
         'fine' is the tree's fine table. A weights-array element (dc, n, p) covers the fine
         rows with coarse DM in [dc*2^(L-R), (dc+1)*2^(L-R)), multiplet in subband n, and
-        profile p; with no detrender its max is attained at its FIRST row (notes/variance_map.tex,
-        appendix "Monotonicity of the variance map in the DM bits"), so it is that row.
+        profile p; with no detrender its max is attained at its FIRST row 
+        (notes/tex_sections/variance_map_monotonicity.tex), so it is that row.
         """
 
         tree = self.plan.trees[itree]

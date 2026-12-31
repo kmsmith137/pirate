@@ -31,7 +31,8 @@ struct JdArgs;    // defined in JointSplineFitKernels.hpp
 // previous launch has saved), then the chunk and its postpadding. Two families of cubic splines with a continuous slope are fitted at
 // once: in time, one spline per channel, with a node every nt_node samples; in frequency, one spline per time sample, with nfreq_intervals
 // equal intervals over the band. It is a least-squares fit with weights (RFI mask) x (weights W). Splines that the good
-// samples hardly constrain (dead channels, long gaps) are left out. notes/detrending.tex has the theory.
+// samples hardly constrain (dead channels, long gaps) are left out.
+// notes/tex_sections/detrending_joint_spline_fit.tex has the theory.
 //
 // The results are not reproducible bit for bit, since sums over channels use float atomics.
 
@@ -40,7 +41,7 @@ struct JdArgs;    // defined in JointSplineFitKernels.hpp
 //
 // The solver runs conjugate gradients (CG) per beam. The "relative residual" is the norm of CG's residual, divided by the
 // norm that it had at the start, which is what the time fit alone leaves for the frequency splines to explain. The comments say
-// where the values come from. notes/detrending.tex has the equations.
+// where the values come from. notes/tex_sections/detrending_joint_spline_fit.tex has the equations.
 struct JointSplineFitSettings
 {
     // The most iterations per beam and fit. 0 = the default of the transform or function that makes the fit.

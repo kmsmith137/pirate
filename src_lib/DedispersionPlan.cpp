@@ -617,13 +617,13 @@ void DedispersionPlan::to_yaml(YAML::Emitter &emitter, bool verbose, bool zones)
 
     if (verbose) {
         emitter << YAML::Newline << YAML::Newline << YAML::Comment(
-            "As explained in notes/dedispersion.tex, the dedisperser consists of multiple \"trees\"\n"
+            "As explained in notes/tex_sections/dedispersion_theory.tex, the dedisperser consists of multiple \"trees\"\n"
             "corresponding to pairs (primary_tree_index, early_trigger_level). Here, primary_tree_index\n"
             "(denoted p) selects the primary tree: the input is time-downsampled by 2^p before dedispersion,\n"
             "which controls the DM-range of the tree. If early_trigger_level > 0, then the tree has an\n"
             "\"early trigger\" and searches a subset of the frequency range (the level is the \"earliness\").\n"
             "\n"
-            "The details of the trees are nontrivial -- see notes/dedispersion.tex for info/plots.");
+            "The details of the trees are nontrivial -- see notes/tex_sections/dedispersion_theory.tex for info/plots.");
     }
 
     emitter << YAML::Newline << YAML::Newline
@@ -887,9 +887,9 @@ static const DedispersionTree &_get_tree(const DedispersionPlan &plan, long itre
 
 // Background for the formulas below: the argmax token encoding and its time quantization are
 // described at the top of PeakFindingKernel.hpp (including the extra-DM field 'mu', in its
-// note on K), the subband time-lag conventions in notes/dedispersion.tex (subband search
-// section) and ReferenceTree.cpp, and the output-array indexing in the "Dedispersion output
-// arrays" section of the dedispersion tex notes.
+// note on K), the subband time-lag conventions in notes/tex_sections/dedispersion_theory.tex
+// ("Subband search") and ReferenceTree.cpp, and the output-array indexing in the same tex file
+// ("Dedispersion output arrays").
 
 void DedispersionPlan::decode_argmax(
     uint argmax_token, long itree, long idm_coarse, long itime_coarse,
