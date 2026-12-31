@@ -218,9 +218,8 @@ class SnrMapWriter:
     input_path : str or None
         Where the data came from. Informational (stored in the file's provenance, along with
         the pirate_frb version and git commit, the host, the time and ``sys.argv``).
-    pipeline_yaml, rfi_yaml : str or None
-        For CHIME runs: the texts of the pipeline file and the rfi file (``ChimePipelineConfig``).
-        Informational.
+    pipeline_yaml : str or None
+        For CHIME runs: the ``pirate_frb.chimefrb.Pipeline``, as yaml. Informational.
 
     Raises
     ------
@@ -230,14 +229,14 @@ class SnrMapWriter:
         ``time_sample_ms`` disagrees with the timing, or the X-engine metadata is not the
         beam's (another beam id, or other timing).
     TypeError
-        If ``xengine_metadata_yaml``, ``pipeline_yaml`` or ``rfi_yaml`` is not a str or None.
+        If ``xengine_metadata_yaml`` or ``pipeline_yaml`` is not a str or None.
     FileExistsError
         If ``filename`` or ``filename + '.tmp'`` exists.
     """
 
     def __init__(self, filename, config, nchunks, *, beam_id, ichunk_first, ichunk_producer_start,
                  seq_per_frb_time_sample, dt_ns_per_seq, unix_ns_at_seq_0, xengine_metadata_yaml=None,
-                 input_path=None, pipeline_yaml=None, rfi_yaml=None):
+                 input_path=None, pipeline_yaml=None):
 
         self.filename = os.path.abspath(filename)
         self.tmp_filename = self.filename + '.tmp'
@@ -254,7 +253,7 @@ class SnrMapWriter:
         for (k, v) in (('seq_per_frb_time_sample', seq_per_frb_time_sample), ('dt_ns_per_seq', dt_ns_per_seq)):
             if int(v) <= 0:
                 raise ValueError(f'{who}: {k}={v}, expected > 0')
-        for (k, v) in (('xengine_metadata_yaml', xengine_metadata_yaml), ('pipeline_yaml', pipeline_yaml), ('rfi_yaml', rfi_yaml)):
+        for (k, v) in (('xengine_metadata_yaml', xengine_metadata_yaml), ('pipeline_yaml', pipeline_yaml)):
             if (v is not None) and not isinstance(v, str):
                 raise TypeError(f'{who}: {k} must be a str or None')
 
@@ -305,7 +304,6 @@ class SnrMapWriter:
             'dedispersion_config': config.to_yaml_string(),
             'dedispersion_plan': plan.to_yaml_string(),
             'pipeline_config': pipeline_yaml,
-            'rfi_config': rfi_yaml,
             'xengine_metadata': xengine_metadata_yaml,
             'provenance': prov,
             'trees': trees,
@@ -511,8 +509,7 @@ class SnrMapFile:
     - ``ntrees`` (int).
     - ``xengine_metadata_yaml`` (str or None) -- as given to SnrMapWriter (see also
       :meth:`xengine_metadata`).
-    - ``pipeline_yaml``, ``rfi_yaml`` (str or None) -- informational: as given to SnrMapWriter. None for a file
-      without them.
+    - ``pipeline_yaml`` (str or None) -- informational: as given to SnrMapWriter. None for a file without it.
     - ``provenance`` (dict) -- informational: ``pirate_version``, ``pirate_git_commit``,
       ``pirate_git_dirty`` (None where unknown), ``host``, ``created_utc``, ``command`` (the
       writer's ``sys.argv``), ``input_path``.
@@ -619,7 +616,7 @@ class SnrMapFile:
             (int(s['beam_id']), int(s['ichunk_first']), int(s['nchunks']), int(s['ichunk_producer_start']))
         self.timing = {k: int(s['timing'][k]) for k in TIMING_KEYS}
         self.xengine_metadata_yaml = s['xengine_metadata']
-        (self.pipeline_yaml, self.rfi_yaml) = (s.get('pipeline_config'), s.get('rfi_config'))
+        self.pipeline_yaml = s.get('pipeline_config')
         self.provenance = s['provenance']
         if (self.nchunks <= 0) or not (0 <= self.ichunk_producer_start <= self.ichunk_first):
             raise _BadFile(f'{who}: bad nchunks / ichunk_first / ichunk_producer_start')

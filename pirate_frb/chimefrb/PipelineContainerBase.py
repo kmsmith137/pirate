@@ -6,8 +6,7 @@ the class docstring for what a subclass supplies and what it inherits.
 
 from .PythonTransform import PythonTransform
 from .cpp_transforms import PipelineTransform, PipelineTransformParams
-from .utils import (legacy_chain_from_json, pipeline_yaml_header, read_json, read_yaml, transform_from_json_dict,
-                    transform_from_yaml_dict, write_yaml)
+from .utils import check_json_keys, transform_from_json_dict, transform_from_yaml_dict
 
 
 class PipelineContainerBase(PythonTransform):
@@ -23,8 +22,8 @@ class PipelineContainerBase(PythonTransform):
     A subclass supplies its ``__init__`` (which calls :meth:`check_transforms` first, then
     ``super().__init__(params, transforms)``), its ``initialize_checked()`` and
     ``launch_checked()``, and its yaml and legacy-json methods.
-    This class supplies the pieces those share: the validation, the attributes that follow from the elements, the yaml list of elements, the two
-    element-building helpers, and the three file methods.
+    This class supplies the pieces those share: the validation, the attributes that follow from the elements, the yaml list of elements, and the
+    two element-building helpers.
 
     INITIALIZE_CHECKED() of a container declares the container's own arrays, if any, and then calls
     :meth:`initialize_transforms`, which initializes the elements::
@@ -53,7 +52,7 @@ class PipelineContainerBase(PythonTransform):
 
     which is the one way it differs from the signatures in :class:`PythonTransform`'s
     docstring. It is not declared here (there is nothing useful a base could do in it), just
-    required.
+    required. (A :class:`Pipeline` has no argument ``params``, since it is always the root of a yaml file, which has these parameters.)
 
     Attributes (read-only):
 
@@ -152,77 +151,43 @@ class PipelineContainerBase(PythonTransform):
         """The inverse of :meth:`transforms_yaml_list`: builds the transforms in ``d['transforms']``.
 
         They are built with the given ``params``. ``classes`` is passed down, so that a transform of the
-        caller's own is found at any depth."""
+        caller's own is found at any depth. If one can't be built, then the message of the exception starts with its position and its class,
+        e.g. ``transforms[12] (GpuStdDevClipper): ...``"""
 
         if not (isinstance(d['transforms'], list) and (len(d['transforms']) > 0)):
             raise ValueError(f"{cls.__name__}.from_yaml_dict: 'transforms' must be a non-empty list")
-        return [transform_from_yaml_dict(e, params, classes) for e in d['transforms']]
+
+        out = []
+        for (i, e) in enumerate(d['transforms']):
+            try:
+                out.append(transform_from_yaml_dict(e, params, classes))
+            except (ValueError, RuntimeError, TypeError) as exc:
+                name = e.get('class_name') if isinstance(e, dict) else None
+                name = '' if ((name is None) or str(exc).startswith(str(name))) else f' ({name})'
+                exc_type = next(t for t in (ValueError, RuntimeError, TypeError) if isinstance(exc, t))
+                raise exc_type(f'transforms[{i}]{name}: {exc}') from exc
+        return out
 
     @classmethod
     def transforms_from_json_elements(cls, elements, params, what):
         """The transforms that a list of legacy rf_pipelines elements describes.
 
-        They are built with the given ``params``. Elements with no pirate counterpart that do not
-        modify the data are skipped (``chimefrb.utils.transform_from_json_dict`` returns None and
+        They are built with the given ``params``. A legacy 'pipeline' in the list only runs its own elements in order, so these become part of the
+        list. Elements with no pirate counterpart that do not modify the data are skipped (``chimefrb.utils.transform_from_json_dict`` returns None and
         prints a note); ``what`` is the legacy key they came from, named in the message if that
         leaves nothing at all."""
 
-        transforms = [transform_from_json_dict(e, params) for e in elements]
+        def flat(elements):
+            for e in elements:
+                if isinstance(e, dict) and (e.get('class_name') == 'pipeline'):
+                    check_json_keys(e, 'pipeline', ['elements'])
+                    yield from flat(e['elements'])
+                else:
+                    yield e
+
+        transforms = [transform_from_json_dict(e, params) for e in flat(elements)]
         transforms = [t for t in transforms if t is not None]
         if len(transforms) == 0:
             raise ValueError(f"{cls.__name__}.from_json_dict: the legacy {what!r} has no element"
                              f" with a pirate counterpart")
         return transforms
-
-    # ---------------------------------------------------------------------------------
-    #
-    # Files
-
-    @classmethod
-    def read_yaml_file(cls, filename, params, classes=None):
-        """Read a yaml file, and build the container with the given parameters.
-
-        The file has the container's :meth:`to_yaml_dict` (e.g. an rfi file, with :class:`RfiMaskPipeline`).
-        (For a pipeline file, see :class:`ChimePipelineConfig`.)
-
-        Parameters
-        ----------
-        filename : str
-        params : PipelineTransformParams
-            What the file doesn't have: the length of the block, and the optional parameters that the transforms need.
-        classes : sequence of type or None, optional
-            Transform classes of your own that the file may name (matched by class name);
-            anything in ``pirate_frb.chimefrb`` is found without this.
-
-        Raises
-        ------
-        ValueError
-            If the file's root is not this class, and whatever the transforms' factories raise.
-
-        """
-        d = read_yaml(filename)
-        name = d.get('class_name') if isinstance(d, dict) else None
-        if name != cls.__name__:
-            raise ValueError(f'{filename}: expected a yaml file whose root is a {cls.__name__}, got class_name {name!r}')
-        return cls.from_yaml_dict(d, params, classes=classes)
-
-    @classmethod
-    def read_json_file(cls, filename, *, nfreq, nfreq_coarse, nt_unpadded=None, nt_postpadding=None):
-        """Read a legacy rf_pipelines json file whose top-level element is this class's.
-
-        The file is one written by the old ``jsonize()``. The container is for data with the given numbers of channels. Elements with no pirate counterpart that do not modify the data are skipped, with
-        a note on stderr, and the chain's last ``mask_counter`` becomes an
-        :class:`RfiMaskExtractor`; see ``chimefrb.utils.legacy_chain_from_json``, which also says
-        which chains cannot be read, and where the block length comes from when ``nt_unpadded`` is
-        None (the clippers' common ``nt_chunk``; ``nt_postpadding`` None means 0)."""
-        chain = legacy_chain_from_json(read_json(filename), nfreq, nfreq_coarse, nt_unpadded, nt_postpadding)
-        if not isinstance(chain, cls):
-            raise ValueError(f'{cls.__name__}.read_json_file: the top-level element of {filename!r}'
-                             f' is a {type(chain).__name__}, not a {cls.__name__}')
-        return chain
-
-    def write_yaml_file(self, filename):
-        """Write :meth:`to_yaml_dict` to a yaml file, after a comment saying what it is.
-
-        (The comment is ``chimefrb.utils.pipeline_yaml_header``)."""
-        write_yaml(filename, self.to_yaml_dict(), header=pipeline_yaml_header(type(self).__name__))

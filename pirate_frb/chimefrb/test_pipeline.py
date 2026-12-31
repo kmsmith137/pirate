@@ -457,7 +457,7 @@ def _check_legacy_json():
     d = p.to_yaml_dict()
     d2 = yaml.safe_load(yaml.safe_dump(d, sort_keys=False))
     assert d2 == d, 'yaml.safe_dump/safe_load changed the dict (a non-plain type in to_yaml_dict?)'
-    p2 = Pipeline.from_yaml_dict(d2, make_params(*geom[3:]))
+    p2 = Pipeline.from_yaml_dict(d2)
     assert p2.to_yaml_dict() == d
     assert d['transforms'][1] == {'class_name': 'RfiMaskPipeline', 'transforms': d['transforms'][1]['transforms']}
     # The file-level string's layout (chimefrb.utils._YamlDumper): a pipeline stays in block
@@ -468,14 +468,11 @@ def _check_legacy_json():
     assert text.startswith('class_name: Pipeline\n'), text[:200]
     assert any(line.lstrip().startswith('- {class_name: Gpu') for line in text.splitlines()), text
 
-    # The file-level pair, through a temporary file.
-    with tempfile.TemporaryDirectory() as tmp:
-        fname = os.path.join(tmp, 'chain.yml')
-        p.write_yaml_file(fname)
-        p3 = Pipeline.read_yaml_file(fname, make_params(*geom[3:]))
-        assert p3.to_yaml_dict() == d, 'write_yaml_file/read_yaml_file changed the pipeline'
-        assert open(fname).readline().startswith('#'), 'write_yaml_file should start with a comment header'
     assert _count_transforms(d) == 1 + 4 + 3 + 1, 'the legacy json produced the wrong nesting'
+
+    # A 'pipeline' inside a 'pipeline' makes no difference.
+    j = dict(LEGACY_JSON, elements=[LEGACY_JSON['elements'][0], dict(LEGACY_JSON, elements=LEGACY_JSON['elements'][1:3]), *LEGACY_JSON['elements'][3:]])
+    assert Pipeline.from_json_dict(j, make_params(*geom[3:])).to_yaml_dict() == d
 
     # The consistency check when both spellings are given.
     both = dict(LEGACY_JSON['elements'][2], Df=4, Dt=1)
@@ -548,42 +545,6 @@ def _check_json2yaml():
             raise AssertionError(f'json2yaml accepted a bad chain: {match}')
 
 
-def _check_yaml_files():
-    """Checks write_yaml_file() and read_yaml_file().
-
-    The file has the container's dict and nothing else, and can be read at any geometry. The reader
-    refuses another root class, and a nested container with a key that belongs in a pipeline
-    file."""
-
-    with tempfile.TemporaryDirectory() as tmp:
-        fname = os.path.join(tmp, 'chain.yml')
-        read = lambda cls=Pipeline, U=96, P=64: cls.read_yaml_file(fname, make_params(U, P), classes=TOY_CLASSES)
-
-        p = Pipeline([_ToyAdd(make_params(96, 64), 1.0), RfiMaskPipeline([_ToyScale(make_params(96, 64), 2.0)])])
-        p.write_yaml_file(fname)
-        d = yaml.safe_load(open(fname))
-        assert d == p.to_yaml_dict()
-        for (U, P) in ((96, 64), (32, 0)):
-            q = read(U=U, P=P)
-            assert (q.nt_unpadded, q.nt_postpadding) == (U, P) and (q.to_yaml_dict() == d)
-            assert (q.transforms[1].transforms[0].nt_unpadded, q.transforms[1].transforms[0].nt_postpadding) == (U, P)
-        _expect_raise(ValueError, read, RfiMaskPipeline, match="chain.yml: expected a yaml file whose root is a RfiMaskPipeline")
-
-        d['transforms'][1]['nt_unpadded'] = 96
-        with open(fname, 'w') as f:
-            yaml.safe_dump(d, f, sort_keys=False)
-        _expect_raise(ValueError, read, match='at the root of a pipeline file')
-
-    # A clipper's yaml form has no nt_chunk; a file that has one is told what to do.
-    clip = {'class_name': 'GpuStdDevClipper', 'axis': 'time', 'sigma': 3.0, 'Df': 1, 'Dt': 1, 'two_pass': True}
-    assert transform_from_yaml_dict(clip, make_params(64, 0)).to_yaml_dict() == clip
-    for name in ('GpuStdDevClipper', 'GpuIntensityClipper'):
-        d = dict(clip, class_name=name, nt_chunk=64)
-        if name == 'GpuIntensityClipper':
-            d.update(niter=2, iter_sigma=3.0)
-        _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(64, 0), match='nt_unpadded')
-
-
 def _check_legacy_block_length():
     """Checks the block length of a legacy json chain.
 
@@ -636,7 +597,6 @@ def _check_arguments():
     _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0, 'd': 2}, make_params(*G[3:]))  # extra key
     _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd'}, make_params(*G[3:]))              # missing key
     _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyScale', 'c': 1.0}, make_params(*G[3:]))  # wrong class
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'transforms': []}, make_params(*G[3:]))
     _expect_raise(ValueError, GpuPolynomialDetrender.from_yaml_dict,
                   {'class_name': 'GpuPolynomialDetrender', 'polydeg': 4, 'epsilon': 0.01,
                    'nt_chunk': 64, 'axis': 'freq'}, make_params(*G[3:]))                               # wrong axis
@@ -651,13 +611,19 @@ def _check_arguments():
         assert ("'Df', 'Dt', 'w_cutoff'" in str(e)) and ('Delete these lines' in str(e)), f'unhelpful message: {e}'
     else:
         raise AssertionError('an RfiMaskPipeline with Df, Dt and w_cutoff was accepted')
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'transforms': [old]}, make_params(*G[3:]),
-                  match='Delete these lines')
     del old['Df']
     _expect_raise(ValueError, RfiMaskPipeline.from_yaml_dict, old, make_params(*G[3:]), match="['Dt', 'w_cutoff']")
 
-    # A clipper at a geometry where its mask would be coarser than its intensity.
+    # A clipper's yaml form has no nt_chunk; a file that has one is told what to do.
     clip = {'class_name': 'GpuStdDevClipper', 'axis': 'time', 'sigma': 3.0, 'Df': 1, 'Dt': 1, 'two_pass': True}
+    assert transform_from_yaml_dict(clip, make_params(64, 0)).to_yaml_dict() == clip
+    for name in ('GpuStdDevClipper', 'GpuIntensityClipper'):
+        d = dict(clip, class_name=name, nt_chunk=64)
+        if name == 'GpuIntensityClipper':
+            d.update(niter=2, iter_sigma=3.0)
+        _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(64, 0), match='nt_unpadded')
+
+    # A clipper at a geometry where its mask would be coarser than its intensity.
     _expect_raise(RuntimeError, PipelineContext, transform_from_yaml_dict(clip, make_params(*G[3:])), make_plan(*G), match='RfiMaskPipeline')
     t = transform_from_yaml_dict(clip, make_params(T, 0))
     PipelineContext(t, make_plan(B, C, C, T))
@@ -982,10 +948,10 @@ def _check_container_base(cp):
     assert d['transforms'][0]['class_name'] == '_ToyContainer'
     assert _count_transforms(d) == 1 + 1 + 2
 
-    back = Pipeline.from_yaml_dict(d, make_params(*G[3:]), classes=TOY_CLASSES)
+    back = Pipeline.from_yaml_dict(d, classes=TOY_CLASSES)
     assert back.to_yaml_dict() == d, "a caller's own container did not round-trip through yaml"
     # ... and the classes= list really is what finds the nested toys.
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, d, make_params(*G[3:]))
+    _expect_raise(ValueError, Pipeline.from_yaml_dict, d)
 
     # It runs: (i + 2) * 3, through the container, on the caller's arrays.
     (gi, _) = _run(cp, back, make_context(back, make_plan(*G)), np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
@@ -1225,30 +1191,34 @@ def _check_fail_fast():
     import glob
     import subprocess
     import sys
-    from . import ChimePipelineConfig
     from .utils import source_configs_dir
 
     paths = sorted(glob.glob(os.path.join(source_configs_dir(), 'pipeline_*.yml')))
     if not paths:
         return           # (_check_config_files() explains this)
 
-    dedispersion = os.path.join(source_configs_dir(), 'dedisperser_nosb.yml')
     code = ('import sys\n'
-            'from pirate_frb.chimefrb import ChimePipelineConfig\n'
-            'for path in sys.argv[2:]:\n'
-            '    chain = ChimePipelineConfig.from_files(path, dedispersion=sys.argv[1]).build_chain()\n'
-            '    assert chain.uses_dedispersion_kernels and not chain.is_initialized\n'
-            '    chain.to_yaml_dict()\n')
-    r = subprocess.run([sys.executable, '-c', code, dedispersion, *paths], env={**os.environ, 'CUDA_VISIBLE_DEVICES': ''}, capture_output=True, text=True)
+            'from pirate_frb.chimefrb import Pipeline\n'
+            'for path in sys.argv[1:]:\n'
+            '    p = Pipeline.read_yaml_file(path)\n'
+            '    assert p.uses_dedispersion_kernels and not p.is_initialized\n'
+            '    p.clone()\n')
+    r = subprocess.run([sys.executable, '-c', code, *paths], env={**os.environ, 'CUDA_VISIBLE_DEVICES': ''}, capture_output=True, text=True)
     assert r.returncode == 0, f'test_pipeline: the chains of configs/chimefrb/ could not be built without a GPU:\n{r.stderr}'
 
     def refused(pipeline, old, new, match, role='pipeline'):
-        config = ChimePipelineConfig.from_files(os.path.join(source_configs_dir(), pipeline), dedispersion=dedispersion)
-        texts = dict(pipeline=config.pipeline_yaml, rfi=config.rfi_yaml)
-        assert texts[role].count(old) >= 1, (pipeline, old)
-        texts[role] = texts[role].replace(old, new, 1)
-        f = lambda: ChimePipelineConfig(texts['pipeline'], texts['rfi'], config.dedispersion_yaml).build_chain()
-        _expect_raise((ValueError, RuntimeError, TypeError), f, match=match)
+        """'role' is the file with the mistake: the pipeline file, or the rfi file that it includes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for f in glob.glob(os.path.join(source_configs_dir(), '*.yml')):
+                name = os.path.basename(f)
+                with open(f) as f:
+                    text = f.read()
+                if name.startswith('rfi_' if (role == 'rfi') else pipeline):
+                    assert (role == 'rfi') or (text.count(old) >= 1), (pipeline, old)
+                    text = text.replace(old, new, 1)
+                with open(os.path.join(tmp, name), 'w') as f:
+                    f.write(text)
+            _expect_raise((ValueError, RuntimeError, TypeError, FileNotFoundError), Pipeline.read_yaml_file, os.path.join(tmp, pipeline), match=match)
 
     (cautious, aspirational, original) = ('pipeline_cautious.yml', 'pipeline_aspirational.yml', 'pipeline_fake_bonsai_original.yml')
     refused(cautious, 'detrender_nt_node: 512', 'detrender_nt_node: 768', 'multiples of nt_node')
@@ -1261,8 +1231,8 @@ def _check_fail_fast():
     refused(cautious, 'channel_correlation: [0.187,', 'channel_correlation: [', 'channel_correlation')
     refused(cautious, 'normalized_mean_square: true', 'normalized_mean_square: 1', 'normalized_mean_square')
     refused(aspirational, 'chime_typical_noise.npz', 'chime_typical_nois.npz', 'no such file')
-    refused(aspirational, 'detrender_nfreq_intervals: 6', 'detrender_nfreq_intervals: 5', 'is for nfreq_intervals=6')       # of the loss correction
     refused(aspirational, 'max_drift: 0.5', 'max_drift: 0.0', 'max_drift')
+    refused(original, 'include: rfi_21_03_07_original.yml', 'include: rfi_21_03_07_original.yaml', 'no such file')
     refused(original, 'variance_timescale: ', 'variance_timescale: -', 'variance_timescale')
     refused(original, 'class_name: ChimeDedisperser', 'class_name: ChimeDedispenser', 'ChimeDedispenser')
     refused(original, 'mask_ranges:', 'mask_range:', 'mask_range', role='rfi')
@@ -1372,10 +1342,10 @@ _SEARCH_TRANSFORMS = {'BonsaiSnrmapWeights': (True, False),
 def _check_config_files(verbose=False):
     """Every yaml file in configs/chimefrb/ is readable as what it is:
 
-      - A pipeline file (class_name ChimePipeline) builds with its default rfi file, at CHIME's channel counts: with its
-        default dedispersion file, or with each of the dedispersion files if it has no default. Two exceptions:
-        BonsaiSnrmapWeights refuses a dedispersion file with early triggers, CautiousSnrmapWeights one whose weights don't
-        have one value per 64 trial DMs, and the check is that they do.
+      - A pipeline file (class_name Pipeline) can be read, and the pipeline can be initialized with each of the dedispersion files. There are
+        exceptions, and the check is that these are refused: BonsaiSnrmapWeights needs a dedispersion file without early triggers,
+        CautiousSnrmapWeights one whose weights have one value per 64 trial DMs, and AspirationalSnrmapWeights one whose weights have one
+        value per 512 samples.
       - An rfi file (class_name RfiMaskPipeline) is read, for blocks of 4096 samples with a postpadding of 1024, and its
         yaml form is the dict in the file.
       - Any other file is a dedispersion config, which ChimeDedisperser accepts.
@@ -1392,7 +1362,7 @@ def _check_config_files(verbose=False):
     says so (with ``verbose``) and checks nothing."""
 
     import glob
-    from . import BonsaiSnrmapWeights, ChimeDedisperser, ChimePipelineConfig
+    from . import BonsaiSnrmapWeights, ChimeDedisperser
     from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
     from .utils import read_yaml, source_configs_dir
 
@@ -1406,14 +1376,14 @@ def _check_config_files(verbose=False):
     by_class = {}
     for path in paths:
         by_class.setdefault(read_yaml(path).get('class_name'), []).append(path)
-    (pipelines, rfi_files, dedispersion) = (by_class.pop(k, []) for k in ('ChimePipeline', 'RfiMaskPipeline', None))
+    (pipelines, rfi_files, dedispersion) = (by_class.pop(k, []) for k in ('Pipeline', 'RfiMaskPipeline', None))
     assert not by_class, f'configs/chimefrb/ has files of an unknown kind: {by_class}'
     assert {os.path.basename(f) for f in pipelines} >= set(_PRELUDE_TIMESCALES) >= set(_CHAIN_NBYTES), pipelines
 
     clippers = []       # of the files rfi_21_03_07_*.yml
     for path in rfi_files:
         d = read_yaml(path)
-        chain = RfiMaskPipeline.read_yaml_file(path, make_params(4096, 1024, nt_node=512, nfreq_intervals=6))
+        chain = transform_from_yaml_dict(d, make_params(4096, 1024, nt_node=512, nfreq_intervals=6))
         PipelineContext(chain, make_plan(1, 16384, 1024, 4096))
         assert chain.to_yaml_dict() == d, f'{path}: the chain built from the file has a different yaml form'
         if os.path.basename(path).startswith('rfi_21_03_07_'):
@@ -1421,31 +1391,34 @@ def _check_config_files(verbose=False):
     assert (len(clippers) >= 2) and all(c == clippers[0] for c in clippers), \
         'the files configs/chimefrb/rfi_21_03_07_*.yml have different bad channels or clippers'
 
-    plans = {}          # text of a dedispersion file -> plan. A plan takes a second, and can be used for all chains
+    plans = []          # one per dedispersion file. A plan takes a second, and can be used for all chains
     for path in dedispersion:
-        plan = plans[open(path).read()] = DedispersionPlan(DedispersionConfig.from_yaml(path), input_freq_descending=True)
+        plan = DedispersionPlan(DedispersionConfig.from_yaml(path), input_freq_descending=True)
+        plans.append(plan)
         params = make_params(4096, 0)
         PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params)]), plan)
 
     for path in pipelines:
-        d = read_yaml(path)
-        classes = {t.get('class_name') for t in d['transforms']}
-        for dd in ([None] if (d['default_files']['dedispersion'] is not None) else dedispersion):
-            c = ChimePipelineConfig.from_files(path, dedispersion=dd)
-            trees = c.dedispersion_config.primary_trees
-            chain = c.build_chain()
+        pipeline = Pipeline.read_yaml_file(path)
+        d = pipeline.to_yaml_dict()
+        classes = {type(t).__name__ for t in pipeline.transforms}
+        good = []
+        for plan in plans:
+            trees = plan.config.primary_trees
+            chain = pipeline.clone()
             assert chain.uses_dedispersion_kernels, path
-            plan = plans[c.dedispersion_yaml]
             if ('BonsaiSnrmapWeights' in classes) and any(pt.num_early_triggers for pt in trees):
                 _expect_raise(ValueError, PipelineContext, chain, plan, match='expected no early triggers')
             elif ('CautiousSnrmapWeights' in classes) and any(pt.wt_dm_downsampling != 64 for pt in trees):
                 _expect_raise(RuntimeError, PipelineContext, chain, plan, match='wt_dm_downsampling=')
+            elif ('AspirationalSnrmapWeights' in classes) and any((pt.wt_time_downsampling << i) != 512 for (i, pt) in enumerate(trees)):
+                _expect_raise(ValueError, PipelineContext, chain, plan, match='time resolution of 512')
             else:
-                d1 = chain.to_yaml_dict()
                 PipelineContext(chain, plan)
-                assert chain.to_yaml_dict() == d1, path
-                good = (c, chain, plan)
-        (config, chain, plan) = good
+                assert chain.to_yaml_dict() == d, path
+                good.append((chain, plan))
+        assert len(good) >= 2, f'{path}: refuses nearly all dedispersion files'
+        (chain, plan) = good[-1]
 
         leaves = [x for t in chain.transforms for x in getattr(t, 'transforms', [t])]
         for t in leaves:
@@ -1459,7 +1432,7 @@ def _check_config_files(verbose=False):
             continue
 
         assert [type(t) for t in chain.transforms[-2:]] == [BonsaiSnrmapWeights, ChimeDedisperser], path
-        chain = config.build_chain(ntransforms=len(chain.transforms) - 2)
+        chain = Pipeline(pipeline.clone().transforms[:-2])
         ctx = PipelineContext(chain, plan)
         assert ctx.has_global('V') and ctx.has_global('W'), path
         (scratch, pstate) = _CHAIN_NBYTES[os.path.basename(path)]
@@ -1501,14 +1474,14 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     d = p.to_yaml_dict()
     d2 = yaml.safe_load(yaml.safe_dump(d, sort_keys=False))
     assert d2 == d, f'yaml.safe_dump/safe_load changed the dict {tag}'
-    p2 = Pipeline.from_yaml_dict(d2, make_params(*shape[3:]), classes=TOY_CLASSES)
+    p2 = Pipeline.from_yaml_dict(d2, classes=TOY_CLASSES)
     assert p2.to_yaml_dict() == d, f'yaml round trip changed the pipeline {tag}'
     ctx2 = make_context(p2, make_plan(*shape))
     assert ctx2.scratch_nbytes == ctx.scratch_nbytes
     (gi, gg) = _run(cp, p2, ctx2, intensity, good)
     _assert_equal(gi, want_i, f'intensity after yaml round trip {tag}')
     _assert_equal(gg, want_g, f'mask after yaml round trip {tag}')
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, d2, make_params(*shape[3:]))
+    _expect_raise(ValueError, Pipeline.from_yaml_dict, d2)
 
     # Several blocks: stateful transforms, and what the elements of a nested chain are told about the block.
     _check_stateful_toys(cp, rng)
@@ -1517,7 +1490,6 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     if iteration == 0:
         _check_legacy_json()
         _check_json2yaml()
-        _check_yaml_files()
         _check_legacy_block_length()
         _check_config_files(verbose)
         _check_arguments()

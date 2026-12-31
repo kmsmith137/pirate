@@ -29,8 +29,6 @@ be the one that it was read from. Then the refusals: a filler with no
 seed, and a seed key in a container or in the filler's element.
 """
 
-import os
-import tempfile
 
 import numpy as np
 
@@ -184,12 +182,12 @@ def random_layout(rng, depth=0, in_rfi=False):
 
     The elements are leaves (_Plain, and BonsaiMaskFiller except inside an
     RfiMaskPipeline, where it doesn't belong) and, in the lists at depths 0 and 1 only, containers
-    (Pipeline, RfiMaskPipeline, _ToyContainer) holding a list of their own. The filler's
+    (RfiMaskPipeline, _ToyContainer) holding a list of their own. The filler's
     reweighting_timescale, which is its prelude_timescale, is random."""
     out = []
     for _ in range(int(rng.integers(1, 4))):
         if (depth < 2) and (rng.uniform() < 0.4):
-            kind = str(rng.choice(['Pipeline', '_ToyContainer'] + ([] if in_rfi else ['RfiMaskPipeline'])))
+            kind = str(rng.choice(['_ToyContainer'] + ([] if in_rfi else ['RfiMaskPipeline'])))
             out.append({'class_name': kind,
                         'transforms': random_layout(rng, depth + 1, in_rfi or (kind == 'RfiMaskPipeline'))})
         else:
@@ -216,7 +214,7 @@ def _dicts(d):
 
 
 def _check_params_from_reader(rng):
-    d = {'class_name': 'Pipeline', 'transforms': random_layout(rng)}
+    d = {'class_name': '_ToyContainer', 'transforms': random_layout(rng)}
     kinds = [e['class_name'] for e in _dicts(d)]
     nfillers = kinds.count('BonsaiMaskFiller')
 
@@ -297,18 +295,12 @@ def _check_refusals(cp):
 
     # The reader. A seed in the filler's element or in a container.
     filler = {'class_name': 'BonsaiMaskFiller', 'variance_timescale': 200.0, 'reweighting_timescale': 400.0}
-    read = lambda *transforms: transform_from_yaml_dict({'class_name': 'Pipeline', 'transforms': list(transforms)}, P5())
+    read = lambda *transforms: Pipeline.from_yaml_dict({'class_name': 'Pipeline', 'nt_unpadded': 256, 'nt_postpadding': 64, 'seed': 5,
+                                                        'transforms': list(transforms)})
     assert read(filler).transforms[0].seed == 5
     _expect_raise(ValueError, read, dict(filler, seed=3), match='belong at the root')
-    _expect_raise(ValueError, read, {'class_name': 'Pipeline', 'seed': 3, 'transforms': [filler]}, match='belong at the root')
+    _expect_raise(ValueError, read, {'class_name': 'RfiMaskPipeline', 'seed': 3, 'transforms': [filler]}, match='belong at the root')
     _expect_raise(ValueError, read, dict(filler, prelude_timescale=400.0), match="delete the line with 'prelude_timescale'")
-
-    # read_yaml_file() takes the params, and doesn't get them from the file.
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, 'chain.yml')
-        Pipeline([BonsaiMaskFiller(P5(), *ok)]).write_yaml_file(path)
-        c = Pipeline.read_yaml_file(path, P5(seed=6))
-        assert (c.params.seed, c.transforms[0].seed, c.nt_postpadding) == (6, 6, P)
 
 
 def test_bonsai_mask_filler(iteration=0, rng=None, verbose=False):

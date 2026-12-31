@@ -1,5 +1,5 @@
 # Dedispersion config for ChimeDedisperser (pirate_frb.chimefrb), with 16 frequency subbands and
-# early triggers. The default of the aspirational pipeline (pipeline_aspirational.yml).
+# early triggers. For the aspirational pipeline (pipeline_aspirational.yml).
 #
 # The trees and subbands are those of configs/dedispersion/chime_sb2_et.yml. Each field that
 # differs from that file has a comment saying why. For documentation on the file format, see

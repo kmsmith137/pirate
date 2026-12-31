@@ -71,7 +71,7 @@ explicitly), but if you're unsure, just ask.
 Every step of a pipeline is a "transform", a subclass of the C++ class `PipelineTransform`
 (`include/pirate/chimefrb/PipelineTransform.hpp`). There are ports of the old RFI transforms and of bonsai's mask filler, and new
 transforms. `docs/source/classes/chimefrb/index.md` lists them all, and says what each one does. Two of them run other
-transforms: `Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline` (`rf_pipelines::wi_sub_pipeline`), which are
+transforms: `Pipeline`, which is constructed from a yaml file, and `RfiMaskPipeline` (a port of `rf_pipelines::wi_sub_pipeline`), which are
 python. The base class owns the geometry
 members `nbeams`, `nfreq`, `nfreq_coarse`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (the next
 paragraphs), the member `params` (below), and the non-virtual `launch(intensity, rfi_mask, ctx, stream)`, which checks its
@@ -108,7 +108,7 @@ transforms with different params.
 **Two stages.** A transform is initialized in two stages, since a real-time server reads its yaml files when it starts, but learns the number of
 beams, the frequency channels and the length of a time sample much later.
 
-  1. The *constructor* knows the transform's own parameters and `Params`, i.e. what is in the yaml files. It checks everything that can be checked with
+  1. The *constructor* knows the transform's own parameters and `Params`, i.e. what is in the pipeline file. It checks everything that can be checked with
      these, so that a bad file is refused immediately. It doesn't use the GPU.
   2. `initialize(plan, ctx)` also gets a dedispersion plan. The constructor of `PipelineContext(chain, plan)` calls it for the chain, and a container calls it
      for its elements. It checks the plan, sets the members that depend on it (`nbeams`, `nfreq`, `nfreq_coarse`, `dt_sample`, `freq_range`), and calls the
@@ -128,21 +128,24 @@ For RFI removal without a search, `DedispersionConfig::make_placeholder_for_rfi(
 of the search have `uses_dedispersion_weights`: they need the real config, and not a placeholder. `ChimeDedisperser` also has `uses_dedispersion_kernels`: it
 needs a complete plan, with the ring buffer and the kernels' parameters, and with `input_freq_descending=true`. All others work with a
 minimal plan, which takes no time to construct (a complete one takes a second). A container has the logical "or" of its elements' flags. They are known before the
-plan is made, so `ChimePipelineConfig.build_plan(chain)` makes a complete one only if the chain needs it. `PipelineTransform::initialize()` compares the flags with the plan.
+plan is made, so `Pipeline.make_plan(dedispersion_config)` makes a complete one only if the chain needs it. `PipelineTransform::initialize()` compares the flags with the plan.
 It can't recognize a placeholder, so code that makes one (`utils.make_placeholder_plan()`), such as `reproduce_rfimask`, must check that the chain
 has neither flag (`utils.check_no_search()`). An `RfiMaskPipeline` refuses transforms with these flags, since they need the data at full resolution.
 
-A whole pipeline is described by three yaml files. The *pipeline file* has the list of transforms, the block's `nt_unpadded`
-and `nt_postpadding` (below), the splines of the detrender, and the random `seed`. The *rfi file* is an `RfiMaskPipeline`, which takes the place of the
-entry `class_name: RfiMaskPipeline` (without `transforms`) in that list. The *dedispersion file* is a `DedispersionConfig`.
-`configs/chimefrb/README.md` says what the files in `configs/chimefrb/` are, and how to make and change them.
-`ChimePipelineConfig` reads the three files, builds the chain (`build_chain()`) and the dedispersion plan (`build_plan()`). The commands are `pirate_frb cfrb run_acq`, which searches
-saved data with a pipeline; `time_pipeline`, which times one on random data; and `reproduce_rfimask`, which runs an rfi file
-alone and compares its masks with the saved ones.
+**Files.** A *pipeline file* has the list of transforms, and at its root what is in `Params`: the block's `nt_unpadded`
+and `nt_postpadding` (below), the splines of the detrender, and the random `seed`. `Pipeline.read_yaml_file()` reads it. In the list, `include: FILENAME` stands
+for the contents of another file, which has one transform (`utils.read_transform_yaml()`). We use this for the *rfi files*, which have an `RfiMaskPipeline` with
+more than 100 transforms. The dedispersion config is a separate file, which the pipeline file doesn't mention: the first stage of the initialization needs the pipeline file only, and the
+second stage the dedispersion plan. `configs/chimefrb/README.md` says what the files in `configs/chimefrb/` are, and how to make and change them.
+The commands are `pirate_frb cfrb run_acq`, which searches
+saved data with a pipeline; `time_pipeline`, which times one on random data; and `reproduce_rfimask`, which only runs the RFI removal of a pipeline,
+and compares its masks with the saved ones.
 
 The yaml form of a transform doesn't have what is in its `params`. Its factory gets them as an argument,
-`from_yaml_dict(d, params)`. In a pipeline, they come from the root of the pipeline file. To read an rfi
-file alone, the caller makes them: `RfiMaskPipeline.read_yaml_file(path, params)`. A seed of 0 means "no seed", and is not allowed in a file.
+`from_yaml_dict(d, params)`. The exception is `Pipeline.from_yaml_dict(d)`, since these parameters are at the root of its file. So a `Pipeline` can't be an element of a list in
+a yaml file. A seed of 0 means "no seed", and is not allowed in a file.
+
+A pipeline can only be used for one stream of data, since its transforms keep state. `Pipeline.clone()` makes a new one, by way of the yaml form.
 
 A transform runs on two arrays: the float32 intensity, of shape (nbeams, nfreq, nt_padded), and
 the RFI mask, bit-packed with one bit per (beam, mask channel, time sample), a set bit meaning
@@ -554,8 +557,7 @@ extractor is normally inside the `RfiMaskPipeline`. A chain can have several ext
 (the parameter `array_name`). The transform is the old `mask_counter` in
 its mask-saving role -- the CHIME L1 server saved the mask at the LAST mask_counter of its
 chain and used the others for statistics, so the legacy-json reader
-(`chimefrb.utils.legacy_chain_from_json`, behind `Pipeline.read_json_file` and `cfrb
-json2yaml`) turns that one into an extractor and skips the rest.
+(`chimefrb.utils.legacy_chain_from_json`, behind `cfrb json2yaml`) turns that one into an extractor and skips the rest.
 
 `ChimePipeline` (`pirate_frb/chimefrb/ChimePipeline.py`, python) runs a chain on a stream of chunks: it decodes them, assembles
 them into blocks, and launches the chain on each block, on one CUDA stream. The results are the chain's globals, which a driver
@@ -579,7 +581,7 @@ to a driver (the class docstring has the details):
     bytes, is what a data file stores as its `rfi_mask`. A driver with one thread puts chunks until `put_chunk()` returns True, then
     takes all masks of that block. Without an extractor in the chain there are none.
 
-`pirate_frb cfrb reproduce_rfimask` runs an rfi file over an acquisition and compares
+`pirate_frb cfrb reproduce_rfimask` runs the transforms of a pipeline file up to the one with the `RfiMaskExtractor` over an acquisition, and compares
 against the saved masks (of the processed files: with postpadding, it lists the last block's
 files as not compared). `pirate_frb cfrb compare_runs` compares the front end of a search with the old pipeline's on real data,
 from the masks and the filler's state that the two codes' run directories save (see the mask
@@ -592,7 +594,7 @@ built on another device, and `ChimePipeline` runs on the chain's device. (CUDA's
 starts on device 0, so a producer thread must select it.)
 
 `ChimeOfflineDedisperser` (`pirate_frb/chimefrb/ChimeOfflineDedisperser.py`, `pirate_frb cfrb run_acq`) runs a pipeline on saved
-data, one beam after another. It is constructed from a `ChimePipelineConfig`. For each beam, `run(files, rundir)` builds a new chain, feeds the
+data, one beam after another. It is constructed from a `Pipeline` and a `DedispersionConfig`. For each beam, `run(files, rundir)` makes a clone of the pipeline, feeds the
 files to it with a `ChimePipeline`, and writes a run directory (`ChimeRunWriter`), which `ChimeRunReader` reads. It is pirate's
 counterpart of `02-run-oldpipe.py`, and both choose
 their files with `acquisition.select_files()`, so block k of one is block k of the other. The chain must create the globals

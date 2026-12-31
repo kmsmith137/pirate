@@ -5,7 +5,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
 A random small config, a random chain (test_chime_pipeline.random_chain(), with a random
 postpadding of p chunks, 0 half of the time) with a BonsaiMaskFiller with the drawn seed
 and a reweighting timescale (= its prelude timescale, except as below) of a few blocks, then BonsaiSnrmapWeights and
-ChimeDedisperser, are written as the texts of a pipeline (search_config()). A
+ChimeDedisperser, make a pipeline (search_pipeline()). A
 few blocks of random chunks (test_chime_pipeline.make_chunk_sequence()) go through
 ChimeOfflineDedisperser.run(), so that the prelude is sometimes the whole of the data and
 sometimes capped at twice the timescale. Half the draws have the prelude, and half start from
@@ -78,6 +78,7 @@ import shutil
 import weakref
 
 import numpy as np
+import yaml
 
 from . import Pipeline, PipelineContext
 from ..utils import atomic_print
@@ -186,21 +187,22 @@ def with_filler(chain, tau, seed):
     return append_filler(chain, BonsaiMaskFiller(make_params(chain.nt_unpadded, chain.nt_postpadding, seed=seed), 200.0, tau))
 
 
-def search_config(rng, config, chain, nfreq_bins, toy=None, dedisperse=True):
-    """The ChimePipelineConfig of a search.
+def search_pipeline(chain, nfreq_bins, toy=None, dedisperse=True):
+    """The Pipeline of a search.
 
     Its transforms are those of 'chain' (which ends in its filler, :func:`with_filler`), then
     BonsaiSnrmapWeights and ChimeDedisperser. With 'toy', a testutils.ToySnrmapWeights, that one is
     used instead of BonsaiSnrmapWeights, and there is no output variance. With a ToyCautiousWeights,
-    there is normalized_mean_square_{i}. With dedisperse=False, there is no ChimeDedisperser. A
-    ChimeOfflineDedisperser needs classes=TOY_CLASSES to run it, and the class of 'toy'."""
-    from .test_chime_pipeline_config import make_pipeline_config
-    transforms = chain.to_yaml_dict()['transforms']
-    transforms.append({'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': nfreq_bins, 'nbins': 8} if (toy is None) else toy.to_yaml_dict())
+    there is normalized_mean_square_{i}. With dedisperse=False, there is no ChimeDedisperser."""
+    from . import BonsaiSnrmapWeights, ChimeDedisperser
+    transforms = list(chain.clone().transforms)
+    if toy is None:
+        transforms.append(BonsaiSnrmapWeights(chain.params, nfreq_bins=nfreq_bins, nbins=8))
+    else:
+        transforms.append(type(toy).from_yaml_dict(toy.to_yaml_dict(), chain.params))
     if dedisperse:
-        transforms.append({'class_name': 'ChimeDedisperser', 'output_variance': (toy is None),
-                           'normalized_mean_square': isinstance(toy, ToyCautiousWeights)})
-    return make_pipeline_config(rng, transforms, chain.nt_unpadded, chain.nt_postpadding, chain.params.seed, config)
+        transforms.append(ChimeDedisperser(chain.params, output_variance=(toy is None), normalized_mean_square=isinstance(toy, ToyCautiousWeights)))
+    return Pipeline(transforms)
 
 
 def _mask_diff(new, saved, reverse):
@@ -246,21 +248,21 @@ def _run_and_check_freed(s, files, rundir):
     It must be freed without the help of python's garbage collector: the next beam needs its GPU
     memory."""
     refs = []
-    build_chain = s.config.build_chain
+    clone = s.pipeline.clone
 
-    def build_and_watch(**kwds):
-        chain = build_chain(**kwds)
+    def clone_and_watch():
+        chain = clone()
         refs.append(weakref.ref(chain))
         return chain
 
-    s.config.build_chain = build_and_watch
+    s.pipeline.clone = clone_and_watch
     gc.disable()
     try:
         m = s.run(files, rundir)
         assert (len(refs) == 1) and (refs[0]() is None), 'ChimeOfflineDedisperser.run() has not freed its chain'
     finally:
         gc.enable()
-        del s.config.build_chain
+        del s.pipeline.clone
     return m
 
 
@@ -619,8 +621,6 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     from ..SnrMapFile import SnrMapFile
     from .test_assembled_chunk import _SCRATCH_DIR
     from .test_assembled_chunk_reader import TempChunkFiles
-    from .test_chime_pipeline import copy_chain
-    from .test_chime_pipeline_config import TOY_CLASSES
 
     rng = _default_rng(rng)
     _test_fit_counters(rng)
@@ -648,11 +648,11 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         toy = toy_class(make_params(ntime, chain.nt_postpadding),
                         toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
         PipelineContext(toy, make_plan(1, nfreq, config.zone_nfreq_coarse[0], ntime, config=config))        # for _by_hand()
-    new = lambda chain, **kw: ChimeOfflineDedisperser(search_config(rng, config, chain, nfreq_bins, toy, **kw),
-                                                      classes=TOY_CLASSES + [ToySnrmapWeights, ToyCautiousWeights], prelude=prelude, prescale=prescale,
-                                                      save_rfimask=save_rfimask, nthreads=int(rng.integers(1, 4)))
+    filenames_arg = [None, {}, {'pipeline': 'p.yml', 'dedispersion': '/a/d.yml'}][int(rng.integers(3))]
+    new = lambda chain, **kw: ChimeOfflineDedisperser(search_pipeline(chain, nfreq_bins, toy, **kw), config, filenames=filenames_arg, prelude=prelude,
+                                                      prescale=prescale, save_rfimask=save_rfimask, nthreads=int(rng.integers(1, 4)))
 
-    no_filler = copy_chain(chain)
+    no_filler = chain.clone()
     chain = with_filler(chain, tau, seed)
     s = new(chain)
 
@@ -660,7 +660,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     t_block = ntime * dt_sample
     nprelude = min(nblocks, max(1, int(np.floor(2 * tau / t_block)))) if prelude else 0
     nshort = int(np.ceil(tau / t_block)) - 1               # the most blocks shorter than tau
-    for (c, want) in ((copy_chain(no_filler), 0), (copy_chain(chain), tau)):
+    for (c, want) in ((no_filler.clone(), 0), (chain.clone(), tau)):
         PipelineContext(c, make_plan(1, nfreq, config.zone_nfreq_coarse[0], ntime, config=config))
         assert c.prelude_timescale == want
     assert s._prelude_blocks(nblocks, 0.0) == 0
@@ -705,10 +705,12 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
 
         run = ChimeRunReader(rundir)
         assert (run.nchunks, run.has_prelude) == (nproc, nprelude > 0), tag
-        # The manifest describes the pipeline by its three texts.
-        assert {k: m['inputs'][k] for k in ('pipeline_yaml', 'rfi_yaml', 'dedispersion_yaml', 'seed')} == \
-            dict(pipeline_yaml=s.config.pipeline_yaml, rfi_yaml=s.config.rfi_yaml, dedispersion_yaml=s.config.dedispersion_yaml, seed=seed), tag
-        assert m['inputs']['pipeline_filenames'] == dict(pipeline=None, rfi=None, dedispersion=None), tag
+        # The manifest describes the pipeline.
+        assert yaml.safe_load(m['inputs']['pipeline_yaml']) == s.pipeline.to_yaml_dict(), tag
+        assert (m['inputs']['dd_config_yaml'], m['inputs']['seed']) == (config.to_yaml_string(), seed), tag
+        assert m['inputs']['pipeline_filenames'] == (dict(pipeline=os.path.abspath('p.yml'), dedispersion='/a/d.yml') if filenames_arg else
+                                                     dict(pipeline=None, dedispersion=None)), tag
+        assert ('p.yml, d.yml' in run.label()) == bool(filenames_arg), (tag, run.label())
 
         # The run covers the processed blocks; the manifest still describes the selected files,
         # and lists the last block's when it was not processed.
@@ -732,7 +734,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
                             'unix_ns_at_seq_0': int(chunks[0].frame0_nano)}, (tag, f.timing)
         assert f.xengine_metadata_yaml is None, tag
         assert f.config.to_yaml_string() == config.to_yaml_string(), tag
-        assert (f.pipeline_yaml, f.rfi_yaml) == (s.config.pipeline_yaml, s.config.rfi_yaml), tag
+        assert f.pipeline_yaml == m['inputs']['pipeline_yaml'], tag
         assert f.provenance['input_path'] == acqdir, (tag, f.provenance['input_path'], acqdir)
         del f
 

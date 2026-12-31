@@ -227,8 +227,8 @@ million): the same kind of threshold decisions, mostly whole time samples across
 coarse channels.
 
 The GPU counterpart, running pirate's ported chain instead of the old code, is
-`pirate_frb cfrb reproduce_rfimask <acqdir> configs/chimefrb/rfi_21_03_07_original.yml`, with the
-same file rules and the same report.  With postpadding (`--nt-postpadding P`; the default is 0), each block
+`pirate_frb cfrb reproduce_rfimask <acqdir> configs/chimefrb/pipeline_fake_bonsai_original.yml`, with the
+same file rules and the same report.  (It only runs the RFI removal of the pipeline.)  If the pipeline has postpadding, each block
 is run with the data after it as context, so the last block, which has none, is not processed:
 its files are listed, and not compared.
 
@@ -335,7 +335,7 @@ bonsai's running estimator (`BonsaiSnrmapWeights`, with its trigger mask), and `
 aspirational pipeline, in the same directory, compute the weights in other ways, and are not discussed here.)
 
     python -m pirate_frb cfrb run_acq <pipeline_yml> <acqdir> ... --outdir DIR --dedispersion YML
-            [--rfi YML] [--seed N] [--no-prelude] [--max-blocks N] [--no-rfimask] [-g GPU] [-v]
+            [--seed N] [--no-prelude] [--max-blocks N] [--no-rfimask] [-g GPU] [-v]
 
     # e.g. all twelve beams of B0458+46, without and with subbands, and without the prelude, with the pipeline
     # that is closest to the old one:
@@ -354,7 +354,7 @@ the first data block, as bonsai did.  With postpadding (`nt_postpadding` in the 
 `pipeline_fake_bonsai_original.yml` and 1024 in the other two), the transforms see each block followed by the samples after
 it, so the last block, which has none, is not searched: the run has one chunk fewer than the old
 pipeline's, its `files.txt` and `rfimask.npy` cover the searched blocks, and the manifest lists
-the last block's files (`inputs.files_without_postpadding`).  The manifest also has the texts of the three yaml files.  The run
+the last block's files (`inputs.files_without_postpadding`).  The manifest also has the pipeline and the dedispersion config, as yaml.  The run
 directory keeps
 `coarse_snr` unmasked, with the argmax tokens, in `snrmap.asdf` (pirate's snrmap file,
 `notes/snrmap_format.md`), and adds the trigger mask and the estimator's state per block

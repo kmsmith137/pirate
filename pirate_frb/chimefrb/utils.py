@@ -9,7 +9,7 @@ WHAT A TRANSFORM IS. A subclass of :class:`PipelineTransform`, which is anything
 :class:`PythonTransform`, which is plain python on top of it -- ``ExamplePythonTransform`` (the
 worked example) and anything a user writes. ``PythonTransform``'s docstring says how. A transform that RUNS other
 transforms subclasses :class:`PipelineContainerBase` one level further down: the two pipeline
-classes are those, and its ``from_yaml_dict`` takes the extra ``classes`` argument (see SERIALIZATION). Every
+classes are those, and their ``from_yaml_dict`` take the extra argument ``classes``. (A Pipeline takes no ``params``.) Every
 transform has::
 
     params                   PipelineTransformParams: the parameters that the transforms of a
@@ -76,17 +76,16 @@ SERIALIZATION.
 - ``to_yaml_dict()`` returns a plain dict of python scalars and lists that
   ``yaml.safe_dump`` accepts: a ``class_name`` key holding the transform's PYTHON class
   name (``GpuBadChannelMask``, ``Pipeline``, ...), then its semantic parameters. It never
-  writes what is in its ``params``, which is supplied when reading (for a pipeline file, these are the
-  keys at the root, and the dedispersion file), and never writes performance knobs, so a file is not tied
+  writes what is in its ``params``, which is supplied when reading (the exception is a :class:`Pipeline`: these are the
+  keys at the root of its file), and never writes performance knobs, so a file is not tied
   to a GPU.
 - ``from_yaml_dict(d, params)`` checks that
   ``d['class_name']`` is the class's
   own name and that the other keys are EXACTLY the expected ones (a misspelled key must not
   silently become a default), then constructs. The ``check_yaml_keys()`` classmethod of
   PipelineTransform does both checks.
-- FILES. ``write_yaml_file()`` and ``read_yaml_file()`` of a container write and read its dict,
-  and nothing else. A whole pipeline, with everything that is in ``params``, is described by
-  three yaml files (:class:`ChimePipelineConfig`). One of them, the rfi file, is the dict of an
+- FILES. A pipeline file has the dict of a :class:`Pipeline`, whose ``read_yaml_file()`` reads it. It can include other
+  files, each of which has the dict of one transform (:func:`read_transform_yaml`). An "rfi file" is one with an
   :class:`RfiMaskPipeline`; ``pirate_frb cfrb json2yaml`` makes one from a legacy json file.
 - ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is
   the legacy name (``badchannel_mask``, ``intensity_clipper``, ...). A WHOLE legacy file goes
@@ -388,14 +387,22 @@ def transform_from_yaml_dict(d, params, classes=None):
     Dispatches on ``d['class_name']`` (see :func:`resolve_class`). The argument ``classes`` is only passed on to a
     CONTAINER -- a transform that runs other transforms, i.e. a :class:`PipelineContainerBase` -- which needs it in order
     to resolve its own elements, at any depth. So the factory of any other transform has the plain signature (d, params).
+
+    A :class:`Pipeline` is refused, since it has its own parameters, and is not part of another pipeline.
     """
 
-    from .PipelineContainerBase import PipelineContainerBase     # here, not at module level: import cycle
+    # Here, not at module level: import cycle.
+    from .Pipeline import Pipeline
+    from .PipelineContainerBase import PipelineContainerBase
 
+    if isinstance(d, dict) and ('include' in d):
+        raise ValueError(f"got {d!r}: an 'include' only works in a yaml file, see chimefrb.utils.read_transform_yaml()")
     if not isinstance(d, dict) or ('class_name' not in d):
         raise ValueError(f"expected a dict with a 'class_name' key describing a transform, got {d!r}")
 
     cls = resolve_class(d['class_name'], classes)
+    if issubclass(cls, Pipeline):
+        raise ValueError("a Pipeline can only be at the root of a yaml file. Put its transforms in this list instead")
     if issubclass(cls, PipelineContainerBase):
         return cls.from_yaml_dict(d, params, classes=classes)
     return cls.from_yaml_dict(d, params)
@@ -519,8 +526,7 @@ def legacy_clipper_nt_chunk(d):
 def legacy_chain_from_json(d, nfreq, nfreq_coarse, nt_unpadded=None, nt_postpadding=None):
     """Build the transform that a WHOLE legacy rf_pipelines json describes, for data with the given numbers of channels.
 
-    This is the entry point for a legacy file (``Pipeline.read_json_file`` and
-    ``pirate_frb cfrb json2yaml`` both come here).
+    This is the entry point for a legacy file: ``d`` is from :func:`read_json`.
 
     THE BLOCK LENGTH. A legacy chain has no geometry of its own, but its clippers carry an
     ``nt_chunk``, and a pirate clipper's chunk is the whole block. So the clippers must agree
@@ -628,30 +634,11 @@ def axis_from_json(s):
 # yaml / json files. Plain functions on plain dicts.
 
 
-def pipeline_yaml_header(class_name, from_json=False):
-    """The comment at the top of a chain's yaml file: what the file is, and how to use it.
-
-    Pipeline/RfiMaskPipeline.write_yaml_file() and 'pirate_frb cfrb json2yaml' put it there.
-
-    ``class_name`` must be the file's top-level ``class_name`` ('Pipeline' or
-    'RfiMaskPipeline'), since that is the class whose ``read_yaml_file()`` accepts the
-    file. ``from_json`` adds a line saying the chain was converted from the legacy
-    rf_pipelines json format.
-
-    The result is ``#`` comment lines ending in a blank line, ready to be the ``header`` of
-    :func:`yaml_string` or :func:`write_yaml`."""
-
-    if class_name == 'RfiMaskPipeline':
-        lines = ["An rfi file: the RFI removal of a CHIME pipeline. For 'pirate_frb cfrb run_acq --rfi', and for",
-                 'default_files.rfi in a pipeline file (see configs/chimefrb/README.md).']
-    else:
-        lines = ['A list of chimefrb transforms. To read it:',
-                 f'  chain = pirate_frb.chimefrb.{class_name}.read_yaml_file(filename, params)      # params: a PipelineTransformParams']
-    if from_json:
-        lines += ['It was converted from the "rf_pipelines" json format,'
-                  " using 'pirate_frb cfrb json2yaml'."]
-
-    return ''.join(f'# {line}\n' for line in lines) + '\n'
+def _checked_int(x, what, minval):
+    """The python int 'x' from a yaml file, after checking that it is one, and at least 'minval'. 'what' starts the message."""
+    if isinstance(x, bool) or not isinstance(x, int) or (x < minval):
+        raise ValueError(f'{what} must be an integer >= {minval}, got {x!r}')
+    return x
 
 
 def _checked_seed(seed, what):
@@ -719,8 +706,7 @@ def yaml_string(data, header=None, width=None):
     """The plain dict ``data`` (e.g. a ``to_yaml_dict()``) as yaml text.
 
     Keys are in their natural order, and each transform's parameters inline (:class:`_YamlDumper`).
-    The text is preceded by ``header`` (a string of ``#`` comment lines, ending in a newline -- see
-    :func:`pipeline_yaml_header`) if one is given.
+    The text is preceded by ``header`` (a string of ``#`` comment lines, ending in a newline) if one is given.
 
     ``width`` is the wrap column, defaulting to :data:`YAML_WIDTH`. Note that pyyaml ignores
     a width of 4 or less (it falls back to 80), so callers that expose this should refuse a
@@ -740,6 +726,55 @@ def read_yaml(filename):
     """The dict in a yaml file (``yaml.safe_load``)."""
     with open(filename) as f:
         return yaml.safe_load(f)
+
+
+def read_transform_yaml(filename):
+    """The dict in a yaml file that describes a transform, such as a pipeline file, with the contents of the files that it includes.
+
+    In a list ``transforms``, at any depth, an element can be ``{include: FILENAME}``, without other keys. It is replaced by the dict in that
+    file, which has one transform (``class_name`` etc. at the root). The filename is relative to the directory of the file with the include. The
+    included file can include others.
+
+    Raises
+    ------
+    ValueError
+        If a file is not valid yaml, or has no ``class_name`` at the root, or includes itself, or if an include is not as described above. The
+        message starts with the name of the file.
+    OSError
+        If a file can't be read.
+    """
+
+    def read(filename, including):
+        path = os.path.realpath(filename)
+        if path in including:
+            raise ValueError(f'{filename}: the file includes itself, directly or through another file')
+        try:
+            d = read_yaml(filename)
+        except yaml.YAMLError as e:
+            raise ValueError(f'{filename}: not valid yaml: {e}') from e
+        if not isinstance(d, dict) or ('class_name' not in d):
+            raise ValueError(f"{filename}: expected a yaml file that describes a pipeline or a transform, with 'class_name' at the root")
+        return expand(d, filename, including + [path])
+
+    def expand(d, filename, including):
+        transforms = d.get('transforms')
+        if not isinstance(transforms, list):
+            return d
+        out = []
+        for t in transforms:
+            if isinstance(t, dict) and ('include' in t):
+                if (len(t) != 1) or not isinstance(t['include'], str) or not t['include']:
+                    raise ValueError(f"{filename}: expected 'include: FILENAME', without other keys, got {t!r}")
+                included = os.path.join(os.path.dirname(filename), t['include'])
+                if not os.path.isfile(included):
+                    raise FileNotFoundError(f"{filename}: no such file: {included} ('include: {t['include']}')")
+                t = read(included, including)
+            elif isinstance(t, dict):
+                t = expand(t, filename, including)
+            out.append(t)
+        return {**d, 'transforms': out}
+
+    return read(str(filename), [])
 
 
 def read_json(filename):

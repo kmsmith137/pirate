@@ -6,22 +6,10 @@
 #   pirate_frb cfrb run_acq configs/chimefrb/pipeline_cautious.yml ACQDIR --outdir OUTDIR \
 #       --dedispersion configs/chimefrb/dedisperser_sb2_et_wt64.yml
 #
+# The search itself (dedispersion trees, frequency subbands, sample length) is not described here, but in the file given by --dedispersion.
 # README.md in this directory explains the format, and says what must be changed together.
 
-class_name: ChimePipeline
-
-# A pipeline is described by three files: this one, and the two below. The filenames here are defaults, relative to the
-# directory of this file. "null" means that there is no default, and the file must be given on the command line.
-#
-#   rfi           The transforms that find the bad samples: the "transforms" of the RfiMaskPipeline below.
-#                 To use another file: --rfi FILE.
-#
-#   dedispersion  The search: dedispersion trees, frequency subbands, and the length of a time sample. It is not included
-#                 anywhere below. The transforms that need it, such as ChimeDedisperser, get it automatically.
-#                 To choose a file: --dedispersion FILE.
-default_files:
-  rfi: rfi_21_03_07_nested_box.yml
-  dedispersion: null
+class_name: Pipeline
 
 # Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the block that
 # the chain also sees: at least detrender_nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
@@ -37,8 +25,8 @@ seed: 137                               # of the noise that replaces masked samp
 
 transforms:
 
-# Finds the bad samples, and masks them. Its transforms are in the rfi file: default_files.rfi above, or --rfi FILE.
-- class_name: RfiMaskPipeline
+# Finds the bad samples, and masks them. This file has an RfiMaskPipeline with a long list of transforms.
+- include: rfi_21_03_07_nested_box.yml
 
 # Estimates the noise variance V of every channel, every 32 samples. Changes neither the data nor the mask. Creates V.
 - class_name: CautiousVarianceEstimator

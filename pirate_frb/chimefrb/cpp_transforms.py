@@ -222,10 +222,10 @@ class PipelineTransformInjections:
             # The root keys of a pipeline file, met where they do not belong: say where they do.
             root = (got - want) & {'nt_unpadded', 'nt_postpadding', 'detrender_nt_node', 'detrender_nfreq_intervals', 'seed'}
             if root:
-                parts.append(f"({sorted(root)} belong at the root of a pipeline file, see ChimePipelineConfig)")
+                parts.append(f"({sorted(root)} belong at the root of a pipeline file, see chimefrb.Pipeline)")
             if (got - want) & {'nt_node', 'nfreq_intervals', 'nt_lookback'}:
                 parts.append("(the splines of the detrender are given once, by the keys 'detrender_nt_node' and"
-                             " 'detrender_nfreq_intervals' at the root of a pipeline file, see ChimePipelineConfig)")
+                             " 'detrender_nfreq_intervals' at the root of a pipeline file, see chimefrb.Pipeline)")
             if 'prelude_timescale' in (got - want):
                 parts.append("(delete the line with 'prelude_timescale': every transform computes it from its other parameters)")
             raise ValueError(f"{name}.from_yaml_dict: " + ", ".join(parts))

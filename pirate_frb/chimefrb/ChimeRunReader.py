@@ -79,9 +79,8 @@ class ChimeRunReader:
     The run directory, for a run of ``nchunks`` data blocks (chunks) of ``nt_chunk`` samples:
 
     - ``manifest.json`` -- ``format_version`` (the version of this layout,
-      ``ChimeRunWriter.FORMAT_VERSION``), what was run (the files; under ``inputs``, the texts of the three yaml
-      files that describe the pipeline, ``pipeline_yaml``, ``rfi_yaml`` and ``dedispersion_yaml``, see
-      :class:`ChimePipelineConfig`; the seed, prescale, the running estimator's parameters (``estimator``), and the
+      ``ChimeRunWriter.FORMAT_VERSION``), what was run (the files; under ``inputs``, ``pipeline_yaml`` and ``dd_config_yaml``: the
+      :class:`Pipeline`, whose text is a pipeline file without includes, and the dedispersion config; the seed, prescale, the running estimator's parameters (``estimator``), and the
       prelude), the
       time reference, the per-tree geometry, and per block of the prelude and the data, the
       number of mask samples where the RFI chain's mask differs from the one saved in the files

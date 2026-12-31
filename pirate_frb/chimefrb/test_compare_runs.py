@@ -681,9 +681,7 @@ def test_end_to_end(iteration=0, rng=None):
     from .run_helpers import Grid, RunView, open_run
     from ..SnrMapFile import SnrMapFile
     from .test_assembled_chunk_reader import TempChunkFiles
-    from . import ChimePipelineConfig
-    from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, search_config, with_filler
-    from .test_chime_pipeline_config import TOY_CLASSES
+    from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, search_pipeline, with_filler
     from .testutils import ToyCautiousWeights
 
     rng = _default_rng(rng)
@@ -702,10 +700,8 @@ def test_end_to_end(iteration=0, rng=None):
         dirs = {}
         with TempChunkFiles(chunks, rng) as filenames:
             # One ChimeOfflineDedisperser for all runs, except for run 'b', which has another seed.
-            pc = search_config(rng, config, with_filler(chain, tau, seed), nfreq_bins)
-            pc_b = ChimePipelineConfig(pc.pipeline_yaml.replace(f'\nseed: {seed} ', f'\nseed: {seed + 1} '), pc.rfi_yaml, pc.dedispersion_yaml)
-            assert (pc.seed, pc_b.seed) == (seed, seed + 1)
-            (s, s_b) = (ChimeOfflineDedisperser(x, classes=TOY_CLASSES, prelude=prelude, prescale=prescale, nthreads=1) for x in (pc, pc_b))
+            (s, s_b) = (ChimeOfflineDedisperser(search_pipeline(with_filler(chain, tau, x), nfreq_bins), config, prelude=prelude, prescale=prescale, nthreads=1)
+                        for x in (seed, seed + 1))
             for (name, nb) in (('a', nblocks), ('a2', nblocks), ('b', nblocks), ('c', k)):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
                 (s_b if (name == 'b') else s).run(filenames[:nb * cpb], dirs[name])
@@ -714,9 +710,8 @@ def test_end_to_end(iteration=0, rng=None):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
                 toy = ToyCautiousWeights(make_params(ntime, chain.nt_postpadding),
                                          toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
-                pc_toy = search_config(rng, config, with_filler(chain, tau, seed), nfreq_bins, toy)
-                ChimeOfflineDedisperser(pc_toy, classes=TOY_CLASSES + [ToyCautiousWeights], prelude=prelude, prescale=prescale,
-                                        nthreads=1).run(filenames, dirs[name])
+                pipeline = search_pipeline(with_filler(chain, tau, seed), nfreq_bins, toy)
+                ChimeOfflineDedisperser(pipeline, config, prelude=prelude, prescale=prescale, nthreads=1).run(filenames, dirs[name])
         # Run 'c' is the first chunks of run 'a', bit for bit, if both start from the same state: the
         # same prelude (the first blocks of the data, played backwards), or none. Everything after
         # it is causal.

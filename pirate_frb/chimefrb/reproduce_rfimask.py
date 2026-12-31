@@ -1,6 +1,6 @@
 """The 'pirate_frb cfrb reproduce_rfimask' subcommand: reproduce an acquisition's saved RFI masks.
 
-It reruns the acquisition's RFI removal, given as an rfi file, on the GPU, with ChimePipeline, and
+It runs the RFI removal of a pipeline file on the acquisition, on the GPU, with ChimePipeline, and
 compares the mask with the one the CHIME L1 server saved in real time.
 
 The GPU counterpart of misc/chimefrb/01-reproduce-rfimask.py, which does the same with the
@@ -86,15 +86,30 @@ def _unpack(packed):
     return np.unpackbits(packed, axis=1, bitorder='little').astype(bool)
 
 
-def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postpadding=0, detrender_nt_node=512,
-                      detrender_nfreq_intervals=6, nfiles=0, nthreads=4, gpu=0, pinned=False, verbose=False):
+def _rfi_removal(filename):
+    """The beginning of the Pipeline in a file, up to the transform that has the RfiMaskExtractor whose mask ChimePipeline.get_rfimask() returns."""
+
+    from . import Pipeline, RfiMaskExtractor
+
+    def has_extractor(t):
+        return (isinstance(t, RfiMaskExtractor) and (t.array_name == RfiMaskExtractor.DEFAULT_ARRAY_NAME)) or \
+            any(has_extractor(x) for x in getattr(t, 'transforms', ()))
+
+    pipeline = Pipeline.read_yaml_file(filename)
+    for (i, t) in enumerate(pipeline.transforms):
+        if has_extractor(t):
+            return Pipeline(pipeline.transforms[:i+1])
+    raise ValueError(f"{filename}: the pipeline has no RfiMaskExtractor (with the default array_name), so there is no RFI mask to compare. Add"
+                     f" one at the point where the mask is to be taken")
+
+
+def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4, gpu=0, pinned=False, verbose=False):
     """Run the comparison; returns the exit status (0 identical, 2 different).
 
-    'rfi_file' has an RfiMaskPipeline, in yaml. The default block length is the L1 server's. The splines
-    (detrender_*) are only used if the file has a joint detrender. The files
-    of the last block are not compared if there is postpadding."""
+    Only the transforms up to the one with the RfiMaskExtractor are run. The files of the last block are not compared if the pipeline has
+    postpadding."""
 
-    from . import AssembledChunk, AssembledChunkReader, ChimePipeline, PipelineTransformParams, RfiMaskPipeline
+    from . import AssembledChunk, AssembledChunkReader, ChimePipeline
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
     from .utils import check_no_search, make_placeholder_plan
     from ..core import SlabAllocator
@@ -106,10 +121,9 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
     # file must match (ChimePipeline checks).
     md = AssembledChunk.from_msgpack(os.path.join(acqdir, pairs[0][0]), metadata_only=True)
 
-    params = PipelineTransformParams(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
-                                     detrender_nt_node=detrender_nt_node, detrender_nfreq_intervals=detrender_nfreq_intervals)
-    chain = RfiMaskPipeline.read_yaml_file(rfi_file, params)
-    check_no_search(chain, rfi_file)
+    chain = _rfi_removal(pipeline_file)
+    check_no_search(chain, pipeline_file)
+    (nt_unpadded, nt_postpadding) = (chain.nt_unpadded, chain.nt_postpadding)
     plan = make_placeholder_plan(1, md.nfreq, md.nfreq_coarse, nt_unpadded, time_sample_ms=1.0e3*md.fpga_counts_per_sample*SECONDS_PER_FPGA_COUNT)
     if nt_unpadded % md.nt:
         raise ValueError(f'the block length {nt_unpadded} is not a multiple of the chunk length {md.nt}')
@@ -120,7 +134,7 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
     paths = [os.path.join(acqdir, name) for name in names]
     atomic_print(f'Using {len(names)} files ({len(names) // chunks_per_block} blocks of {nt_unpadded}'
                  f' samples): {names[0]} .. {names[-1]}')
-    atomic_print(f'Chain: {rfi_file} at (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = (1,'
+    atomic_print(f'Chain: the first {len(chain.transforms)} transform(s) of {pipeline_file} at (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = (1,'
                  f' {md.nfreq}, {md.nfreq_coarse}, {nt_unpadded}, {nt_postpadding}), {chunks_per_block}'
                  f' chunks of {md.nt} samples per block')
     if nt_postpadding > 0:
@@ -134,9 +148,6 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
     with cp.cuda.Device(gpu):
         stream = cp.cuda.Stream(non_blocking=True)
     pipe = ChimePipeline(chain, plan, prescale, stream=stream, cuda_device_id=gpu)
-    if not pipe.has_rfimask:
-        raise ValueError(f'{rfi_file}: the chain has no RfiMaskExtractor, so there is no RFI mask to compare. Add one at'
-                         f' the point of the chain where the mask is to be taken')
 
     # The producer: files -> chunks -> the driver, passing each file's saved mask to the
     # consumer through a queue (the chunk itself is dropped once put_chunk() returns).

@@ -88,7 +88,7 @@ class AspirationalSnrmapWeights(PythonTransform):
 
     The peak finder looks for outputs of the dedisperser that are much larger than their noise. This transform computes how much
     noise each output has, and gives it the weight 1/(standard deviation). It is usually an element of a pipeline file, and
-    constructed by :class:`ChimePipelineConfig`.
+    constructed by :class:`Pipeline`.
 
     The noise of the input is known: an earlier transform (:class:`AspirationalVarianceEstimator`) has measured the
     variance of every channel, every 32 samples. An output is a sum over channels, each at the time when a pulse with this DM

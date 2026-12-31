@@ -41,8 +41,6 @@ A pipeline is a chain of transforms: RFI removal, detrending and mask filling, t
   - Runs a chain of transforms on a stream of chunks: decodes them, assembles them into blocks, and launches the chain on each. The results are the chain's globals, and optionally one RFI mask per chunk. The chain can be a whole search (`ChimeOfflineDedisperser`), or RFI removal alone (`pirate_frb cfrb reproduce_rfimask`).
 * - &emsp;&#8627;&nbsp;[`ChimeDequantizationKernel`](ChimeDequantizationKernel.md)
   - *Helper.* Decodes one block of data files into the intensity (times the prescale) and the RFI mask that the RFI chain runs on. A coarse channel is masked where any of its fine channels is missing.
-* - [`ChimePipelineConfig`](ChimePipelineConfig.md)
-  - A pipeline as described by three yaml files (pipeline, RFI removal, dedispersion). Reads them, and builds the chain.
 ```
 
 ## RFI removal and mask filling (GPU transforms)
@@ -105,7 +103,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 * - &emsp;&emsp;&#8627;&nbsp;[`PipelineContainerBase`](PipelineContainerBase.md)
   - *Subclass.* Base class of a transform that runs other transforms.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](Pipeline.md)
-  - *Subclass.* Runs a list of transforms in order; the whole search is one. Reads the old rf_pipelines json configs. Port of `rf_pipelines::pipeline`.
+  - *Subclass.* Runs a list of transforms in order; the whole search is one. Constructed from a yaml file, which has the list, and the parameters that the transforms have in common.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](RfiMaskPipeline.md)
   - *Subclass.* Runs a list of transforms at the resolution of the RFI mask: on a copy of the intensity downsampled to `nfreq_coarse` channels, and on the caller's mask. Port of `rf_pipelines::wi_sub_pipeline`.
 * - [`joint_spline_fit()`](joint_spline_fit.md)
@@ -158,7 +156,7 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 :class: chimefrb-classes
 
 * - [`ChimeOfflineDedisperser`](ChimeOfflineDedisperser.md)
-  - Runs a pipeline (a `ChimePipelineConfig`) on saved data, one beam after another, with a `ChimePipeline` (`pirate_frb cfrb run_acq`). Writes a run directory per beam. The data are preceded by a time-reversed prelude, whose length the chain's `prelude_timescale` sets.
+  - Runs a `Pipeline` on saved data, one beam after another, with a `ChimePipeline` (`pirate_frb cfrb run_acq`). Writes a run directory per beam. The data are preceded by a time-reversed prelude, whose length the chain's `prelude_timescale` sets.
 * - &emsp;&#8627;&nbsp;[`ChimeRunWriter`](ChimeRunWriter.md)
   - *Helper.* Writes the run directory's per-chunk arrays: the triggers, the trigger mask, and the diagnostics of `BonsaiSnrmapWeights`, if the pipeline has one.
 ```
@@ -250,11 +248,7 @@ stands for the path of the source tree, which must be written out):
 
 ```yaml
 # my_pipeline.yml
-class_name: ChimePipeline
-
-default_files:
-  rfi: $PIRATE/configs/chimefrb/rfi_21_03_07_nested_box.yml
-  dedispersion: $PIRATE/configs/chimefrb/dedisperser_nosb.yml
+class_name: Pipeline
 
 nt_unpadded: 4096
 nt_postpadding: 1024
@@ -263,7 +257,7 @@ detrender_nfreq_intervals: 6
 seed: 137
 
 transforms:
-- class_name: RfiMaskPipeline       # its transforms are in default_files.rfi
+- include: $PIRATE/configs/chimefrb/rfi_21_03_07_nested_box.yml
 - {class_name: ChannelNormalizer, tau: 60.0}
 - class_name: MaskFillingJointDetrender
   variance_timescale: 200.0
@@ -276,7 +270,8 @@ transforms:
 Then give both files to `run_acq` (or to `time_pipeline`, to see how fast it is). Nothing in pirate has to be changed:
 
 ```
-pirate_frb cfrb run_acq my_pipeline.yml ACQDIR --module my_transforms.py --outdir OUTDIR
+pirate_frb cfrb run_acq my_pipeline.yml ACQDIR --module my_transforms.py --outdir OUTDIR \
+    --dedispersion $PIRATE/configs/chimefrb/dedisperser_nosb.yml
 ```
 
 `--max-blocks 20 --no-prelude` makes a first test short. The other parts of the search can be replaced in the same way. For example,
@@ -296,12 +291,12 @@ later transforms with `create_global()`; and an array that an earlier transform 
   values of the previous launch, or zeros in the first launch.
 
 To run a chain by hand, construct its context, and allocate it. (`ChimePipeline` does this for a stream of chunks.) The context
-needs a dedispersion plan, which also says what the data look like. `ChimePipelineConfig` makes both from yaml files:
+needs a dedispersion plan, which also says what the data look like:
 
 ```python
-config = ChimePipelineConfig.from_files('my_pipeline.yml')
-chain = config.build_chain(classes=[ChannelNormalizer])
-ctx = PipelineContext(chain, config.build_plan(chain))
+chain = Pipeline.read_yaml_file('my_pipeline.yml', classes=[ChannelNormalizer])
+config = DedispersionConfig.from_yaml('dedisperser_nosb.yml')
+ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True))
 ctx.allocate()
 for (intensity, rfi_mask, t0) in blocks:       # in time order
     (ctx.beam_ids, ctx.t0) = ([beam_id], t0)
@@ -366,7 +361,6 @@ ChimeDedisperser
 ChimeDequantizationKernel
 ChimeOfflineDedisperser
 ChimePipeline
-ChimePipelineConfig
 ChimeRunReader
 ChimeRunWriter
 ChimeTransferMatrix

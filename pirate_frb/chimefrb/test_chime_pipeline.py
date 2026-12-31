@@ -43,7 +43,7 @@ import threading
 
 import numpy as np
 
-from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFiller, ChimePipeline,
+from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFiller, ChimeDedisperser, ChimePipeline,
                ExamplePythonTransform, PythonTransform, Pipeline, RfiMaskExtractor,
                RfiMaskPipeline)
 from .testutils import ToyClockTransform, ToyStatefulTransform, make_context, make_params, make_plan
@@ -226,7 +226,7 @@ def random_filler(rng, chain):
     state, and a random seed of up to 64 bits."""
     dt_sample = float(rng.uniform(0.5e-3, 2.0e-3))
     # The filler needs var_weight = 32 * (dt_sample / tvar)^(2/3) < 0.2, i.e. tvar > 2024 * dt_sample. This must also hold
-    # with CHIME's dt_sample = 0.983 ms, up to 1.97 times ours, since test_chime_pipeline_config.py uses the filler
+    # with CHIME's dt_sample = 0.983 ms, up to 1.97 times ours, since test_pipeline_files.py uses the filler
     # with that one.
     tvar = dt_sample * float(np.exp(rng.uniform(np.log(4200.0), np.log(1.0e6))))
     trw = dt_sample * float(np.exp(rng.uniform(np.log(10.0), np.log(1.0e6))))
@@ -235,17 +235,10 @@ def random_filler(rng, chain):
 
 
 def append_filler(chain, filler):
-    """A new Pipeline: a copy of 'chain' (a random_chain()) with the filler's params, then 'filler'.
+    """A new Pipeline: a copy of 'chain' (a random_chain()), then 'filler'.
 
     The filler is the chain's last element, which is where a mask filler goes."""
-    return Pipeline(list(copy_chain(chain, filler.params).transforms) + [filler])
-
-
-def copy_chain(pipeline, params=None):
-    """A second, independent copy of a random_chain() chain, made through its yaml form, and with the given params (None: the same ones).
-
-    The chain may have a filler at its end (append_filler())."""
-    return Pipeline.from_yaml_dict(pipeline.to_yaml_dict(), params or pipeline.params, classes=[ToyStatefulTransform, ToyClockTransform])
+    return Pipeline(list(chain.clone().transforms) + [filler])
 
 
 def decode_block(chunks, prescale, reverse=False):
@@ -273,13 +266,13 @@ def decode_block(chunks, prescale, reverse=False):
 class OracleChain:
     """The oracle's side of a run: a second copy of the chain, with its own state.
 
-    The copy is made by copy_chain(). It has its own context, with the DedispersionPlan 'plan'. 'cpb' is the number of chunks in the
+    It has its own context, with the DedispersionPlan 'plan'. 'cpb' is the number of chunks in the
     unpadded part of a block."""
 
     def __init__(self, cp, pipeline, plan, cpb):
         self.cp = cp
         self.cpb = cpb
-        self.chain = copy_chain(pipeline)
+        self.chain = pipeline.clone()
         self.ctx = make_context(self.chain, plan)
 
     def launch(self, intensity, good, beam_id, t0):
@@ -717,7 +710,8 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
 
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
     g = (1, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding)
-    chain = RfiMaskPipeline([ExamplePythonTransform(make_params(*g[3:]), sigma=3.0), RfiMaskExtractor(make_params(*g[3:]))])
+    params = make_params(*g[3:])
+    chain = RfiMaskPipeline([ExamplePythonTransform(params, sigma=3.0), RfiMaskExtractor(params)])
 
     d = tempfile.mkdtemp(prefix=f'pirate_rrm_{os.getpid()}_', dir=_SCRATCH_DIR)
     try:
@@ -729,13 +723,14 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
                 with open(os.path.join(d, f'chunk_{ichunk0 + k:08d}.msg'), 'wb') as f:
                     f.write(c.to_msgpack(rng=rng))
 
-            path = os.path.join(d, 'rfi.yml')
-            chain.write_yaml_file(path)
+            # The transforms before the extractor are run, and those after it are not: a search would be refused.
+            path = os.path.join(d, 'p.yml')
+            Pipeline([RfiMaskPipeline([ExamplePythonTransform(params, sigma=5.0)]), chain, ChimeDedisperser(params)]).write_yaml_file(path)
             out = []
 
             def target():
                 try:
-                    out.append(reproduce_rfimask(d, path, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding, nthreads=nthreads, gpu=gpu))
+                    out.append(reproduce_rfimask(d, path, nthreads=nthreads, gpu=gpu))
                 except BaseException as e:
                     out.append(e)
 
@@ -760,8 +755,8 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
         assert status in (0, 2), f'test_reproduce_rfimask: expected exit status 0 or 2, got {status!r}'
         err = run(nfreq, chain)
         assert isinstance(err, ValueError), f'test_reproduce_rfimask: expected a ValueError, got {err!r}'
-        err = run(nfreq_coarse, RfiMaskPipeline([ExamplePythonTransform(make_params(*g[3:]), sigma=3.0)]))
-        assert isinstance(err, ValueError) and ('rfi.yml: the chain has no RfiMaskExtractor' in str(err)), \
+        err = run(nfreq_coarse, RfiMaskPipeline([ExamplePythonTransform(params, sigma=3.0)]))
+        assert isinstance(err, ValueError) and ('p.yml: the pipeline has no RfiMaskExtractor' in str(err)), \
             f'test_reproduce_rfimask: expected a ValueError about the missing extractor, got {err!r}'
     finally:
         shutil.rmtree(d, ignore_errors=True)

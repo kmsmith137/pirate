@@ -236,7 +236,7 @@ def _check_yaml():
     assert d['transforms'][0]['transforms'][0] == {'class_name': 'RfiMaskExtractor', 'array_name': 'before'}, d
     assert d['transforms'][0]['transforms'][-1] == {'class_name': 'RfiMaskExtractor'}, d
 
-    p2 = Pipeline.from_yaml_dict(d, make_params(T, P), classes=[ToyClipper, ToyMaskEveryOther])
+    p2 = Pipeline.from_yaml_dict(d, classes=[ToyClipper, ToyMaskEveryOther])
     assert p2.to_yaml_dict() == d
     PipelineContext(p2, make_plan(B, F, C, T))
     (e1, _, e2) = p2.transforms[0].transforms

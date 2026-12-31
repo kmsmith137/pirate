@@ -21,7 +21,7 @@ class BonsaiSnrmapWeights(PythonTransform):
 
     (See notes/chimefrb.tex, sections 8 and 9.) In a chain, it comes after a mask filler, and before the
     dedisperser. It is usually an element of a pipeline file, and constructed by
-    :class:`ChimePipelineConfig`.
+    :class:`Pipeline`.
 
     For each tree, it predicts the variance of the peak finder's unweighted output from the variance of the
     dedisperser's input, and compares the predictions with the variances that were measured in the last blocks.

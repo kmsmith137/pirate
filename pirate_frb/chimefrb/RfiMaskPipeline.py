@@ -115,7 +115,7 @@ class RfiMaskPipeline(PipelineContainerBase):
 
     @classmethod
     def from_yaml_dict(cls, d, params, classes=None):
-        """The inverse of :meth:`to_yaml_dict`. See :meth:`read_yaml_file` for the arguments.
+        """The inverse of :meth:`to_yaml_dict`. ``classes`` is as in :meth:`Pipeline.read_yaml_file`.
 
         Raises ValueError on a dict with the keys ``Df``, ``Dt`` or ``w_cutoff``, which an
         RfiMaskPipeline does not take, with a message that says what to do."""
@@ -197,15 +197,7 @@ class RfiMaskPipeline(PipelineContainerBase):
                              f' has no cutoff (a sample of the mask is good or masked), which is the old'
                              f' code with w_cutoff = 0, so the chain cannot be read')
 
-        sub = d['sub_pipeline']
-        if isinstance(sub, dict) and (sub.get('class_name') == 'pipeline'):
-            check_json_keys(sub, 'pipeline', ['elements'])
-            elements = sub['elements']
-        else:
-            elements = [sub]
-        transforms = cls.transforms_from_json_elements(elements, params, 'sub_pipeline')
-
-        return cls(transforms)
+        return cls(cls.transforms_from_json_elements([d['sub_pipeline']], params, 'sub_pipeline'))
 
     def __repr__(self):
         return f'RfiMaskPipeline({self._repr_geometry()}, {len(self.transforms)} transform(s))'

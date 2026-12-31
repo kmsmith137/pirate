@@ -106,7 +106,7 @@ class PythonTransform(PipelineTransform):
     python name. When a file is read, a class that is not part of ``pirate_frb.chimefrb`` must
     be handed to the reader::
 
-        ChimePipelineConfig.from_files('my_pipeline.yml').build_chain(classes=[MyTransform])
+        Pipeline.read_yaml_file('my_pipeline.yml', classes=[MyTransform])
 
     or, if it is in a file of its own, on the command line: ``pirate_frb cfrb run_acq my_pipeline.yml
     --module my_transform.py ...``.

@@ -42,7 +42,7 @@ class CautiousSnrmapWeights(PythonTransform):
 
     The weights bring the peak finder's output to units of its standard deviation, if the noise level of
     the dedisperser's input is known. The transform is usually an element of a pipeline file, and
-    constructed by :class:`ChimePipelineConfig`.
+    constructed by :class:`Pipeline`.
 
     It comes after a detrender that scales every channel to a noise variance of its own choice, ``N_out``, and then
     subtracts smooth splines with equal weights in all channels. The dedisperser comes next. In such a chain, the

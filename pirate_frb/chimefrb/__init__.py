@@ -10,8 +10,8 @@ A pipeline is a chain of transforms, launched on one block of data after another
   (``BonsaiSnrmapWeights``), or predicted from the noise of the channels.
 - *Dedispersion and peak finding*: ``ChimeDedisperser``.
 
-Three yaml files describe a pipeline (``ChimePipelineConfig``). Those of our pipelines are in ``configs/chimefrb/``, with a
-README that says which transforms each one has, and when to use it. ``docs/source/classes/chimefrb/index.md`` has a list of
+A yaml file describes a pipeline (``Pipeline``), and a second one, a ``DedispersionConfig``, says which search it is for. Those of our
+pipelines are in ``configs/chimefrb/``, with a README that says which transforms each one has, and when to use it. ``docs/source/classes/chimefrb/index.md`` has a list of
 all classes.
 
 Around the pipelines: a reader for CHIME's msgpack data files (``AssembledChunk`` for one,
@@ -92,7 +92,7 @@ from .ReferenceAspirationalVarianceEstimator import ReferenceAspirationalVarianc
 # PythonTransform).
 from .RfiMaskExtractor import RfiMaskExtractor
 
-# The two pipeline classes that run transforms. Nothing from utils.py is re-exported either
+# The two pipeline classes that run transforms. A Pipeline is constructed from a yaml file. Nothing from utils.py is re-exported either
 # (read_yaml, transform_from_yaml_dict, YAML_WIDTH, ...): import from pirate_frb.chimefrb.utils.
 from .ExamplePythonTransform import ExamplePythonTransform
 from .PipelineContainerBase import PipelineContainerBase
@@ -102,9 +102,6 @@ from .RfiMaskPipeline import RfiMaskPipeline
 # The driver: runs a chain on a stream of AssembledChunks. The results are the chain's globals, and
 # one RFI mask per chunk. Not a transform.
 from .ChimePipeline import ChimePipeline
-
-# The description of a pipeline (three yaml files), and the chain that it describes.
-from .ChimePipelineConfig import ChimePipelineConfig
 
 # Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host
 # only): the beam's variance record, and one estimator per tree. The record's entries are

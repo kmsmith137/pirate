@@ -18,14 +18,15 @@ yaml files describe it:
 | **rfi file** | the RFI removal: a long list of clippers, kept in a file of its own | `rfi_*.yml` |
 | **dedispersion file** | the dedisperser's configuration: trees, frequency subbands, sample length | `dedisperser_*.yml` |
 
-The pipeline file refers to the other two. The rfi file has the transforms of the `RfiMaskPipeline` in its list.
-The dedispersion file is used by the transforms that need it.
+The pipeline file includes the rfi file: in its list of transforms, `include: rfi_21_03_07_nested_box.yml` stands for the contents of that
+file, an `RfiMaskPipeline`. The filename is relative to the pipeline file. (This works for any transform.) The pipeline file doesn't mention
+the dedispersion file, which is given on the command line. The transforms that need it get it automatically.
 
 ```
 pipeline file                          rfi file
-  RfiMaskPipeline        <-----------    RfiMaskPipeline: bad channels, clippers, ..., RfiMaskExtractor
+  include                <-----------    RfiMaskPipeline: bad channels, clippers, ..., RfiMaskExtractor
   variance estimation, detrender
-  weights                <-----------  dedispersion file
+  weights                <-----------  dedispersion file (--dedispersion)
   ChimeDedisperser       <-----------
 ```
 
@@ -36,16 +37,15 @@ pirate_frb cfrb run_acq configs/chimefrb/pipeline_fake_bonsai.yml ACQDIR --outdi
     --dedispersion configs/chimefrb/dedisperser_nosb.yml
 ```
 
-- The pipeline file has a default for the rfi file (`default_files`), and `--rfi FILE` overrides it. It can also have a default for the
-  dedispersion file, but only `pipeline_aspirational.yml` has one. With the others, `--dedispersion FILE` is required.
+- To use another rfi file, make a copy of the pipeline file, and change the line with `include`.
 - `--seed N` overrides the seed. (`pipeline_aspirational.yml` has none, since it draws no random numbers.)
-- The texts of the three files are stored in the results (`manifest.json` and `snrmap.asdf`), so a run always says what it was
-  made with.
+- The pipeline, with all its transforms, and the dedispersion config are stored in the results (`manifest.json` and `snrmap.asdf`), so a run
+  always says what it was made with. (`inputs.pipeline_yaml` in the manifest, written to a file, is a pipeline file.)
 
 Each transform is a python or C++ class, and `class_name` is its name. The other keys of an entry are the parameters. All of
 them are required, and unknown ones are refused. What they mean is in the docstring of the class, e.g.
 `python -c "import pirate_frb.chimefrb as c; help(c.GpuNestedBoxClipper)"`. The rules for the pipeline file itself are in the
-docstring of `ChimePipelineConfig`.
+docstring of `Pipeline`.
 
 **Which one should I use?** There are three kinds of pipelines. They differ in how they find the weights that turn the dedispersed data
 into signal-to-noise ratios:
@@ -56,9 +56,9 @@ into signal-to-noise ratios:
 - **cautious** predicts it from the noise of the channels, which it brings to values of its own choice. It also works with
   `dedisperser_sb2_et_wt64.yml`, which has more subbands, and early triggers. It is newer, and was tested on less data (see below).
 - **aspirational** also predicts it, but doesn't change the noise of the channels. Each channel is weighted by the inverse of its noise
-  variance, and masked samples are not filled with noise. It uses `dedisperser_sb2_et_wt16.yml`. It is the newest.
+  variance, and masked samples are not filled with noise. Use it with `dedisperser_sb2_et_wt16.yml`. It is the newest.
 
-| pipeline file | detrending and mask filling | default rfi file |
+| pipeline file | detrending and mask filling | included rfi file |
 |---|---|---|
 | `pipeline_fake_bonsai.yml` | one transform, `MaskFillingJointDetrender` | `rfi_21_03_07_nested_box.yml` |
 | `pipeline_fake_bonsai_joint_detrender.yml` | `JointDetrender`, then `BonsaiMaskFiller` | `rfi_21_03_07_nested_box.yml` |
@@ -74,7 +74,7 @@ into signal-to-noise ratios:
 detrenders, 6 more rounds of 9 clippers, and the point where the RFI mask is taken (`RfiMaskExtractor`).
 
 **When to use it.** To reproduce the RFI masks that CHIME saved in its data files (`pirate_frb cfrb reproduce_rfimask ACQDIR
-configs/chimefrb/rfi_21_03_07_original.yml`), or for a search as close as possible to the old one.
+configs/chimefrb/pipeline_fake_bonsai_original.yml`), or for a search as close as possible to the old one.
 
 **How to create it.** It is a conversion of the json file that the old search used. This needs a GPU:
 
@@ -346,9 +346,8 @@ If a transform gets a new parameter, all files with this transform need it. The 
 OMP_NUM_THREADS=8 pirate_frb test --cfrb -n 1         # about a minute, needs a GPU
 ```
 
-This builds every pipeline here with its default rfi file, and with every dedispersion file (or only with the default one, if the
-pipeline file has one). Two combinations must be refused: `BonsaiSnrmapWeights` with early triggers, and `CautiousSnrmapWeights`
-with `dedisperser_sb2_et_wt16.yml`. The test also reads every rfi file, for blocks of 4096 samples and a postpadding of 1024. New
+This builds every pipeline here with every dedispersion file. Some combinations must be refused: `BonsaiSnrmapWeights` with early triggers,
+`CautiousSnrmapWeights` with `dedisperser_sb2_et_wt16.yml`, and `AspirationalSnrmapWeights` with the two files without early triggers. The test also reads every rfi file, for blocks of 4096 samples and a postpadding of 1024. New
 files are included without further changes. The test finds wrong or missing parameters, and what the list above says is checked. It
 doesn't search any data. For that:
 
@@ -370,4 +369,5 @@ Notes and run directories from 2026 use the names 07, 07b, 07c and 07d. In terms
 | 07c | `pipeline_fake_bonsai.yml` | `rfi_21_03_07_nested_box.yml` without the four `GpuNestedBoxClipper`s |
 | 07d | `pipeline_fake_bonsai.yml` | `rfi_21_03_07_nested_box.yml` |
 
-To get 07b or 07c, copy `rfi_21_03_07_nested_box.yml` to a file of your own, delete the four lines, and use it with `--rfi`.
+To get 07b or 07c, copy `rfi_21_03_07_nested_box.yml` and the pipeline file to files of your own, delete the four lines in the first, and include it in
+the second.

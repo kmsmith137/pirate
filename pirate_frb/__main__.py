@@ -44,7 +44,7 @@ from .chimefrb import test_pipeline as chimefrb_pipe_tests
 from .chimefrb import test_rfi_mask_extractor as chimefrb_rme_tests
 from .chimefrb import test_transform_geometry as chimefrb_geom_tests
 from .chimefrb import test_chime_pipeline as chimefrb_cp_tests
-from .chimefrb import test_chime_pipeline_config as chimefrb_cpc_tests
+from .chimefrb import test_pipeline_files as chimefrb_pf_tests
 from .chimefrb import test_chime_dedisperser_kernels as chimefrb_cdk_tests
 from .chimefrb import test_chime_variance_estimator as chimefrb_cve_tests
 from .chimefrb import test_chime_transfer_matrix as chimefrb_ctm_tests
@@ -381,7 +381,7 @@ def test(args):
             chimefrb_geom_tests.test_transform_geometry(i)
             chimefrb_cp_tests.test_chime_pipeline(i)
             chimefrb_cp_tests.test_reproduce_rfimask(i)
-            chimefrb_cpc_tests.test_chime_pipeline_config(i)
+            chimefrb_pf_tests.test_pipeline_files(i)
             chimefrb_cdk_tests.test_chime_dedisperser_kernels(i)
             chimefrb_cve_tests.test_chime_variance_estimator(i)
             chimefrb_ctm_tests.test_chime_transfer_matrix(i)
@@ -1937,7 +1937,7 @@ def cfrb_json2yaml(args):
 
     """
     from .chimefrb import Pipeline, PipelineContext, RfiMaskPipeline
-    from .chimefrb.utils import legacy_chain_from_json, make_placeholder_plan, pipeline_yaml_header, read_json, yaml_string
+    from .chimefrb.utils import legacy_chain_from_json, make_placeholder_plan, read_json, yaml_string
 
     # Below 40, every parameter wraps (a transform's opening '- {class_name: ...,' is
     # already ~38 columns) and the inline form buys nothing; pyyaml would also silently
@@ -1975,7 +1975,8 @@ def cfrb_json2yaml(args):
                f' --nt-unpadded {chain.nt_unpadded} --nt-postpadding {chain.nt_postpadding}'
                f' -w {args.width}')
     header = (f'# Created with: {cmdline}\n\n'
-              + pipeline_yaml_header('RfiMaskPipeline', from_json=True))
+              + '# An rfi file: the RFI removal of a CHIME pipeline. A pipeline file can include it (see configs/chimefrb/README.md).\n'
+              + '# It was converted from the "rf_pipelines" json format, using \'pirate_frb cfrb json2yaml\'.\n\n')
     sys.stdout.write(yaml_string(rfi[0].to_yaml_dict(), header=header, width=args.width))
 
 
@@ -1986,26 +1987,24 @@ def _add_pipeline_args(parser):
     """The arguments that describe a pipeline, for _read_pipeline()."""
     parser.add_argument('pipeline', metavar='PIPELINE_YML',
                         help='a pipeline file (e.g. configs/chimefrb/pipeline_fake_bonsai.yml; see configs/chimefrb/README.md)')
-    parser.add_argument('--rfi', default=None, metavar='FILE',
-                        help="the rfi file, which has the transforms of the pipeline file's RfiMaskPipeline (default: the pipeline"
-                             " file's default_files.rfi)")
-    parser.add_argument('--dedispersion', default=None, metavar='FILE',
-                        help="the dedispersion config, e.g. configs/chimefrb/dedisperser_nosb.yml (default: the pipeline file's"
-                             " default_files.dedispersion; if that is null, as in most files in configs/chimefrb/, the flag is required)")
+    parser.add_argument('--dedispersion', required=True, metavar='FILE',
+                        help='the dedispersion config, e.g. configs/chimefrb/dedisperser_nosb.yml (required)')
     parser.add_argument('--module', default=None, metavar='FILE.py',
-                        help='a python file with transform classes of your own, which the yaml files can then name')
+                        help='a python file with transform classes of your own, which the pipeline file can then name')
 
 
 def _read_pipeline(args, seed=None):
-    """Returns (ChimePipelineConfig, list of the classes in --module). Raises ValueError or OSError."""
-    from .chimefrb import ChimePipelineConfig
+    """Returns (Pipeline, DedispersionConfig). Raises ValueError, RuntimeError, TypeError or OSError."""
+    from .chimefrb import Pipeline
     from .chimefrb.utils import load_module_classes
 
     if os.path.isdir(args.pipeline):
         raise ValueError(f'the first argument must be a pipeline file (e.g. configs/chimefrb/pipeline_fake_bonsai.yml), but'
                          f' {args.pipeline} is a directory')
     classes = load_module_classes(args.module) if (args.module is not None) else []
-    return (ChimePipelineConfig.from_files(args.pipeline, args.rfi, args.dedispersion, seed), classes)
+    if not os.path.isfile(args.dedispersion):
+        raise FileNotFoundError(f'no such file: {args.dedispersion}')
+    return (Pipeline.read_yaml_file(args.pipeline, classes=classes, seed=seed), DedispersionConfig.from_yaml(args.dedispersion))
 
 
 ####################################   cfrb time_pipeline command  ##################################
@@ -2043,19 +2042,23 @@ def cfrb_time_pipeline(args):
     The "scratch" column is the chain's workspace (PipelineContext.scratch_nbytes).
     """
     import cupy as cp
-    from .chimefrb import PipelineContext
+    from .chimefrb import Pipeline, PipelineContext
 
     ksgpu.set_cuda_device(args.gpu)
     nchunks = args.nchunks
 
     try:
-        (config, classes) = _read_pipeline(args)
-    except (ValueError, RuntimeError, OSError) as e:
+        (pipeline, config) = _read_pipeline(args)
+        if args.ntransforms is not None:
+            if not (1 <= args.ntransforms <= len(pipeline.transforms)):
+                raise ValueError(f'expected --ntransforms to be between 1 and {len(pipeline.transforms)}, got {args.ntransforms}')
+            pipeline = Pipeline(pipeline.transforms[:args.ntransforms])
+    except (ValueError, RuntimeError, TypeError, OSError) as e:
         sys.exit(f'pirate_frb cfrb time_pipeline: {e}')
 
-    (nt_unpadded, nt_postpadding) = (config.nt_unpadded, config.nt_postpadding)
+    (nt_unpadded, nt_postpadding) = (pipeline.nt_unpadded, pipeline.nt_postpadding)
     nt_padded = nt_unpadded + nt_postpadding
-    chunk_sec = nt_unpadded * config.dt_sample         # stream seconds in one chunk, for one beam
+    chunk_sec = 1.0e-3 * nt_unpadded * config.time_sample_ms         # stream seconds in one chunk, for one beam
 
     print(f'{args.pipeline}' + (f', the first {args.ntransforms} transform(s)' if args.ntransforms else '')
           + f': nt_unpadded={nt_unpadded}, nt_postpadding={nt_postpadding}, {nchunks} chunks per run')
@@ -2068,8 +2071,9 @@ def cfrb_time_pipeline(args):
 
     for nbeams in args.nbeams:
         try:
-            chain = config.build_chain(classes=classes, ntransforms=args.ntransforms)
-            ctx = PipelineContext(chain, config.build_plan(chain, nbeams))
+            chain = pipeline.clone()
+            (config.beams_per_gpu, config.beams_per_batch, config.num_active_batches) = (nbeams, nbeams, 1)
+            ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True))
         except (ValueError, RuntimeError) as e:
             sys.exit(f'pirate_frb cfrb time_pipeline: {e}' + (' (--ntransforms N leaves out the last transforms)' if (nbeams > 1) else ''))
 
@@ -2127,20 +2131,12 @@ def parse_cfrb_reproduce_rfimask(subparsers):
     parser.add_argument('acqdir', metavar='ACQDIR',
                         help='directory of chunk_NNNNNNNN.msg files written by the CHIME L1 server'
                              ' (e.g. /scratch/tweiss_rfi/frb_B0037+56_down3_2026-05-22-09-26/beam_3146)')
-    parser.add_argument('rfi_file', metavar='RFI_YML',
-                        help='an rfi file, containing an RfiMaskExtractor (e.g. configs/chimefrb/rfi_21_03_07_original.yml)')
+    parser.add_argument('pipeline', metavar='PIPELINE_YML',
+                        help='a pipeline file (e.g. configs/chimefrb/pipeline_fake_bonsai_original.yml). Only its transforms up to the one with'
+                             ' the RfiMaskExtractor are run')
     parser.add_argument('-p', '--prescale', type=float, default=1.0,
                         help=f'multiply the intensity by this at decode time (default 1; the real-time'
                              f' pipeline used {REALTIME_PRESCALE:g})')
-    parser.add_argument('--nt-unpadded', type=int, default=4096, metavar='N',
-                        help='the block length (default 4096, as in the L1 server)')
-    parser.add_argument('--nt-postpadding', type=int, default=0, metavar='P',
-                        help='the samples after each block that the RFI removal also sees (default 0;'
-                             ' rfi_21_03_07_nested_box.yml needs some, e.g. 1024)')
-    parser.add_argument('--detrender-nt-node', type=int, default=512, metavar='N',
-                        help='samples between the nodes of the splines in time, if the rfi file has a joint detrender (default 512)')
-    parser.add_argument('--detrender-nfreq-intervals', type=int, default=6, metavar='N',
-                        help='intervals of its splines in frequency (default 6)')
     parser.add_argument('--nfiles', type=int, default=0, metavar='N',
                         help='after trimming, use only the first N files (a multiple of the chunks per block), for a quick run')
     parser.add_argument('--nthreads', type=int, default=4, help='file-reading threads (default 4)')
@@ -2158,12 +2154,9 @@ def cfrb_reproduce_rfimask(args):
     from .chimefrb.reproduce_rfimask import reproduce_rfimask
 
     try:
-        status = reproduce_rfimask(args.acqdir, args.rfi_file, prescale=args.prescale,
-                                   nt_unpadded=args.nt_unpadded, nt_postpadding=args.nt_postpadding,
-                                   detrender_nt_node=args.detrender_nt_node,
-                                   detrender_nfreq_intervals=args.detrender_nfreq_intervals, nfiles=args.nfiles, nthreads=args.nthreads, gpu=args.gpu,
-                                   pinned=args.pinned, verbose=args.verbose)
-    except (ValueError, RuntimeError, OSError) as e:
+        status = reproduce_rfimask(args.acqdir, args.pipeline, prescale=args.prescale, nfiles=args.nfiles, nthreads=args.nthreads,
+                                   gpu=args.gpu, pinned=args.pinned, verbose=args.verbose)
+    except (ValueError, RuntimeError, TypeError, OSError) as e:
         sys.exit(f'pirate_frb cfrb reproduce_rfimask: {e}')
     sys.exit(status)
 
@@ -2205,12 +2198,13 @@ def cfrb_run_acq(args):
     from .chimefrb.acquisition import select_files
 
     try:
-        (config, classes) = _read_pipeline(args, args.seed)
+        (pipeline, config) = _read_pipeline(args, args.seed)
         if not args.acqdirs:
             raise ValueError('no ACQDIR was given')
-        s = ChimeOfflineDedisperser(config, classes=classes, prelude=not args.no_prelude, save_rfimask=not args.no_rfimask,
-                                    nthreads=args.nthreads, cuda_device_id=args.gpu, verbose=args.verbose)
-    except (ValueError, RuntimeError, OSError) as e:
+        s = ChimeOfflineDedisperser(pipeline, config, filenames=dict(pipeline=args.pipeline, dedispersion=args.dedispersion),
+                                    prelude=not args.no_prelude, save_rfimask=not args.no_rfimask, nthreads=args.nthreads,
+                                    cuda_device_id=args.gpu, verbose=args.verbose)
+    except (ValueError, RuntimeError, TypeError, OSError) as e:
         sys.exit(f'pirate_frb cfrb run_acq: {e}')
 
     names = [os.path.basename(os.path.abspath(a.rstrip('/'))) for a in args.acqdirs]
@@ -2221,7 +2215,7 @@ def cfrb_run_acq(args):
         try:
             # Every CHIME file is 1024 samples (ch_frb_io's nt_per_assembled_chunk); run()
             # checks the files against the block length.
-            sel = select_files(acqdir, max_blocks=args.max_blocks, files_per_block=config.nt_unpadded // 1024)
+            sel = select_files(acqdir, max_blocks=args.max_blocks, files_per_block=pipeline.nt_unpadded // 1024)
             if sel.report is not None:
                 atomic_print(f'{acqdir}: not one valid subacquisition; using the largest\n{sel.report}')
             m = s.run(sel, os.path.join(args.outdir, name))

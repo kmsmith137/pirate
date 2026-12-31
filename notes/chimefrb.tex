@@ -1374,8 +1374,8 @@ on the same files, as a reference ({\tt misc/chimefrb/02-run-oldpipe.py}).
 
 Pirate's port runs the search of \S\ref{sec:cf_decode}--\S\ref{sec:cf_trigger_mask} on saved data,
 one beam at a time ({\tt ChimeOfflineDedisperser}, \S\ref{sec:cf_offline}). The search is one chain of transforms, which
-{\tt ChimePipeline} runs on each block $\ell$ of 4096 samples. Three yaml files describe it: the pipeline file (the list of transforms),
-the rfi file (the RFI removal at 1K, which the pipeline file includes), and the dedispersion file. See {\tt
+{\tt ChimePipeline} runs on each block $\ell$ of 4096 samples. The list of transforms is in a yaml file, the pipeline file,
+which includes another one with the RFI removal at 1K, the rfi file. The dedispersion trees are in a third one, the dedispersion file. See {\tt
 configs/chimefrb/README.md}. The work falls into three parts, shown in Fig.~\ref{fig:cf_pirate}:
 \begin{itemize}
 \item the {\em pre-dedisperser} (on the GPU): decoding, and the RFI

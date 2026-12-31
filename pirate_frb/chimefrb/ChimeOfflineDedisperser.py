@@ -1,6 +1,6 @@
 """ChimeOfflineDedisperser: searches saved CHIME data, and writes a run directory per beam.
 
-It runs a CHIME pipeline (ChimePipelineConfig) on one beam after another.
+It runs a Pipeline on one beam after another.
 
 The class docstring describes the run. ChimeRunReader reads the run directory (its docstring
 describes it), and ChimeRunWriter writes its per-chunk arrays. The command line is
@@ -16,10 +16,12 @@ import time
 
 import numpy as np
 
+from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
-from .ChimePipelineConfig import ChimePipelineConfig
 from .ChimeRunReader import _live_rows, _trigger_mask_percentage
 from .ChimeRunWriter import ChimeRunWriter
+from .Pipeline import Pipeline
+from .utils import yaml_string
 
 
 # The L1 server's 'intensity_prescale' (ch_frb_l1/l1_configs/l1_production_8beam.yaml).
@@ -92,14 +94,14 @@ class _FitCounters:
 
 
 class ChimeOfflineDedisperser:
-    """Runs a CHIME pipeline on one beam of saved data.
+    """Runs a :class:`Pipeline` on beams of saved data.
 
-    A :class:`ChimePipeline` feeds the files to the pipeline's chain,
+    A :class:`ChimePipeline` feeds a beam's files to the pipeline,
     and the results go to a run directory, which :class:`ChimeRunReader` reads. Usage::
 
-        config = ChimePipelineConfig.from_files('configs/chimefrb/pipeline_fake_bonsai.yml',
-                                                dedispersion='configs/chimefrb/dedisperser_nosb.yml')
-        s = ChimeOfflineDedisperser(config)                # or prelude=False
+        pipeline = Pipeline.read_yaml_file('configs/chimefrb/pipeline_fake_bonsai.yml')
+        config = DedispersionConfig.from_yaml('configs/chimefrb/dedisperser_nosb.yml')
+        s = ChimeOfflineDedisperser(pipeline, config)      # or prelude=False
         for (acqdir, rundir) in ...:
             files = select_files(acqdir)                   # (pirate_frb.chimefrb.acquisition)
             s.run(files, rundir)
@@ -108,10 +110,10 @@ class ChimeOfflineDedisperser:
     counterpart of misc/chimefrb/02-run-oldpipe.py, which runs the old search on the same
     files, and both choose them with :func:`select_files`.
 
-    THE CHAIN is whatever the pipeline file says. It must create the globals ``coarse_snr_{i}`` and ``argmax_token_{i}``
+    THE CHAIN of transforms is whatever the pipeline has. It must create the globals ``coarse_snr_{i}`` and ``argmax_token_{i}``
     for every tree of the dedispersion config, as :class:`ChimeDedisperser` does. If it has a :class:`BonsaiSnrmapWeights`,
     or a ChimeDedisperser with ``normalized_mean_square: true``, then the run directory also gets data that show whether the
-    weights are right (see :class:`ChimeRunReader`). :meth:`run` builds a new chain for each beam's data, since a chain keeps state from block to block.
+    weights are right (see :class:`ChimeRunReader`). :meth:`run` makes a new copy of the pipeline for each beam's data, since the transforms keep state from block to block.
 
     POSTPADDING. With a pipeline whose ``nt_postpadding`` is not 0, every block is processed with
     the data after it as context (see :class:`ChimePipeline`), so the run's last block,
@@ -171,7 +173,7 @@ class ChimeOfflineDedisperser:
 
     Attributes (read-only):
 
-    - ``config`` -- the ChimePipelineConfig, and ``classes`` (tuple) -- the caller's own transform classes.
+    - ``pipeline``, ``dedispersion_config``, ``filenames`` -- the constructor's arguments.
     - ``prelude`` (bool).
     - ``prescale`` (float) -- multiplies the intensity at decode time.
     - ``save_rfimask`` (bool) -- whether the run directory gets the RFI masks.
@@ -180,16 +182,19 @@ class ChimeOfflineDedisperser:
 
     """
 
-    def __init__(self, config, *, classes=(), prelude=True, prescale=REALTIME_PRESCALE, save_rfimask=True, nthreads=4,
+    def __init__(self, pipeline, dedispersion_config, *, filenames=None, prelude=True, prescale=REALTIME_PRESCALE, save_rfimask=True, nthreads=4,
                  cuda_device_id=None, verbose=False):
-        """Only stores its arguments. The chain is built in :meth:`run`.
+        """Only stores its arguments. The pipeline is initialized in :meth:`run`.
 
         Parameters
         ----------
-        config : ChimePipelineConfig
-            The pipeline. See the class docstring for the requirements.
-        classes : sequence of type, optional
-            Transform classes that are not in ``pirate_frb.chimefrb``, and that the yaml files name.
+        pipeline : Pipeline
+            See the class docstring for the requirements. The object itself is not run, only copies of it (:meth:`Pipeline.clone`).
+        dedispersion_config : DedispersionConfig
+            For one beam. Its channels and its sample length must be those of the data.
+        filenames : dict or None, optional
+            Where the two came from, with the keys ``pipeline`` and ``dedispersion``. Only for the manifest and the labels of plots. A missing key means
+            "not known".
         prelude : bool, optional
             Whether the chain is fed the time-reversed prelude before the data. See the
             class docstring.
@@ -208,11 +213,18 @@ class ChimeOfflineDedisperser:
         """
         import cupy as cp
 
-        if not isinstance(config, ChimePipelineConfig):
-            raise TypeError(f'ChimeOfflineDedisperser: expected config to be a ChimePipelineConfig, got {type(config).__name__}')
+        if not isinstance(pipeline, Pipeline):
+            raise TypeError(f'ChimeOfflineDedisperser: expected a Pipeline, got {type(pipeline).__name__}')
+        if not isinstance(dedispersion_config, DedispersionConfig):
+            raise TypeError(f'ChimeOfflineDedisperser: expected a DedispersionConfig, got {type(dedispersion_config).__name__}')
+        filenames = dict(filenames or {})
+        if not (set(filenames) <= {'pipeline', 'dedispersion'}):
+            raise ValueError(f"ChimeOfflineDedisperser: expected filenames to have the keys 'pipeline' and 'dedispersion', got {sorted(filenames)}")
 
-        self.config = config
-        self.classes = tuple(classes)
+        self.pipeline = pipeline
+        self.dedispersion_config = dedispersion_config
+        self.filenames = {k: filenames.get(k) for k in ('pipeline', 'dedispersion')}
+        self._plan = None            # made by the first run(), and used by all of them
         self.prelude = bool(prelude)
         self.prescale = float(prescale)
         self.save_rfimask = bool(save_rfimask)
@@ -227,7 +239,7 @@ class ChimeOfflineDedisperser:
         tau is 0, or without a prelude. Raises ValueError if the data are shorter than tau."""
         if (tau == 0) or not self.prelude:
             return 0
-        t_block = self.config.nt_unpadded * self.config.dt_sample
+        t_block = self.pipeline.nt_unpadded * (1.0e-3 * self.dedispersion_config.time_sample_ms)
         if nblocks * t_block < tau:
             raise ValueError(f'ChimeOfflineDedisperser: the data are {nblocks} blocks ({nblocks * t_block:.1f} s),'
                              f' shorter than the chain\'s prelude timescale ({tau:g} s), so its running averages'
@@ -277,7 +289,7 @@ class ChimeOfflineDedisperser:
         if not paths:
             raise ValueError('ChimeOfflineDedisperser.run(): no files')
 
-        (ntime, nt_postpadding) = (self.config.nt_unpadded, self.config.nt_postpadding)
+        (ntime, nt_postpadding) = (self.pipeline.nt_unpadded, self.pipeline.nt_postpadding)
         first = AssembledChunk.from_msgpack(paths[0], metadata_only=True)
         if ntime % first.nt:
             raise ValueError(f'ChimeOfflineDedisperser.run(): a block of {ntime} samples is not a whole'
@@ -328,13 +340,11 @@ class ChimeOfflineDedisperser:
             'files_dropped': (selection.dropped if (selection is not None) else None),
             'files_without_postpadding': [os.path.basename(p) for p in paths[nproc * cpb:]],
             'check_acq_report': (selection.report if (selection is not None) else None),
-            'pipeline_yaml': self.config.pipeline_yaml,
-            'rfi_yaml': self.config.rfi_yaml,
-            'dedispersion_yaml': self.config.dedispersion_yaml,
-            'pipeline_filenames': {k: (None if (v is None) else os.path.abspath(v)) for (k, v) in self.config.filenames.items()},
-            'dd_config_yaml': self.config.dedispersion_config.to_yaml_string(),      # normalized, as in snrmap.asdf
+            'pipeline_yaml': yaml_string(self.pipeline.to_yaml_dict()),
+            'dd_config_yaml': self.dedispersion_config.to_yaml_string(),             # the same text as in snrmap.asdf
+            'pipeline_filenames': {k: (None if (v is None) else os.path.abspath(v)) for (k, v) in self.filenames.items()},
             'prescale': self.prescale,
-            'seed': self.config.seed,
+            'seed': self.pipeline.params.seed,
             'host': socket.gethostname(),
             'started': datetime.datetime.fromtimestamp(t_start).isoformat(timespec='seconds'),
             'command': sys.argv,
@@ -372,12 +382,14 @@ class ChimeOfflineDedisperser:
         import cupy as cp
         from . import AssembledChunkReader, ChimePipeline
 
-        ntime = self.config.nt_unpadded
+        ntime = self.pipeline.nt_unpadded
         fpc = int(first.fpga_counts_per_sample)
         (free0, total) = cp.cuda.runtime.memGetInfo()
 
-        chain = self.config.build_chain(classes=self.classes)
-        pipe = ChimePipeline(chain, self.config.build_plan(chain), self.prescale)
+        if self._plan is None:
+            self._plan = self.pipeline.make_plan(self.dedispersion_config, input_freq_descending=True)
+        chain = self.pipeline.clone()
+        pipe = ChimePipeline(chain, self._plan, self.prescale)
         ctx = pipe.ctx
         ChimeRunWriter.check_globals(chain, ctx)
 
@@ -473,7 +485,7 @@ class ChimeOfflineDedisperser:
         t0 = t_start = time.time()
         # The run's chunk 0 is absolute chunk b0 / (fpc * ntime) (run() checks that b0 is a
         # multiple), and the dedisperser starts there: the prelude is never dedispersed.
-        writer = ChimeRunWriter(rundir, self.config, nproc, chain, ctx, beam_id=int(first.beam_id),
+        writer = ChimeRunWriter(rundir, nproc, chain, ctx, beam_id=int(first.beam_id),
                                 ichunk_first=b0 // (fpc * ntime), seq_per_frb_time_sample=fpc,
                                 dt_ns_per_seq=NANOSECONDS_PER_FPGA_COUNT, unix_ns_at_seq_0=int(first.frame0_nano),
                                 input_path=os.path.dirname(paths[0]))
@@ -521,17 +533,17 @@ class ChimeOfflineDedisperser:
             'format_version': ChimeRunWriter.FORMAT_VERSION,
             'nchunks': nproc,
             'nt_chunk': ntime,
-            'nt_postpadding': self.config.nt_postpadding,
+            'nt_postpadding': chain.nt_postpadding,
             'nfreq': chain.nfreq,
             'files_per_chunk': cpb,
-            'dt_sample': self.config.dt_sample,
+            'dt_sample': chain.dt_sample,
             'ntrees': len(trees),
             'trees': trees,
             # Sample 0 of the run is the first sample of the first data file (t0 is filled in
             # by run()).
             'time_reference': {'beam_id': int(first.beam_id), 'fpga0': b0, 'fpga_counts_per_sample': fpc,
                                'seconds_per_fpga_count': SECONDS_PER_FPGA_COUNT,
-                               'frame0_nano': int(first.frame0_nano), 'dt_sample': self.config.dt_sample},
+                               'frame0_nano': int(first.frame0_nano), 'dt_sample': chain.dt_sample},
             'prelude': ({'nblocks': nprelude, 'nfiles': n, 'fpga_begin': b0 - n * span,
                          'mask_mismatch_samples': prelude_mask_diff,
                          'wall_time': t_prelude, 'seconds_per_block': t_prelude / nprelude}

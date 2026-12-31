@@ -10,6 +10,7 @@ import numpy as np
 from ..SnrMapFile import SnrMapWriter
 from .BonsaiSnrmapWeights import BonsaiSnrmapWeights
 from .ChimeDedisperser import normalized_mean_square
+from .utils import yaml_string
 
 
 class ChimeRunWriter:
@@ -53,7 +54,7 @@ class ChimeRunWriter:
 
     FORMAT_VERSION = 3
 
-    def __init__(self, rundir, config, nchunks, chain, ctx, *, beam_id, ichunk_first, seq_per_frb_time_sample,
+    def __init__(self, rundir, nchunks, chain, ctx, *, beam_id, ichunk_first, seq_per_frb_time_sample,
                  dt_ns_per_seq, unix_ns_at_seq_0, input_path):
         """Create the per-chunk files in 'rundir'.
 
@@ -61,12 +62,10 @@ class ChimeRunWriter:
         ----------
         rundir : str
             An existing directory.
-        config : ChimePipelineConfig
-            Its dedispersion config fixes the shapes. The three texts go into ``snrmap.asdf``.
         nchunks : int
             Chunks to be written.
         chain : Pipeline
-            The chain that is run.
+            The chain that is run. Its dedispersion config fixes the shapes. The yaml forms of both go into ``snrmap.asdf``.
         ctx : PipelineContext
             The chain's. The two must have passed :meth:`check_globals`.
         beam_id, ichunk_first, seq_per_frb_time_sample, dt_ns_per_seq, unix_ns_at_seq_0, input_path
@@ -76,7 +75,7 @@ class ChimeRunWriter:
         """
         self.rundir = rundir
         self.nchunks = int(nchunks)
-        dd_config = config.dedispersion_config
+        dd_config = chain.dedispersion_plan.config
         self._nt_chunk = chain.nt_unpadded
         self.trees = chain.dedispersion_plan.trees
         bonsai = [t for t in chain.transforms if isinstance(t, BonsaiSnrmapWeights)]
@@ -115,7 +114,7 @@ class ChimeRunWriter:
                                     beam_id=beam_id, ichunk_first=ichunk_first, ichunk_producer_start=ichunk_first,
                                     seq_per_frb_time_sample=seq_per_frb_time_sample, dt_ns_per_seq=dt_ns_per_seq,
                                     unix_ns_at_seq_0=unix_ns_at_seq_0, xengine_metadata_yaml=None,
-                                    input_path=input_path, pipeline_yaml=config.pipeline_yaml, rfi_yaml=config.rfi_yaml)
+                                    input_path=input_path, pipeline_yaml=yaml_string(chain.to_yaml_dict()))
 
     def _create(self, name, dtype, shape):
         """Creates the file 'name'.npy, for arrays of this shape and dtype, one per chunk."""
