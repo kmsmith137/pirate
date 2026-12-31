@@ -50,8 +50,8 @@ import numpy as np
 
 from ..pirate_pybind11 import launch_sweep_sums, launch_sweep_weights
 from .PythonTransform import PythonTransform
-from .SweepWeightTables import (CORRELATED_DISTANCE, NGROUPS, NT_CELL, Q_MAX, SweepWeightTables, check_loss_correction,
-                                check_typical_noise, read_loss_correction, read_typical_noise)
+from .SweepWeightTables import (CORRELATED_DISTANCE, NGROUPS, NT_CELL, Q_MAX, SweepWeightTables, check_typical_noise,
+                                read_typical_noise)
 from .utils import get_search_config
 
 
@@ -68,7 +68,7 @@ V_MAX = 1.0e15
 _last_tables = None
 
 
-def _get_tables(config, typical_noise, loss_correction, channel_correlation, **detrender):
+def _get_tables(config, typical_noise, channel_correlation, **detrender):
     """SweepWeightTables(...), or the last one if it had the same parameters.
 
     A chain is built again for every beam of a run, and the tables take 10 seconds. They are in host memory, so that the
@@ -76,13 +76,10 @@ def _get_tables(config, typical_noise, loss_correction, channel_correlation, **d
 
     global _last_tables
     arrays = [channel_correlation, *typical_noise]
-    for t in (loss_correction or []):
-        arrays += [t.subband, t.delay, t.correction]
     key = (config.to_yaml_string(), detrender, [(x.shape, x.tobytes()) for x in arrays])
     if (_last_tables is None) or (_last_tables[0] != key):
         _last_tables = None                                          # they have 0.6 GB: don't keep both
-        _last_tables = (key, SweepWeightTables(config, typical_noise=typical_noise, loss_correction=loss_correction,
-                                               channel_correlation=channel_correlation, **detrender))
+        _last_tables = (key, SweepWeightTables(config, typical_noise=typical_noise, channel_correlation=channel_correlation, **detrender))
     return _last_tables[1]
 
 
@@ -132,7 +129,7 @@ class AspirationalSnrmapWeights(PythonTransform):
     In a prelude block (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.iblock`` must count the blocks 0, 1, 2,
     ..., since the dedisperser starts at block 0 too. One beam only. It doesn't wait for the GPU.
 
-    **Start-up time.** The constructor only reads the two data files. Constructing the :class:`PipelineContext` takes about 10 seconds at CHIME's size, since the transform computes tables
+    **Start-up time.** The constructor only reads the data file. Constructing the :class:`PipelineContext` takes about 10 seconds at CHIME's size, since the transform computes tables
     that depend on the dedispersion config and the detrender. They are kept for the next AspirationalSnrmapWeights, if it has the
     same parameters. The tables need 0.6 GB of GPU memory.
 
@@ -142,15 +139,10 @@ class AspirationalSnrmapWeights(PythonTransform):
         min_neff: 0.1
         channel_correlation: [0.187, 0.115, 0.048, 0.015, 0.003, 0.001, 0, 0, 0, 0, 0.001, 0.003, 0.012, 0.042, 0.105, 0.181]
         typical_noise: chime_typical_noise.npz
-        loss_correction: chime_sb2_et_loss_correction.npz
 
-    The last two are data files. A name without a directory is a file in ``pirate_frb/chimefrb/data/``. The array ``description`` in each file
-    says where the numbers come from.
-
-    - ``typical_noise`` is the noise of an ordinary beam. It decides how much noise the detrender removes in the trees that don't start at
-      DM 0, where this depends little on the noise. In the first tree, it only gives a lower limit.
-    - ``loss_correction`` has small corrections for the noise that the detrender removes. It changes single weights by up to 8%, and 0.6%
-      rms. It is only valid for one set of trees and one detrender. ``null`` means that there are no corrections.
+    ``typical_noise`` is a data file with the noise of an ordinary beam. A name without a directory is a file in ``pirate_frb/chimefrb/data/``. The
+    array ``description`` in the file says where the numbers come from. They decide how much noise the detrender removes in the trees that
+    don't start at DM 0, where this depends little on the noise. In the first tree, they give a lower limit, and small corrections.
 
     The weights also depend on the splines of the detrender (``nt_node`` and ``nfreq_intervals``). They are in the constructor argument
     ``params``, like those of the detrender itself.
@@ -158,7 +150,7 @@ class AspirationalSnrmapWeights(PythonTransform):
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
     - ``nt_node``, ``nfreq_intervals`` (int) -- the splines of the detrender, from ``params``.
-    - ``min_neff`` (float), ``channel_correlation`` (array), ``typical_noise``, ``loss_correction`` (str) -- the constructor's
+    - ``min_neff`` (float), ``channel_correlation`` (array), ``typical_noise`` (str) -- the constructor's
       arguments.
     - ``nblocks`` (int) -- blocks so far, the prelude not included.
 
@@ -171,8 +163,8 @@ class AspirationalSnrmapWeights(PythonTransform):
       ``ncells`` is a divisor of ``ndm_wt``. None before the first block.
     """
 
-    def __init__(self, params, *, min_neff, channel_correlation, typical_noise, loss_correction):
-        """Checks the arguments, and reads the two data files. The tables are computed by the initialization.
+    def __init__(self, params, *, min_neff, channel_correlation, typical_noise):
+        """Checks the arguments, and reads the data file. The tables are computed by the initialization.
 
         Parameters
         ----------
@@ -187,14 +179,12 @@ class AspirationalSnrmapWeights(PythonTransform):
         typical_noise : str
             An .npz file with the noise of an ordinary beam, see the class docstring. It is also used for the effect of
             ``channel_correlation``.
-        loss_correction : str or None
-            An .npz file with correction factors, see the class docstring.
 
         Raises
         ------
         ValueError
-            On an argument that is not allowed, or if the second file is for another detrender. The initialization raises it if the
-            dedispersion config is not allowed, or if a file is for another one.
+            On an argument that is not allowed. The initialization raises it if the dedispersion config is not allowed, or if the file is for
+            another band.
         """
 
         super().__init__(params)
@@ -224,18 +214,14 @@ class AspirationalSnrmapWeights(PythonTransform):
         self.nfreq_intervals = nfreq_intervals
         self.min_neff = float(min_neff)
         self.typical_noise = str(typical_noise)
-        self.loss_correction = None if (loss_correction is None) else str(loss_correction)
 
         self._detrender = dict(nt_node=nt_node, nfreq_intervals=nfreq_intervals, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding)
         self._typical_noise = read_typical_noise(self.typical_noise)
-        self._loss_correction = None
-        if self.loss_correction is not None:
-            self._loss_correction = read_loss_correction(self.loss_correction, **self._detrender)
 
         self.nblocks = 0
 
 
-    _yaml_keys = ('min_neff', 'channel_correlation', 'typical_noise', 'loss_correction')
+    _yaml_keys = ('min_neff', 'channel_correlation', 'typical_noise')
 
     def to_yaml_dict(self):
         d = {k: getattr(self, k) for k in self._yaml_keys}
@@ -250,7 +236,7 @@ class AspirationalSnrmapWeights(PythonTransform):
 
 
     def _init_config(self):
-        """The first part of the initialization: checks the dedispersion config, and that the data files are for it."""
+        """The first part of the initialization: checks the dedispersion config, and that the data file is for it."""
 
         name = type(self).__name__
         self.config = config = get_search_config(self)
@@ -265,8 +251,6 @@ class AspirationalSnrmapWeights(PythonTransform):
             raise ValueError(f'{name}: expected toplevel_tree_rank >= 8, got {config.toplevel_tree_rank}')
 
         check_typical_noise(self.typical_noise, self._typical_noise, config)
-        if self.loss_correction is not None:
-            check_loss_correction(self.loss_correction, self._loss_correction, config)
 
         trees = self.dedispersion_plan.trees
         self.ntrees = len(trees)
@@ -279,9 +263,8 @@ class AspirationalSnrmapWeights(PythonTransform):
         import cupyx.scipy.sparse
 
         self._init_config()
-        self.tables = _get_tables(self.config, (self._typical_noise['W'], self._typical_noise['V']),
-                                  None if (self._loss_correction is None) else self._loss_correction['trees'],
-                                  self.channel_correlation, **self._detrender)
+        self.tables = _get_tables(self.config, (self._typical_noise['W'], self._typical_noise['V']), self.channel_correlation,
+                                  **self._detrender)
         trees = self.tables.trees
         self._output_times = [self._find_output_times(t) for t in trees]
 
@@ -305,8 +288,7 @@ class AspirationalSnrmapWeights(PythonTransform):
         self._gpu_loss = self.tables.loss.to_cupy([0])
         self._gpu_trees = []
         for t in trees:
-            g = SimpleNamespace(**{k: cp.asarray(getattr(t, k)) for k in ['U', 'Y_flat', 'c', 'q_typ', 'first_cell']})
-            g.correction = None if (t.correction is None) else cp.asarray(t.correction)
+            g = SimpleNamespace(**{k: cp.asarray(getattr(t, k)) for k in ['U', 'Y_flat', 'c', 'q_typ', 'first_cell', 'correction']})
             self._gpu_trees.append(g)
 
 

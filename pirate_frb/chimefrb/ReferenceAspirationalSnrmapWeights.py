@@ -51,8 +51,7 @@ class ReferenceAspirationalSnrmapWeights:
         for (i, t) in enumerate(self.tables.trees):
             self.q[i] = t.q_typ
             if t.gamma == 0:
-                corr = 1 if (t.correction is None) else t.correction[:, :, None]
-                corr = np.where(q == 1, 1, corr)                     # q=1 means that there is no noise
+                corr = np.where(q == 1, 1, t.correction[:, :, None])                     # q=1 means that there is no noise
                 self.q[i] = np.clip(loss.max_over_cells(i, q * corr, t.ndm_cell)[:, :, :, 0], 0.5 * t.q_typ, Q_MAX)
 
 

@@ -14,7 +14,7 @@ a test of its own ('test --varmap', test_detrender_loss_table.py).
      moment, is a sum over all input samples. The variance that the weights assume must not be smaller, and not much larger than the
      largest exact variance in the time cell and just outside of it.
 
-  4. CHIME's size (_test_chime), in the first iteration: the two data files belong to the config of our pipeline, and with constant noise
+  4. CHIME's size (_test_chime), in the first iteration: the data file belongs to the config of our pipeline, and with constant noise
      similar to that of the file, all weights settle at the values that the file implies.
 
   5. The yaml form, the refusals, and the tables that are kept from one instance to the next (_test_yaml, _test_refusals).
@@ -74,28 +74,15 @@ def _band(config):
 
 
 class _Files:
-    """Two temporary data files for a config: a random typical noise, and (after write_correction()) random correction factors."""
+    """A temporary data file for a config, with a random typical noise."""
 
     def __init__(self, rng, config):
         self.dir = tempfile.TemporaryDirectory(prefix='pirate_test_')
-        (self.noise, self.correction) = (os.path.join(self.dir.name, x) for x in ('noise.npz', 'correction.npz'))
+        self.noise = os.path.join(self.dir.name, 'noise.npz')
         self.V = _random_noise(rng, int(config.get_total_nfreq()), 1)[:, 0] * 10**rng.uniform(-3, 3)
         self.V[int(rng.integers(len(self.V)))] = 1                   # at least one channel
         self.W = rng.uniform(0.5, 1, size=len(self.V)) * (self.V > 0)
         np.savez(self.noise, W=self.W.astype(np.float32), V=self.V.astype(np.float32), **_band(config))
-
-    def write_correction(self, rng, config, detrender, tables):
-        """'tables' are those of a transform without the file. They say what the delay nodes are."""
-
-        r = tables.loss.response
-        d = {}
-        for (i, t) in enumerate(tables.trees):
-            subbands = r.plan.n_index_mapping(r.plan.dedispersion_tree_index(t.gamma, 0), i)
-            nodes = [np.flatnonzero(tables.loss.node_subband[t.gamma] == n) for n in subbands]
-            d[f'subband_{i}'] = np.repeat(np.arange(t.N), [len(x) for x in nodes])
-            d[f'delay_{i}'] = tables.loss.node_delay[t.gamma][np.concatenate(nodes)]
-            d[f'correction_{i}'] = rng.uniform(0.7, 1.3, size=(len(d[f'delay_{i}']), t.P)).astype(np.float32)
-        np.savez(self.correction, **d, **_band(config), **detrender, toplevel_tree_rank=config.toplevel_tree_rank)
 
 
 class _Stream:
@@ -140,7 +127,7 @@ class _Stream:
 
 
 def _random_stream(rng, config):
-    """A _Stream with random parameters, and the two data files."""
+    """A _Stream with random parameters, and its data file."""
 
     nt = int(config.time_samples_per_chunk)
     nt_node = int(rng.choice([x for x in (64, 128, 256, 512) if x <= nt]))
@@ -152,14 +139,8 @@ def _random_stream(rng, config):
                   channel_correlation = rng.uniform(-0.05, 0.2, size=16).tolist() if (rng.random() < 0.7) else None)
 
     files = _Files(rng, config)
-    kwargs.update(typical_noise=files.noise, loss_correction=None)
-    stream = _Stream(geometry, config, **kwargs)
-    if rng.random() < 0.5:
-        detrender = dict(nt_node=nt_node, nfreq_intervals=kwargs['nfreq_intervals'], nt_unpadded=nt, nt_postpadding=geometry[4])
-        files.write_correction(rng, config, detrender, stream.weights.tables)
-        kwargs['loss_correction'] = files.correction
-        stream = _Stream(geometry, config, **kwargs)
-    return stream, files, geometry, kwargs
+    kwargs['typical_noise'] = files.noise
+    return _Stream(geometry, config, **kwargs), files, geometry, kwargs
 
 
 ####################################   1. against plain loops   ####################################
@@ -233,7 +214,7 @@ def _test_against_loops(rng):
             if want > 0:
                 worst = max(worst, abs(got / want - 1))
     assert (worst < 1.0e-5) and (worst_q < 1.0e-3), (worst, worst_q)
-    return (f'{nfreq=}, {t.ntrees} trees, {nblocks} blocks of {nt} samples{", with corrections" if t.loss_correction else ""}:'
+    return (f'{nfreq=}, {t.ntrees} trees, {nblocks} blocks of {nt} samples:'
             f' {nchecked} weights to {worst:.2g}, {nzero} of them 0; q to {worst_q:.2g}')
 
 
@@ -246,7 +227,7 @@ def _medium_size_stream(rng):
     config = _set_weights_grid(_random_map_config(rng), 16, 4096)
     files = _Files(rng, config)
     stream = _Stream((1, int(config.get_total_nfreq()), 1, 4096, 0), config, nt_node=512, nfreq_intervals=int(rng.integers(1, 7)), min_neff=0.0,
-                     channel_correlation=CHIME_CORRELATION, typical_noise=files.noise, loss_correction=None)
+                     channel_correlation=CHIME_CORRELATION, typical_noise=files.noise)
     return stream, files
 
 
@@ -422,7 +403,7 @@ def _test_chime(rng):
 
     config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML['dedisperser_sb2_et_wt16.yml'])
     d = {'class_name': 'AspirationalSnrmapWeights', 'min_neff': 0.1, 'channel_correlation': CHIME_CORRELATION,
-         'typical_noise': 'chime_typical_noise.npz', 'loss_correction': 'chime_sb2_et_loss_correction.npz'}
+         'typical_noise': 'chime_typical_noise.npz'}
     stream = _Stream((1, 16384, 1024, 4096, 1024), config, nt_node=512, nfreq_intervals=6,
                      **{k: x for (k, x) in d.items() if k != 'class_name'})
     t = stream.weights
@@ -479,7 +460,7 @@ def _test_yaml(rng):
 
     assert tables(d) is stream.weights.tables                        # equal parameters: not computed again
     assert tables({**d, 'min_neff': 0.7}) is stream.weights.tables   # not a parameter of the tables
-    assert tables(d, nfreq_intervals=7) is not stream.weights.tables if (d['loss_correction'] is None) else True
+    assert tables(d, nfreq_intervals=7) is not stream.weights.tables
 
     del d['min_neff']
     _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry[3:], **splines), match='min_neff')
@@ -491,10 +472,7 @@ def _test_refusals(rng):
     config = _set_weights_grid(_map_config(9, 512, [0, 1, 1], [32, 16], [0, 1]), 16, 1024)
     geometry = (1, 512, 32, 1024, 256)
     files = _Files(rng, config)
-    kwargs = dict(nt_node=256, nfreq_intervals=2, min_neff=0.1, channel_correlation=None, typical_noise=files.noise, loss_correction=None)
-    detrender = dict(nt_node=256, nfreq_intervals=2, nt_unpadded=1024, nt_postpadding=256)
-    stream = _Stream(geometry, config, **kwargs)
-    files.write_correction(rng, config, detrender, stream.weights.tables)
+    kwargs = dict(nt_node=256, nfreq_intervals=2, min_neff=0.1, channel_correlation=None, typical_noise=files.noise)
 
     def refused(match, geometry=geometry, config=config, **kw):
         _expect_raise((ValueError, RuntimeError), make_transform, AspirationalSnrmapWeights, geometry, config=config, **{**kwargs, **kw}, match=match)
@@ -513,7 +491,7 @@ def _test_refusals(rng):
     refused('min_neff', min_neff=float('nan'))
     refused('channel_correlation', channel_correlation=[0.1] * 8)
     refused('no such file', typical_noise='does_not_exist.npz')
-    refused('no array', typical_noise=files.correction)
+    refused('no array', typical_noise='fit_cases_masks.npz')
 
     # A time resolution of 256 samples.
     other = _map_config(9, 512, [0, 1, 1], [32, 16], [0, 1])
@@ -522,23 +500,11 @@ def _test_refusals(rng):
     other.validate()
     refused_later('time resolution of 512', config=other)
 
-    # Files for another band, or another number of channels.
+    # A file for another band, or another number of channels.
     refused_later('another band', typical_noise='chime_typical_noise.npz')
     other = _set_weights_grid(_map_config(9, 512, [0, 1, 1], [32, 16], [0, 1]), 16, 1024)
     other.zone_freq_edges = [400.0, 700.0]
     refused_later('another band', config=other)
-
-    # Correction factors for another detrender, another tree rank, another number of trees, and other subbands. The last two are only noticed
-    # when the tables are computed.
-    correction = dict(loss_correction=files.correction)
-    refused('is for nt_node=256', nt_node=128, **correction)
-    refused('is for nfreq_intervals=2', nfreq_intervals=3, **correction)
-    refused('is for nt_postpadding=256', geometry=(1, 512, 32, 1024, 512), **correction)
-    other = _set_weights_grid(_map_config(10, 512, [0, 1, 1], [32, 16], [0, 1]), 16, 1024)
-    refused_later('is for toplevel_tree_rank=9', config=other, **correction)
-    for (args, match) in [(([0, 0, 1], [32], [0]), 'for 3 trees'), (([0, 2, 1], [32, 16], [0, 1]), 'delays, subbands or profiles')]:
-        other = _set_weights_grid(_map_config(9, 512, *args), 16, 1024)
-        _expect_raise(ValueError, _Stream, geometry, other, **{**kwargs, **correction}, match=match)
 
     # V and W that start at another time. No transform that creates them. A block that is left out.
     source = ToyGlobalSource(make_params(*geometry[3:]), {k: ((1, 512, 44), 'float32') for k in 'VW'})       # 128 samples before the block
@@ -574,7 +540,7 @@ def _test_failed_fits(rng):
     def make():
         estimator = AspirationalVarianceEstimator(params, max_drift=2.0, max_sigma=0.3, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0)
         ts = (estimator, JointDetrender(params, weights='W'),
-              AspirationalSnrmapWeights(params, min_neff=0.1, channel_correlation=None, typical_noise=files.noise, loss_correction=None))
+              AspirationalSnrmapWeights(params, min_neff=0.1, channel_correlation=None, typical_noise=files.noise))
         return (ts, make_context(Pipeline(list(ts)), make_plan(*geometry, config=config)))
 
     runs = [make(), make()]

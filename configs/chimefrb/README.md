@@ -267,7 +267,7 @@ numbers come from the following places.
 | | `alpha: -1.0` | our choice, like `spectral_index` of the cautious pipeline |
 | `AspirationalSnrmapWeights` | `min_neff: 0.1` | our choice. If the noise of an output comes from very few channels, then it is not searched |
 | | `channel_correlation` | as in `pipeline_cautious.yml` |
-| | `typical_noise`, `loss_correction` | files in `pirate_frb/chimefrb/data/`. Each has an array `description`, which says how it was made |
+| | `typical_noise` | a file in `pirate_frb/chimefrb/data/`. Its array `description` says how it was made |
 | `ChimeDedisperser` | both | as in `pipeline_cautious.yml` |
 
 ### `dedisperser_nosb.yml` and `dedisperser_sb.yml`
@@ -324,9 +324,7 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
 - **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
 - **`detrender_nt_node` and `detrender_nfreq_intervals`** are given once, at the root of the pipeline file, and all transforms get them,
   also the detrender in the rfi file. So another value changes the RFI removal too.
-  And two other things were measured for one choice of these numbers. With other values, `variance_correction` in `pipeline_cautious.yml` must be
-  measured again. And the file `loss_correction` in `pipeline_aspirational.yml` is only valid for these values, and for the
-  trees and subbands of `dedisperser_sb2_et_wt16.yml`. For others, `AspirationalSnrmapWeights` refuses it: make a new file, or set it to `null`.
+  And `variance_correction` in `pipeline_cautious.yml` was measured for one choice of these numbers. With other values, it must be measured again.
 - **`channel_correlation`** is the same in `pipeline_cautious.yml` and `pipeline_aspirational.yml`.
 - **The three fake-bonsai pipelines** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
   three.

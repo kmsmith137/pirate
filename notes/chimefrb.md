@@ -538,8 +538,8 @@ ports. The theory is in `notes/detrending.tex`, section "Introduction".
     `W`. It adds up the noise along the dispersion sweep, from sums over 256 groups of channels that it keeps for the last 40 s (in
     steps of 32 samples, for the first tree) and 4.4 minutes (128 samples, for the others). Then it multiplies by the share of the noise
     that survives the detrender (`pirate_frb.varmap.DetrenderLossTable`), which depends on W. In the first tree, this share is
-    computed in every block. It reads two data files in `pirate_frb/chimefrb/data/`: the noise of an ordinary beam, and small
-    corrections, which are only valid for one set of trees and one detrender.
+    computed in every block. It reads the noise of an ordinary beam from a file in
+    `pirate_frb/chimefrb/data/`. `DetrenderLossTable` is approximate, and small corrections make it exact for that beam.
 
 For a driver, it is like the cautious pipeline: nothing has to be finished after the last block, there is no trigger mask, early
 triggers are allowed, and where a weight can't be trusted, it is 0. Three things are different. The globals `V` and `W` start `nt_lookback` = `detrender_nt_node` = 512

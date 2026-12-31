@@ -57,9 +57,7 @@ transforms:
   # The noise in the channels F and F+16 is correlated, because of CHIME's channelizer. The coefficients depend on the position
   # of F in its coarse channel, F mod 16 = 0, ..., 15. F=0 is the highest frequency.
   channel_correlation: [0.187, 0.115, 0.048, 0.015, 0.003, 0.001, 0, 0, 0, 0, 0.001, 0.003, 0.012, 0.042, 0.105, 0.181]
-  # Two files in pirate_frb/chimefrb/data/:
-  typical_noise: chime_typical_noise.npz                # the noise of an ordinary beam
-  loss_correction: chime_sb2_et_loss_correction.npz     # small corrections, for these trees and this detrender only. null = none
+  typical_noise: chime_typical_noise.npz                # the noise of an ordinary beam: a file in pirate_frb/chimefrb/data/
 
 # Dedispersion and peak finding, as described by the dedispersion file.
 - class_name: ChimeDedisperser

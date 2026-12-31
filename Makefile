@@ -628,7 +628,6 @@ PYFILES_EXCLUDED = pirate_frb/python_grouper/% pirate_frb/tests/python_grouper/%
 
 # Data files that python code reads from its own package. (Each has an array 'description', which says what it is.)
 DATAFILES = \
-  pirate_frb/chimefrb/data/chime_sb2_et_loss_correction.npz \
   pirate_frb/chimefrb/data/chime_typical_noise.npz \
   pirate_frb/chimefrb/data/fit_cases_masks.npz
 
