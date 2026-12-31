@@ -9,7 +9,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 WHAT IS TESTED, AND HOW. The transforms themselves are tested by their own files. The
 containers are a few dozen lines of glue, and a mistake in that glue is GROSS: transforms
 run in the wrong order or on the wrong arrays, scratch arrays that overlap, a sub-pipeline that
-touches the full-resolution intensity, downsamples it wrongly or runs its transforms on the wrong mask, a yaml or json field dropped or misread. So this
+touches the full-resolution intensity, downsamples it wrongly or runs its transforms on the wrong mask, a yaml field dropped or misread. So this
 file uses TOY transforms whose effect is exactly predictable -- add a constant to the
 intensity, multiply it by a constant, mask every k-th channel, mask every sample above a
 threshold -- on integer-valued data, and compares the containers' output against the
@@ -24,10 +24,7 @@ must not reach it.
 Every iteration builds one random pipeline in the production chain's shape -- a Pipeline
 holding an RfiMaskPipeline and two leaves, in a random order -- launches it, checks the
 prediction, then round-trips it through yaml and launches the reconstruction. At iteration 0
-only: a hardcoded legacy json (the old rf_pipelines format) exercising every branch of the
-reader, and the legacy chains it must refuse, with their messages; 'pirate_frb cfrb json2yaml' on
-it; the containers' yaml files, and the legacy json's block length; every committed yaml file in
-configs/chimefrb/ (every pipeline can be built); a list of arguments that
+only: every committed yaml file in configs/chimefrb/ (every pipeline can be built); a list of arguments that
 must be refused; the base class's contract for a python subclass (the arguments
 launch_checked() receives, the stream, the error messages); one smoke launch of a chain of the
 REAL transforms; ExamplePythonTransform on planted outliers; PipelineTransformParams, the parameters that the
@@ -37,7 +34,6 @@ initialization (what each one refuses, and what is only known after the second).
 Where the arrays of a chain are in memory is the subject of test_pipeline_context.py.
 """
 
-import copy
 import os
 import tempfile
 
@@ -48,8 +44,7 @@ from . import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrende
                GpuIntensityClipper, GpuPolynomialDetrender, PythonTransform,
                GpuNestedBoxClipper, GpuSplineDetrender, GpuStdDevClipper, PipelineTransform,
                JointDetrender, MaskFillingJointDetrender, RfiMaskPipeline, Pipeline, PipelineContext)
-from .utils import (legacy_chain_from_json, pack_rfi_mask, transform_from_json_dict, transform_from_yaml_dict,
-                    unpack_rfi_mask, yaml_string)
+from .utils import pack_rfi_mask, transform_from_yaml_dict, unpack_rfi_mask
 from ..utils import atomic_print
 from .cpp_transforms import GpuWiDownsamplingKernel
 from .testutils import (ToyGlobalSource, ToyStatefulTransform, default_rng as _default_rng, fill_masked_samples, make_context,
@@ -389,188 +384,6 @@ def _expect_raise(exc, f, *args, match=None, **kwargs):
 # Iteration-0 checks.
 
 
-# A legacy rf_pipelines json, just long enough to reach every branch of the reader, at
-# (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = (1, 512, 128, 1024, 0): an ignored
-# element in each pipeline; a badchannel_mask; a wi_sub_pipeline in the
-# nfreq_out/nds_out spelling wrapping a 'pipeline' whose clippers use nt_chunk = 0 and 1024 (both
-# the block) and iter_sigma = 0
-# (-> sigma), and whose polydeg is a double; a wi_sub_pipeline in the Df/Dt spelling wrapping
-# a bare transform; and a full-resolution detrender.
-LEGACY_JSON = {
-    'class_name': 'pipeline', 'name': 'pipeline',
-    'elements': [
-        {'class_name': 'mask_counter', 'where': 'before_rfi', 'nt_chunk': 1024},
-        {'class_name': 'badchannel_mask', 'mask_ranges': [[440.2099609375, 440.4052734375]], 'mask_path': ''},
-        {'class_name': 'wi_sub_pipeline',
-         'sub_pipeline': {
-             'class_name': 'pipeline', 'name': 'pipeline',
-             'elements': [
-                 {'class_name': 'std_dev_clipper', 'Df': 1, 'Dt': 1, 'sigma': 3, 'two_pass': True,
-                  'axis': 'AXIS_TIME', 'nt_chunk': 0},
-                 {'class_name': 'intensity_clipper', 'niter': 9, 'Df': 2, 'Dt': 16, 'iter_sigma': 0,
-                  'sigma': 5, 'two_pass': False, 'axis': 'AXIS_NONE', 'nt_chunk': 1024},
-                 {'class_name': 'polynomial_detrender', 'epsilon': 0.01, 'polydeg': 4.0,
-                  'nt_chunk': 512, 'axis': 'AXIS_TIME'},
-                 {'class_name': 'chime_slow_pulsar_writer', 'nt_chunk': 1024, 'name': 'slow'},
-             ]},
-         'Df': 0, 'Dt': 0, 'nfreq_out': 128, 'nds_out': 1, 'w_cutoff': 0},
-        {'class_name': 'wi_sub_pipeline',
-         'sub_pipeline': {'class_name': 'spline_detrender', 'epsilon': 0.0003, 'nt_chunk': 0,
-                          'nbins': 6, 'axis': 'AXIS_FREQ'},
-         'Df': 4, 'Dt': 1, 'nfreq_out': 0, 'nds_out': 0, 'w_cutoff': 0.0},
-        {'class_name': 'polynomial_detrender', 'epsilon': 0.01, 'polydeg': 4, 'nt_chunk': 1024,
-         'axis': 'AXIS_TIME'},
-    ]}
-
-
-def _check_legacy_json():
-    (nbeams, nfreq, nfreq_coarse, ntime) = (1, 512, 128, 1024)
-    geom = (nbeams, nfreq, nfreq_coarse, ntime, 0)
-    p = Pipeline.from_json_dict(LEGACY_JSON, make_params(*geom[3:]))
-    PipelineContext(p, make_plan(*geom))
-    assert (p.nbeams, p.nfreq, p.nfreq_coarse, p.nt_unpadded, p.nt_postpadding) == geom
-    assert len(p.transforms) == 4, 'mask_counter should have been skipped'
-
-    (bcm, sub1, sub2, poly) = p.transforms
-    assert isinstance(bcm, GpuBadChannelMask)
-    assert bcm.freq_range == (400.0, 800.0) and bcm.mask_ranges == [(440.2099609375, 440.4052734375)]
-    assert (bcm.nfreq, bcm.nfreq_coarse, bcm.nmasked) == (nfreq, nfreq_coarse, 1)
-
-    assert isinstance(sub1, RfiMaskPipeline)
-    assert (sub1.nbeams, sub1.nfreq, sub1.nfreq_coarse, sub1.nt_unpadded, sub1.nt_postpadding) == geom
-    assert len(sub1.transforms) == 3, 'chime_slow_pulsar_writer should have been skipped'
-    (sd, ic, pd) = sub1.transforms
-    assert isinstance(sd, GpuStdDevClipper) and (sd.nfreq, sd.nt_padded) == (128, 1024)
-    assert sd.axis == 'time' and sd.sigma == 3.0 and sd.two_pass
-    assert isinstance(ic, GpuIntensityClipper) and ic.iter_sigma == 5.0, 'iter_sigma 0 means sigma'
-    assert (ic.axis, ic.Df, ic.Dt, ic.niter, ic.two_pass, ic.nt_padded) == ('none', 2, 16, 9, False, 1024)
-    assert isinstance(pd, GpuPolynomialDetrender) and (pd.polydeg, pd.nt_chunk, pd.nt_padded) == (4, 512, 1024)
-
-    assert isinstance(sub2, RfiMaskPipeline)
-    assert len(sub2.transforms) == 1 and isinstance(sub2.transforms[0], GpuSplineDetrender)
-    assert (sub2.transforms[0].nfreq, sub2.transforms[0].nt_padded, sub2.transforms[0].nbins) == (128, 1024, 6)
-
-    assert isinstance(poly, GpuPolynomialDetrender) and (poly.polydeg, poly.nt_chunk, poly.epsilon) == (4, 1024, 0.01)
-    assert (poly.nfreq, poly.nfreq_coarse) == (nfreq, nfreq_coarse)
-
-    # The real transforms' yaml methods: a dict round trip, and the file-level string.
-    d = p.to_yaml_dict()
-    d2 = yaml.safe_load(yaml.safe_dump(d, sort_keys=False))
-    assert d2 == d, 'yaml.safe_dump/safe_load changed the dict (a non-plain type in to_yaml_dict?)'
-    p2 = Pipeline.from_yaml_dict(d2)
-    assert p2.to_yaml_dict() == d
-    assert d['transforms'][1] == {'class_name': 'RfiMaskPipeline', 'transforms': d['transforms'][1]['transforms']}
-    # The file-level string's layout (chimefrb.utils._YamlDumper): a pipeline stays in block
-    # style, since it holds a list of transforms, while a leaf transform's parameters go
-    # inline -- which is what keeps a long chain readable (the production chain is 180 lines
-    # this way and 890 with every parameter on its own line).
-    text = yaml_string(d)
-    assert text.startswith('class_name: Pipeline\n'), text[:200]
-    assert any(line.lstrip().startswith('- {class_name: Gpu') for line in text.splitlines()), text
-
-    assert _count_transforms(d) == 1 + 4 + 3 + 1, 'the legacy json produced the wrong nesting'
-
-    # A 'pipeline' inside a 'pipeline' makes no difference.
-    j = dict(LEGACY_JSON, elements=[LEGACY_JSON['elements'][0], dict(LEGACY_JSON, elements=LEGACY_JSON['elements'][1:3]), *LEGACY_JSON['elements'][3:]])
-    assert Pipeline.from_json_dict(j, make_params(*geom[3:])).to_yaml_dict() == d
-
-    # The consistency check when both spellings are given.
-    both = dict(LEGACY_JSON['elements'][2], Df=4, Dt=1)
-    assert len(RfiMaskPipeline.from_json_dict(both, make_params(*geom[3:])).transforms) == 3
-    RfiMaskPipeline.check_json_channels(both, nfreq, nfreq_coarse)
-    _expect_raise(ValueError, RfiMaskPipeline.check_json_channels, dict(both, Df=2), nfreq, nfreq_coarse)
-    _expect_raise(ValueError, RfiMaskPipeline.check_json_channels, dict(both, nfreq_out=100, Df=0), nfreq, nfreq_coarse)
-
-    # The legacy chains that cannot be read: each refused with a message that names the problem. (from_json_dict() doesn't know the
-    # numbers of channels, so the last one is found by legacy_chain_from_json().)
-    sub = LEGACY_JSON['elements'][2]
-    for (what, d, match) in [('downsampling in time', dict(sub, nds_out=2), 'Dt=2'),
-                             ('downsampling in time, Df/Dt spelling', dict(sub, Df=4, Dt=2, nds_out=0), 'Dt=2'),
-                             ('a nonzero cutoff', dict(sub, w_cutoff=1.5), 'w_cutoff'),
-                             ('another frequency resolution', dict(sub, nfreq_out=256), 'nfreq_coarse=128')]:
-        try:
-            legacy_chain_from_json(d, nfreq, nfreq_coarse, ntime)
-        except ValueError as e:
-            assert (match in str(e)) and ('cannot be read' in str(e)), f'{what}: unhelpful message: {e}'
-        else:
-            raise AssertionError(f'a legacy wi_sub_pipeline with {what} was accepted')
-
-    # A clipper outside a sub-pipeline, at a geometry with nfreq != nfreq_coarse, and the same file
-    # read at nfreq == nfreq_coarse, where it is fine.
-    j = {'class_name': 'pipeline', 'name': 'p', 'elements': [sub['sub_pipeline']['elements'][0]]}
-    _expect_raise(RuntimeError, PipelineContext, Pipeline.from_json_dict(j, make_params(ntime, 0)), make_plan(*geom), match='RfiMaskPipeline')
-    p = Pipeline.from_json_dict(j, make_params(ntime, 0))
-    PipelineContext(p, make_plan(nbeams, nfreq_coarse, nfreq_coarse, ntime))
-    assert isinstance(p.transforms[0], GpuStdDevClipper)
-
-
-def _check_json2yaml():
-    """'pirate_frb cfrb json2yaml' writes the RfiMaskPipeline of a legacy json chain.
-
-    The test runs its command-line function, through the real parser. It writes nothing else, with the
-    command line in the first line. A chain with two of them, or none, is refused, and so is one that can't run at the given geometry."""
-
-    import contextlib
-    import io
-    import json
-    from ..__main__ import get_parser
-
-    def convert(elements, nt_postpadding=0):
-        with tempfile.TemporaryDirectory() as tmp:
-            jpath = os.path.join(tmp, 'chain.json')
-            with open(jpath, 'w') as f:
-                json.dump(dict(LEGACY_JSON, elements=elements), f)
-            args = get_parser().parse_args(['cfrb', 'json2yaml', jpath, '--nfreq', '512', '--nfreq-coarse', '128', '--nt-unpadded', '1024',
-                                           '--nt-postpadding', str(nt_postpadding)])
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                args.func(args)
-        return buf.getvalue()
-
-    elements = LEGACY_JSON['elements']
-    subs = [i for (i, e) in enumerate(elements) if e['class_name'] == 'wi_sub_pipeline']
-    assert len(subs) == 2
-    text = convert(elements[:subs[1]] + elements[subs[1]+1:])
-    assert text.startswith('# Created with: pirate_frb cfrb json2yaml ') and (' --nt-unpadded 1024 ' in text.splitlines()[0]), text[:300]
-    assert yaml.safe_load(text) == RfiMaskPipeline.from_json_dict(elements[subs[0]], make_params(1024, 0)).to_yaml_dict()
-
-    clipper = elements[subs[0]]['sub_pipeline']['elements'][0]
-    for (bad, match) in ((elements, 'exactly one RfiMaskPipeline'), (elements[:1], 'exactly one RfiMaskPipeline'),
-                         (elements[:subs[1]] + [clipper], 'Put it inside an RfiMaskPipeline')):        # a clipper at full resolution
-        try:
-            convert(bad)
-        except SystemExit as e:
-            assert match in str(e), str(e)
-        else:
-            raise AssertionError(f'json2yaml accepted a bad chain: {match}')
-
-
-def _check_legacy_block_length():
-    """Checks the block length of a legacy json chain.
-
-    It is the clippers' common nonzero nt_chunk (LEGACY_JSON has 0 and 1024), which a given nt_unpadded
-    must equal; nt_postpadding defaults to 0."""
-
-    geom = (512, 128)
-    p = legacy_chain_from_json(LEGACY_JSON, *geom, 1024, 0)
-    q = legacy_chain_from_json(LEGACY_JSON, *geom)
-    assert (q.nt_unpadded, q.nt_postpadding) == (1024, 0) and (q.to_yaml_dict() == p.to_yaml_dict())
-    q = legacy_chain_from_json(LEGACY_JSON, *geom, nt_postpadding=1024)
-    assert (q.nt_unpadded, q.nt_postpadding, q.transforms[-1].nt_padded) == (1024, 1024, 2048)
-    _expect_raise(ValueError, legacy_chain_from_json, LEGACY_JSON, *geom, nt_unpadded=2048, match='nt_chunk')
-    j = copy.deepcopy(LEGACY_JSON)
-    clippers = j['elements'][2]['sub_pipeline']['elements']
-    clippers[0]['nt_chunk'] = 2048                     # the clippers disagree: 2048 and 1024
-    _expect_raise(ValueError, legacy_chain_from_json, j, *geom, match='disagree')
-    clippers[0]['nt_chunk'] = clippers[1]['nt_chunk'] = 0      # all 0: the block length must be given
-    _expect_raise(ValueError, legacy_chain_from_json, j, *geom, match='nt_unpadded')
-    assert legacy_chain_from_json(j, *geom, nt_unpadded=2048).nt_unpadded == 2048
-
-    # A polynomial detrender's json nt_chunk 0 is the block it sees, nt_padded.
-    pd = {'class_name': 'polynomial_detrender', 'epsilon': 0.01, 'polydeg': 4, 'nt_chunk': 0, 'axis': 'AXIS_TIME'}
-    assert GpuPolynomialDetrender.from_json_dict(pd, make_params(512, 512)).nt_chunk == 1024
-
-
 def _check_arguments():
     (B, F, C, T) = (1, 128, 64, 64)
     G = (B, F, C, T, 0)
@@ -628,14 +441,6 @@ def _check_arguments():
     t = transform_from_yaml_dict(clip, make_params(T, 0))
     PipelineContext(t, make_plan(B, C, C, T))
     assert isinstance(t, GpuStdDevClipper)
-
-    _expect_raise(ValueError, transform_from_json_dict, {'class_name': 'mask_expander'}, make_params(*G[3:]))      # unported
-    _expect_raise(ValueError, GpuStdDevClipper.from_json_dict,
-                  {'class_name': 'std_dev_clipper', 'Df': 1, 'Dt': 1, 'sigma': 3, 'two_pass': True,
-                   'axis': 'AXIS_TIME', 'nt_chunk': 32}, make_params(T, 0))              # nt_chunk != nt_unpadded
-    _expect_raise(ValueError, GpuPolynomialDetrender.from_json_dict,
-                  {'class_name': 'polynomial_detrender', 'epsilon': 0.01, 'polydeg': 4.5,
-                   'nt_chunk': 64, 'axis': 'AXIS_TIME'}, make_params(*G[3:]))                         # non-integer polydeg
 
 
 def _check_base_class(cp):
@@ -1443,7 +1248,7 @@ def _check_config_files(verbose=False):
 def test_pipeline(iteration=0, rng=None, verbose=False):
     """One random pipeline of toy transforms, launched and checked against its closed-form result.
 
-    It is then round-tripped through yaml; on iteration 0, also the legacy json reader, the
+    It is then round-tripped through yaml; on iteration 0, also the
     committed configs/chimefrb/ files, the refused arguments, PythonTransform's contract for a
     python transform, the device rules, a smoke launch of the real transforms,
     ExamplePythonTransform, PipelineTransformParams, and the two stages of the initialization."""
@@ -1488,9 +1293,6 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     _check_launch_arguments(cp, rng)
 
     if iteration == 0:
-        _check_legacy_json()
-        _check_json2yaml()
-        _check_legacy_block_length()
         _check_config_files(verbose)
         _check_arguments()
         _check_base_class(cp)

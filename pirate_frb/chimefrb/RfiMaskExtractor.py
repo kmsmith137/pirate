@@ -6,7 +6,6 @@ the class docstring for where the mask goes.
 """
 
 from .PythonTransform import PythonTransform
-from .utils import check_json_keys
 
 
 class RfiMaskExtractor(PythonTransform):
@@ -19,7 +18,7 @@ class RfiMaskExtractor(PythonTransform):
     This is the pirate form of the old ``mask_counter`` in its mask-saving role. The CHIME L1
     server saved the mask at the LAST mask_counter of its chain, so ``pirate_frb cfrb
     json2yaml`` turns that element into one of these and skips the others, which only fed
-    monitoring statistics (see ``pirate_frb.chimefrb.utils``).
+    monitoring statistics.
 
     WHERE THE MASK GOES. The transform creates the global ``array_name`` (see
     :class:`PipelineContext`), of shape ``(nbeams, nfreq_coarse, nt_unpadded//32)``, uint32: the UNPADDED part
@@ -80,16 +79,6 @@ class RfiMaskExtractor(PythonTransform):
         cls.check_yaml_keys(d, ['array_name'] if has_name else [])
         array_name = d['array_name'] if has_name else cls.DEFAULT_ARRAY_NAME
         return cls(params, array_name)
-
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines ``mask_counter`` element that marks the extraction point.
-
-        The conversion marks it (see ``chimefrb.utils.legacy_chain_from_json``). The element's
-        ``nt_chunk`` (the old per-file packing granularity) and ``where`` (a label for the
-        statistics we do not port) are ignored."""
-        check_json_keys(d, 'mask_counter', ['nt_chunk', 'where'])
-        return cls(params)
 
     def __repr__(self):
         return f'RfiMaskExtractor({self._repr_geometry()}, array_name={self.array_name!r})'

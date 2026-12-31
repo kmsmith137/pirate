@@ -954,8 +954,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "pipeline, and shape and dtype can't be omitted.")
         ;
 
-    // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml and
-    // legacy-json methods; see the top of this file).
+    // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml
+    // methods; see the top of this file).
     py::class_<GpuSplineDetrender, PipelineTransform>(m, "GpuSplineDetrender",
         "A port of rf_kernels::spline_detrender, the frequency-direction detrender of the\n"
         "old CHIME FRB search's RFI chain.\n"
@@ -1604,8 +1604,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_property_readonly("pa_state", [](const BonsaiMaskFiller &self) { return PipelineArray<void> (self.pa_state); })
         ;
 
-    // GpuPolynomialDetrender: Python injections in cpp_transforms.py (the yaml and
-    // legacy-json methods; see the top of this file).
+    // GpuPolynomialDetrender: Python injections in cpp_transforms.py (the yaml
+    // methods; see the top of this file).
     py::class_<GpuPolynomialDetrender, PipelineTransform>(m, "GpuPolynomialDetrender",
         "A port of rf_pipelines::polynomial_detrender along the time axis, the only axis\n"
         "the old CHIME FRB search's production RFI chain ran it on.\n"
@@ -1715,8 +1715,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Statistic rows: nbeams*F_ds (TIME), nbeams*T_ds (FREQ), or nbeams (NONE)")
         ;
 
-    // GpuIntensityClipper: Python injections in cpp_transforms.py (the yaml and
-    // legacy-json methods; see the top of this file).
+    // GpuIntensityClipper: Python injections in cpp_transforms.py (the yaml
+    // methods; see the top of this file).
     py::class_<GpuIntensityClipper, GpuClipperBase>(m, "GpuIntensityClipper",
         "Masks samples that sit more than 'sigma' standard deviations from the mean of the\n"
         "good samples. A port of rf_kernels::intensity_clipper, the old CHIME FRB\n"
@@ -1788,8 +1788,8 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         ;
 
-    // GpuStdDevClipper: Python injections in cpp_transforms.py (the yaml and
-    // legacy-json methods; see the top of this file).
+    // GpuStdDevClipper: Python injections in cpp_transforms.py (the yaml
+    // methods; see the top of this file).
     py::class_<GpuStdDevClipper, GpuClipperBase>(m, "GpuStdDevClipper",
         "Masks whole channels (axis 'time') or whole time samples (axis 'freq') whose variance\n"
         "is an outlier among its peers. A port of rf_kernels::std_dev_clipper, the most\n"
@@ -1944,7 +1944,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         ;
 
-    // GpuBadChannelMask: Python injections in cpp_transforms.py (the yaml and legacy-json
+    // GpuBadChannelMask: Python injections in cpp_transforms.py (the yaml
     // methods; see the top of this file). Its __init__ also normalizes 'mask_ranges' to python floats.
     py::class_<GpuBadChannelMask, PipelineTransform>(m, "GpuBadChannelMask",
         "Masks whole frequency channels. A port of rf_pipelines::badchannel_mask, which the old\n"

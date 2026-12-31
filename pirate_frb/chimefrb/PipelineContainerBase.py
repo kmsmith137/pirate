@@ -6,7 +6,7 @@ the class docstring for what a subclass supplies and what it inherits.
 
 from .PythonTransform import PythonTransform
 from .cpp_transforms import PipelineTransform, PipelineTransformParams
-from .utils import check_json_keys, transform_from_json_dict, transform_from_yaml_dict
+from .utils import transform_from_yaml_dict
 
 
 class PipelineContainerBase(PythonTransform):
@@ -21,9 +21,8 @@ class PipelineContainerBase(PythonTransform):
 
     A subclass supplies its ``__init__`` (which calls :meth:`check_transforms` first, then
     ``super().__init__(params, transforms)``), its ``initialize_checked()`` and
-    ``launch_checked()``, and its yaml and legacy-json methods.
-    This class supplies the pieces those share: the validation, the attributes that follow from the elements, the yaml list of elements, and the
-    two element-building helpers.
+    ``launch_checked()``, and its yaml methods.
+    This class supplies the pieces those share: the validation, the attributes that follow from the elements, and the yaml list of elements.
 
     INITIALIZE_CHECKED() of a container declares the container's own arrays, if any, and then calls
     :meth:`initialize_transforms`, which initializes the elements::
@@ -140,7 +139,7 @@ class PipelineContainerBase(PythonTransform):
 
     # ---------------------------------------------------------------------------------
     #
-    # The yaml and legacy-json forms of the element list
+    # The yaml form of the element list
 
     def transforms_yaml_list(self):
         """The ``transforms`` value of a container's yaml form: each element's ``to_yaml_dict()``."""
@@ -167,27 +166,3 @@ class PipelineContainerBase(PythonTransform):
                 exc_type = next(t for t in (ValueError, RuntimeError, TypeError) if isinstance(exc, t))
                 raise exc_type(f'transforms[{i}]{name}: {exc}') from exc
         return out
-
-    @classmethod
-    def transforms_from_json_elements(cls, elements, params, what):
-        """The transforms that a list of legacy rf_pipelines elements describes.
-
-        They are built with the given ``params``. A legacy 'pipeline' in the list only runs its own elements in order, so these become part of the
-        list. Elements with no pirate counterpart that do not modify the data are skipped (``chimefrb.utils.transform_from_json_dict`` returns None and
-        prints a note); ``what`` is the legacy key they came from, named in the message if that
-        leaves nothing at all."""
-
-        def flat(elements):
-            for e in elements:
-                if isinstance(e, dict) and (e.get('class_name') == 'pipeline'):
-                    check_json_keys(e, 'pipeline', ['elements'])
-                    yield from flat(e['elements'])
-                else:
-                    yield e
-
-        transforms = [transform_from_json_dict(e, params) for e in flat(elements)]
-        transforms = [t for t in transforms if t is not None]
-        if len(transforms) == 0:
-            raise ValueError(f"{cls.__name__}.from_json_dict: the legacy {what!r} has no element"
-                             f" with a pirate counterpart")
-        return transforms

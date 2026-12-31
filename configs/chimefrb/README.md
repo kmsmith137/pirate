@@ -76,7 +76,8 @@ detrenders, 6 more rounds of 9 clippers, and the point where the RFI mask is tak
 **When to use it.** To reproduce the RFI masks that CHIME saved in its data files (`pirate_frb cfrb reproduce_rfimask ACQDIR
 configs/chimefrb/pipeline_fake_bonsai_original.yml`), or for a search as close as possible to the old one.
 
-**How to create it.** It is a conversion of the json file that the old search used. This needs a GPU:
+**How to create it.** It is a conversion of the json file that the old search used. The command needs a GPU, to check that the result
+can run:
 
 ```
 pirate_frb cfrb json2yaml -w 130 \
@@ -84,12 +85,16 @@ pirate_frb cfrb json2yaml -w 130 \
 ```
 
 Then write a comment at the top that says what the file is, and keep the first line, which has the command. Don't edit
-anything else: if this file changes, it is no longer the original.
+anything else: if this file changes, it is no longer the original. The test below checks this: it does the conversion again, and
+compares the two, without the comments.
 
 The command prints messages to the terminal, which are expected. It skips some parts of the json file, which don't change the
-data (`mask_counter`, `chime_slow_pulsar_writer`). It assumes the band 400 to 800 MHz, which the json file doesn't have. And it leaves out
+data (`chime_slow_pulsar_writer`, and every `mask_counter` except the last one, which becomes the `RfiMaskExtractor`). And it leaves out
 the two detrenders after the RFI removal, since they belong in a pipeline file: they are in
 `pipeline_fake_bonsai_original.yml`.
+
+The rules of the conversion are in `pirate_frb/chimefrb/pipeline_yaml_from_legacy_json.py`, which is the only code that knows the old
+format. It can convert other json files of the old search too, if they have the same kinds of transforms.
 
 ### `rfi_21_03_07_nested_box.yml`
 
@@ -338,7 +343,8 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
 - **A new dedispersion file, or new trees,** can need GPU kernels that are not compiled yet. The error message says which, and
   `makefile_helper.py` has the list. `pirate_frb/chimefrb/test_chime_dedisperser_kernels.py` has a copy of the four files.
 
-If a transform gets a new parameter, all files with this transform need it. The test below names them.
+If a transform gets a new parameter, all files with this transform need it. The test below names them. If the transform is from the old
+search, then `pipeline_yaml_from_legacy_json.py` needs it too.
 
 ## What to run after a change
 

@@ -1,6 +1,7 @@
 import os
 import re
 import sys
+import json
 import time
 import itertools
 import shlex
@@ -45,6 +46,7 @@ from .chimefrb import test_rfi_mask_extractor as chimefrb_rme_tests
 from .chimefrb import test_transform_geometry as chimefrb_geom_tests
 from .chimefrb import test_chime_pipeline_runner as chimefrb_cp_tests
 from .chimefrb import test_pipeline_files as chimefrb_pf_tests
+from .chimefrb import test_pipeline_yaml_from_legacy_json as chimefrb_pyflj_tests
 from .chimefrb import test_chime_dedisperser_kernels as chimefrb_cdk_tests
 from .chimefrb import test_chime_variance_estimator as chimefrb_cve_tests
 from .chimefrb import test_chime_transfer_matrix as chimefrb_ctm_tests
@@ -382,6 +384,7 @@ def test(args):
             chimefrb_cp_tests.test_chime_pipeline_runner(i)
             chimefrb_cp_tests.test_reproduce_rfimask(i)
             chimefrb_pf_tests.test_pipeline_files(i)
+            chimefrb_pyflj_tests.test_pipeline_yaml_from_legacy_json(i)
             chimefrb_cdk_tests.test_chime_dedisperser_kernels(i)
             chimefrb_cve_tests.test_chime_variance_estimator(i)
             chimefrb_ctm_tests.test_chime_transfer_matrix(i)
@@ -1928,16 +1931,14 @@ def cfrb_json2yaml(args):
     are printed to stderr: they belong in a pipeline file.
 
     The geometry flags are needed since not every chain can run at every block shape, and one that can't is
-    refused. The yaml does not record the geometry. The block length defaults to the legacy
-    clippers' common nt_chunk (chimefrb.utils.legacy_chain_from_json, which also refuses
-    clippers that disagree). The chain's last mask_counter becomes an RfiMaskExtractor and the
-    others are skipped (chimefrb.utils.legacy_chain_from_json). Notes from the conversion
-    (elements skipped because they have no pirate counterpart, a clipper after the extraction point)
-    go to stderr, so that stdout is clean yaml.
+    refused. The yaml does not record the geometry.
 
+    The conversion is done by chimefrb.pipeline_yaml_from_legacy_json(), whose docstring has the rules. Its
+    messages (e.g. which elements are skipped) go to stderr, so that stdout is clean yaml.
     """
-    from .chimefrb import Pipeline, PipelineContext, RfiMaskPipeline
-    from .chimefrb.utils import legacy_chain_from_json, make_placeholder_plan, read_json, yaml_string
+    from .chimefrb import Pipeline, PipelineContext
+    from .chimefrb.pipeline_yaml_from_legacy_json import pipeline_yaml_from_legacy_json
+    from .chimefrb.utils import make_placeholder_plan, yaml_string
 
     # Below 40, every parameter wraps (a transform's opening '- {class_name: ...,' is
     # already ~38 columns) and the inline form buys nothing; pyyaml would also silently
@@ -1946,38 +1947,36 @@ def cfrb_json2yaml(args):
         sys.exit(f'pirate_frb cfrb json2yaml: expected -w/--width >= 40, got {args.width}')
 
     try:
-        chain = legacy_chain_from_json(read_json(args.json_file), args.nfreq, args.nfreq_coarse,
-                                       nt_unpadded=args.nt_unpadded, nt_postpadding=args.nt_postpadding)
-        if chain is None:
-            sys.exit(f'{args.json_file}: the top-level element has no pirate counterpart')
-        # Initializes the chain, only to see whether it can run at this geometry.
-        PipelineContext(chain, make_placeholder_plan(1, args.nfreq, args.nfreq_coarse, chain.nt_unpadded))
+        with open(args.json_file) as f:
+            j = json.load(f)
+        d = pipeline_yaml_from_legacy_json(j, args.nfreq, args.nfreq_coarse, nt_unpadded=args.nt_unpadded, nt_postpadding=args.nt_postpadding)
+        # Initializes the pipeline, only to see whether it can run at this geometry.
+        PipelineContext(Pipeline.from_yaml_dict(d), make_placeholder_plan(1, args.nfreq, args.nfreq_coarse, d['nt_unpadded']))
     except (ValueError, RuntimeError) as e:
         sys.exit(f'pirate_frb cfrb json2yaml: {args.json_file}: {e}')
 
-    elements = chain.transforms if isinstance(chain, Pipeline) else [chain]
-    rfi = [t for t in elements if isinstance(t, RfiMaskPipeline)]
+    rfi = [t for t in d['transforms'] if (t['class_name'] == 'RfiMaskPipeline')]
     if len(rfi) != 1:
         sys.exit(f'pirate_frb cfrb json2yaml: {args.json_file}: expected exactly one RfiMaskPipeline (wi_sub_pipeline) at the top'
                  f' level of the chain, found {len(rfi)}')
-    for t in elements:
+    for t in d['transforms']:
         if t is not rfi[0]:
-            atomic_print(f'cfrb json2yaml: left out, since it belongs in a pipeline file: {yaml_string(t.to_yaml_dict(), width=200).strip()}', fd=2)
+            atomic_print(f'cfrb json2yaml: left out, since it belongs in a pipeline file: {yaml_string(t, width=200).strip()}', fd=2)
 
     # First header line: a command line that regenerates this file, so that a reader
     # can reproduce the layout. Built from the parsed
-    # arguments and the chain rather than sys.argv, so that every flag appears with the value
+    # arguments and the pipeline rather than sys.argv, so that every flag appears with the value
     # used even when it was left at its default (the block length then comes from the
     # clippers). The 'pirate_frb' prefix is literal (argv[0] is the __main__.py path under
     # 'python -m pirate_frb').
     cmdline = (f'pirate_frb cfrb json2yaml {shlex.quote(args.json_file)}'
                f' --nfreq {args.nfreq} --nfreq-coarse {args.nfreq_coarse}'
-               f' --nt-unpadded {chain.nt_unpadded} --nt-postpadding {chain.nt_postpadding}'
+               f' --nt-unpadded {d["nt_unpadded"]} --nt-postpadding {d["nt_postpadding"]}'
                f' -w {args.width}')
     header = (f'# Created with: {cmdline}\n\n'
               + '# An rfi file: the RFI removal of a CHIME pipeline. A pipeline file can include it (see configs/chimefrb/README.md).\n'
               + '# It was converted from the "rf_pipelines" json format, using \'pirate_frb cfrb json2yaml\'.\n\n')
-    sys.stdout.write(yaml_string(rfi[0].to_yaml_dict(), header=header, width=args.width))
+    sys.stdout.write(yaml_string(rfi[0], header=header, width=args.width))
 
 
 #############################   describing a pipeline (time_pipeline, run_acq)   ############################

@@ -92,9 +92,9 @@ argument down to a container's factory. That file
 states the whole interface. A newly
 ported transform should follow it (constructor: `params` first, then the semantic
 parameters in the old code's order, then performance knobs; the class name passed to the
-base is what prefixes its error messages), and only transforms
-with a legacy json form get a `from_json_dict()`. `pirate_frb cfrb json2yaml` converts
-the RFI removal of an old json chain to yaml.
+base is what prefixes its error messages). The transforms know nothing about the json format of
+the old search. `pirate_frb cfrb json2yaml` converts the RFI removal of an old json chain to yaml, with
+`pipeline_yaml_from_legacy_json()`, whose file has everything about the old format.
 
 **Common parameters.** What the transforms of a chain have in common is in one struct, `PipelineTransform::Params` (python:
 `PipelineTransformParams`), the first constructor argument of every transform. It has `nt_unpadded` and `nt_postpadding`
@@ -223,9 +223,9 @@ from `nfreq` to `nfreq_coarse` channels with `GpuWiDownsamplingKernel` (each sam
 mean of the good samples behind it), and runs the pipeline's transforms on that copy and on the
 caller's mask, which they modify in place. So there is nothing to upsample afterwards, and the
 class has none of the old `wi_sub_pipeline`'s parameters: it always downsamples to the mask's
-resolution, never in time, and has no weight cutoff. The legacy-json reader refuses a
-`wi_sub_pipeline` that does anything else, and a clipper outside one (unless `nfreq ==
-nfreq_coarse`), with a message that names the element; the production chain is not affected.
+resolution, never in time, and has no weight cutoff. `cfrb json2yaml` refuses an old chain with a
+`wi_sub_pipeline` that does anything else, or with a clipper outside one (unless `nfreq ==
+nfreq_coarse`); the production chain is not affected.
 
 `GpuNestedBoxClipper` (`include/pirate/chimefrb/NestedBoxClipper.hpp`) is a clipper that is not
 a port. The ported clippers look at single samples (possibly downsampled), or at the variance of
@@ -556,8 +556,7 @@ it sees (the block's unpadded part only) to the global `extracted_rfi_mask`. The
 extractor is normally inside the `RfiMaskPipeline`. A chain can have several extractors, with different names
 (the parameter `array_name`). The transform is the old `mask_counter` in
 its mask-saving role -- the CHIME L1 server saved the mask at the LAST mask_counter of its
-chain and used the others for statistics, so the legacy-json reader
-(`chimefrb.utils.legacy_chain_from_json`, behind `cfrb json2yaml`) turns that one into an extractor and skips the rest.
+chain and used the others for statistics, so `cfrb json2yaml` turns that one into an extractor and skips the rest.
 
 `ChimePipelineRunner` (`pirate_frb/chimefrb/ChimePipelineRunner.py`, python) runs a chain on a stream of chunks: it decodes them, assembles
 them into blocks, and launches the chain on each block, on one CUDA stream. The results are the chain's globals, which a driver

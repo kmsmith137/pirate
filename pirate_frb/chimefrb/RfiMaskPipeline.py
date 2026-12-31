@@ -10,7 +10,6 @@ for the plain (undownsampled) container.
 from ..pirate_pybind11 import DedispersionPlan
 from .PipelineContainerBase import PipelineContainerBase
 from .cpp_transforms import GpuWiDownsamplingKernel
-from .utils import check_json_keys
 
 
 class RfiMaskPipeline(PipelineContainerBase):
@@ -130,74 +129,6 @@ class RfiMaskPipeline(PipelineContainerBase):
 
         cls.check_yaml_keys(d, ['transforms'])
         return cls(cls.transforms_from_yaml_list(d, params, classes))
-
-    @staticmethod
-    def _json_downsampling(d, nfreq=None):
-        """(Df, Dt) of a legacy ``wi_sub_pipeline`` element, for data with nfreq channels.
-
-        The old object could be given (Df, Dt) directly, or as the downsampled channel count ``nfreq_out`` and the downsampled time
-        resolution ``nds_out``, with 0 meaning "not given". Both spellings are resolved as the old bind step did. Without ``nfreq``, Df
-        is None if it isn't given directly."""
-
-        check_json_keys(d, 'wi_sub_pipeline', ['sub_pipeline', 'w_cutoff', 'nfreq_out', 'nds_out', 'Df', 'Dt'])
-        (Df, Dt, nfreq_out, nds_out) = (int(d['Df']), int(d['Dt']), int(d['nfreq_out']), int(d['nds_out']))
-        who = 'RfiMaskPipeline.from_json_dict'
-
-        if min(Df, Dt, nfreq_out, nds_out) < 0:
-            raise ValueError(f'{who}: Df, Dt, nfreq_out and nds_out must all be >= 0 (0 means unspecified)')
-        if (Df == 0) and (nfreq_out == 0):
-            raise ValueError(f'{who}: either nfreq_out or Df must be specified')
-        if (Dt == 0) and (nds_out == 0):
-            raise ValueError(f'{who}: either nds_out or Dt must be specified')
-
-        # The data arriving here are not downsampled in time, so nds_out is Dt.
-        if Dt and nds_out and (nds_out != Dt):
-            raise ValueError(f'{who}: nds_out={nds_out} does not match Dt={Dt}')
-        Dt = Dt or nds_out
-
-        if nfreq is None:
-            return (Df or None, Dt)
-        if Df and nfreq_out and (nfreq != nfreq_out * Df):
-            raise ValueError(f'{who}: nfreq={nfreq} does not match nfreq_out*Df = {nfreq_out}*{Df}')
-        if (not Df) and (nfreq % nfreq_out):
-            raise ValueError(f'{who}: nfreq={nfreq} is not a multiple of nfreq_out={nfreq_out}')
-        return (Df or (nfreq // nfreq_out), Dt)
-
-    @staticmethod
-    def check_json_channels(d, nfreq, nfreq_coarse):
-        """Raises ValueError unless a legacy ``wi_sub_pipeline`` element downsamples ``nfreq`` to ``nfreq_coarse`` channels.
-
-        An RfiMaskPipeline always does that. So a chain with another downsampling can't be read at this geometry. This is not checked by
-        :meth:`from_json_dict`, which doesn't know the numbers of channels."""
-
-        (Df, _) = RfiMaskPipeline._json_downsampling(d, nfreq)
-        if (nfreq % Df) or (nfreq // Df != nfreq_coarse):
-            raise ValueError(f'RfiMaskPipeline.from_json_dict: this wi_sub_pipeline runs its transforms at nfreq/Df = {nfreq}/{Df} channels,'
-                             f' but the RFI mask has nfreq_coarse={nfreq_coarse}. An RfiMaskPipeline runs its'
-                             f' transforms at the resolution of the mask, so the chain cannot be read at this'
-                             f' geometry; it can be read with nfreq_coarse = nfreq/Df')
-
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From a legacy rf_pipelines ``wi_sub_pipeline`` element.
-
-        The element is refused unless it does not downsample in time, and has ``w_cutoff = 0``, since that is the one
-        thing an RfiMaskPipeline does. See :meth:`check_json_channels` for the downsampling in frequency. The old ``sub_pipeline`` is
-        always a ``pipeline`` in practice; its elements become this object's transforms (skipping the inert unported ones,
-        see ``chimefrb.utils``), and a bare transform is accepted as a list of one.
-        """
-        (_, Dt) = cls._json_downsampling(d)
-        who = 'RfiMaskPipeline.from_json_dict'
-
-        if Dt != 1:
-            raise ValueError(f'{who}: this wi_sub_pipeline downsamples in time by Dt={Dt}. An RfiMaskPipeline'
-                             f' runs its transforms at full time resolution, so the chain cannot be read')
-        if float(d['w_cutoff']) != 0.0:
-            raise ValueError(f'{who}: this wi_sub_pipeline has w_cutoff={d["w_cutoff"]}. An RfiMaskPipeline'
-                             f' has no cutoff (a sample of the mask is good or masked), which is the old'
-                             f' code with w_cutoff = 0, so the chain cannot be read')
-
-        return cls(cls.transforms_from_json_elements([d['sub_pipeline']], params, 'sub_pipeline'))
 
     def __repr__(self):
         return f'RfiMaskPipeline({self._repr_geometry()}, {len(self.transforms)} transform(s))'

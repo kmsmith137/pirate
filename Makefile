@@ -497,6 +497,7 @@ PYFILES = \
   pirate_frb/chimefrb/compare_runs.py \
   pirate_frb/chimefrb/show_run.py \
   pirate_frb/chimefrb/run_helpers.py \
+  pirate_frb/chimefrb/pipeline_yaml_from_legacy_json.py \
   pirate_frb/chimefrb/reproduce_rfimask.py \
   pirate_frb/chimefrb/acquisition.py \
   pirate_frb/chimefrb/utils.py \
@@ -533,6 +534,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_rfi_mask_extractor.py \
   pirate_frb/chimefrb/test_chime_pipeline_runner.py \
   pirate_frb/chimefrb/test_pipeline_files.py \
+  pirate_frb/chimefrb/test_pipeline_yaml_from_legacy_json.py \
   pirate_frb/chimefrb/test_polynomial_detrender.py \
   pirate_frb/chimefrb/test_show_run.py \
   pirate_frb/chimefrb/test_spline_detrender.py \

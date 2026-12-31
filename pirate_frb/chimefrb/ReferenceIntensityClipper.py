@@ -22,7 +22,7 @@ from .ReferenceWrmsKernel import ReferenceWrmsKernel
 # include/pirate/chimefrb/ClipperAxis.hpp). The old code spells them 'AXIS_FREQ' and so on,
 # and numbers them 0, 1, 2; that numbering survives only where a spot-check driver casts an
 # integer to rf_kernels::axis_type, and the old spelling only in
-# chimefrb.utils.axis_from_json().
+# pipeline_yaml_from_legacy_json.py.
 
 
 def wrms_view(arr, axis):

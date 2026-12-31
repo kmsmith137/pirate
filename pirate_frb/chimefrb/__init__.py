@@ -30,8 +30,8 @@ subclasses ``PipelineContainerBase``, as ``Pipeline`` and ``RfiMaskPipeline`` do
 Where things live: the ported transforms and kernels are C++, bound with pybind11, and
 their python side (the method injections) is in ``cpp_transforms.py``, except for the three
 classes imported below from files of their own; each has a numpy reference in its own
-``Reference<ClassName>.py``; and ``utils.py`` holds the class-name lookup, the legacy-json
-tables, and the yaml/json file functions.
+``Reference<ClassName>.py``; ``utils.py`` holds the class-name lookup and the yaml file functions; and
+``pipeline_yaml_from_legacy_json.py`` converts an RFI chain of the old search.
 
 See ``notes/chimefrb.md`` for the porting rules this subpackage follows, and for how the parts work together.
 """

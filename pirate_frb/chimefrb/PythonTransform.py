@@ -111,9 +111,7 @@ class PythonTransform(PipelineTransform):
     or, if it is in a file of its own, on the command line: ``pirate_frb cfrb run_acq my_pipeline.yml
     --module my_transform.py ...``.
 
-    There is no ``from_json_dict`` unless the transform has a legacy counterpart, which only
-    :class:`RfiMaskExtractor` (the old ``mask_counter``) does. ``pirate_frb.chimefrb.utils``
-    states the whole interface.
+    ``pirate_frb.chimefrb.utils`` states the whole interface.
 
     Three things to know about the class hierarchy. A pipeline accepts any
     :class:`PipelineTransform`, C++ or python, so the ``isinstance`` checks in the package test

@@ -3,7 +3,7 @@
 The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybind11 in
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
 needs, with ksgpu.inject_methods, and re-exports them. That is a default for the CUDA stream (the current
-cupy stream), the yaml methods of the transforms, the legacy-json methods of the five ported RFI transforms,
+cupy stream), the yaml methods of the transforms,
 and conversions of constructor arguments. What all transforms share is in the first section (PipelineTransform).
 
 The numpy reference for each class -- which is the interesting code, and much longer -- is in its own
@@ -28,7 +28,6 @@ from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, 
                                PipelineTransform, PipelineTransformParams, GpuWiDownsamplingKernel, GpuWrmsKernel, JointDetrender,
                                JointFitTransform, MaskFillingJointDetrender, PipelineArray, PipelineContext)
 
-from .utils import axis_from_json, check_json_keys
 
 
 # -------------------------------------------------------------------------------------------------
@@ -410,9 +409,8 @@ class GpuWrmsKernelInjections:
 # -------------------------------------------------------------------------------------------------
 #
 # The five ported RFI transforms. launch() is inherited from PipelineTransform; what each injection
-# adds is the yaml pair every transform has (to_yaml_dict / from_yaml_dict) plus, since all
-# five have a legacy rf_pipelines form, from_json_dict(). utils.py states the interface those
-# methods follow. GpuBadChannelMask also wraps its constructor, to normalize the MHz ranges.
+# adds is the yaml pair every transform has (to_yaml_dict / from_yaml_dict). utils.py states the
+# interface those methods follow. GpuBadChannelMask also wraps its constructor, to normalize the MHz ranges.
 
 
 def _refuse_clipper_nt_chunk(cls, d):
@@ -427,17 +425,6 @@ def _refuse_clipper_nt_chunk(cls, d):
                          f" samples), and the block length is the file's root key 'nt_unpadded'. Delete"
                          f" the key from every clipper, and put 'nt_unpadded: <the clippers' nt_chunk>'"
                          f" at the root of the file if it is not there")
-
-
-def _clipper_nt_chunk_from_json(cls, d, nt_unpadded):
-    """Check that the legacy json 'nt_chunk' of a clipper is the block.
-
-    It must be 0 (the whole block) or the block length, nt_unpadded: a clipper's statistics
-    cover one block (with its postpadding, if any)."""
-    if d['nt_chunk'] not in (0, nt_unpadded):
-        raise ValueError(f"{cls.__name__}.from_json_dict: the legacy clipper has nt_chunk={d['nt_chunk']},"
-                         f" but the chain is being built at nt_unpadded={nt_unpadded}; a clipper's"
-                         f" chunk is the block (nt_chunk 0, or equal to nt_unpadded)")
 
 
 # The yaml keys of GpuBadChannelMask, which are also its constructor's argument names after
@@ -462,8 +449,8 @@ def _as_range_list(mask_ranges):
 class GpuBadChannelMaskInjections:
     # No class docstring here: GpuBadChannelMask's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this
-    # injector normalizes the constructor's range arguments, and adds the yaml and
-    # legacy-json methods (utils.py).
+    # injector normalizes the constructor's range arguments, and adds the yaml
+    # methods (utils.py).
 
     # Save references to C++ methods
     _cpp_init = GpuBadChannelMask.__init__
@@ -497,18 +484,6 @@ class GpuBadChannelMaskInjections:
         cls.check_yaml_keys(d, BADCHANNEL_MASK_YAML_KEYS)
         return cls(params, d['mask_ranges'])
 
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines json element (``class_name: badchannel_mask``).
-
-        A nonempty ``mask_path`` (a file of extra ranges) is not supported. (The legacy json doesn't
-        have the band. See :func:`~pirate_frb.chimefrb.utils.legacy_chain_from_json`.)
-        """
-        check_json_keys(d, 'badchannel_mask', ['mask_ranges', 'mask_path'])
-        if d['mask_path']:
-            raise NotImplementedError(f"GpuBadChannelMask.from_json_dict: mask_path={d['mask_path']!r}"
-                                      f" (a file of extra ranges) is not supported; only 'mask_ranges' is")
-        return cls(params, d['mask_ranges'])
 
 
 # The yaml keys of GpuIntensityClipper, which are also its constructor's argument names after
@@ -520,7 +495,7 @@ INTENSITY_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt
 class GpuIntensityClipperInjections:
     # No class docstring here: GpuIntensityClipper's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml and legacy-json methods (utils.py).
+    # this injector adds the yaml methods (utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``): the class name and the semantic parameters.
@@ -542,19 +517,6 @@ class GpuIntensityClipperInjections:
         return cls(params, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['niter'], d['iter_sigma'], d['two_pass'])
 
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines json element (``class_name: intensity_clipper``).
-
-        Applies the legacy convention that ``iter_sigma == 0`` means ``sigma``. The element's
-        ``nt_chunk`` must be 0 (the whole block) or ``nt_unpadded``, and is then dropped: the
-        clipper's chunk is the block."""
-        check_json_keys(d, 'intensity_clipper',
-                        ['axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt', 'two_pass', 'nt_chunk'])
-        _clipper_nt_chunk_from_json(cls, d, params.nt_unpadded)
-        iter_sigma = d['iter_sigma'] if d['iter_sigma'] else d['sigma']
-        return cls(params, axis_from_json(d['axis']), d['sigma'],
-                   d['Df'], d['Dt'], d['niter'], iter_sigma, d['two_pass'])
 
 
 # The yaml keys of GpuStdDevClipper, which are also its constructor's argument names after
@@ -566,7 +528,7 @@ STD_DEV_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'Df', 'Dt', 'two_pass')
 class GpuStdDevClipperInjections:
     # No class docstring here: GpuStdDevClipper's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this
-    # injector adds the yaml and legacy-json methods (utils.py).
+    # injector adds the yaml methods (utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``): the class name and the semantic parameters.
@@ -587,20 +549,10 @@ class GpuStdDevClipperInjections:
         return cls(params, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['two_pass'])
 
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines json element (``class_name: std_dev_clipper``).
-
-        The element's ``nt_chunk`` must be 0 (the whole block) or ``nt_unpadded``, and is then
-        dropped: the clipper's chunk is the block."""
-        check_json_keys(d, 'std_dev_clipper', ['axis', 'sigma', 'Df', 'Dt', 'two_pass', 'nt_chunk'])
-        _clipper_nt_chunk_from_json(cls, d, params.nt_unpadded)
-        return cls(params, axis_from_json(d['axis']), d['sigma'],
-                   d['Df'], d['Dt'], d['two_pass'])
 
 
 # The yaml keys of GpuPolynomialDetrender: its constructor's argument names after
-# 'params', plus 'axis', which the old json carries and which must be 'time' (the only axis
+# 'params', plus 'axis', which must be 'time' (the only axis
 # this class implements; ReferencePolynomialDetrender also does 'freq').
 POLYNOMIAL_DETRENDER_YAML_KEYS = ('polydeg', 'epsilon', 'nt_chunk', 'axis')
 
@@ -609,7 +561,7 @@ POLYNOMIAL_DETRENDER_YAML_KEYS = ('polydeg', 'epsilon', 'nt_chunk', 'axis')
 class GpuPolynomialDetrenderInjections:
     # No class docstring here: GpuPolynomialDetrender's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml and legacy-json methods (utils.py).
+    # this injector adds the yaml methods (utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``).
@@ -627,25 +579,10 @@ class GpuPolynomialDetrenderInjections:
                              f" implements axis 'time' only (ReferencePolynomialDetrender also does 'freq')")
         return cls(params, d['polydeg'], d['epsilon'], d['nt_chunk'])
 
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines json element (``class_name: polynomial_detrender``).
-
-        In the element, ``polydeg`` is written as a double, and ``nt_chunk == 0`` means the whole
-        block (here ``nt_padded``, the block the detrender sees)."""
-        check_json_keys(d, 'polynomial_detrender', ['axis', 'polydeg', 'epsilon', 'nt_chunk'])
-        if axis_from_json(d['axis']) != 'time':
-            raise ValueError(f"GpuPolynomialDetrender.from_json_dict: axis={d['axis']!r}, but this class"
-                             f" implements axis 'time' only (ReferencePolynomialDetrender also does 'freq')")
-        polydeg = d['polydeg']
-        if int(polydeg) != polydeg:
-            raise ValueError(f"GpuPolynomialDetrender.from_json_dict: polydeg={polydeg!r} is not an integer")
-        nt_chunk = d['nt_chunk'] if d['nt_chunk'] else (params.nt_unpadded + params.nt_postpadding)
-        return cls(params, int(polydeg), d['epsilon'], nt_chunk)
 
 
 # The yaml keys of GpuSplineDetrender: its constructor's argument names after 'params',
-# plus 'axis', which the old json carries and which must be 'freq' (the only axis this class
+# plus 'axis', which must be 'freq' (the only axis this class
 # implements).
 SPLINE_DETRENDER_YAML_KEYS = ('nbins', 'epsilon', 'axis')
 
@@ -654,7 +591,7 @@ SPLINE_DETRENDER_YAML_KEYS = ('nbins', 'epsilon', 'axis')
 class GpuSplineDetrenderInjections:
     # No class docstring here: GpuSplineDetrender's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml and legacy-json methods (utils.py).
+    # this injector adds the yaml methods (utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``).
@@ -672,24 +609,11 @@ class GpuSplineDetrenderInjections:
                              f" implements axis 'freq' only (as did the old code)")
         return cls(params, d['nbins'], d['epsilon'])
 
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From the legacy rf_pipelines json element (``class_name: spline_detrender``).
-
-        The element's ``nt_chunk`` is a processing granularity with no effect on the result (the
-        fit is per time sample), and is ignored."""
-        check_json_keys(d, 'spline_detrender', ['axis', 'nbins', 'epsilon', 'nt_chunk'])
-        if axis_from_json(d['axis']) != 'freq':
-            raise ValueError(f"GpuSplineDetrender.from_json_dict: axis={d['axis']!r}, but this class"
-                             f" implements axis 'freq' only (as did the old code)")
-        if d['nt_chunk'] < 0:
-            raise ValueError(f"GpuSplineDetrender.from_json_dict: nt_chunk={d['nt_chunk']} < 0")
-        return cls(params, d['nbins'], d['epsilon'])
 
 
 # -------------------------------------------------------------------------------------------------
 #
-# GpuNestedBoxClipper: not a port, so it has no legacy json form. The injection adds the yaml pair.
+# GpuNestedBoxClipper: not a port. The injection adds the yaml pair.
 
 
 # The yaml keys of GpuNestedBoxClipper, which are also its constructor's argument names after

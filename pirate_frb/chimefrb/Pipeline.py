@@ -10,7 +10,7 @@ test_pipeline.py and test_pipeline_files.py.
 from ..pirate_pybind11 import DedispersionPlan
 from .PipelineContainerBase import PipelineContainerBase
 from .cpp_transforms import PipelineTransformParams
-from .utils import _checked_int, _checked_seed, check_json_keys, read_transform_yaml, write_yaml
+from .utils import _checked_int, _checked_seed, read_transform_yaml, write_yaml
 
 
 class Pipeline(PipelineContainerBase):
@@ -117,7 +117,7 @@ class Pipeline(PipelineContainerBase):
 
     # ---------------------------------------------------------------------------------
     #
-    # The yaml and legacy-json forms
+    # The yaml form
 
     @classmethod
     def read_yaml_file(cls, filename, *, classes=None, seed=None):
@@ -191,15 +191,6 @@ class Pipeline(PipelineContainerBase):
         if 'seed' in d:
             params['seed'] = _checked_seed(d['seed'], 'seed')
         return cls(cls.transforms_from_yaml_list(d, PipelineTransformParams(**params), classes))
-
-    @classmethod
-    def from_json_dict(cls, d, params):
-        """From a legacy rf_pipelines ``pipeline`` element. (Its class was rf_pipelines::pipeline.)
-
-        The element's ``name`` is ignored. Elements in it with no pirate counterpart that do not
-        modify the data are skipped with a printed note (see ``chimefrb.utils``)."""
-        check_json_keys(d, 'pipeline', ['elements'])
-        return cls(cls.transforms_from_json_elements(d['elements'], params, 'pipeline'))
 
     def __repr__(self):
         return f'Pipeline({self._repr_geometry()}, {len(self.transforms)} transform(s))'
