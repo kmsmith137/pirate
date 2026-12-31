@@ -16,7 +16,7 @@ such: the result does not depend on how the time axis is split into launches, on
 ``warps_per_block``, on the frequency strides of the three arrays (each can be a window of a
 larger one, and nothing outside the window is written), on whether the kernel runs in place,
 on what the intensity holds under the mask, or on whether the optional outputs V and W are wanted. These
-have the state after every block. They are compared with the reference's, with the same tolerance.
+have the state after every vbin. They are compared with the reference's, with the same tolerance.
 
 WHAT THE COMPARISON WITH THE REFERENCE CANNOT ESTABLISH:
 
@@ -26,20 +26,20 @@ WHAT THE COMPARISON WITH THE REFERENCE CANNOT ESTABLISH:
     statistics (_check_fill_statistics()).
 
 TOLERANCES, for a float32 mask filler (the kernel, or the old code) against the float64
-reference, after N blocks, with EPS = 2^-23::
+reference, after N vbins (32 samples each), with EPS = 2^-23::
 
     V, D:   |error| <= TOL_VD * EPS * (1+N) * |value|
     W:      |error| <= TOL_W * EPS * (1+N) * Wmax,   where Wmax is the largest W so far
 
 V and D are weighted averages of nonnegative numbers, so a roundoff error never grows by
-cancellation. One block contributes at most about 12 EPS, nearly all of it from the two block
-sums (6 roundings each), the approximate division of one by the other (2 ulp), and the division
-in the update. Errors from different blocks add, at worst linearly. The tolerance TOL_VD = 4 is
-a third of this worst case, since the roundings do not all have the same sign. (Old blocks are
-forgotten after 1/var_weight blocks, so the true growth stops there, but not in a masked run,
+cancellation. One vbin contributes at most about 12 EPS, nearly all of it from the two sums
+over the vbin (6 roundings each), the approximate division of one by the other (2 ulp), and the
+division in the update. Errors from different vbins add, at worst linearly. The tolerance TOL_VD = 4 is
+a third of this worst case, since the roundings do not all have the same sign. (Old vbins are
+forgotten after 1/var_weight vbins, so the true growth stops there, but not in a masked run,
 and with N <= 128 it would make little difference.)
 
-W is built from sums, min and max, none of which amplifies an error. Each block adds one rounding
+W is built from sums, min and max, none of which amplifies an error. Each vbin adds one rounding
 and the representation error of float32(w_clamp), at most EPS/2 each, and wbar has 5 roundings.
 The sum is (N + 5/2) EPS * Wmax, so the tolerance TOL_W = 3 is a strict bound.
 
@@ -111,7 +111,7 @@ def random_config(rng):
 WEIGHT_PATTERNS = {
     'plain': 0.30,      # no structure
     'masked': 0.10,     # the whole channel is masked
-    'blocks': 0.25,     # whole blocks masked, at a random rate per channel
+    'vbins': 0.25,      # whole vbins masked, at a random rate per channel
     'run': 0.20,        # one masked run, 0.2-0.9 of the launch, with any alignment
     'comeback': 0.15,   # masked from the start, up to a random time
 }
@@ -122,7 +122,7 @@ def random_weights(rng, nfreq, nt, w_cutoff, binary=False):
 
     The weights under the pattern are from one of the families of random_weight_base(). With
     binary=True they are 0 or 1, as they are after the production chain, from the families
-    'ones' and 'binary', so that many 32-sample blocks have no masked sample, as in real data.
+    'ones' and 'binary', so that many vbins have no masked sample, as in real data.
     Otherwise half of the channels are rescaled, and a few percent of the weights are set to
     exactly float32(w_cutoff), or to one of its two neighbors: 'w > w_cutoff' is the only sharp
     decision that ReferenceBonsaiMaskFillingKernel makes. (The unit tests use binary=True, since
@@ -149,7 +149,7 @@ def random_weights(rng, nfreq, nt, w_cutoff, binary=False):
         pattern = names[rng.choice(len(names), p=probs)]
         if pattern == 'masked':
             w[f] = 0.0
-        elif pattern == 'blocks':
+        elif pattern == 'vbins':
             dead = (rng.uniform(size=nt//32) < rng.uniform(0.1, 0.9))
             w[f, np.repeat(dead, 32)] = 0.0
         elif pattern == 'run':
@@ -200,22 +200,22 @@ def state_tolerance(weights, state0, want, w_clamp):
     from 'state0'. See the module docstring."""
     w = np.asarray(weights, dtype=np.float64)
     w = np.where(w > 0, w, 0.0)
-    nblocks = w.shape[1] // 32
-    wbar = w.reshape(len(w), nblocks, 32).mean(axis=2)
+    nvbin = w.shape[1] // 32
+    wbar = w.reshape(len(w), nvbin, 32).mean(axis=2)
 
     # An upper bound on Wmax, which needs no history of W.
-    wmax = np.minimum(np.maximum(wbar.max(axis=1), state0[2]), state0[2] + nblocks * w_clamp)
-    (tv, td) = TOL_VD * EPS * (1 + nblocks) * np.abs(want[:2])
-    tw = TOL_W * EPS * (1 + nblocks) * wmax
+    wmax = np.minimum(np.maximum(wbar.max(axis=1), state0[2]), state0[2] + nvbin * w_clamp)
+    (tv, td) = TOL_VD * EPS * (1 + nvbin) * np.abs(want[:2])
+    tw = TOL_W * EPS * (1 + nvbin) * wmax
     return np.stack([tv, td, tw])
 
 
 def reference_history(ref1, state0, intensity, weights, beam_id, t0):
-    """Runs the reference block by block.
+    """Runs the reference vbin by vbin.
 
-    'ref1' is a ReferenceBonsaiMaskFillingKernel with nt=32, and the arrays have any number of blocks.
+    'ref1' is a ReferenceBonsaiMaskFillingKernel with nt=32, and the arrays have any number of vbins.
 
-    Returns (out, hist), both float64: the output (nfreq, nt), and the state after every block,
+    Returns (out, hist), both float64: the output (nfreq, nt), and the state after every vbin,
     (3, nfreq, nt/32)."""
     (nfreq, nt) = intensity.shape
     (out, hist) = (np.empty((nfreq, nt)), np.empty((3, nfreq, nt//32)))
@@ -297,10 +297,10 @@ def _launch_history(cp, rng, k, state, intensity, good, beam_id, t0):
     """Like _launch(), with the optional outputs V and W.
 
     These are longer than the launch in half of the calls. Returns numpy arrays (out, new_state, V, W),
-    with V and W cut to the launch's blocks, after checking that the final values are repeated in
+    with V and W cut to the launch's vbins, after checking that the final values are repeated in
     the rest, and that nothing is written outside of the arrays."""
-    nblocks = k.nt // 32
-    nout = nblocks + (int(rng.integers(1, 70)) if (rng.uniform() < 0.5) else 0)
+    nvbin = k.nt // 32
+    nout = nvbin + (int(rng.integers(1, 70)) if (rng.uniform() < 0.5) else 0)
     (gs, gi) = (cp.array(x, order='C') for x in (state, intensity))
     gm = cp.asarray(pack_rfi_mask(good))
     go = cp.full(gi.shape, np.nan, dtype=cp.float32)
@@ -317,9 +317,9 @@ def _launch_history(cp, rng, k, state, intensity, good, beam_id, t0):
     assert all(bool((b[:100] == 137).all() & (b[-100:] == 137).all()) for b in bufs), 'wrote outside V or W'
     (out, new_state, V, W) = (cp.asnumpy(x) for x in (go, gs, gV, gW))
     for (name, x, last) in (('V', V, new_state[0]), ('W', W, new_state[2])):
-        assert_same_bits(x[:, nblocks-1:], np.repeat(last[:, None], nout - nblocks + 1, axis=1),
-                         f'{name}: the last block of {nblocks}, and the {nout - nblocks} elements after it')
-    return (out, new_state, V[:, :nblocks], W[:, :nblocks])
+        assert_same_bits(x[:, nvbin-1:], np.repeat(last[:, None], nout - nvbin + 1, axis=1),
+                         f'{name}: the last vbin of {nvbin}, and the {nout - nvbin} elements after it')
+    return (out, new_state, V[:, :nvbin], W[:, :nvbin])
 
 
 def _random_window(cp, rng, arr):
@@ -386,7 +386,7 @@ def _check_reference(got, k, state0, intensity, weights, w_cutoff, beam_id, t0, 
 
     (got_out, got_state) = got
     (nfreq, nt) = intensity.shape
-    nblocks = nt // 32
+    nvbin = nt // 32
 
     ref1 = ReferenceBonsaiMaskFillingKernel(nfreq, 32, k.var_weight, k.w_clamp, w_cutoff, k.seed)
     (want_out, hist) = reference_history(ref1, state0, intensity, weights, beam_id, t0)
@@ -403,7 +403,7 @@ def _check_reference(got, k, state0, intensity, weights, w_cutoff, beam_id, t0, 
     keep = weights > np.float32(w_cutoff)
     absx = np.where(keep, np.abs(intensity), np.sqrt(3*V) * np.abs(u))
     tol_out = absx * tol_state[2][:, None]
-    tol_out += absx * W * EPS * (4 + np.where(keep, 0.0, 0.5 * TOL_VD * (1 + nblocks)))
+    tol_out += absx * W * EPS * (4 + np.where(keep, 0.0, 0.5 * TOL_VD * (1 + nvbin)))
 
     ret = []
     for (name, g, w, tol) in (('V', got_state[0], want_state[0], tol_state[0]),
@@ -423,9 +423,9 @@ def _check_reference(got, k, state0, intensity, weights, w_cutoff, beam_id, t0, 
 
 
 def _check_history(V, W, k, state0, intensity, weights, w_cutoff, beam_id, t0, tag):
-    """Compares V and W after every block with the reference (arguments as in _check_reference()).
+    """Compares V and W after every vbin with the reference (arguments as in _check_reference()).
 
-    The tolerances are those of the module docstring, with N = the number of blocks so far."""
+    The tolerances are those of the module docstring, with N = the number of vbins so far."""
     ref1 = ReferenceBonsaiMaskFillingKernel(k.nfreq, 32, k.var_weight, k.w_clamp, w_cutoff, k.seed)
     (_, hist) = reference_history(ref1, state0, intensity, weights, beam_id, t0)
     (Vr, _, Wr) = hist
@@ -435,7 +435,7 @@ def _check_history(V, W, k, state0, intensity, weights, w_cutoff, beam_id, t0, t
         bad = ~(np.abs(got - want) <= tol)
         if bad.any():
             i = tuple(int(x) for x in np.argwhere(bad)[0])
-            raise AssertionError(f'test_bonsai_mask_filling_kernel: {name} per block disagrees with the reference in'
+            raise AssertionError(f'test_bonsai_mask_filling_kernel: {name} per vbin disagrees with the reference in'
                                  f' {int(bad.sum())} of {bad.size} elements, first at {i}: got {got[i]}, want {want[i]},'
                                  f' tolerance {tol[i]:.3g} {tag}')
 
@@ -472,7 +472,7 @@ def _check_random(cp, rng, verbose):
     base = _launch(cp, k, state0, intensity, good, beam_id, t0)
     errs = _check_reference(base, k, state0, intensity, weights, w_cutoff, beam_id, t0, tag)
 
-    # ---- The optional outputs: V and W after every block.
+    # ---- The optional outputs: V and W after every vbin.
 
     (o, s, V, W) = _launch_history(cp, rng, k, state0, intensity, good, beam_id, t0)
     assert_same_bits(o, base[0], f'with the outputs V and W: out {tag}')
@@ -590,7 +590,7 @@ def _check_production_size(cp, rng):
         (want, state) = ref.apply(state, intensity[:, s], weights[:, s], beam_id, t0+t)
 
         # In the notation of _check_reference(): x is of order 1 and at most about 10, and
-        # 0 <= W <= 0.01 after 128 blocks, so the tolerance in 'out' is at most 5e-6.
+        # 0 <= W <= 0.01 after 128 vbins, so the tolerance in 'out' is at most 5e-6.
         assert np.abs(out[:, s] - want).max() < 1.0e-5
 
     tol = state_tolerance(weights, np.zeros((3, nfreq)), state, k.w_clamp)
@@ -659,7 +659,7 @@ def _check_arguments(cp):
     _expect_raise('t0 < 0', launch(t0=-128))
     _expect_raise('t0 is not a multiple of 128', launch(t0=32))
 
-    # The optional outputs: both or neither, of the same shape (F, nblocks >= nt/32), contiguous, on the GPU.
+    # The optional outputs: both or neither, of the same shape (F, nvbin >= nt/32), contiguous, on the GPU.
     ns = nt // 32
     launch(V=zeros(F, ns), W=zeros(F, ns))()
     launch(V=zeros(F, ns+5), W=zeros(F, ns+5))()

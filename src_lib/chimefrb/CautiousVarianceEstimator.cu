@@ -20,17 +20,17 @@ namespace chimefrb {
 // (JointSplineFit.hpp). The only kernel here is the running mean.
 
 
-// Warp = one channel of one beam. The running variance over the unpadded block, one 32-sample segment after another, from
-// their sums of squares. Writes the value after each segment, and the final value in the postpadding. After a failed fit, the
-// window's mask is 0, so that V stays the same.
+// Warp = one channel of one beam. The running variance over the unpadded block, one vbin (32 samples in time) after
+// another, from their sums of squares. Writes the value after each vbin, and the final value in the postpadding. After a failed
+// fit, the window's mask is 0, so that V stays the same.
 //
-//   mask       (nbeams, nfreq_coarse, nseg_window): the window's mask
-//   squares    (nbeams, nfreq, nseg_unpadded)
+//   mask       (nbeams, nfreq_coarse, nvbin_window): the window's mask
+//   squares    (nbeams, nfreq, nvbin_unpadded)
 //   state      (nbeams, 2, nfreq): V and D at the block end, updated
-//   Vout       (nbeams, nfreq, nseg_padded)
+//   Vout       (nbeams, nfreq, nvbin_padded)
 //
-// The loop over segments is sequential, and all lanes do it. But memory is read and written 32 segments at a time: lane i
-// has segment i of each group of 32.
+// The loop over vbins is sequential, and all lanes do it. But memory is read and written 32 vbins at a time: lane i
+// has vbin i of each group of 32.
 __global__ void __launch_bounds__(128) cve_running_variance(const FitGeometry g, const uint *mask, const float *squares, const float var_weight,
                                                             const float variance_correction, float *state, float *Vout)
 {
@@ -38,11 +38,11 @@ __global__ void __launch_bounds__(128) cve_running_variance(const FitGeometry g,
     if (f >= g.nfreq)
         return;
 
-    const int nu = g.nseg_unpadded, np = g.nseg_padded;
+    const int nu = g.nvbin_unpadded, np = g.nvbin_padded;
     const int rf = g.nfreq / g.nfreq_coarse;
 
     // Per-warp offsets: one row of each array.
-    mask += ((long)ib * g.nfreq_coarse + f/rf) * g.nseg_window + g.nseg_look;    // after the lookback
+    mask += ((long)ib * g.nfreq_coarse + f/rf) * g.nvbin_window + g.nvbin_look;    // after the lookback
     squares += ((long)ib * g.nfreq + f) * nu;
     Vout += ((long)ib * g.nfreq + f) * np;
     state += (long)ib * 2 * g.nfreq + f;
@@ -53,7 +53,7 @@ __global__ void __launch_bounds__(128) cve_running_variance(const FitGeometry g,
     for (int s0 = 0; s0 < nu; s0 += 32) {
         const int s = s0 + lane;
 
-        // This lane's segment: the number of good samples, and their sum of squares. A segment whose sum is not finite
+        // This lane's vbin: the number of good samples, and their sum of squares. A vbin whose sum is not finite
         // (data near the float32 limit) counts as masked: a NaN would stay in V for good. The test is on the bits, since
         // -use_fast_math is on.
         float ngood = 0.0f, sum = 0.0f;
@@ -65,7 +65,7 @@ __global__ void __launch_bounds__(128) cve_running_variance(const FitGeometry g,
             }
         }
 
-        float Vs = 0.0f;           // V after this lane's segment
+        float Vs = 0.0f;           // V after this lane's vbin
         for (int i = 0; i < min(32, nu - s0); i++) {
             bonsai_update(V, D, unused, __shfl_sync(~0u, ngood, i), __shfl_sync(~0u, sum, i), var_weight, 1.0f);
             if (i == lane)

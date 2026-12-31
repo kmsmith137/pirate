@@ -32,25 +32,25 @@ from .utils import pack_rfi_mask
 def random_recipe(rng):
     """A random (reference, m, V, W) for check_covariance().
 
-    m is the mask (nfreq, nt_window), bool; V and W are the variances and weights per segment
+    m is the mask (nfreq, nt_window), bool; V and W are the variances and weights per vbin
     (nfreq, nt_window/32). There are at most 1024 samples, since the check works with matrices over them.
 
     V: a level per channel, log-uniform over a factor of 10 to 1e4 (so that a floor drawn in [0.01, 1]
     binds in most draws), times a variation in time of up to a factor of 2; 0 in one channel, one time
-    in four (no estimate). W: random in [0, 1] and unrelated from segment to segment, so that the order
+    in four (no estimate). W: random in [0, 1] and unrelated from vbin to vbin, so that the order
     of the two parts of the last fit matters; a dead channel (0 everywhere) half of the time."""
     nf = int(rng.integers(1, 3))
     F = 4 * int(rng.integers(nf + 1, 4)) if (nf == 1) else 12
     P = 32 * int(rng.integers(0, 2)) if (F <= 8) else 0
     floor = float(np.exp(rng.uniform(np.log(0.01), 0)))
     ref = ReferenceMaskFillingJointDetrender(F, 32, P, 32, nf, var_weight=0.1, w_clamp=0.1, variance_floor=floor)
-    (T, nseg) = (ref.nt_window, ref.nseg_window)
+    (T, nvbin) = (ref.nt_window, ref.nvbin_window)
 
     m = random_good_samples(rng, 1, F, T)[0] if (rng.uniform() < 0.3) else (rng.uniform(size=(F, T)) > rng.uniform(0, 0.4))
-    V = np.exp(rng.uniform(0, rng.uniform(np.log(10), np.log(1.0e4)), size=(F, 1))) * np.exp(rng.uniform(0, np.log(2), size=(F, nseg)))
+    V = np.exp(rng.uniform(0, rng.uniform(np.log(10), np.log(1.0e4)), size=(F, 1))) * np.exp(rng.uniform(0, np.log(2), size=(F, nvbin)))
     if rng.uniform() < 0.25:
         V[int(rng.integers(0, F))] = 0.0
-    W = rng.uniform(0.02, 1, size=(F, nseg))
+    W = rng.uniform(0.02, 1, size=(F, nvbin))
     if rng.uniform() < 0.5:
         W[int(rng.integers(0, F))] = 0.0
     return (ref, m, V, W)
@@ -171,7 +171,7 @@ def check_covariance(rng, measure=None):
 def random_rates(rng):
     """Random rates (var_weight, w_clamp) of the estimator.
 
-    Half of the time large, so that V and W change a lot from segment to segment (var_weight in
+    Half of the time large, so that V and W change a lot from vbin to vbin (var_weight in
     [0.05, 0.19], w_clamp in [0.05, 1]); otherwise small, like production's (0.009 and 8e-5). At
     production's rates W is almost constant in time, and then the order of the two parts of the last fit, for
     example, makes no visible difference."""
@@ -181,7 +181,7 @@ def random_rates(rng):
 
 
 def filler_from_rates(geometry, var_weight, w_clamp, floor, seed, max_iterations=0):
-    """(transform, plan): a MaskFillingJointDetrender with the given rates per segment. It is built from the timescales that give these rates.
+    """(transform, plan): a MaskFillingJointDetrender with the given rates per vbin. It is built from the timescales that give these rates.
 
     assert_rates() checks this, after the transform was initialized with the plan."""
     dt = 1.0e-3
@@ -223,7 +223,7 @@ def check_kernels(rng, large=False, measure=None):
             nt = s.data.shape[2]
             s.data[b] *= np.where(np.arange(nt) < rng.integers(0, nt, size=(F, 1)), 1.0, 30.0)
 
-    # V, D and W are averages of numbers >= 0, and W <= 1. Every segment adds a few roundings (test_bonsai_mask_filling_kernel.py).
+    # V, D and W are averages of numbers >= 0, and W <= 1. Every vbin adds a few roundings (test_bonsai_mask_filling_kernel.py).
     roundings = EPS32 * (1 + U // 32)
     relative = lambda got, want: float((np.abs(got - want) / np.maximum(want, 1.0e-300)).max())
 

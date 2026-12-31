@@ -152,7 +152,7 @@ class ChimeOfflineDedisperser:
       ``prelude_timescale`` (no prelude if it is 0). Data shorter than tau raise ValueError,
       since W_f could not settle. Longer than 2 tau would only cost time: W_f forgets its start
       within the reweighting timescale, except in a channel that is fully masked in a large
-      fraction of its 32-sample segments, where it drifts more slowly and can take several
+      fraction of its vbins (32 samples each), where it drifts more slowly and can take several
       times that (see notes/chimefrb.tex, "The mask filler").
     - The timestamps must stay >= 0, i.e. the data must start at least the prelude's length
       after FPGA count 0 (true of any real acquisition).

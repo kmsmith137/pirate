@@ -36,7 +36,7 @@ from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE
 
 
 # Every geometry of the reference's tests: (nfreq, nt_node, nt_unpadded, nt_postpadding, nfreq_intervals). They are small, since
-# the tests work with dense matrices over the samples of the window, but with one or two segments of 32 samples in the lookback, and
+# the tests work with dense matrices over the samples of the window, but with one or two vbins (32 samples each) in the lookback, and
 # 0 to 2 node intervals of postpadding. There are more channels than frequency splines, 2*(nfreq_intervals+1): otherwise the
 # final detrend would leave nothing.
 REFERENCE_SHAPES = [(F, h, ku*h, kp*h, nf) for F in (6, 8, 12, 16) for h in (32, 64) for ku in (1, 2, 3) for kp in (0, 1, 2)
@@ -51,7 +51,7 @@ def random_reference(rng, max_samples):
     """A ReferenceCautiousDetrender with random parameters.
 
     It has at most ``max_samples`` samples in its window. Its running averages move by 2 to 50% per
-    segment, so that N_out changes a lot within a block. (In production it is 0.4%.)"""
+    vbin, so that N_out changes a lot within a block. (In production it is 0.4%.)"""
     (F, h, U, P, nf) = draw_within_budget(rng, REFERENCE_SHAPES, lambda s: s[0] * (s[1] + s[2] + s[3]), max_samples)
     kappa = np.exp(rng.uniform(np.log(0.02), np.log(0.5)))
     dt = rng.uniform(0.5e-3, 2.0e-3)
@@ -60,13 +60,13 @@ def random_reference(rng, max_samples):
                                       rng.uniform(-2, 2) if (rng.uniform() < 0.5) else 0.0, (lo, lo * rng.uniform(1.1, 3)))
 
 
-def random_variances(rng, nfreq, nseg):
-    """Random V (nfreq, nseg), one value per channel and segment.
+def random_variances(rng, nfreq, nvbin):
+    """Random V (nfreq, nvbin), one value per channel and vbin.
 
     It is a level per channel, over a factor of 10 to 1e4 (so that some channels are below the floor in
     most draws), times a variation in time of up to a factor of 2."""
     level = np.exp(rng.uniform(0, rng.uniform(np.log(10), np.log(1.0e4)), size=(nfreq, 1)))
-    return level * np.exp(rng.uniform(0, np.log(2), size=(nfreq, nseg)))
+    return level * np.exp(rng.uniform(0, np.log(2), size=(nfreq, nvbin)))
 
 
 def fixed_detrender(y, nt_node, nfreq_intervals):
@@ -101,7 +101,7 @@ def check_covariance(rng, measure=None):
       - The covariance of the output is D C D^T, with C that of the scaled data, and D the matrix of fixed_detrender(), which
         does not depend on the mask, V or N_out."""
     ref = random_reference(rng, COVARIANCE_MAX_SAMPLES)
-    (F, T, h, nf, hs) = (ref.nfreq, ref.nt_window, ref.nt_node, ref.nfreq_intervals, ref.nseg_look)
+    (F, T, h, nf, hs) = (ref.nfreq, ref.nt_window, ref.nt_node, ref.nfreq_intervals, ref.nvbin_look)
     n = F * T
     m = random_good_samples(rng, 1, F, T)[0] if (rng.uniform() < 0.4) else (rng.uniform(size=(F, T)) > rng.uniform(0, 0.5))
     V = random_variances(rng, F, T // 32)
@@ -109,7 +109,7 @@ def check_covariance(rng, measure=None):
     r = rng.uniform(0.2, 1, size=(3, F))                                                    # a state of the size that it has in a chain
     state = dict(m=m[:, :h], V=V[:, :hs], scale=r[0, :, None] / V[:, :hs], averages=np.stack([r[1], r[2] / V[:, hs]]))
 
-    V_end = np.sort(V[:, hs + ref.nseg_unpadded - 1])
+    V_end = np.sort(V[:, hs + ref.nvbin_unpadded - 1])
     vbar = V_end[(F - 1) // 2]
     nhat = np.maximum(V, ref.variance_floor * vbar)
     x = np.where(m, per_sample(1 / nhat), 0.0)
@@ -161,10 +161,10 @@ def random_reference_chain(rng, ref, nblocks):
     Each block is a dict: ``intensity``, ``good`` (per mask channel), ``V`` and ``failed``. The blocks
     are independent draws, so that a wrong lookback shows.
 
-    Special channels: dead ones, always masked, in half of the draws; and one with V = 0, until some segment of the stream (in
+    Special channels: dead ones, always masked, in half of the draws; and one with V = 0, until some vbin of the stream (in
     40% of the draws) or from then on (20%). In a quarter of the draws, no channel has an estimate in the first block. A block
     whose fit is to be treated as failed (15%) has a NaN or an infinity at an unmasked sample, if there is one."""
-    (F, T, Us, Ts) = (ref.nfreq, ref.nt_padded, ref.nseg_unpadded, ref.nseg_padded)
+    (F, T, Us, Ts) = (ref.nfreq, ref.nt_padded, ref.nvbin_unpadded, ref.nvbin_padded)
     C = F // int(rng.choice([r for r in (1, 2, 4) if F % r == 0]))
     dead = (rng.uniform(size=C) < 0.2) & (rng.uniform() < 0.5)
     (special, change, kind) = (int(rng.integers(0, F)), int(rng.integers(0, nblocks * Us)), str(rng.choice(['late', 'lost', 'none'], p=[0.4, 0.2, 0.4])))
@@ -173,7 +173,7 @@ def random_reference_chain(rng, ref, nblocks):
 
     blocks = []
     for k in range(nblocks):
-        s = k*Us + np.minimum(np.arange(Ts), Us - 1)           # the segment of the stream whose V is used
+        s = k*Us + np.minimum(np.arange(Ts), Us - 1)           # the vbin of the stream whose V is used
         V = level * np.exp(rng.uniform(0, np.log(2), size=(F, Ts)))
         if kind != 'none':
             V[special, (s < change) if (kind == 'late') else (s >= change)] = 0.0
@@ -211,11 +211,11 @@ def check_chain(rng, measure=None):
     (seed, beam_id, t0) = (int(rng.integers(0, 2**63)), int(rng.integers(0, 2**32)), 128 * int(rng.integers(1, 2**30)))
 
     # The stream, from h samples before the first block: data d, mask m, V, the factor a, g and g/Nhat (gn). And the weights K of
-    # the two averages: row = segment of N_out, column = segment of the history. (A block overwrites the postpadding of the one before.)
-    (ntot, nseg) = (h + nblocks*U + P, hs + nblocks*Us + P // 32)
-    (Vs, As, g, gn) = (np.zeros((F, nseg)) for _ in range(4))
+    # the two averages: row = vbin of N_out, column = vbin of the history. (A block overwrites the postpadding of the one before.)
+    (ntot, nvbin) = (h + nblocks*U + P, hs + nblocks*Us + P // 32)
+    (Vs, As, g, gn) = (np.zeros((F, nvbin)) for _ in range(4))
     (ds, ms) = (np.zeros((F, ntot)), np.zeros((F, ntot), dtype=bool))
-    age = np.arange(nseg)[:, None] - np.arange(nseg)[None, :]
+    age = np.arange(nvbin)[:, None] - np.arange(nvbin)[None, :]
     K = np.where(age >= 0, ref.kappa * (1 - ref.kappa)**np.maximum(age, 0), 0.0)
 
     pstate = ref.initial_pstate()
@@ -323,22 +323,22 @@ def check_output_variance(rng):
       - with a spectral index, N_out is multiplied by (nu/nu_mid)^(2 spectral_index), where nu is 799.99 MHz in channel 0 and
         400.01 MHz in channel 16383. In CHIME's data, the first channel has the HIGHEST frequency."""
     (F, tau) = (16384, rng.uniform(2.0, 20.0))
-    nseg = int(rng.integers(3, 50))
+    nvbin = int(rng.integers(3, 50))
     (alpha, floor) = (rng.uniform(-2, 2), 0.02)
-    make = lambda alpha: ReferenceCautiousDetrender(F, 32*nseg, 0, CHIME_DT_SAMPLE, 32, 6, tau, floor, alpha, CHIME_FREQ_RANGE)
+    make = lambda alpha: ReferenceCautiousDetrender(F, 32*nvbin, 0, CHIME_DT_SAMPLE, 32, 6, tau, floor, alpha, CHIME_FREQ_RANGE)
     ref = make(0.0)
 
-    nbad = rng.integers(0, 33, size=F)                     # masked samples per segment, at random places
+    nbad = rng.integers(0, 33, size=F)                     # masked samples per vbin, at random places
     m = np.argsort(np.argsort(rng.uniform(size=(F, 1, 32)), axis=2), axis=2) >= nbad[:, None, None]
-    m = np.broadcast_to(m, (F, nseg + 1, 32)).reshape(F, -1)
-    V = np.broadcast_to(random_variances(rng, F, 1), (F, nseg + 1))
+    m = np.broadcast_to(m, (F, nvbin + 1, 32)).reshape(F, -1)
+    V = np.broadcast_to(random_variances(rng, F, 1), (F, nvbin + 1))
     (vbar, w2, _) = noise_model(V, V[:, 0], floor)
     pstate = ref.initial_pstate()
 
     def check(name, got, want, rtol):
-        assert np.allclose(got, want, rtol=rtol, atol=0), f'ReferenceCautiousDetrender: {name} ({nseg=}, {tau=:.3g}, {alpha=:.3g})'
+        assert np.allclose(got, want, rtol=rtol, atol=0), f'ReferenceCautiousDetrender: {name} ({nvbin=}, {tau=:.3g}, {alpha=:.3g})'
 
-    t = 32 * CHIME_DT_SAMPLE * np.arange(1, nseg + 1)
+    t = 32 * CHIME_DT_SAMPLE * np.arange(1, nvbin + 1)
     steady = (1 - nbad / 32.0)**2 / np.maximum(V[:, 0], floor * np.sort(V[:, 0])[(F-1) // 2])
     (N_out, a, averages) = ref.output_variance(m, V, vbar, w2, pstate)
     check('N_out for a constant mask', N_out, steady[:, None] * (1 - np.exp(-t / tau))**2, 1.0e-10)
@@ -404,7 +404,7 @@ def check_same_as_mask_filler(rng, measure=None):
 # The kernels
 
 
-# Relative error of N_out in float32 roundings, per segment since the start of the stream. MEASURED (3000 streams): at most 0.8.
+# Relative error of N_out in float32 roundings, per vbin since the start of the stream. MEASURED (3000 streams): at most 0.8.
 N_OUT_ROUNDINGS = 4.0
 
 # The largest difference of the output from that of a reference that runs on its own, relative to its 2-norm. MEASURED (5000 streams): at most 1.9e-3.
@@ -412,20 +412,20 @@ OWN_TOL = 1.0e-2
 
 
 def check_kernels(rng, large=False, measure=None):
-    """A random stream, and made-up noise variances V: the true ones, times a random factor up to 2 per segment.
+    """A random stream, and made-up noise variances V: the true ones, times a random factor up to 2 per vbin.
 
-    In most beams, one channel has V = 0 until some segment of the stream, or from then on. In a quarter of the draws, all V are 0 in the first block. In
-    40% of the draws, there are dead channels. The rate of the running averages is 2 to 50% per segment in half of the draws, else 0.2 to 2%
+    In most beams, one channel has V = 0 until some vbin of the stream, or from then on. In a quarter of the draws, all V are 0 in the first block. In
+    40% of the draws, there are dead channels. The rate of the running averages is 2 to 50% per vbin in half of the draws, else 0.2 to 2%
     (in production, it is 0.4%). They start from zero, or from random values."""
     s = random_stream(rng, noise=True, large=large, sigma_range=10.0**rng.uniform(3, 5), max_offset=10.0)
     (B, F, C, U, P, h, nf) = s.geometry
     (Us, Ts, n) = (U // 32, (U + P) // 32, STREAM_NBLOCKS)
 
     V = s.sigma[:, None, :, None]**2 * np.exp(rng.uniform(-0.35, 0.35, size=(B, n, F, Ts)))
-    seg = np.minimum(np.arange(Ts), Us - 1) + Us * np.arange(n)[:, None]           # (nblocks, Ts): the segment of the stream
+    vbin = np.minimum(np.arange(Ts), Us - 1) + Us * np.arange(n)[:, None]          # (nblocks, Ts): the vbin of the stream
     for b in range(B):
         (f, change, kind) = (int(rng.integers(0, F)), int(rng.integers(0, n * Us)), rng.uniform())
-        V[b, :, f][(seg < change) if (kind < 0.4) else ((seg >= change) & (kind < 0.6))] = 0.0
+        V[b, :, f][(vbin < change) if (kind < 0.4) else ((vbin >= change) & (kind < 0.6))] = 0.0
     if rng.uniform() < 0.25:
         V[:, 0] = 0.0
     V[..., Us:] = V[..., Us-1:Us]                                                  # held in the postpadding

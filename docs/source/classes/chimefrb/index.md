@@ -63,7 +63,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 * - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](GpuBadChannelMask.md)
   - *Subclass.* Masks a fixed list of bad frequency ranges, in whole channels of the mask. Ranges outside the band are ignored. Port of `rf_pipelines::badchannel_mask`.
 * - &emsp;&#8627;&nbsp;[`GpuPolynomialDetrender`](GpuPolynomialDetrender.md)
-  - *Subclass.* Fits and subtracts a low-order polynomial in time, per channel and chunk; masks poorly conditioned rows. Port of `rf_pipelines::polynomial_detrender`.
+  - *Subclass.* Fits and subtracts a low-order polynomial in time, per channel and window of `nt_window` samples; masks poorly conditioned rows. Port of `rf_pipelines::polynomial_detrender`.
 * - &emsp;&#8627;&nbsp;[`GpuSplineDetrender`](GpuSplineDetrender.md)
   - *Subclass.* Fits and subtracts a regularized cubic spline in frequency, per time sample. Port of `rf_kernels::spline_detrender`.
 * - &emsp;&#8627;&nbsp;[`BonsaiMaskFiller`](BonsaiMaskFiller.md)

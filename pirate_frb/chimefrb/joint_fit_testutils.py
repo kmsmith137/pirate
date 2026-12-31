@@ -109,21 +109,21 @@ def random_mask(rng, kind, nfreq_coarse, nt):
     return good
 
 
-def random_weights(rng, nbeams, nfreq, nseg):
-    """Random weights, one per channel and 32 samples, different in every beam: float32, shape (nbeams, nfreq, nseg).
+def random_weights(rng, nbeams, nfreq, nvbin):
+    """Random weights, one per channel and vbin (32 samples), different in every beam: float32, shape (nbeams, nfreq, nvbin).
 
     A level per channel, over a factor of up to 100; times a random walk in time with steps of up to 30%; in half of the draws, a jump by a
-    factor of up to 30 in some channels; 0 in some channels, and in runs of segments of others; and an arbitrary unit."""
+    factor of up to 30 in some channels; 0 in some channels, and in runs of vbins of others; and an arbitrary unit."""
     level = np.exp(rng.uniform(0, rng.uniform(0, np.log(100)), size=(nbeams, nfreq, 1)))
     step = rng.uniform(0, 0.3)
-    w = level * np.exp(np.cumsum(rng.uniform(-step, step, size=(nbeams, nfreq, nseg)), axis=2))
+    w = level * np.exp(np.cumsum(rng.uniform(-step, step, size=(nbeams, nfreq, nvbin)), axis=2))
     if rng.uniform() < 0.5:
         jump = np.where(rng.uniform(size=(nbeams, nfreq, 1)) < 0.3, 30.0**rng.uniform(-1, 1, size=(nbeams, nfreq, 1)), 1.0)
-        w *= np.where(np.arange(nseg) < rng.integers(0, nseg, size=(nbeams, nfreq, 1)), 1.0, jump)
+        w *= np.where(np.arange(nvbin) < rng.integers(0, nvbin, size=(nbeams, nfreq, 1)), 1.0, jump)
     w[rng.uniform(size=(nbeams, nfreq)) < 0.05] = 0.0
     for (b, f) in np.argwhere(rng.uniform(size=(nbeams, nfreq)) < 0.1):
-        s = int(rng.integers(0, nseg))
-        w[b, f, s:s + int(rng.integers(1, nseg + 1))] = 0.0
+        s = int(rng.integers(0, nvbin))
+        w[b, f, s:s + int(rng.integers(1, nvbin + 1))] = 0.0
     return (w * 10.0**rng.uniform(-6, 6)).astype(np.float32)
 
 
@@ -458,7 +458,7 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
     compare : callable
         compare(c, name, got, want) checks the results that are not the output of a fit. c is a BlockCheck.
     arrays : dict
-        The globals that ``t`` reads, {name: one array (nbeams, nfreq, number of segments) per block}.
+        The globals that ``t`` reads, {name: one array (nbeams, nfreq, number of vbins) per block}.
     state : tuple or None
         (attribute, name, array): the persistent state of the transform besides its lookback, i.e. the transform's attribute for it (a
         PipelineArray), its name in the reference's ``pstate``, and random values to start with, shape (nbeams, ..).

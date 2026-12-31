@@ -471,10 +471,10 @@ static FitGeometry _geometry(const JointSplineFit &fit)
     g.nt_node = int(fit.nt_node);
     g.nt_unpadded = int(fit.nt_unpadded);
     g.nt_padded = int(fit.nt_padded);
-    g.nseg_look = g.nt_node / 32;
-    g.nseg_unpadded = g.nt_unpadded / 32;
-    g.nseg_padded = g.nt_padded / 32;
-    g.nseg_window = g.nseg_look + g.nseg_padded;
+    g.nvbin_look = g.nt_node / 32;
+    g.nvbin_unpadded = g.nt_unpadded / 32;
+    g.nvbin_padded = g.nt_padded / 32;
+    g.nvbin_window = g.nvbin_look + g.nvbin_padded;
     return g;
 }
 
@@ -500,9 +500,9 @@ FitWindow::FitWindow(const JointSplineFit &fit, const FitWindowArgs &args) :
     auto on_gpu = [](const auto &x) { return x.is_fully_contiguous() && x.on_gpu(); };
 
     xassert_shape_eq(args.intensity, ({B, F, g.nt_padded}));
-    xassert_shape_eq(args.rfi_mask, ({B, FR, g.nseg_padded}));
+    xassert_shape_eq(args.rfi_mask, ({B, FR, g.nvbin_padded}));
     xassert_shape_eq(args.saved_look, ({B, F, g.nt_node}));
-    xassert_shape_eq(args.saved_mask, ({B, FR, g.nseg_look}));
+    xassert_shape_eq(args.saved_mask, ({B, FR, g.nvbin_look}));
     xassert_shape_eq(args.scratch, ({fit.scratch_nbytes()}));
     xassert(on_gpu(args.intensity) && on_gpu(args.rfi_mask) && on_gpu(args.saved_look) && on_gpu(args.saved_mask) && on_gpu(args.scratch));
 
@@ -551,13 +551,13 @@ void FitWindow::_check(bool ok, const char *what) const
 }
 
 
-const float *FitWindow::_segment_array(const Array<float> &x, const char *name) const
+const float *FitWindow::_vbin_array(const Array<float> &x, const char *name) const
 {
     const FitGeometry &g = geometry;
-    if (!x.shape_equals({g.nbeams, g.nfreq, g.nseg_window}) || !x.is_fully_contiguous() || !x.on_gpu()) {
+    if (!x.shape_equals({g.nbeams, g.nfreq, g.nvbin_window}) || !x.is_fully_contiguous() || !x.on_gpu()) {
         stringstream ss;
         ss << _fit.class_name << ": FitWindow: expected '" << name << "' to be a contiguous GPU array of shape (" << g.nbeams << ", " << g.nfreq
-           << ", " << g.nseg_window << "), got shape " << x.shape_str();
+           << ", " << g.nvbin_window << "), got shape " << x.shape_str();
         throw runtime_error(ss.str());
     }
     return x.data;
@@ -576,8 +576,8 @@ void FitWindow::_start_fit(const Array<float> &weights)
 
     // Without weights: those of the constructor of JointSplineFit, which all beams share.
     const bool weighted = (weights.size > 0);
-    _a->W = weighted ? _segment_array(weights, "weights") : _fit.unit_weights();
-    _a->W_beam_stride = weighted ? ((long)geometry.nfreq * geometry.nseg_window) : 0;
+    _a->W = weighted ? _vbin_array(weights, "weights") : _fit.unit_weights();
+    _a->W_beam_stride = weighted ? ((long)geometry.nfreq * geometry.nvbin_window) : 0;
     _nfits++;
     _have_fit = true;
 }
@@ -590,7 +590,7 @@ void FitWindow::fit(const Array<float> &weights, const Array<float> &noise_ampli
     _check(!noisy || _args.noise, "a fit with noise needs FitWindowArgs::noise");
     _start_fit(weights);
 
-    _a->amp = noisy ? _segment_array(noise_amplitude, "noise_amplitude") : nullptr;
+    _a->amp = noisy ? _vbin_array(noise_amplitude, "noise_amplitude") : nullptr;
     _fit.solve(*_a, false, stream, _args.timer, _prefix());
     _a->amp = nullptr;
 
@@ -613,8 +613,8 @@ void FitWindow::write(const FitOutput &out)
     const bool fill = (out.fill_variance.size > 0);
     _check(_have_fit, "write() without a fit of the present data");
     _check(!fill || _args.noise, "write() with a fill_variance needs FitWindowArgs::noise");
-    const float *scale = (out.scale.size > 0) ? _segment_array(out.scale, "scale") : nullptr;
-    const float *fill_variance = fill ? _segment_array(out.fill_variance, "fill_variance") : nullptr;
+    const float *scale = (out.scale.size > 0) ? _vbin_array(out.scale, "scale") : nullptr;
+    const float *fill_variance = fill ? _vbin_array(out.fill_variance, "fill_variance") : nullptr;
 
     jd_launch_write(*_a, geometry.nfreq / geometry.nfreq_coarse, scale, fill_variance, out.lookback, stream);
     _have_fit = false;
@@ -628,7 +628,7 @@ void FitWindow::sum_squares(Array<float> &squares)
 {
     const FitGeometry &g = geometry;
     _check(_have_fit, "sum_squares() without a fit of the present data");
-    xassert_shape_eq(squares, ({g.nbeams, g.nfreq, g.nseg_unpadded}));
+    xassert_shape_eq(squares, ({g.nbeams, g.nfreq, g.nvbin_unpadded}));
     xassert(squares.is_fully_contiguous() && squares.on_gpu());
     jd_launch_sum_squares(*_a, g.nfreq / g.nfreq_coarse, squares.data, stream);
     mark(_prefix() + "sum_squares");
@@ -639,7 +639,7 @@ void FitWindow::use_all_samples()
 {
     const FitGeometry &g = geometry;
     _check(!_have_fit, "use_all_samples() between a fit and its output");
-    CUDA_CALL(cudaMemsetAsync(_a->mw, 0xff, (long)g.nbeams * g.nfreq_coarse * g.nseg_window * sizeof(uint), stream));
+    CUDA_CALL(cudaMemsetAsync(_a->mw, 0xff, (long)g.nbeams * g.nfreq_coarse * g.nvbin_window * sizeof(uint), stream));
 }
 
 
@@ -805,10 +805,10 @@ static Array<uint> _random_mask(long nbeams, long nfreq_coarse, long nwords)
     return ret;
 }
 
-// A random segment array on the GPU: 0 with probability 'pzero', otherwise uniform on [0.5, 2].
-static Array<float> _random_segments(const FitGeometry &g, double pzero)
+// A random vbin array on the GPU: 0 with probability 'pzero', otherwise uniform on [0.5, 2].
+static Array<float> _random_vbin_array(const FitGeometry &g, double pzero)
 {
-    Array<float> ret({g.nbeams, g.nfreq, g.nseg_window}, af_uhost);
+    Array<float> ret({g.nbeams, g.nfreq, g.nvbin_window}, af_uhost);
     for (long i = 0; i < ret.size; i++)
         ret.data[i] = rand_bool(pzero) ? 0.0f : float(rand_uniform(0.5, 2.0));
     return ret.to_gpu();
@@ -817,8 +817,8 @@ static Array<float> _random_segments(const FitGeometry &g, double pzero)
 // The same, with weights 0 in all channels of a random 10% of the mask channels.
 static Array<float> _random_weights(const FitGeometry &g, double pzero)
 {
-    Array<float> ret = _random_segments(g, pzero).to_host();
-    const long n = (long)(g.nfreq / g.nfreq_coarse) * g.nseg_window;   // elements per mask channel
+    Array<float> ret = _random_vbin_array(g, pzero).to_host();
+    const long n = (long)(g.nfreq / g.nfreq_coarse) * g.nvbin_window;   // elements per mask channel
     for (long i = 0; i < (long)g.nbeams * g.nfreq_coarse; i++)
         if (rand_bool(0.1))
             memset(ret.data + i*n, 0, n * sizeof(float));
@@ -928,9 +928,9 @@ void FitWindow::test()
     Array<float> V, scale, W;
     for (long ifit = 0; ifit < nfits; ifit++) {
         W = rand_bool(0.8) ? _random_weights(w.geometry, rand_bool() ? 0.1 : 0.0) : Array<float>();
-        V = _random_segments(w.geometry, 0.1);
-        scale = _random_segments(w.geometry, 0.1);
-        w.fit(W, rand_bool() ? _random_segments(w.geometry, 0.0) : Array<float>());
+        V = _random_vbin_array(w.geometry, 0.1);
+        scale = _random_vbin_array(w.geometry, 0.1);
+        w.fit(W, rand_bool() ? _random_vbin_array(w.geometry, 0.0) : Array<float>());
 
         // The kernels leave out the mask channels without a good sample, which are those that are masked, or have weight 0, at every time.
         CUDA_CALL(cudaDeviceSynchronize());

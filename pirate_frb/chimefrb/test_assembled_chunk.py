@@ -465,18 +465,18 @@ def make_random_chunk(full_size=False, force_ntpp16=False, has_rfi_mask=None, co
                 val ^= 1
         rfi_mask = np.packbits(bits, axis=1, bitorder='little').reshape(nrfifreq, nmb)
 
-    # Scales: zero an order-one fraction of blocks, since real files have ~38% zero (those
-    # are blocks where no packet arrived). Offsets take both signs.
+    # Scales: zero an order-one fraction of packets, since real files have ~38% zero (those
+    # are the packets that never arrived). Offsets take both signs.
     scales = np.random.uniform(0.1, 900.0, size=(nfreq_coarse, nt_coarse)).astype(np.float32)
     p_zero = np.clip(np.random.uniform(-0.1, 0.8), 0.0, 1.0)
     zero_mask = np.random.uniform(size=scales.shape) < p_zero
     scales[zero_mask] = 0.0
     offsets = np.random.uniform(-7300.0, 7300.0, size=(nfreq_coarse, nt_coarse)).astype(np.float32)
-    offsets[zero_mask] = 0.0    # matches the encoder: a never-written block is all zeros
+    offsets[zero_mask] = 0.0    # matches the encoder: a packet that never arrived is all zeros
 
     if coarse_missing:
         # The rates vary between coarse channels, and some channels have no missing samples (except
-        # in the zeroed blocks), so that there are mask words with no masked sample.
+        # in the zeroed packets), so that there are mask words with no masked sample.
         rng = _default_rng()
         p = np.clip(rng.uniform(-0.3, 1.0, size=(nfreq_coarse, 1)), 0.0, 1.0)
         data = random_chunk_data(rng, nfreq_coarse, nupfreq, nt_per_chunk, 0.4*p, 0.4*p, 0.2*p)

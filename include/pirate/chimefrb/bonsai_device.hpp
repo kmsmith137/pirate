@@ -30,8 +30,8 @@ __device__ __forceinline__ float warp_sum(float x)
 }
 
 
-// One step of bonsai's running estimates (variance V, its denominator D, weight W), for a 32-sample
-// block with 'ngood' good samples whose sum of squares is 'Sv'.
+// One step of bonsai's running estimates (variance V, its denominator D, weight W), for a vbin
+// (32 samples in time) with 'ngood' good samples whose sum of squares is 'Sv'.
 __device__ __forceinline__ void bonsai_update(float &V, float &D, float &W, const float ngood, const float Sv,
                                               const float var_weight, const float w_clamp)
 {

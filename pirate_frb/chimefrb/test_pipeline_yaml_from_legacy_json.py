@@ -60,7 +60,7 @@ def _random_leaf(rng, nt_unpadded, nt_postpadding):
         (nt_chunk, polydeg) = (_choose(rng, [0, 512]), int(rng.integers(0, 7)))
         return ({'class_name': 'polynomial_detrender', 'epsilon': 0.01, 'polydeg': number(polydeg), 'nt_chunk': nt_chunk, 'axis': 'AXIS_TIME'},
                 {'class_name': 'GpuPolynomialDetrender', 'polydeg': polydeg, 'epsilon': 0.01,
-                 'nt_chunk': (nt_chunk if nt_chunk else (nt_unpadded + nt_postpadding)), 'axis': 'time'})
+                 'nt_window': (nt_chunk if nt_chunk else (nt_unpadded + nt_postpadding)), 'axis': 'time'})
     elif kind == 4:
         nbins = int(rng.integers(1, 8))
         return ({'class_name': 'spline_detrender', 'epsilon': 0.0003, 'nt_chunk': _choose(rng, [0, 1024]), 'nbins': nbins, 'axis': 'AXIS_FREQ'},
@@ -211,7 +211,7 @@ def _check_json2yaml():
 
     for (elements, match) in [((sub, sub), 'exactly one RfiMaskPipeline'),
                               ((clipper, detrender), 'Put it inside an RfiMaskPipeline'),      # a clipper at full resolution
-                              ((sub, _polynomial_detrender(nt_chunk=768)), 'nt_chunk')]:       # not a divisor of the block length
+                              ((sub, _polynomial_detrender(nt_chunk=768)), 'nt_window')]:      # not a divisor of the block length
         _expect_raise(SystemExit, convert, *elements, match=match)
 
 

@@ -172,8 +172,8 @@ The time axis of a block has two parts: `nt_unpadded` samples, the block proper,
 `nt_padded = nt_unpadded + nt_postpadding`. A driver gives each block its postpadding as
 context, and keeps only the chain's output on the unpadded part; the postpadding samples come
 round again at the start of the next block. Most transforms treat all `nt_padded` samples alike:
-the clippers' statistics cover all of them (a clipper has no `nt_chunk` of its own; the block is
-its chunk). `RfiMaskExtractor` copies the unpadded part only.
+the clippers' statistics cover all of them (a clipper has no `nt_window` parameter; the block is
+its window). `RfiMaskExtractor` copies the unpadded part only.
 
 **Arrays.** All arrays of a chain, except the intensity and the RFI mask, belong to a `PipelineContext`
 (`include/pirate/chimefrb/PipelineContext.hpp`, whose class comment has the details). A

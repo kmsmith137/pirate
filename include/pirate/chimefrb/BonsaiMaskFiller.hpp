@@ -29,9 +29,9 @@ namespace chimefrb {
 // W_f, a running weight in [0,1].
 //
 // The transform creates two globals, 'V' and 'W', of shape (nbeams, nfreq, nt_padded/32): the running variance
-// and weight, updated every 32 samples. Element [b,f,s] is the value after samples 32*s ... 32*s+31 of the
-// block, which is the one that these samples were filled and multiplied with. In the postpadding, the last
-// value of the unpadded part is repeated. W^2 V is the predicted variance of the output.
+// and weight, updated once per "vbin" of 32 samples in time. Element [b,f,s] is the value after vbin s (samples
+// 32*s ... 32*s+31 of the block), which is the one that these samples were filled and multiplied with. In the
+// postpadding, the last value of the unpadded part is repeated. W^2 V is the predicted variance of the output.
 //
 // ONLY THE UNPADDED PART of the block is filled: the running estimates must see every sample once,
 // in time order, and the postpadding is the start of the next block, which fills it then. The

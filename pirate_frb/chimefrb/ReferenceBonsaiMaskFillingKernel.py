@@ -11,8 +11,8 @@ The random numbers are not the old code's: see fill_uniform().
 
 import numpy as np
 
-# Samples per block: the variance and the weight are updated once per block.
-BLOCK = 32
+# A "vbin" is 32 samples in time. The variance and the weight are updated once per vbin.
+VBIN = 32
 
 
 def philox4x32_10(ctr, key):
@@ -119,11 +119,11 @@ class ReferenceBonsaiMaskFillingKernel:
     kernel's one by one.
 
     Unlike the kernel, which processes 128 samples at a time, it accepts any ``nt`` that is a
-    multiple of 32, and any ``t0``. With ``nt = 32`` a caller sees the state after every block.
+    multiple of 32, and any ``t0``. With ``nt = 32`` a caller sees the state after every vbin.
     """
 
     def __init__(self, nfreq, nt, var_weight, w_clamp, w_cutoff, seed):
-        assert (nfreq >= 1) and (nt >= 1) and (nt % BLOCK == 0)
+        assert (nfreq >= 1) and (nt >= 1) and (nt % VBIN == 0)
         assert (0 < var_weight < 0.2) and (w_clamp > 0) and (w_cutoff >= 0)
         self.nfreq = int(nfreq)
         self.nt = int(nt)
@@ -156,15 +156,15 @@ class ReferenceBonsaiMaskFillingKernel:
 
         out = np.empty(shape)
 
-        for b in range(self.nt // BLOCK):
-            s = slice(b * BLOCK, (b+1) * BLOCK)
+        for b in range(self.nt // VBIN):
+            s = slice(b * VBIN, (b+1) * VBIN)
 
-            # Step 1: block sums.
+            # Step 1: sums over the vbin.
             Sw = np.sum(w[:, s], axis=1)
             Sv = np.sum(w[:, s] * i[:, s]**2, axis=1)
-            wbar = Sw / BLOCK
+            wbar = Sw / VBIN
 
-            # Step 2: the variance. If the block has no weight, only D changes.
+            # Step 2: the variance. If the vbin has no weight, only D changes.
             alpha = (1.0 - self.var_weight) * D
             beta = self.var_weight * wbar
             D = alpha + beta
@@ -172,7 +172,7 @@ class ReferenceBonsaiMaskFillingKernel:
             v1 = np.divide(Sv, Sw, out=np.zeros(self.nfreq), where=live)
             V = np.divide(alpha*V + beta*v1, D, out=V.copy(), where=live)
 
-            # Step 3: the weight follows wbar, changing by at most w_clamp per block.
+            # Step 3: the weight follows wbar, changing by at most w_clamp per vbin.
             W = np.minimum(np.maximum(wbar, W - self.w_clamp), W + self.w_clamp)
 
             # Step 4: the output, with the updated V and W.

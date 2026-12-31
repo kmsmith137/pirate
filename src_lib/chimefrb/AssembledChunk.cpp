@@ -697,7 +697,7 @@ shared_ptr<AssembledChunk> AssembledChunk::time_reversed(uint64_t new_fpga_begin
 // Decode kernels (AVX2).
 //
 // nt_per_packet == 16 means each (scale, offset) pair governs exactly 16 consecutive time
-// samples, i.e. two __m256 vectors, so the inner loop is flat with no cross-block handling.
+// samples, i.e. two __m256 vectors, so the inner loop is flat with no cross-packet handling.
 // One _mm_loadu_si128() fetches all 16 bytes and _mm256_cvtepu8_epi32() widens each half.
 //
 // These are AVX2 rather than AVX-512 deliberately. AVX2 is inside pirate's baseline
@@ -776,7 +776,7 @@ void AssembledChunk::decode_intensity(Array<float> &dst, bool apply_rfimask, flo
                 __m256 y1 = _mm256_fmadd_ps(vs, _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128(b,8))), vo);
 
                 if (apply_rfimask) {
-                    // 16 samples per block == exactly 2 mask bytes, since nt_per_packet==16.
+                    // 16 samples per packet == exactly 2 mask bytes, since nt_per_packet==16.
                     y0 = _mm256_and_ps(y0, rfimask_bits_to_ps(mrow[2*itc]));
                     y1 = _mm256_and_ps(y1, rfimask_bits_to_ps(mrow[2*itc + 1]));
                 }

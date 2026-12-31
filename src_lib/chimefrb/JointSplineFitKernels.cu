@@ -53,7 +53,7 @@ namespace chimefrb {
 
 // Tile sizes (the proof of concept's fastest).
 static constexpr int FWD_NW = 4;                 // warps per block in the RF = 16 forward coupling
-static constexpr int FWD_NTAU = 32 / FWD_NW;     // weight samples per warp and 32-sample chunk
+static constexpr int FWD_NTAU = 32 / FWD_NW;     // weight samples per warp, of every 32
 static constexpr int ADJ_NW = 2;                 // warps per block in the RF = 16 adjoint coupling
 static constexpr int ADJ_TCH = 8;                // weight samples per block there
 static constexpr int F1B = 256;                  // channels per block in jd_pass1() and jd_output()
@@ -496,7 +496,7 @@ __global__ void __launch_bounds__(32*jd_nif_max) jd_row_scan(const JdArgs a)
 }
 
 
-// Block = (32 rows, a chunk of 32 weight samples, beam). Lane = row, warp = 4 of the 16 channels.
+// Block = (32 rows, 32 consecutive weight samples, beam). Lane = row, warp = 4 of the 16 channels.
 // Wr: the weights in row layout, 0 at ghost channels and padding rows. Mr (RF = 16 only): per
 // (weight sample, row), the 16 mask bits of the row's mask channel and the interval in bits 16-18.
 template<int RF>
@@ -1076,7 +1076,7 @@ __global__ void __launch_bounds__(128) jd_pass1(const JdArgs a)
 
 
 // RF = 16. Block = (32 rows, one time interval, beam). Lane = row. Warp = FWD_NTAU consecutive
-// weight samples of each 32-sample chunk of the interval. CG = true: the input is z + beta*b (the
+// weight samples of every 32 in the interval. CG = true: the input is z + beta*b (the
 // new CG direction, not yet stored).
 template<bool CG>
 __device__ __forceinline__ void jd_cpl_fwd16_body(const JdArgs &a, const float *bb, const float *zz, const float beta)
@@ -1444,7 +1444,7 @@ __global__ void __launch_bounds__(32*ADJ_NW, 3) jd_cg_adj16(const JdArgs a, cons
 }
 
 
-// RF = 1: thread = window sample, over a chunk of RCH1 rows (jd_rf1_sample_loop()).
+// RF = 1: thread = window sample, over RCH1 consecutive rows (jd_rf1_sample_loop()).
 __global__ void __launch_bounds__(128) jd_cg_adj1(const JdArgs a, const float2 *ar)
 {
     const int ib = blockIdx.z, t = 128*blockIdx.x + threadIdx.x;
@@ -1766,8 +1766,8 @@ __global__ void __launch_bounds__(128) jd_cg_samp_r(const JdArgs a, const int k)
 //
 // MODE = jd_out_squares is different: only the unpadded block, and the data are not written. Instead
 //
-//   squares         (B, F, nt_unpadded/32): the sum of (data - fit)^2 over the valid samples of every 32
-//                   samples (0 if there are none).
+//   squares         (B, F, nt_unpadded/32): the sum of (data - fit)^2 over the valid samples of every vbin
+//                   (32 samples in time). 0 if there are none.
 //
 // The 8 neighboring lanes that share an element of 'squares' add up their samples, and the first of them writes. (So a
 // warp writes only 4 floats per channel, a small part of a cache line. The time is spent on reading the data.)
@@ -1849,7 +1849,7 @@ __global__ void __launch_bounds__(128) jd_output(const JdArgs a, const float *sc
             }
         }
         if constexpr (SQUARES) {
-            const uint lanes = 0xffu << (lane & 24);       // the 8 lanes of this thread's 32 samples
+            const uint lanes = 0xffu << (lane & 24);       // the 8 lanes of this thread's vbin
             float s = y[0]*y[0] + y[1]*y[1] + y[2]*y[2] + y[3]*y[3];
             #pragma unroll
             for (int j = 1; j < 8; j <<= 1) s += __shfl_xor_sync(lanes, s, j);

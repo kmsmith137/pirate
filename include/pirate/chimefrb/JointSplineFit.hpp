@@ -147,7 +147,7 @@ public:
 private:
     // Read-only tables, built in the constructor.
     ksgpu::Array<float> _Ht;     // (nt_node, 4): the time basis functions within an interval
-    ksgpu::Array<float> _Dt;     // (nt_node/16, 4, 4): the same, as cubics within a 16-sample block
+    ksgpu::Array<float> _Dt;     // (nt_node/16, 4, 4): the same, as cubics within a group of 16 samples
     ksgpu::Array<float> _tab;    // (nt_node/16, 2, 256, 10, 2): masked sums of products, by mask byte
     ksgpu::Array<float> _Ph;     // (nfreq, 4): the frequency basis functions at each channel
     ksgpu::Array<float> _Cs;     // (nfreq/16, 2, 4, 4): the same, as cubics within a group of 16 channels
@@ -157,14 +157,14 @@ private:
 };
 
 
-// The sizes that the kernels of a transform need. A SEGMENT is 32 samples, i.e. one word of the RFI mask.
+// The sizes that the kernels of a transform need. A VBIN is 32 samples in time, i.e. one word of the RFI mask.
 struct FitGeometry
 {
     int nbeams, nfreq, nfreq_coarse;
     int nt_node;                 // samples of the lookback
     int nt_unpadded, nt_padded;  // samples of the block
-    int nseg_look, nseg_unpadded, nseg_padded;    // the same three in segments
-    int nseg_window;             // nseg_look + nseg_padded
+    int nvbin_look, nvbin_unpadded, nvbin_padded;    // the same three in vbins
+    int nvbin_window;            // nvbin_look + nvbin_padded
 };
 
 
@@ -234,7 +234,7 @@ struct FitOutput
 // At the end, finish() clears the RFI mask, for the transforms that follow, and the saved lookback, for the next launch.
 // JointSplineFitSettings::failed_residual says what a failure is.
 //
-// "Segment array" means shape (nbeams, nfreq, nt_window/32), one value per channel and 32 samples of the window.
+// "Vbin array" means shape (nbeams, nfreq, nt_window/32), one value per channel and vbin (32 samples in time) of the window.
 //
 // The methods throw if an array has the wrong shape, or if a call makes no sense at this point (for example write() without a fit).
 class FitWindow
@@ -250,7 +250,7 @@ public:
     const FitGeometry geometry;
     const cudaStream_t stream;
 
-    // The joint fit. Both arguments are segment arrays, and can be left empty.
+    // The joint fit. Both arguments are vbin arrays, and can be left empty.
     //   weights           finite, >= 0. Empty: 1.
     //   noise_amplitude   noise of variance noise_amplitude^2/3 is added to the data during the fit, but not to the output.
     void fit(const ksgpu::Array<float> &weights = {}, const ksgpu::Array<float> &noise_amplitude = {});
@@ -266,7 +266,7 @@ public:
     // A later fit works on these data.
     void write(const FitOutput &out = {});
 
-    // The sum of (data - fit)^2 over the good samples, for every channel and 32 samples of the unpadded block. The data don't change.
+    // The sum of (data - fit)^2 over the good samples, for every channel and vbin of the unpadded block. The data don't change.
     //   squares   shape (nbeams, nfreq, nt_unpadded/32)
     void sum_squares(ksgpu::Array<float> &squares);
 
@@ -275,7 +275,7 @@ public:
     void use_all_samples();
 
     // For the kernels of the transform.
-    const uint *mask() const;        // (nbeams, nfreq_coarse, nseg_window): the window's mask
+    const uint *mask() const;        // (nbeams, nfreq_coarse, nvbin_window): the window's mask
     const float *data() const;       // (nbeams, nfreq, nt_padded): the data of the block
 
     // For timing and tests. They do nothing in a normal launch. (The methods above mark their own stages, with names such as
@@ -305,7 +305,7 @@ private:
     bool _finished = false;
 
     void _check(bool ok, const char *what) const;
-    const float *_segment_array(const ksgpu::Array<float> &x, const char *name) const;
+    const float *_vbin_array(const ksgpu::Array<float> &x, const char *name) const;
     void _start_fit(const ksgpu::Array<float> &weights);
     std::string _prefix() const;
 };

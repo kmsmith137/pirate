@@ -36,7 +36,7 @@ def variance_record(V, W, nfreq_bins):
     Parameters
     ----------
     V, W : numpy.ndarray or cupy.ndarray
-        Shape ``(nfreq,)``: the values at the end of the chunk, i.e. of the last 32-sample segment of the
+        Shape ``(nfreq,)``: the values at the end of the chunk, i.e. of the last vbin (32 samples) of the
         block's unpadded part (see the globals ``V`` and ``W`` of :class:`BonsaiMaskFiller`). Cupy arrays
         are reduced on the GPU, and only the result is copied (which synchronizes). numpy and cupy sum in
         different orders, so they agree only to float64 roundoff.

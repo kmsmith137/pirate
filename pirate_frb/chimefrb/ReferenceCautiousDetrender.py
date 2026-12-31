@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .ReferenceBonsaiMaskFillingKernel import BLOCK
+from .ReferenceBonsaiMaskFillingKernel import VBIN
 from .ReferenceJointSplineFit import ReferenceJointFitTransform, joint_detrend
 from .ReferenceMaskFillingJointDetrender import noise_model
 
@@ -38,25 +38,25 @@ class ReferenceCautiousDetrender(ReferenceJointFitTransform):
             raise ValueError(f'ReferenceCautiousDetrender: bad argument: {dt_sample=}, {n_out_timescale=}, {mask_fill_variance_floor=}, {freq_range=}, {spectral_index=}')
 
         self.variance_floor = mask_fill_variance_floor
-        self.kappa = 1 - np.exp(-BLOCK * dt_sample / n_out_timescale)      # rate of the running averages, per segment
+        self.kappa = 1 - np.exp(-VBIN * dt_sample / n_out_timescale)      # rate of the running averages, per vbin
         nu = hi - (np.arange(nfreq) + 0.5) * (hi - lo) / nfreq
         self.spectral_factor = (nu / np.sqrt(lo * hi))**(2 * spectral_index)
 
     def initial_pstate(self):
-        look = np.zeros((self.nfreq, self.nseg_look))
+        look = np.zeros((self.nfreq, self.nvbin_look))
         return dict(super().initial_pstate(), V=look, scale=look, averages=np.zeros((2, self.nfreq)))
 
     def output_variance(self, mask, V, vbar, w2, pstate):
-        """``N_out``, and the factor ``a = sqrt(N_out/Nhat)``, from the mask (nfreq, nt_window), V per segment of the window, and the noise model.
+        """``N_out``, and the factor ``a = sqrt(N_out/Nhat)``, from the mask (nfreq, nt_window), V per vbin (32 samples) of the window, and the noise model.
 
         Returns ``(N_out, a, averages)``: ``N_out`` on the padded block; the factor a on the window; and the running averages at the
         end of the unpadded block. In the postpadding, ``N_out`` keeps its last value."""
-        (h, U) = (self.nseg_look, self.nseg_unpadded)
-        g = mask.reshape(self.nfreq, -1, BLOCK).mean(axis=2) * (V > 0)
+        (h, U) = (self.nvbin_look, self.nvbin_unpadded)
+        g = mask.reshape(self.nfreq, -1, VBIN).mean(axis=2) * (V > 0)
         inv_nhat = w2 / vbar if (vbar > 0) else np.zeros(V.shape)
 
         (fbar, hbar) = pstate['averages']
-        N_out = np.empty((self.nfreq, self.nseg_padded))
+        N_out = np.empty((self.nfreq, self.nvbin_padded))
         for s in range(U):
             fbar = fbar + self.kappa * (g[:, h+s] - fbar)
             hbar = hbar + self.kappa * (g[:, h+s] * inv_nhat[:, h+s] - hbar)
@@ -68,9 +68,9 @@ class ReferenceCautiousDetrender(ReferenceJointFitTransform):
 
     def launch_fits(self, w, pstate, V):
         V = np.asarray(V, dtype=np.float64)
-        if (V.shape != (self.nfreq, self.nseg_padded)) or not (np.isfinite(V).all() and (V >= 0).all()):
-            raise ValueError(f'ReferenceCautiousDetrender: expected finite V >= 0 of shape {(self.nfreq, self.nseg_padded)}, got shape {V.shape}')
-        V_end = V[:, self.nseg_unpadded - 1]                       # at the end of the unpadded block
+        if (V.shape != (self.nfreq, self.nvbin_padded)) or not (np.isfinite(V).all() and (V >= 0).all()):
+            raise ValueError(f'ReferenceCautiousDetrender: expected finite V >= 0 of shape {(self.nfreq, self.nvbin_padded)}, got shape {V.shape}')
+        V_end = V[:, self.nvbin_unpadded - 1]                       # at the end of the unpadded block
         V = np.concatenate([pstate['V'], V], axis=1)               # now on the window
 
         # The fit to the raw data (plus noise).
@@ -90,6 +90,6 @@ class ReferenceCautiousDetrender(ReferenceJointFitTransform):
         w.fit_sequential()
         w.write()
 
-        look = slice(self.nseg_unpadded, self.nseg_unpadded + self.nseg_look)
+        look = slice(self.nvbin_unpadded, self.nvbin_unpadded + self.nvbin_look)
         created = dict(N_out=N_out, floored=np.sum((V_end > 0) & (V_end < self.variance_floor * vbar)))
         return (created, dict(V=V[:, look], scale=a[:, look], averages=averages))

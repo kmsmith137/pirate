@@ -89,13 +89,13 @@ class _Stream:
         self.ctx = make_context(self.chain, plan)
         self.arrays = (cp.zeros((1, nfreq, nt_padded), dtype=cp.float32),
                        cp.zeros((1, nfreq_coarse, nt_padded // 32), dtype=cp.uint32))
-        self.nseg = nt_unpadded // 32
+        self.nvbin = nt_unpadded // 32
 
     def launch(self, N_out, iblock, is_prelude=False):
-        """One block, where N_out has shape (nfreq, nseg), without the postpadding. There, the transform gets nan."""
+        """One block, where N_out has shape (nfreq, nvbin), without the postpadding. There, the transform gets nan."""
         import cupy as cp
 
-        padding = cp.full((N_out.shape[0], self.arrays[1].shape[2] - self.nseg), cp.nan, dtype=cp.float32)
+        padding = cp.full((N_out.shape[0], self.arrays[1].shape[2] - self.nvbin), cp.nan, dtype=cp.float32)
         self.source.values['N_out'] = cp.concatenate([cp.asarray(N_out, dtype=cp.float32), padding], axis=1)
         (self.ctx.iblock, self.ctx.is_prelude) = (iblock, is_prelude)
         self.ctx.poison_for_test()
@@ -156,7 +156,7 @@ def _test_against_loops(rng):
     t = stream.weights
     (nfreq, nsteps, trees) = (t.nfreq, t.nsteps, t.map.response.plan.trees)
 
-    # The noise jumps between 6 spectra. In addition, it changes from one 32-sample segment to the next. Or it is
+    # The noise jumps between 6 spectra. In addition, it changes from one vbin (32 samples) to the next. Or it is
     # constant.
     longest = max(int(x.max()) for x in t.first_step)
     nblocks = -(-longest // nsteps) + int(rng.integers(1, 5))                # in the last block, all sweeps are filled
@@ -220,10 +220,10 @@ def _test_against_loops(rng):
 ####################################   2. exact variances   ####################################
 
 
-def _exact_response(t, itree, dc, n, p, t_out, nseg):
-    """The squared response of one output to its input noise, per channel and segment.
+def _exact_response(t, itree, dc, n, p, t_out, nvbin):
+    """The squared response of one output to its input noise, per channel and vbin.
 
-    The squared response is summed over segments of 32 samples: a cupy array R[F, s] with 0 <= s < nseg.
+    The squared response is summed over vbins of 32 samples: a cupy array R[F, s] with 0 <= s < nvbin.
 
     If the input is independent noise with variance v[F,s], then the variance of the output is sum(R * v). The output
     is that of kernel p in the middle of DM cell dc, at the time 't_out', in samples from the start of block 0 (a
@@ -254,7 +254,7 @@ def _exact_response(t, itree, dc, n, p, t_out, nseg):
     # The response to the dedisperser's input, L[F,T], where T is a sample of the tree.
     h = PfVarianceConvolver.peak_finding_kernels(int(tree.primary_tree.max_width))[p]
     w = r.w[r.flo[n]:r.fhi[n]].tocoo()
-    L = np.zeros((r.nfreq, nseg * 32 // ds))
+    L = np.zeros((r.nfreq, nvbin * 32 // ds))
     for (i, x) in enumerate(h):
         np.add.at(L, (w.col, t_out // ds - lag[w.row] - i), x * w.data * 2.0**(-r.c[n]/2))
     L = cp.asarray(L)
@@ -262,8 +262,8 @@ def _exact_response(t, itree, dc, n, p, t_out, nseg):
     # The detrender's output in each block is a symmetric projection of its window.
     psi = cp.asarray(np.linalg.qr(basis_matrix(Nw, Nw // Nh))[0])
     phi = cp.asarray(r.phi_hat)
-    R = cp.zeros((r.nfreq, nseg * 32 + 2*Nw))                              # starts Nw samples before block 0
-    for b in range(nseg * 32 // Nu):
+    R = cp.zeros((r.nfreq, nvbin * 32 + 2*Nw))                              # starts Nw samples before block 0
+    for b in range(nvbin * 32 // Nu):
         block = L[:, b*Nu//ds : (b+1)*Nu//ds]
         if block.any():
             x = cp.zeros((r.nfreq, Nw))
@@ -271,7 +271,7 @@ def _exact_response(t, itree, dc, n, p, t_out, nseg):
             x -= (x @ psi) @ psi.T
             x -= phi @ (phi.T @ x)
             R[:, Nw + b*Nu - Nh : 2*Nw + b*Nu - Nh] += x
-    return cp.sum(R[:, Nw : Nw + nseg*32].reshape(r.nfreq, nseg, 32)**2, axis=2)
+    return cp.sum(R[:, Nw : Nw + nvbin*32].reshape(r.nfreq, nvbin, 32)**2, axis=2)
 
 
 def _test_exact(rng):
@@ -311,14 +311,14 @@ def _test_exact(rng):
     # N_out: constant until an event near the crossing, in which all channels, or half of them, are masked for 1 to 4
     # seconds. N_out is the product of two running averages, with a time constant of 8 seconds.
     dt = 0.98304e-3
-    nseg = nblocks * 128
-    seg = 32 * np.arange(nseg)
+    nvbin = nblocks * 128
+    t_vbin = 32 * np.arange(nvbin)
     t_event = t_cross + rng.uniform(-0.5, 0.5) * t_sweep + rng.uniform(-6.0, 1.0) / dt
     if outside:
         t_event = t_cross + 0.5 * t_sweep + rng.uniform(0, 0.5) / dt       # just after the crossing
-    masked = (seg >= t_event) & (seg < t_event + rng.uniform(1.0, 4.0) / dt)
-    average = np.ones(nseg)
-    for s in range(1, nseg):
+    masked = (t_vbin >= t_event) & (t_vbin < t_event + rng.uniform(1.0, 4.0) / dt)
+    average = np.ones(nvbin)
+    for s in range(1, nvbin):
         average[s] = average[s-1] + (1 - np.exp(-32 * dt / 8.0)) * ((not masked[s]) - average[s-1])
     v0 = _random_noise(rng, nfreq, 1)[:, 0]
     if outside:
@@ -336,8 +336,8 @@ def _test_exact(rng):
     predicted = weight**-2.0 / t.map.variances(itree, constant)[dc, n, p, 0]
 
     # The same ratio of exact variances, averaged over 4 times in the step.
-    R = sum(_exact_response(t, itree, dc, n, p, 512*step + i, nseg) for i in (64, 192, 320, 448))
-    exact = float(cp.sum(R * cp.asarray(N_out)) / cp.sum(R @ cp.ones(nseg) * cp.asarray(v0)))
+    R = sum(_exact_response(t, itree, dc, n, p, 512*step + i, nvbin) for i in (64, 192, 320, 448))
+    exact = float(cp.sum(R * cp.asarray(N_out)) / cp.sum(R @ cp.ones(nvbin) * cp.asarray(v0)))
     err = exact / predicted - 1
     ret = (f'exact variance: tree {itree}, DM cell {dc}, {"weak " if outside else ""}subband {n}, kernel {p}, sweep'
            f' {t_sweep*dt:.1f} s, N_out drops to {average.min()**2:.2f}: the variance drops to {exact:.3f}, error {100*err:.2f}%')

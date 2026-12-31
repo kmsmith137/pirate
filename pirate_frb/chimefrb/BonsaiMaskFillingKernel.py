@@ -52,9 +52,9 @@ class BonsaiMaskFillingKernelInjections:
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
         V, W : cupy.ndarray or None, optional
-            Outputs (both, or neither): the history of the state's V and W. Shape ``(nfreq, nblocks)``,
-            float32, fully contiguous, with ``nblocks >= nt//32``. Element ``[f,s]`` is the value after
-            the 32-sample block ``s``, i.e. the one that block's output was computed with. For ``s >=
+            Outputs (both, or neither): the history of the state's V and W. Shape ``(nfreq, nvbin)``,
+            float32, fully contiguous, with ``nvbin >= nt//32``. Element ``[f,s]`` is the value after
+            vbin ``s`` (32 samples), i.e. the one that this vbin's output was computed with. For ``s >=
             nt//32`` it is the final value.
         """
         import cupy as cp
@@ -95,8 +95,8 @@ class BonsaiMaskFillingKernelInjections:
         seed : int
             64 bits. Selects random numbers.
         """
-        dt_block = 32 * dt_sample
+        dt_vbin = 32 * dt_sample
         variance_estimation_timescale = variance_timescale**(2/3) * dt_sample**(1/3)
-        var_weight = dt_block / variance_estimation_timescale
-        w_clamp = dt_block / reweighting_timescale
+        var_weight = dt_vbin / variance_estimation_timescale
+        w_clamp = dt_vbin / reweighting_timescale
         return cls(nfreq, nfreq_coarse, nt, var_weight, w_clamp, seed)

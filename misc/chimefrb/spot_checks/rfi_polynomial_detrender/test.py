@@ -4,7 +4,7 @@
 Compares pirate_frb.chimefrb.ReferencePolynomialDetrender -- and GpuPolynomialDetrender,
 when it is built and cupy is available, on weights 0 and 1, which its RFI mask can express --
 against rf_kernels::polynomial_detrender, at the production configuration (degree 4, epsilon
-0.01, 1024-sample chunks, along time) and on a sweep of degrees along both axes.
+0.01, 1024-sample windows, along time) and on a sweep of degrees along both axes.
 
 WHY THIS TEST MATTERS MORE THAN MOST. The transform's main effect on the data stream is
 its conditioning GATE: rows whose Cholesky pivots fall below epsilon have all their
@@ -13,7 +13,7 @@ its own unit test only checks that rows with fewer than polydeg+1 weighted sampl
 masked -- and the old python transform has no gate at all. So the reference's gate is
 its first transcription, and this is the one place it is checked against the old
 binary. The rows below are built to straddle it: contiguous dead runs of 30-90% of the
-chunk, which at degree 4 cross the threshold at about half the chunk.
+window, which at degree 4 cross the threshold at about half the window.
 
 WHAT "AGREE" MEANS. The gate decision is bracketed, not compared: a row the float64
 reference puts more than GATE_BAND (2%) from the threshold must land on that side in the
@@ -48,9 +48,9 @@ from pirate_frb.chimefrb.utils import make_placeholder_plan, pack_rfi_mask, unpa
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 137
 
-# (axis, polydeg, epsilon, nt_chunk, F, T, weight kind). Along time nfreq is a spectator
-# (rows are independent), so the production configuration is represented at full chunk
-# length with a few dozen rows; the degree sweep uses shorter chunks. Along frequency the
+# (axis, polydeg, epsilon, nt_window, F, T, weight kind). Along time nfreq is a spectator
+# (rows are independent), so the production configuration is represented at full window
+# length with a few dozen rows; the degree sweep uses shorter windows. Along frequency the
 # rows are time samples and F is the fit length. 'mix' draws every pattern of
 # test_polynomial_detrender.weight_row(); the production rows pin their own kind but are
 # given dead runs too, since that is what the chain produces. The GPU runs only on the 'binary'
@@ -65,7 +65,7 @@ CONFIGS = ([('time', 4, EPSILON, 1024, 64, 2048, 'counts'),
 
 # See "what agree means". Both relative to each row's max |fit|, and per axis. MEASURED
 # (seed 137): along time, weighted samples differ from the float64 reference by at most
-# 5.4e-5 at the production configuration and at every degree 0..8 (nt_chunk 256), and
+# 5.4e-5 at the production configuration and at every degree 0..8 (nt_window 256), and
 # extrapolated (zero-weight) samples by up to 6e-3 at production and 1.4e-2 at degree 7.
 # Along frequency, where the old kernel sums the 512 channels sequentially in float32,
 # weighted samples differ by up to 2.9e-4 (degree 4) and 1.1e-3 (degree 8), and
@@ -179,14 +179,14 @@ def main():
 
     rng = np.random.default_rng(SEED)
 
-    for (axis, polydeg, epsilon, nt_chunk, F, T, kind) in CONFIGS:
-        ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_chunk, axis)
+    for (axis, polydeg, epsilon, nt_window, F, T, kind) in CONFIGS:
+        ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_window, axis)
         x = make_input(rng, ref, F, T, kind)
-        t.note("axis=%s polydeg=%d epsilon=%g nt_chunk=%d (F, T)=(%d, %d) weights=%s, seed %d"
-               % (axis, polydeg, epsilon, nt_chunk, F, T, kind or 'mix', SEED))
+        t.note("axis=%s polydeg=%d epsilon=%g nt_window=%d (F, T)=(%d, %d) weights=%s, seed %d"
+               % (axis, polydeg, epsilon, nt_window, F, T, kind or 'mix', SEED))
 
         old = harness.run_driver(HERE, x, params={"polydeg": polydeg, "epsilon": epsilon,
-                                                  "axis": AXIS_INT[axis], "nt_chunk": nt_chunk},
+                                                  "axis": AXIS_INT[axis], "nt_chunk": nt_window},
                                  dtype=np.float32)
 
         model = ref.fit(x[0][None], x[1][None])
@@ -196,7 +196,7 @@ def main():
         if (gpu is not None) and (axis == 'time') and np.all((x[1] == 0) | (x[1] == 1)):
             (cp, Gpu) = gpu
             params = PipelineTransformParams(nt_unpadded=T, nt_postpadding=0)
-            det = Gpu(params, polydeg, epsilon, nt_chunk)
+            det = Gpu(params, polydeg, epsilon, nt_window)
             gi = cp.asarray(x[0][None])
             gm = cp.asarray(pack_rfi_mask(x[1][None] > 0))
             ctx = PipelineContext(det, make_placeholder_plan(1, F, F, T))

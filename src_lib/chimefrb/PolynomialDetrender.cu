@@ -62,10 +62,10 @@ __device__ __forceinline__ void legendre_eval(float z, float P[N])
 //
 // The kernels.
 //
-// A "row" of the intensity is nt_chunk consecutive samples of one channel, and a row of the RFI
+// A "row" of the intensity is nt_window consecutive samples of one channel, and a row of the RFI
 // mask (rfi_mask.hpp) is the same for one mask channel. Each row of the mask applies to
 // r = nfreq/nfreq_coarse rows of the intensity. Each row of the intensity is fit independently, by least squares: with P_a the
-// Legendre polynomials on the grid z_t = (2t+1-n)/n, n = nt_chunk, and 0 <= a < N = polydeg+1,
+// Legendre polynomials on the grid z_t = (2t+1-n)/n, n = nt_window, and 0 <= a < N = polydeg+1,
 // solve A c = v, where the sums run over the good samples,
 //
 //     A_ab = sum_t P_a(z_t) P_b(z_t)        v_a = sum_t d_t P_a(z_t),
@@ -87,7 +87,7 @@ __device__ __forceinline__ void legendre_eval(float z, float P[N])
 //
 // In both kernels, the block is (32, W), and lane l of a warp has the sample pairs t = 2l + 64k and
 // 2l + 1 + 64k, where 0 <= k < n/64. So the fit kernel loads and stores the intensity as float2,
-// where each instruction covers two whole 128-byte cache lines. This is why nt_chunk must be a
+// where each instruction covers two whole 128-byte cache lines. This is why nt_window must be a
 // multiple of 64. (64-bit loads are about 13% faster than 32-bit at the full-band production
 // shape, and 128-bit would gain little more on an L40S.)
 //
@@ -246,7 +246,7 @@ poly_gate_kernel(uint *rfi_mask, float *records, long nrows, int n, float inv_n,
 template<int N>
 __global__ void __launch_bounds__(32 * MAX_WARPS)
 poly_fit_kernel(float *intensity, const uint *rfi_mask, const float *records,
-                long nrows, long nchunk, long r, int n, float inv_n)
+                long nrows, long nwindow, long r, int n, float inv_n)
 {
     constexpr int NA = tri(N,0);
 
@@ -257,11 +257,11 @@ poly_fit_kernel(float *intensity, const uint *rfi_mask, const float *records,
 
     const int lane = threadIdx.x;
 
-    // The row of the mask. The intensity has shape (nbeams*nfreq, nchunk, n), and the mask has
-    // shape (nbeams*nfreq_coarse, nchunk, n/32). Since nfreq = r*nfreq_coarse, dividing the combined
+    // The row of the mask. The intensity has shape (nbeams*nfreq, nwindow, n), and the mask has
+    // shape (nbeams*nfreq_coarse, nwindow, n/32). Since nfreq = r*nfreq_coarse, dividing the combined
     // (beam, channel) index by r gives the combined (beam, mask channel) index.
-    const long bf = row / nchunk;
-    const long mask_row = (bf / r) * nchunk + (row - bf*nchunk);
+    const long bf = row / nwindow;
+    const long mask_row = (bf / r) * nwindow + (row - bf*nwindow);
 
     // Apply per-warp (= per-row) pointer offsets.
     //   before: shapes (nrows, n), (nrows/r, n/32) and (nrows/r, factor_record_size(N)), contiguous
@@ -383,14 +383,14 @@ static double _checked_epsilon(double epsilon)
 }
 
 
-static long _checked_nt_chunk(long nt_chunk)
+static long _checked_nt_window(long nt_window)
 {
-    if ((nt_chunk <= 0) || (nt_chunk % 64 != 0)) {
+    if ((nt_window <= 0) || (nt_window % 64 != 0)) {
         stringstream ss;
-        ss << "GpuPolynomialDetrender: nt_chunk=" << nt_chunk << " must be a positive multiple of 64";
+        ss << "GpuPolynomialDetrender: nt_window=" << nt_window << " must be a positive multiple of 64";
         throw runtime_error(ss.str());
     }
-    return nt_chunk;
+    return nt_window;
 }
 
 
@@ -406,16 +406,16 @@ static long _checked_warps(long warps_per_block)
 }
 
 
-// Returns 'params', after checking the time geometry and nt_chunk: the base class is initialized before 'nt_chunk' is.
-static const PipelineTransform::Params &_checked_params(const PipelineTransform::Params &params, long nt_chunk)
+// Returns 'params', after checking the time geometry and nt_window: the base class is initialized before 'nt_window' is.
+static const PipelineTransform::Params &_checked_params(const PipelineTransform::Params &params, long nt_window)
 {
     const long nt_unpadded = params.nt_unpadded, nt_postpadding = params.nt_postpadding;
     const long nt_padded = PipelineTransform::checked_nt_padded("GpuPolynomialDetrender", nt_unpadded, nt_postpadding);
-    _checked_nt_chunk(nt_chunk);
-    if (nt_padded % nt_chunk != 0) {
+    _checked_nt_window(nt_window);
+    if (nt_padded % nt_window != 0) {
         stringstream ss;
         ss << "GpuPolynomialDetrender: nt_padded=" << nt_padded << " (nt_unpadded=" << nt_unpadded
-           << ", nt_postpadding=" << nt_postpadding << ") must be a multiple of nt_chunk=" << nt_chunk;
+           << ", nt_postpadding=" << nt_postpadding << ") must be a multiple of nt_window=" << nt_window;
         throw runtime_error(ss.str());
     }
     return params;
@@ -423,11 +423,11 @@ static const PipelineTransform::Params &_checked_params(const PipelineTransform:
 
 
 GpuPolynomialDetrender::GpuPolynomialDetrender(const Params &params_, long polydeg_, double epsilon_,
-                                               long nt_chunk_, long warps_per_block_) :
-    PipelineTransform("GpuPolynomialDetrender", _checked_params(params_, nt_chunk_)),
+                                               long nt_window_, long warps_per_block_) :
+    PipelineTransform("GpuPolynomialDetrender", _checked_params(params_, nt_window_)),
     polydeg(_checked_polydeg(polydeg_)),
     epsilon(_checked_epsilon(epsilon_)),
-    nt_chunk(_checked_nt_chunk(nt_chunk_)),
+    nt_window(_checked_nt_window(nt_window_)),
     warps_per_block(_checked_warps(warps_per_block_))
 { }
 
@@ -435,12 +435,12 @@ GpuPolynomialDetrender::GpuPolynomialDetrender(const Params &params_, long polyd
 void GpuPolynomialDetrender::initialize_checked(PipelineContext &ctx)
 {
     // One factor record per row of the mask (see poly_gate_kernel).
-    pa_records = add_scratch<float> (ctx, "records", {nbeams, nfreq_coarse, nt_padded / nt_chunk, factor_record_size(int(polydeg) + 1)});
+    pa_records = add_scratch<float> (ctx, "records", {nbeams, nfreq_coarse, nt_padded / nt_window, factor_record_size(int(polydeg) + 1)});
 }
 
 
 template<int N>
-static void _launch(float *intensity, uint *rfi_mask, float *records, long nrows, long nchunk, long r,
+static void _launch(float *intensity, uint *rfi_mask, float *records, long nrows, long nwindow, long r,
                     long n, double epsilon, long W, cudaStream_t stream)
 {
     const long nrows_rfi = nrows / r;
@@ -452,7 +452,7 @@ static void _launch(float *intensity, uint *rfi_mask, float *records, long nrows
     CUDA_PEEK("poly_gate_kernel");
 
     poly_fit_kernel<N> <<< int((nrows + W - 1) / W), nthreads, 0, stream >>>
-        (intensity, rfi_mask, records, nrows, nchunk, r, int(n), inv_n);
+        (intensity, rfi_mask, records, nrows, nwindow, r, int(n), inv_n);
     CUDA_PEEK("poly_fit_kernel");
 }
 
@@ -464,8 +464,8 @@ void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint>
     // of a larger array is not, and would fault inside the kernel rather than here.
     xassert((reinterpret_cast<uintptr_t>(intensity.data) & 7) == 0);
 
-    const long nchunk = nt_padded / nt_chunk;
-    const long nrows = nbeams * nfreq * nchunk;
+    const long nwindow = nt_padded / nt_window;
+    const long nrows = nbeams * nfreq * nwindow;
     xassert_lt((nrows + warps_per_block - 1) / warps_per_block, (1L << 31));
 
     const long r = nfreq / nfreq_coarse;
@@ -473,19 +473,19 @@ void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint>
     float *ip = intensity.data;
     uint *mp = rfi_mask.data;
     float *rp = ctx[pa_records].data;
-    const long n = nt_chunk;
+    const long n = nt_window;
     const long W = warps_per_block;
 
     switch (polydeg) {
-        case 0: _launch<1> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
-        case 1: _launch<2> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
-        case 2: _launch<3> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
-        case 3: _launch<4> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
-        case 4: _launch<5> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
-        case 5: _launch<6> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
-        case 6: _launch<7> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
-        case 7: _launch<8> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
-        case 8: _launch<9> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
+        case 0: _launch<1> (ip, mp, rp, nrows, nwindow, r, n, epsilon, W, stream); break;
+        case 1: _launch<2> (ip, mp, rp, nrows, nwindow, r, n, epsilon, W, stream); break;
+        case 2: _launch<3> (ip, mp, rp, nrows, nwindow, r, n, epsilon, W, stream); break;
+        case 3: _launch<4> (ip, mp, rp, nrows, nwindow, r, n, epsilon, W, stream); break;
+        case 4: _launch<5> (ip, mp, rp, nrows, nwindow, r, n, epsilon, W, stream); break;
+        case 5: _launch<6> (ip, mp, rp, nrows, nwindow, r, n, epsilon, W, stream); break;
+        case 6: _launch<7> (ip, mp, rp, nrows, nwindow, r, n, epsilon, W, stream); break;
+        case 7: _launch<8> (ip, mp, rp, nrows, nwindow, r, n, epsilon, W, stream); break;
+        case 8: _launch<9> (ip, mp, rp, nrows, nwindow, r, n, epsilon, W, stream); break;
         default:
             throw logic_error("GpuPolynomialDetrender::launch_checked(): polydeg out of range (constructor should have caught this)");
     }
@@ -497,16 +497,16 @@ void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint>
 
 void GpuPolynomialDetrender::time_selected()
 {
-    // The production configuration (polydeg 4, epsilon 0.01, nt_chunk 1024) at the two
+    // The production configuration (polydeg 4, epsilon 0.01, nt_window 1024) at the two
     // channel counts the old chain runs it at: the 16x-downsampled sub-pipelines and the
-    // full band. The mask has 1024 channels in both. 8 beams and one chunk per launch, as the
+    // full band. The mask has 1024 channels in both. 8 beams and 1024 samples per launch, as the
     // other chimefrb timing functions use.
     struct TimingConfig { long nfreq; const char *what; };
     const vector<TimingConfig> configs = {
         { 1024,  "sub-pipeline instances (16x downsampled)" },
         { 16384, "top-level instance (full resolution)" },
     };
-    const long M = 8, T = 1024, nt_chunk = 1024, polydeg = 4, nfreq_coarse = 1024;
+    const long M = 8, T = 1024, nt_window = 1024, polydeg = 4, nfreq_coarse = 1024;
     const double epsilon = 0.01;
     const vector<long> warp_counts = { 4, 8, 16 };
     const int niter = 20;
@@ -529,7 +529,7 @@ void GpuPolynomialDetrender::time_selected()
         const double nbytes = 8.0 * double(M) * double(c.nfreq) * double(T);
 
         cout << "\nGpuPolynomialDetrender::time_selected()\n"
-             << "    polydeg = " << polydeg << ", epsilon = " << epsilon << ", nt_chunk = " << nt_chunk
+             << "    polydeg = " << polydeg << ", epsilon = " << epsilon << ", nt_window = " << nt_window
              << ":  " << c.what << "\n"
              << "    (M, nfreq, nfreq_coarse, T) = (" << M << ", " << c.nfreq << ", " << nfreq_coarse << ", " << T << ")"
              << ", global memory traffic per launch = " << (nbytes / 1.0e9) << " GB"
@@ -538,7 +538,7 @@ void GpuPolynomialDetrender::time_selected()
 
         for (long W: warp_counts) {
             GpuPolynomialDetrender det(Params::make_for_timing(T, /*nt_postpadding=*/0), polydeg, epsilon,
-                                       nt_chunk, W);
+                                       nt_window, W);
             PipelineContext ctx(det, make_plan_for_timing(M, c.nfreq, nfreq_coarse, T));
             ctx.allocate();
 

@@ -10,8 +10,8 @@ namespace chimefrb {
 #endif
 
 
-// CautiousVarianceEstimator: estimates the noise variance V of every channel, every 32 samples, for a later transform that detrends
-// the data. It creates the global 'V', and does NOT change the intensity or the RFI mask.
+// CautiousVarianceEstimator: estimates the noise variance V of every channel in every vbin (32 samples in time), for a later
+// transform that detrends the data. It creates the global 'V', and does NOT change the intensity or the RFI mask.
 //
 // The python docstring (in src_pybind11/pirate_pybind11_chimefrb.cpp) describes the class. JointFitTransform has what is not
 // specific to it. The numpy reference pirate_frb.chimefrb.ReferenceCautiousVarianceEstimator defines the operation.
@@ -30,7 +30,7 @@ struct CautiousVarianceEstimator : public JointFitTransform
     const double variance_correction;
 
     // Known after initialize().
-    double var_weight = 0.0;      // rate of the running mean, per segment: see BonsaiMaskFiller
+    double var_weight = 0.0;      // rate of the running mean, per vbin: see BonsaiMaskFiller
 
     PipelineArray<float> pa_state;          // pstate, (nbeams, 2, nfreq): V and its denominator D at the end of the unpadded block
     PipelineArray<float> pa_V;              // global, (nbeams, nfreq, nt_padded/32)

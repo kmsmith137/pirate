@@ -27,7 +27,7 @@ transforms:
 - class_name: GpuPolynomialDetrender
   polydeg: 4                            # degree of the polynomial
   epsilon: 0.01                         # where the good samples barely constrain the fit, all 1024 samples are masked
-  nt_chunk: 1024                        # samples that are fitted together
+  nt_window: 1024                       # samples that are fitted together
   axis: time
 - class_name: GpuSplineDetrender
   nbins: 6                              # intervals of the spline

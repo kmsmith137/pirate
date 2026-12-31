@@ -413,20 +413,6 @@ class GpuWrmsKernelInjections:
 # interface those methods follow. GpuBadChannelMask also wraps its constructor, to normalize the MHz ranges.
 
 
-def _refuse_clipper_nt_chunk(cls, d):
-    """Raise ValueError if a clipper's yaml dict has the key 'nt_chunk'.
-
-    A clipper's yaml form has no 'nt_chunk': its chunk is the whole block it is given. A
-    file that carries the key gets a message saying what to do, where check_yaml_keys() would
-    only say "unexpected key"."""
-    if isinstance(d, dict) and ('nt_chunk' in d):
-        raise ValueError(f"{cls.__name__}.from_yaml_dict: got the key 'nt_chunk', which a clipper does"
-                         f" not take: its statistics cover the whole block it is given (nt_padded"
-                         f" samples), and the block length is the file's root key 'nt_unpadded'. Delete"
-                         f" the key from every clipper, and put 'nt_unpadded: <the clippers' nt_chunk>'"
-                         f" at the root of the file if it is not there")
-
-
 # The yaml keys of GpuBadChannelMask, which are also its constructor's argument names after
 # 'params'.
 BADCHANNEL_MASK_YAML_KEYS = ('mask_ranges',)
@@ -509,10 +495,7 @@ class GpuIntensityClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
-
-        Raises an exception on an ``nt_chunk`` key, with a message."""
-        _refuse_clipper_nt_chunk(cls, d)
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
         cls.check_yaml_keys(d, INTENSITY_CLIPPER_YAML_KEYS)
         return cls(params, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['niter'], d['iter_sigma'], d['two_pass'])
@@ -541,10 +524,7 @@ class GpuStdDevClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
-
-        Raises an exception on an ``nt_chunk`` key, with a message."""
-        _refuse_clipper_nt_chunk(cls, d)
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
         cls.check_yaml_keys(d, STD_DEV_CLIPPER_YAML_KEYS)
         return cls(params, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['two_pass'])
@@ -554,7 +534,7 @@ class GpuStdDevClipperInjections:
 # The yaml keys of GpuPolynomialDetrender: its constructor's argument names after
 # 'params', plus 'axis', which must be 'time' (the only axis
 # this class implements; ReferencePolynomialDetrender also does 'freq').
-POLYNOMIAL_DETRENDER_YAML_KEYS = ('polydeg', 'epsilon', 'nt_chunk', 'axis')
+POLYNOMIAL_DETRENDER_YAML_KEYS = ('polydeg', 'epsilon', 'nt_window', 'axis')
 
 
 @ksgpu.inject_methods(GpuPolynomialDetrender)
@@ -566,9 +546,9 @@ class GpuPolynomialDetrenderInjections:
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``).
 
-        It has the class name, ``polydeg``, ``epsilon``, ``nt_chunk``, and ``axis: time``."""
+        It has the class name, ``polydeg``, ``epsilon``, ``nt_window``, and ``axis: time``."""
         return {'class_name': 'GpuPolynomialDetrender', 'polydeg': int(self.polydeg),
-                'epsilon': float(self.epsilon), 'nt_chunk': int(self.nt_chunk), 'axis': 'time'}
+                'epsilon': float(self.epsilon), 'nt_window': int(self.nt_window), 'axis': 'time'}
 
     @classmethod
     def from_yaml_dict(cls, d, params):
@@ -577,7 +557,7 @@ class GpuPolynomialDetrenderInjections:
         if d['axis'] != 'time':
             raise ValueError(f"GpuPolynomialDetrender.from_yaml_dict: axis={d['axis']!r}, but this class"
                              f" implements axis 'time' only (ReferencePolynomialDetrender also does 'freq')")
-        return cls(params, d['polydeg'], d['epsilon'], d['nt_chunk'])
+        return cls(params, d['polydeg'], d['epsilon'], d['nt_window'])
 
 
 

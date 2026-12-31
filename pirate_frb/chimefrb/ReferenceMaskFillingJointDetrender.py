@@ -5,14 +5,14 @@ Also :func:`noise_model`, which :class:`ReferenceCautiousDetrender` uses, too. T
 
 import numpy as np
 
-from .ReferenceBonsaiMaskFillingKernel import BLOCK, ReferenceBonsaiMaskFillingKernel
+from .ReferenceBonsaiMaskFillingKernel import VBIN, ReferenceBonsaiMaskFillingKernel
 from .ReferenceJointSplineFit import ReferenceJointFitTransform, joint_detrend
 
 
 def noise_model(V, V_end, variance_floor):
     """The noise model of the fit that comes before a mask fill, ``(vbar, w2, amplitude)``.
 
-    ``V`` is the noise variance of every channel and segment, and ``V_end`` (nfreq,) its values at the end of the unpadded block. 0
+    ``V`` is the noise variance of every channel and vbin (32 samples in time), and ``V_end`` (nfreq,) its values at the end of the unpadded block. 0
     means that there is no estimate. ``vbar`` is the lower median of the positive values in ``V_end``. The fit works with the
     variance ``Nhat = max(V, variance_floor * vbar)``, or ``Nhat = vbar`` where V = 0. The other two have the shape of V:
 
@@ -45,30 +45,30 @@ class ReferenceMaskFillingJointDetrender(ReferenceJointFitTransform):
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, var_weight, w_clamp, variance_floor, joint_fit=joint_detrend):
         """Create a ReferenceMaskFillingJointDetrender.
 
-        ``var_weight`` and ``w_clamp`` are the estimator's rates per segment (BonsaiMaskFiller has the formulas from the timescales);
+        ``var_weight`` and ``w_clamp`` are the estimator's rates per vbin (BonsaiMaskFiller has the formulas from the timescales);
         ``variance_floor`` is in (0, 1]. The other arguments are those of the base class."""
         super().__init__(nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, joint_fit)
         if not (0 < variance_floor <= 1):
             raise ValueError(f'ReferenceMaskFillingJointDetrender: expected 0 < variance_floor <= 1, got {variance_floor}')
         self.variance_floor = variance_floor
         # Only its running estimates are used: its fill, and so its seed, do not matter.
-        self.estimator = ReferenceBonsaiMaskFillingKernel(nfreq, BLOCK, var_weight, w_clamp, 0.5, seed=0)
+        self.estimator = ReferenceBonsaiMaskFillingKernel(nfreq, VBIN, var_weight, w_clamp, 0.5, seed=0)
 
     def initial_pstate(self):
-        look = np.zeros((self.nfreq, self.nseg_look))
+        look = np.zeros((self.nfreq, self.nvbin_look))
         return dict(super().initial_pstate(), V=look, W=look, state=np.zeros((3, self.nfreq)))
 
     def estimate(self, w, pstate):
         """Bonsai's estimator over the unpadded block, for the data and the mask of the window ``w``.
 
-        Returns (V, W, new_state), V and W per segment of the window: the lookback's from pstate, then the
-        running values, then the final ones over the postpadding. A segment whose mean square
+        Returns (V, W, new_state), V and W per vbin of the window: the lookback's from pstate, then the
+        running values, then the final ones over the postpadding. A vbin whose mean square
         overflows float32 counts as masked."""
-        (h, U) = (self.nseg_look, self.nseg_unpadded)
-        (V, W) = (np.empty((self.nfreq, self.nseg_window)) for _ in range(2))
+        (h, U) = (self.nvbin_look, self.nvbin_unpadded)
+        (V, W) = (np.empty((self.nfreq, self.nvbin_window)) for _ in range(2))
         (V[:, :h], W[:, :h], state) = (pstate['V'], pstate['W'], pstate['state'])
         for s in range(h, h + U):
-            t = slice(s*BLOCK, (s+1)*BLOCK)
+            t = slice(s*VBIN, (s+1)*VBIN)
             with np.errstate(over='ignore'):
                 finite = np.isfinite((w.data[:, t]**2).sum(axis=1).astype(np.float32))
             good = w.mask[:, t] & finite[:, None]
@@ -98,6 +98,6 @@ class ReferenceMaskFillingJointDetrender(ReferenceJointFitTransform):
         w.fit_sequential(W)
         w.write(scale=W)
 
-        (h, look) = (self.nseg_look, slice(self.nseg_unpadded, self.nseg_unpadded + self.nseg_look))
+        (h, look) = (self.nvbin_look, slice(self.nvbin_unpadded, self.nvbin_unpadded + self.nvbin_look))
         created = dict(V=V[:, h:], W=W[:, h:], floored=np.sum((state[0] > 0) & (state[0] < self.variance_floor * vbar)))
         return (created, dict(V=V[:, look], W=W[:, look], state=state))

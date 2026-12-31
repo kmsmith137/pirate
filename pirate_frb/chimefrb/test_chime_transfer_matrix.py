@@ -55,12 +55,12 @@ NSIGMA = 6.0
 CEILING = 0.05
 SIGMA_TARGET = CEILING / 7
 
-# Batch means. Each block is longer than the longest sweep, so that blocks are nearly
-# independent (MEASURED: the correlation of consecutive blocks is consistent with zero, and
-# merging blocks four at a time leaves sigma unchanged). 128 blocks make the estimated sigma
-# good to about 6%, so that the tails are close to Gaussian (Student's t at 127 degrees of
-# freedom).
-NBLOCKS = 128
+# Batch means: the mean squares are averaged over groups of consecutive chunks ("batches"). Each
+# batch is longer than the longest sweep, so that batches are nearly independent (MEASURED: the
+# correlation of consecutive batches is consistent with zero, and merging batches four at a time
+# leaves sigma unchanged). 128 batches make the estimated sigma good to about 6%, so that the
+# tails are close to Gaussian (Student's t at 127 degrees of freedom).
+NBATCHES = 128
 
 # Upper bound on the chunks of one run (startup included). Each chunk costs about 0.3 ms on the
 # GPU at these sizes, and a draw that needs more is redrawn (see _draw_config()).
@@ -111,7 +111,7 @@ def _draw_config():
     300 draws: some tree has subbands in 78%, several primary trees in 45%, early triggers in
     32%. (The config is drawn by DedispersionConfig.make_random(), from the C++ RNG.)
 
-    Returns (config, geom, pipe, block_chunks, settle_chunks). A draw whose run would exceed
+    Returns (config, geom, pipe, batch_chunks, settle_chunks). A draw whose run would exceed
     MAX_CHUNKS, or that the GPU pipeline refuses, is redrawn whole.
     """
     from ..varmap.brute_force import _SweepGeometry, _GpuPipeline
@@ -125,15 +125,15 @@ def _draw_config():
         except RuntimeError:
             continue
 
-        # Each block is longer than the longest sweep (geom.ndata_chunks covers it), and long
-        # enough that NBLOCKS of them reach _samples_needed().
+        # Each batch is longer than the longest sweep (geom.ndata_chunks covers it), and long
+        # enough that NBATCHES of them reach _samples_needed().
         nt_in = geom.nt_in
-        block_chunks = max(geom.ndata_chunks + 1, int(np.ceil(_samples_needed(geom) / (NBLOCKS * nt_in))))
+        batch_chunks = max(geom.ndata_chunks + 1, int(np.ceil(_samples_needed(geom) / (NBATCHES * nt_in))))
         settle_chunks = _settle_chunks(geom)
 
-        if settle_chunks + NBLOCKS * block_chunks <= MAX_CHUNKS:
+        if settle_chunks + NBATCHES * batch_chunks <= MAX_CHUNKS:
             pipe.allocate()
-            return (config, geom, pipe, block_chunks, settle_chunks)
+            return (config, geom, pipe, batch_chunks, settle_chunks)
 
     raise RuntimeError('test_chime_transfer_matrix: no affordable config in 100 draws')
 
@@ -207,11 +207,11 @@ def _draw_variances(rng, config, geom, ctm):
 ####################################   running the noise   ####################################
 
 
-def _run_noise(rng, geom, pipe, ctm, V, block_chunks, settle_chunks):
-    """Feed Gaussian noise through the pipeline, and return each block's m.
+def _run_noise(rng, geom, pipe, ctm, V, batch_chunks, settle_chunks):
+    """Feed Gaussian noise through the pipeline, and return each batch's m.
 
-    Returns a list over trees of arrays of shape (NBLOCKS, nbins, N, P). Also checks, once per
-    block, that the numpy and cupy reductions of the same accumulator agree (check 3).
+    Returns a list over trees of arrays of shape (NBATCHES, nbins, N, P). Also checks, once per
+    batch, that the numpy and cupy reductions of the same accumulator agree (check 3).
     """
     import cupy as cp
 
@@ -234,13 +234,13 @@ def _run_noise(rng, geom, pipe, ctm, V, block_chunks, settle_chunks):
     m = [[] for _ in range(geom.ntrees)]
     ichunk = settle_chunks
 
-    for _ in range(NBLOCKS):
-        for _ in range(block_chunks):
+    for _ in range(NBATCHES):
+        for _ in range(batch_chunks):
             run_chunk(ichunk)
             ichunk += 1
 
         for itree in range(geom.ntrees):
-            nsamples = block_chunks * geom.tree_nt_ds[itree]
+            nsamples = batch_chunks * geom.tree_nt_ds[itree]
             m_gpu = ctm.binned_mean_square(itree, pipe.acc[itree], nsamples)
             m_cpu = ctm.binned_mean_square(itree, cp.asnumpy(pipe.acc[itree])[0], nsamples)
 
@@ -311,7 +311,7 @@ def _check_zero_bins(config, geom, ctm, V, m):
     """Check 2: which subbands have m = 0, when some channels have zero variance.
 
     A subband that sees only zero-variance channels has m = 0 exactly, and one with a nonzero
-    channel well inside its band has m > 0, in every block.
+    channel well inside its band has m > 0, in every batch.
 
     Returns the number of trees in which the check could catch two subbands swapped: those with
     both kinds of subband."""
@@ -336,7 +336,7 @@ def _check_expectation(geom, ctm, V, m):
     for itree in range(geom.ntrees):
         pred = np.tensordot(V, ctm.T[itree], axes=(0, 0))       # (nbins, N, P)
         mean = m[itree].mean(axis=0)
-        sigma = m[itree].std(axis=0, ddof=1) / np.sqrt(NBLOCKS)
+        sigma = m[itree].std(axis=0, ddof=1) / np.sqrt(NBATCHES)
 
         # Cells that see only zero-variance channels have pred = 0 and m = 0 (check 2).
         live = (pred > 0.0)
@@ -347,7 +347,7 @@ def _check_expectation(geom, ctm, V, m):
         worst_sigma = max(worst_sigma, float(rel_sigma.max(initial=0.0)))
 
         # Written without a division: a wrong T can predict noise in a cell that has none, where
-        # m = 0 in every block and so sigma = 0.
+        # m = 0 in every batch and so sigma = 0.
         bad = ~(np.abs(eps) < NSIGMA * rel_sigma) | ~(np.abs(eps) < CEILING)
         if np.any(bad):
             i = np.flatnonzero(bad)[np.argmax(np.abs(eps[bad]))]
@@ -448,14 +448,14 @@ def _check_bad_arguments(config, ctm):
 def test_chime_transfer_matrix(iteration=0, rng=None):
     rng = _default_rng(rng)
 
-    (config, geom, pipe, block_chunks, settle_chunks) = _draw_config()
+    (config, geom, pipe, batch_chunks, settle_chunks) = _draw_config()
     (nfreq_bins, nbins, nclip) = _draw_binning(rng, geom)
     ctm = ChimeTransferMatrix(config, nfreq_bins=nfreq_bins, nbins=nbins, nclip=nclip)
     V = _draw_variances(rng, config, geom, ctm)
     _check_binning(config, ctm)
     _check_estimator_conventions(ctm)
 
-    m = _run_noise(rng, geom, pipe, ctm, V, block_chunks, settle_chunks)
+    m = _run_noise(rng, geom, pipe, ctm, V, batch_chunks, settle_chunks)
     ndecisive = _check_zero_bins(config, geom, ctm, V, m)
     worst_sigma = _check_expectation(geom, ctm, V, m)
 
@@ -464,5 +464,5 @@ def test_chime_transfer_matrix(iteration=0, rng=None):
 
     atomic_print(f'test_chime_transfer_matrix: {geom.ntrees} tree(s), N={geom.tree_N}, nfreq={geom.nfreq},'
                  f' nfreq_bins={nfreq_bins}, nbins={nbins}, {int(np.sum(V == 0))} zero bin(s),'
-                 f' {ndecisive} tree(s) with zero and nonzero subbands; {NBLOCKS} blocks of {block_chunks}'
+                 f' {ndecisive} tree(s) with zero and nonzero subbands; {NBATCHES} batches of {batch_chunks}'
                  f' chunk(s) of {geom.nt_in}; worst sigma {worst_sigma:.2g}')

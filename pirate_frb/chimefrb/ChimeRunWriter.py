@@ -198,7 +198,7 @@ class ChimeRunWriter:
             for (itree, mask) in enumerate(get('trigger_mask')):
                 a[f'mask_tree{itree}'][ichunk] = mask[0].get()
 
-        # The last segment of the unpadded part, in the globals with a value for every 32 samples.
+        # The last vbin of the unpadded part, in the globals with a value for every vbin (32 samples).
         s = self._nt_chunk // 32 - 1
 
         if self.cautious is not None:

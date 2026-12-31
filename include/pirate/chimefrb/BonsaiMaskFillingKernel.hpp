@@ -20,9 +20,9 @@ namespace chimefrb {
 // replaces masked samples by noise of that variance, and multiplies by a slowly varying
 // weight, to get one array 'out' from the chain's (intensity, rfi_mask) pair.
 //
-// Time is processed in order, in blocks of 32 samples. Each channel has a state, with three
+// Time is processed in order, in "vbins" of 32 samples. Each channel has a state, with three
 // numbers: V (running variance), D (the denominator of the running variance), and W (running
-// weight), all zero at the start of a stream. For a block with intensities I_t:
+// weight), all zero at the start of a stream. For a vbin with intensities I_t:
 //
 //     wbar = (number of good samples) / 32
 //     a = (1 - var_weight) * D
@@ -104,8 +104,8 @@ struct BonsaiMaskFillingKernel
     //   stream      CUDA stream. NULL is allowed, but is not the default.
     //
     //   V, W        optional outputs (both, or neither: empty arrays): the history of the state's V and W.
-    //               Shape (nfreq, nblocks), fully contiguous, with nblocks >= nt/32. Element [f,s] is the
-    //               value after the 32-sample block s, i.e. the one that block's output was computed
+    //               Shape (nfreq, nvbin), fully contiguous, with nvbin >= nt/32. Element [f,s] is the
+    //               value after vbin s, i.e. the one that this vbin's output was computed
     //               with. For s >= nt/32 it is the final value.
     //
     // The time stride of (out, intensity, rfi_mask) must be 1, but the frequency stride is free

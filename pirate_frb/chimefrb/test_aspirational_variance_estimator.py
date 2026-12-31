@@ -75,9 +75,9 @@ def random_estimator_stream(rng):
     nfreq = 64 * int(rng.integers(1, 9))
     nfreq_coarse = nfreq // int(rng.choice([1, 4, 16, 64]))
     nlook = int(rng.integers(0, 17))
-    nblock = nlook + halfwidth + int(rng.integers(0, 40)) * int(rng.integers(0, 2))      # often the shortest that is allowed
+    nvbin = nlook + halfwidth + int(rng.integers(0, 40)) * int(rng.integers(0, 2))       # often the shortest that is allowed
     npost = int(rng.integers(0, 33)) * int(rng.uniform() < 0.8)
-    (U, P) = (32 * nblock, 32 * npost)
+    (U, P) = (32 * nvbin, 32 * npost)
 
     # The local median covers between 1/2 and 40 times nfreq_per_group channels. (Less than 1 is increased to 1.)
     channel_MHz = 25.0 / (64 * 2.0**rng.uniform(-1.0, 5.3))
@@ -159,7 +159,7 @@ def check_estimator_stream(prob, measure=None):
             # The reference, on the whole stream so far. Before the stream, S = nu = 0.
             long_good = np.concatenate([q[b, :, :U] for q in prob['masks'][:k]] + [good[b]], axis=1)
             Snu = np.stack(ref.powers(prob['intensity'][b, :, :((k+1)*U + P)], long_good))
-            Snu = np.concatenate([ref.initial_pstate(), Snu], axis=2)[:, :, (k * ref.nblock):]
+            Snu = np.concatenate([ref.initial_pstate(), Snu], axis=2)[:, :, (k * ref.nvbin_unpadded):]
             (Vr, sigma, limited, amplification) = ref.line(*Snu)
             Wr = ref.weights(Vr, *ref.medians(Vr))
             if b == 0:      # ReferenceAspirationalVarianceEstimator.apply() is the same, block by block

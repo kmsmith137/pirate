@@ -5,7 +5,7 @@ tested against."""
 
 import numpy as np
 
-BLOCK = 32                   # samples per vbin
+VBIN = 32                    # samples per vbin
 NFREQ_PER_GROUP = 64         # channels that share a local median
 
 
@@ -20,10 +20,10 @@ def lower_median(x):
 class ReferenceAspirationalVarianceEstimator:
     """Numpy reference for AspirationalVarianceEstimator: one beam, float64.
 
-    :meth:`apply` processes one block, in four steps. A *vbin* is one channel and 32 samples. Below, i and j are vbins of the
+    :meth:`apply` processes one block, in four steps. A *vbin* is 32 samples in time. Below, i and j are vbins of the
     same channel.
 
-    1. :meth:`powers`. From the n good samples of each vbin, ``S = sum (I - mean)^2`` and ``nu = n - 1``. If n is 0 or
+    1. :meth:`powers`. From the n good samples of each channel and vbin, ``S = sum (I - mean)^2`` and ``nu = n - 1``. If n is 0 or
        1, then S = nu = 0. So S/nu is an estimate of the variance, with relative error ``sqrt(2/nu)``.
     2. :meth:`line`. V at vbin i is from the vbins j with ``|j-i| <= line_halfwidth``. With ``z = max_drift * (time from i to
        j)``, let::
@@ -55,15 +55,15 @@ class ReferenceAspirationalVarianceEstimator:
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, dt_sample, nt_lookback, max_drift, max_sigma, min_V_local,
                  min_V_band, alpha, freq_range):
         """The arguments are those of AspirationalVarianceEstimator."""
-        if any(n % BLOCK for n in (nt_unpadded, nt_postpadding, nt_lookback)) or (nfreq % NFREQ_PER_GROUP):
+        if any(n % VBIN for n in (nt_unpadded, nt_postpadding, nt_lookback)) or (nfreq % NFREQ_PER_GROUP):
             raise ValueError(f'ReferenceAspirationalVarianceEstimator: bad geometry: nfreq={nfreq}, nt_unpadded={nt_unpadded},'
                              f' nt_postpadding={nt_postpadding}, nt_lookback={nt_lookback}')
         (lo, hi) = freq_range
         self.nfreq = nfreq
-        self.nblock = nt_unpadded // BLOCK                          # lengths in vbins
-        self.nblock_padded = (nt_unpadded + nt_postpadding) // BLOCK
-        self.nlook = nt_lookback // BLOCK
-        self.dz = max_drift * BLOCK * dt_sample
+        self.nvbin_unpadded = nt_unpadded // VBIN                  # lengths in vbins
+        self.nvbin_padded = (nt_unpadded + nt_postpadding) // VBIN
+        self.nlook = nt_lookback // VBIN
+        self.dz = max_drift * VBIN * dt_sample
         self.line_halfwidth = round(0.4 / self.dz)
         self.nvbin_saved = self.nlook + self.line_halfwidth
         self.nfreq_local = max(round(25.0 / ((hi - lo) / nfreq)), NFREQ_PER_GROUP)
@@ -80,7 +80,7 @@ class ReferenceAspirationalVarianceEstimator:
 
         ``intensity`` has shape (nfreq, nt), and ``good`` (bool) has shape (nfreq_coarse, nt). A vbin with a NaN or
         infinity at a good sample counts as masked."""
-        good = np.repeat(good, self.nfreq // len(good), axis=0).reshape(self.nfreq, -1, BLOCK)
+        good = np.repeat(good, self.nfreq // len(good), axis=0).reshape(self.nfreq, -1, VBIN)
         x = np.where(good, intensity.reshape(good.shape), 0.0).astype(np.float64)
         n = good.sum(axis=2)
         with np.errstate(invalid='ignore'):                          # NaN and infinity
@@ -162,4 +162,4 @@ class ReferenceAspirationalVarianceEstimator:
         (S, nu) = np.concatenate([pstate, block], axis=2)
         V = self.line(S, nu)[0]
         W = self.weights(V, *self.medians(V))
-        return (V, W, block[:, :, (self.nblock - self.nvbin_saved):self.nblock].copy())
+        return (V, W, block[:, :, (self.nvbin_unpadded - self.nvbin_saved):self.nvbin_unpadded].copy())

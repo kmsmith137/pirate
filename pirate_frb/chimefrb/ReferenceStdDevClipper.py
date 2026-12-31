@@ -94,10 +94,10 @@ class ReferenceStdDevClipper:
     ReferenceWrmsKernel at niter=1 on the wrms_view() of the downsampled pair; stage 2 is clip_1d()
     per beam; then std_dev_apply(). Axis 'none' is rejected, as in the old code.
 
-    Like ReferenceIntensityClipper, this implements T = N*nt_chunk, which the GPU class does
-    not: apply() on a (B, F, N*nt_chunk) array returns exactly what N separate calls on the
-    (B, F, nt_chunk) sub-arrays would, concatenated along time. Here it is not a no-op for
-    either axis: stage 2 pools one beam's rows within one chunk, so it runs per (beam, chunk).
+    Like ReferenceIntensityClipper, this implements T = N*nt_window, which the GPU class does
+    not: apply() on a (B, F, N*nt_window) array returns exactly what N separate calls on the
+    (B, F, nt_window) sub-arrays would, concatenated along time. Here it is not a no-op for
+    either axis: stage 2 pools one beam's rows within one window, so it runs per (beam, window).
 
     'eps_multiplier' scales stage 1's variance-validity cutoffs, for the bracketing in the
     tests. Note that it does not bracket stage 2 monotonically -- a row that stage 1 admits
@@ -105,7 +105,7 @@ class ReferenceStdDevClipper:
     stage-1 decisions instead (test_std_dev_clipper.end_to_end_bracket()).
     """
 
-    def __init__(self, axis, sigma, Df, Dt, two_pass, nt_chunk=None, eps_multiplier=1.0):
+    def __init__(self, axis, sigma, Df, Dt, two_pass, nt_window=None, eps_multiplier=1.0):
         if axis == 'none':
             raise RuntimeError("ReferenceStdDevClipper: axis 'none' is not supported"
                                ' (rf_kernels::std_dev_clipper does not implement it)')
@@ -118,11 +118,11 @@ class ReferenceStdDevClipper:
         self.Df = int(Df)
         self.Dt = int(Dt)
         self.two_pass = bool(two_pass)
-        self.nt_chunk = None if (nt_chunk is None) else int(nt_chunk)
+        self.nt_window = None if (nt_window is None) else int(nt_window)
         self.eps_multiplier = float(eps_multiplier)
 
     def variances(self, in_i, in_w):
-        """Stage 1 only, on ONE chunk: returns (mean, var), each (B, nrows) float64.
+        """Stage 1 only, on ONE window: returns (mean, var), each (B, nrows) float64.
 
         Exposed because the tests compare stage 2 on conditioned inputs, and need the
         reference's stage-1 values to condition.
@@ -131,7 +131,7 @@ class ReferenceStdDevClipper:
         I = np.asarray(in_i, dtype=np.float64)
         W = np.asarray(in_w, dtype=np.float64)
         (B, F, T) = I.shape
-        assert (self.nt_chunk is None) or (T == self.nt_chunk)
+        assert (self.nt_window is None) or (T == self.nt_window)
 
         (i_ds, w_ds) = ReferenceWiDownsamplingKernel(self.Df, self.Dt, transpose=False).apply(I, W)
         wrms = ReferenceWrmsKernel(1, 0.0, self.two_pass, eps_multiplier=self.eps_multiplier)
@@ -145,11 +145,11 @@ class ReferenceStdDevClipper:
         assert in_i.ndim == 3
 
         (B, F, T) = in_i.shape
-        nt = T if (self.nt_chunk is None) else self.nt_chunk
+        nt = T if (self.nt_window is None) else self.nt_window
 
-        assert T % nt == 0, 'T must be a multiple of nt_chunk'
+        assert T % nt == 0, 'T must be a multiple of nt_window'
         assert F % self.Df == 0
-        assert nt % self.Dt == 0, 'a downsampled cell must not straddle a chunk boundary'
+        assert nt % self.Dt == 0, 'a downsampled cell must not straddle a window boundary'
 
         out = np.empty((B, F, T), dtype=np.float64)
 

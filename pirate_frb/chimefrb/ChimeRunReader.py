@@ -118,7 +118,7 @@ class ChimeRunReader:
     With a :class:`CautiousSnrmapWeights` (``has_group_sums``), whose weights change within a chunk, and are not saved:
 
     - ``v_nout.npy`` -- ``(nchunks, 2, nfreq)`` float32: the noise variance V of every channel, and the variance N_out to which
-      the channel was scaled (the globals ``V`` and ``N_out``, at the last segment of the block's unpadded part), highest
+      the channel was scaled (the globals ``V`` and ``N_out``, at the last vbin of the block's unpadded part), highest
       frequency first.
     - ``group_sums.npy`` -- ``(nchunks, nq, 256, nsteps)`` float32: what the weights are computed from. These are nq (2 or 3)
       sums over each of 256 groups of channels, for every step of 512 samples:
@@ -133,7 +133,7 @@ class ChimeRunReader:
       each chunk (the same at every time of the weight grid). Chunk c's come from the Omega of
       chunk c-1.
     - ``filler.npy`` -- ``(nchunks, 2, nfreq)`` float32: the mask filler's W and V after each
-      chunk (the chain's globals ``W`` and ``V``, at the last segment of the block's unpadded part),
+      chunk (the chain's globals ``W`` and ``V``, at the last vbin of the block's unpadded part),
       highest frequency first, laid out like the old pipeline's ``filler.npy``.
     - ``record.npy`` -- ``(nchunks, nfreq_bins)`` float64: the variance record after each chunk
       (:func:`variance_record`), which the running estimator reads.

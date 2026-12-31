@@ -38,11 +38,12 @@ namespace chimefrb {
 static constexpr long smem_reduction_bytes = 3 * 32 * long(sizeof(float));
 static constexpr long smem_budget = 48*1024 - smem_reduction_bytes;
 
-// Target samples per block on the "large L" path. Small enough that a plane spreads over
-// many blocks (the axis='none' caller has only a handful of rows, so per-row parallelism
-// alone would leave the GPU idle), large enough that the per-block overhead is amortized.
-static constexpr long target_chunk = 1024;
-static constexpr long max_nchunk = 1024;   // so one block can always finalize a row
+// On the "large L" path, a row is divided into pieces, one per block. This is the target number
+// of samples per piece. Small enough that a plane spreads over many blocks (the axis='none' caller
+// has only a handful of rows, so per-row parallelism alone would leave the GPU idle), large enough
+// that the per-block overhead is amortized.
+static constexpr long target_piece = 1024;
+static constexpr long max_npiece = 1024;   // so one block can always finalize a row
 
 
 // The four kinds of update a step can apply. The partial sums are always taken about the
@@ -305,7 +306,7 @@ template<int NTHREADS, class Weights>
 __global__ void __launch_bounds__(NTHREADS)
 wrms_partial_kernel(float *scratch, const float *mean, const float *var,
                     const float *in_i, const typename Weights::elt *in_w,
-                    long L, int nchunk, float iter_sigma, bool do_clip)
+                    long L, int npiece, float iter_sigma, bool do_clip)
 {
     __shared__ float red[3 * (NTHREADS/32)];
 
@@ -318,9 +319,9 @@ wrms_partial_kernel(float *scratch, const float *mean, const float *var,
     in_i += r * L;
     in_w += r * (L / Weights::samples_per_elt);
 
-    const long chunk = (L + nchunk - 1) / nchunk;
-    const long j0 = long(c) * chunk;
-    const long j1 = min(L, j0 + chunk);
+    const long piece = (L + npiece - 1) / npiece;
+    const long j0 = long(c) * piece;
+    const long j1 = min(L, j0 + piece);
 
     const float m = mean[r];
     const float thresh = do_clip ? (iter_sigma * sqrtf(var[r])) : 0.0f;
@@ -341,7 +342,7 @@ wrms_partial_kernel(float *scratch, const float *mean, const float *var,
     block_sum3<NTHREADS> (wsum, wisum, wiisum, red);
 
     if (threadIdx.x == 0) {
-        float *p = scratch + (r * nchunk + c) * 3;
+        float *p = scratch + (r * npiece + c) * 3;
         p[0] = wsum;
         p[1] = wisum;
         p[2] = wiisum;
@@ -351,16 +352,16 @@ wrms_partial_kernel(float *scratch, const float *mean, const float *var,
 
 template<int NTHREADS>
 __global__ void __launch_bounds__(NTHREADS)
-wrms_finalize_kernel(float *mean, float *var, const float *scratch, int nchunk, int kind)
+wrms_finalize_kernel(float *mean, float *var, const float *scratch, int npiece, int kind)
 {
     __shared__ float red[3 * (NTHREADS/32)];
 
     const long r = blockIdx.x;
-    const float *p = scratch + r * nchunk * 3;
+    const float *p = scratch + r * npiece * 3;
 
     float wsum = 0.0f, wisum = 0.0f, wiisum = 0.0f;
 
-    for (int c = threadIdx.x; c < nchunk; c += NTHREADS) {
+    for (int c = threadIdx.x; c < npiece; c += NTHREADS) {
         wsum += p[3*c];
         wisum += p[3*c + 1];
         wiisum += p[3*c + 2];
@@ -417,10 +418,10 @@ bool GpuWrmsKernel::is_shared_memory_path() const
 
 
 // Helper for the global-memory path: how many blocks share one row.
-static long _nchunk(long L)
+static long _npiece(long L)
 {
-    long n = (L + target_chunk - 1) / target_chunk;
-    return max(1L, min(n, max_nchunk));
+    long n = (L + target_piece - 1) / target_piece;
+    return max(1L, min(n, max_npiece));
 }
 
 
@@ -428,7 +429,7 @@ long GpuWrmsKernel::scratch_nelts(long R) const
 {
     if (is_shared_memory_path())
         return 0;
-    return 3 * R * _nchunk(L);
+    return 3 * R * _npiece(L);
 }
 
 
@@ -454,8 +455,8 @@ static void _launch_global(float *mean, float *var,
                            float *scratch, long R, long L, long niter, double iter_sigma,
                            bool two_pass, cudaStream_t stream)
 {
-    const long nchunk = _nchunk(L);
-    const dim3 pgrid(nchunk, R);
+    const long npiece = _npiece(L);
+    const dim3 pgrid(npiece, R);
 
     // The partial kernels accumulate about mean[], so mean must be zero before the first
     // step. (var is written before it is read, but zeroing it keeps a failed launch from
@@ -465,11 +466,11 @@ static void _launch_global(float *mean, float *var,
 
     auto step = [&](int kind, bool do_clip) {
         wrms_partial_kernel<NTHREADS, Weights> <<< pgrid, NTHREADS, 0, stream >>>
-            (scratch, mean, var, in_i, in_w, L, int(nchunk), float(iter_sigma), do_clip);
+            (scratch, mean, var, in_i, in_w, L, int(npiece), float(iter_sigma), do_clip);
         CUDA_PEEK("wrms_partial_kernel");
 
         wrms_finalize_kernel<NTHREADS> <<< R, NTHREADS, 0, stream >>>
-            (mean, var, scratch, int(nchunk), kind);
+            (mean, var, scratch, int(npiece), kind);
         CUDA_PEEK("wrms_finalize_kernel");
     };
 

@@ -191,10 +191,10 @@ def _test_against_pieces(rng):
     walk[rng.uniform(size=walk.shape) < 0.02] = 0.0
     walk = np.repeat(walk, np.diff(edges), axis=1)                         # (nblocks, nfreq)
     (V0, W0) = (rng.uniform(0.5, 2.0, size=nfreq), rng.uniform(size=nfreq))
-    s = nt // 32 - 1                                                       # the segment that counts
+    s = nt // 32 - 1                                                       # the vbin that counts
 
     def random_VW():
-        """Large values, which must have no effect, except in the segment that counts, which the caller sets."""
+        """Large values, which must have no effect, except in the vbin that counts, which the caller sets."""
         return tuple(rng.uniform(10.0, 1000.0, size=(nfreq, (G[3] + G[4])//32)).astype(np.float32) for _ in range(2))
 
     def launch(iblock, is_prelude=False):

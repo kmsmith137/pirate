@@ -22,8 +22,9 @@ namespace chimefrb {
 // specific to it. The numpy reference pirate_frb.chimefrb.ReferenceCautiousDetrender defines the operation. Theory:
 // notes/detrending.tex, sections "Introduction" and "Mask filling".
 //
-// Below, g is the good fraction of 32 samples. Nhat = max(V, floor * Vbar) is the variance that the first fit assumes, where Vbar
-// is the median of V over channels. Before the last detrend, the data are multiplied by the factor sqrt(N_out/Nhat).
+// Below, a "vbin" is 32 samples in time, and g is the good fraction of a vbin. Nhat = max(V, floor * Vbar) is the variance that the
+// first fit assumes, where Vbar is the median of V over channels. Before the last detrend, the data are multiplied by the factor
+// sqrt(N_out/Nhat).
 
 struct CautiousDetrender : public JointFitTransform
 {
@@ -56,7 +57,7 @@ struct CautiousDetrender : public JointFitTransform
     PipelineArray<float> pa_V;              // (nbeams, nfreq, nt_padded/32): from an earlier transform
     PipelineArray<float> pa_N_out;          // (nbeams, nfreq, nt_padded/32)
 
-    // Scratch. The arrays on the window have one value per 32 samples, lookback included.
+    // Scratch. The arrays on the window have one value per vbin, lookback included.
     PipelineArray<float> pa_window_V;       // (nbeams, nfreq, nt_window/32)
     PipelineArray<float> pa_scale;          // same: the factor
     PipelineArray<float> pa_w2, pa_amp;     // same: see mf_launch_noise_model() in MaskFillKernels.hpp

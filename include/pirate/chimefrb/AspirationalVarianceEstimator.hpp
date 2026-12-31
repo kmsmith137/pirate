@@ -21,11 +21,11 @@ namespace chimefrb {
 // Its docstring for users is in the pybind11 binding, and its python side in pirate_frb/chimefrb/cpp_transforms.py. The
 // numpy reference pirate_frb.chimefrb.ReferenceAspirationalVarianceEstimator defines the operation exactly.
 //
-// A "vbin" is one channel and 32 samples (one word of the RFI mask). Per beam:
+// A "vbin" is 32 samples in time (one word of the RFI mask). Per beam:
 //
-//   1. For every vbin, the sum of squares S of the good samples, after subtracting their mean, and nu = (number of
-//      good samples) - 1. A vbin with less than two good samples has S = nu = 0.
-//   2. For every vbin, a straight line is fitted to S/nu in the vbins of the same channel that are at most
+//   1. For every channel and vbin, the sum of squares S of the good samples, after subtracting their mean, and
+//      nu = (number of good samples) - 1. A vbin with less than two good samples has S = nu = 0.
+//   2. For every channel and vbin, a straight line is fitted to S/nu in the vbins of the same channel that are at most
 //      'line_halfwidth' away. V is the value of the line. It is 0 if there is no usable estimate, and never below the
 //      lowest value that is possible if the noise changes by at most a fraction 'max_drift' per second.
 //   3. Medians of V over channels: over the band, and over about 25 MHz around each group of 64 channels.

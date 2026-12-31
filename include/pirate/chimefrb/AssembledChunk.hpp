@@ -25,7 +25,7 @@ namespace chimefrb {
 //   Array<float> intensity({chunk->nfreq(), chunk->nt()}, af_uhost);
 //   chunk->decode_intensity(intensity, /*apply_rfimask=*/false);
 //
-// The file holds uint8 data plus per-(coarse channel, time block) scales and offsets;
+// The file holds uint8 data plus per-(coarse channel, packet) scales and offsets;
 // decode_intensity() is what turns that back into physical units. See notes/chimefrb.md
 // for the porting rules this class follows, and for how to spot-check it against the
 // original ch_frb_io code.
@@ -88,12 +88,12 @@ struct AssembledChunk
     // AssembledFrame), where index 0 is the lowest frequency. To dedisperse CHIME data without
     // flipping the array, see DedispersionPlan::Params::input_freq_descending.
     //
-    // A ZERO ENTRY IN 'scales' MEANS NO PACKET EVER ARRIVED for that (coarse channel, time
-    // block): an assembled_chunk is zero-initialized, and the L0 encoder never writes a zero
-    // scale (a fully-masked block gets scale 1, offset 0, data 0). So the fraction of zero
-    // scales is packet loss, and it is the only thing that distinguishes packet loss from
-    // RFI flagging. It is NOT an extra masking source: data is zero wherever scale is, so
-    // decode_weights()'s sentinel test already covers those samples.
+    // A ZERO ENTRY IN 'scales' MEANS NO PACKET EVER ARRIVED for that coarse channel and
+    // those 'nt_per_packet' samples: an assembled_chunk is zero-initialized, and the L0 encoder
+    // never writes a zero scale (a fully-masked packet gets scale 1, offset 0, data 0). So the
+    // fraction of zero scales is packet loss, and it is the only thing that distinguishes packet
+    // loss from RFI flagging. It is NOT an extra masking source: data is zero wherever scale is,
+    // so decode_weights()'s sentinel test already covers those samples.
     ksgpu::Array<float> scales;      // shape (nfreq_coarse, nt_coarse)
     ksgpu::Array<float> offsets;     // shape (nfreq_coarse, nt_coarse)
     ksgpu::Array<uint8_t> data;      // shape (nfreq, nt)

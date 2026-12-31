@@ -49,9 +49,9 @@ void BonsaiMaskFiller::check_timescales(const string &class_name, const Params &
 
 double BonsaiMaskFiller::checked_var_weight(const string &class_name, double dt_sample, double variance_timescale)
 {
-    const double dt_block = 32 * dt_sample;
+    const double dt_vbin = 32 * dt_sample;
     const double variance_estimation_timescale = pow(variance_timescale, 2.0/3.0) * pow(dt_sample, 1.0/3.0);
-    const double var_weight = dt_block / variance_estimation_timescale;
+    const double var_weight = dt_vbin / variance_estimation_timescale;
 
     // The kernel's own rule (BonsaiMaskFillingKernel's constructor), checked here so that the
     // message can say which timescale is at fault.
@@ -67,8 +67,8 @@ double BonsaiMaskFiller::checked_var_weight(const string &class_name, double dt_
 
 double BonsaiMaskFiller::w_clamp_from_timescale(double dt_sample, double reweighting_timescale)
 {
-    const double dt_block = 32 * dt_sample;
-    return dt_block / reweighting_timescale;
+    const double dt_vbin = 32 * dt_sample;
+    return dt_vbin / reweighting_timescale;
 }
 
 

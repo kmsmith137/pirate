@@ -13,7 +13,7 @@ The theory is in notes/detrending.tex.
 
 import numpy as np
 
-from .ReferenceBonsaiMaskFillingKernel import BLOCK, fill_uniform
+from .ReferenceBonsaiMaskFillingKernel import VBIN, fill_uniform
 from .utils import _array_module
 
 
@@ -297,8 +297,8 @@ def joint_detrend_cg(d, x, nt_node, nfreq_intervals, tol=1.0e-11, maxiter=200):
 
 
 def per_sample(x):
-    """An array with one value per segment of 32 samples on its last axis, repeated to one value per sample."""
-    return np.repeat(x, BLOCK, axis=-1)
+    """An array with one value per vbin (32 samples) on its last axis, repeated to one value per sample."""
+    return np.repeat(x, VBIN, axis=-1)
 
 
 class ReferenceFitWindow:
@@ -317,7 +317,7 @@ class ReferenceFitWindow:
     - ``fit_input``, ``sequential``, ``scale`` -- for tests: the data of the last fit, its noise included; which kind of fit it was; and
       the last ``scale`` of :meth:`write`.
 
-    "Segment array" means shape (nfreq, nt_window/32): one value per channel and 32 samples of the window.
+    "Vbin array" means shape (nfreq, nt_window/32): one value per channel and vbin (32 samples in time) of the window.
 
     **Failed fits.** The fits here are exact and can't fail, so the caller says which ones to treat as failed. In a block with a NaN or
     infinity at a good sample, it must do so. If a fit fails, then the beam has no good samples in this window: ``mask`` is cleared, and
@@ -368,7 +368,7 @@ class ReferenceFitWindow:
         return noise
 
     def fit(self, weights=None, noise_amplitude=None):
-        """The joint fit. Both arguments are segment arrays, or None.
+        """The joint fit. Both arguments are vbin arrays, or None.
 
         ``weights`` are finite and >= 0 (None: 1). With ``noise_amplitude``, the noise ``noise_amplitude * u`` is added to the data during
         the fit, but not to the output."""
@@ -389,7 +389,7 @@ class ReferenceFitWindow:
     def write(self, scale=None, fill_variance=None):
         """Replaces the data by ``scale * residual`` at good samples, and ``scale * (noise of variance fill_variance)`` at the others.
 
-        Both arguments are segment arrays, or None (scale 1, no noise)."""
+        Both arguments are vbin arrays, or None (scale 1, no noise)."""
         noise = 0.0 if (fill_variance is None) else np.sqrt(3 * per_sample(fill_variance)) * self.u       # u has the variance 1/3
         self.data = np.where(self.x > 0, self.residual, noise)
         if scale is not None:
@@ -397,16 +397,16 @@ class ReferenceFitWindow:
         (self.scale, self.written) = (scale, True)
 
     def sum_squares(self):
-        """The sum of residual^2 for every channel and 32 samples of the unpadded block: shape (nfreq, nt_unpadded/32)."""
-        return self.per_segment(self.residual**2).sum(axis=-1)
+        """The sum of residual^2 for every channel and vbin of the unpadded block: shape (nfreq, nt_unpadded/32)."""
+        return self.per_vbin(self.residual**2).sum(axis=-1)
 
     def use_all_samples(self):
         """From now on, all samples of the window are good."""
         self.mask = np.ones_like(self.mask)
 
-    def per_segment(self, x):
+    def per_vbin(self, x):
         """The part of an array (nfreq, nt_window) in the unpadded block, as shape (nfreq, nt_unpadded/32, 32)."""
-        return x[:, self.nt_node:(self.nt_node + self.nt_unpadded)].reshape(len(x), -1, BLOCK)
+        return x[:, self.nt_node:(self.nt_node + self.nt_unpadded)].reshape(len(x), -1, VBIN)
 
     def block(self):
         """The data of the padded block, without the lookback."""
@@ -444,7 +444,7 @@ class ReferenceJointFitTransform:
     ``nt_node`` samples of the unpadded block, shape (nfreq, nt_node). A subclass can add more. A stream starts with :meth:`initial_pstate`.
 
     Attributes: the geometry ``nfreq``, ``nt_unpadded``, ``nt_padded``, ``nt_node``, ``nt_window`` (= nt_node + nt_padded), ``nfreq_intervals``;
-    the same in segments of 32 samples: ``nseg_look``, ``nseg_unpadded``, ``nseg_padded``, ``nseg_window``; and ``joint_fit``.
+    the same in vbins (32 samples in time): ``nvbin_look``, ``nvbin_unpadded``, ``nvbin_padded``, ``nvbin_window``; and ``joint_fit``.
     """
 
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, joint_fit=joint_detrend):
@@ -453,15 +453,15 @@ class ReferenceJointFitTransform:
         ``nt_node`` is a multiple of 32, and ``nt_unpadded`` (>= nt_node) and ``nt_postpadding`` (>= 0) are multiples of ``nt_node``. ``joint_fit``
         computes the joint fits (see :class:`ReferenceFitWindow`)."""
         name = type(self).__name__
-        if (nfreq < 1) or (nfreq_intervals < 1) or (nt_node < 1) or (nt_node % BLOCK):
-            raise ValueError(f'{name}: expected nfreq, nfreq_intervals >= 1, and nt_node to be a multiple of {BLOCK}, got {nfreq=}, {nfreq_intervals=}, {nt_node=}')
+        if (nfreq < 1) or (nfreq_intervals < 1) or (nt_node < 1) or (nt_node % VBIN):
+            raise ValueError(f'{name}: expected nfreq, nfreq_intervals >= 1, and nt_node to be a multiple of {VBIN}, got {nfreq=}, {nfreq_intervals=}, {nt_node=}')
         if (nt_unpadded < nt_node) or (nt_unpadded % nt_node) or (nt_postpadding < 0) or (nt_postpadding % nt_node):
             raise ValueError(f'{name}: expected nt_unpadded (a positive multiple) and nt_postpadding (a multiple) of {nt_node=}, got {nt_unpadded=}, {nt_postpadding=}')
 
         (self.nfreq, self.nt_node, self.nfreq_intervals, self.joint_fit) = (nfreq, nt_node, nfreq_intervals, joint_fit)
         (self.nt_unpadded, self.nt_padded, self.nt_window) = (nt_unpadded, nt_unpadded + nt_postpadding, nt_node + nt_unpadded + nt_postpadding)
-        (self.nseg_look, self.nseg_unpadded) = (nt_node // BLOCK, nt_unpadded // BLOCK)
-        (self.nseg_padded, self.nseg_window) = (self.nt_padded // BLOCK, self.nt_window // BLOCK)
+        (self.nvbin_look, self.nvbin_unpadded) = (nt_node // VBIN, nt_unpadded // VBIN)
+        (self.nvbin_padded, self.nvbin_window) = (self.nt_padded // VBIN, self.nt_window // VBIN)
 
     def initial_pstate(self):
         """The persistent state at the start of a stream. The lookback is masked."""

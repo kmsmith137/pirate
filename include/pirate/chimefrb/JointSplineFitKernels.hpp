@@ -50,7 +50,7 @@ __host__ __device__ inline bool jd_fit_has_failed(const JdCgState &s, int flag, 
 // Notation (also in the kernels' comments):
 //   B = nbeams, F = nfreq, FR = nfreq_coarse, NIF = frequency intervals, HT = nt_node,
 //   NTW = window samples (HT + nt_padded), NTWS = NTW/16 weight samples (the kernels' tiles in time;
-//   the weights W are given per 32 samples), NWW = NTW/32 mask words and W's time samples,
+//   the weights W are given per vbin of 32 samples), NWW = NTW/32 vbins (mask words, W's time samples),
 //   NIT = time intervals of the window (NTW/HT), NN = NIT+1 time nodes, PT = 2*NN time coefficients,
 //   TPI = HT/16 weight samples per interval, NROW = row-layout stride 'nrs' (a "row" is a group of
 //   16 consecutive channels together with one frequency interval; see JointSplineFitKernels.cu).
@@ -85,7 +85,7 @@ struct JdArgs
     const float4 *Ph;         // (F,): phi_k at channel f (the 4 functions of its interval)
     const float4 *Cs;         // (F/16, 2, 4): phi of a group's (first, second) interval as cubics in rho
 
-    // The weights, constant over 32 samples: finite, >= 0. A sample with weight 0 counts as masked.
+    // The weights, constant over a vbin: finite, >= 0. A sample with weight 0 counts as masked.
     const float *W;           // (B, F, NWW), or (F, NWW) for all beams if W_beam_stride is 0
     long W_beam_stride;
 

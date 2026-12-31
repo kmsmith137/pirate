@@ -1435,10 +1435,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         "and there is no running average. Where V is missing, or not reliable, W is 0, which means that the data\n"
         "are not used.\n"
         "\n"
-        "Below, a *vbin* is one channel and 32 samples. Per beam:\n"
+        "Below, a *vbin* is 32 samples in time. Per beam:\n"
         "\n"
-        "1. The scatter of the good samples in each vbin around their own mean. (So there is no need to\n"
-        "   detrend first: the baseline changes little within 32 samples.)\n"
+        "1. The scatter of the good samples around their own mean, for every channel and vbin. (So there is no\n"
+        "   need to detrend first: the baseline changes little within 32 samples.)\n"
         "2. V is the value of a straight line in time, fitted to these numbers in the same channel. The line covers\n"
         "   ``0.4/max_drift`` seconds on each side of the vbin. V is never below the lowest value that is\n"
         "   possible if the noise changes by at most a fraction ``max_drift`` per second.\n"
@@ -1446,7 +1446,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "   of the band's edges. This is the best weight for a burst with intensity proportional to\n"
         "   ``f^alpha``.\n"
         "\n"
-        "**Zero-weighting.** A vbin has W = 0 in these cases:\n"
+        "**Zero-weighting.** A vbin of a channel has W = 0 in these cases:\n"
         "\n"
         "- It has less than two good samples, or a good sample is NaN or infinite, or there is no usable V (then\n"
         "  V = 0 too).\n"
@@ -1610,22 +1610,22 @@ void register_chimefrb_bindings(pybind11::module &m)
         "A port of rf_pipelines::polynomial_detrender along the time axis, the only axis\n"
         "the old CHIME FRB search's production RFI chain ran it on.\n"
         "\n"
-        "Per (beam, channel, chunk of ``nt_chunk`` samples), independently: fit a polynomial\n"
+        "Per (beam, channel, window of ``nt_window`` samples), independently: fit a polynomial\n"
         "of degree ``polydeg`` in time to the good samples of the intensity by least squares\n"
-        "(Legendre basis, no regularization), and subtract it at every sample of the chunk.\n"
+        "(Legendre basis, no regularization), and subtract it at every sample of the window.\n"
         "Before the solve, a CONDITIONING GATE decides whether the row is fit at all: the normal\n"
         "matrix is Cholesky-factored pivot by pivot, and the row passes only if at every\n"
         "pivot the Schur complement exceeds ``epsilon`` times the diagonal entry. A row that\n"
-        "fails is masked for the whole chunk, and its intensity is left untouched -- the\n"
+        "fails is masked for the whole window, and its intensity is left untouched -- the\n"
         "transform's only effect on the mask, and not a corner case: at the production\n"
-        "setting (degree 4, epsilon 0.01, 1024-sample chunks) a channel whose good samples\n"
-        "form one contiguous run shorter than about half the chunk is erased for that chunk.\n"
+        "setting (degree 4, epsilon 0.01, 1024-sample windows) a channel whose good samples\n"
+        "form one contiguous run shorter than about half the window is erased for that window.\n"
         "The gate depends on the mask alone, so it is evaluated once per channel of the mask,\n"
         "and channels of the intensity that share a mask channel pass or fail together.\n"
         "\n"
         "Constructor::\n"
         "\n"
-        "    GpuPolynomialDetrender(params, polydeg, epsilon, nt_chunk, warps_per_block=16)\n"
+        "    GpuPolynomialDetrender(params, polydeg, epsilon, nt_window, warps_per_block=16)\n"
         "\n"
         "This reproduces the old code's ESTIMATOR and gate DECISION, not its arithmetic:\n"
         "the solve is rescaled to unit diagonal first, and a row within float32 roundoff\n"
@@ -1643,19 +1643,19 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
         "  :class:`PipelineTransform`.\n"
-        "- ``polydeg``, ``epsilon``, ``nt_chunk``, ``warps_per_block`` -- the constructor arguments.\n")
+        "- ``polydeg``, ``epsilon``, ``nt_window``, ``warps_per_block`` -- the constructor arguments.\n")
 
         .def(py::init<const PipelineTransform::Params &, long, double, long, long>(),
-            py::arg("params"), py::arg("polydeg"), py::arg("epsilon"), py::arg("nt_chunk"),
+            py::arg("params"), py::arg("polydeg"), py::arg("epsilon"), py::arg("nt_window"),
             py::arg("warps_per_block") = 16,
             "Create a GpuPolynomialDetrender.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`PipelineTransformParams`. nt_padded must be a multiple of nt_chunk (one fit per\n"
-            "        beam, channel and chunk, over all nt_padded samples).\n"
+            "    params: a :class:`PipelineTransformParams`. nt_padded must be a multiple of nt_window (one fit per\n"
+            "        beam, channel and window, over all nt_padded samples).\n"
             "    polydeg: degree of the fit, 0..8 (the production chain uses 4).\n"
             "    epsilon: gate threshold, > 0 (the production chain uses 0.01).\n"
-            "    nt_chunk: samples per independent fit; a positive multiple of 64 (the\n"
+            "    nt_window: samples per independent fit; a positive multiple of 64 (the\n"
             "        production chain uses 1024, one assembled chunk).\n"
             "    warps_per_block: 4, 8 or 16. A performance knob; does not change the result.\n"
             "\n"
@@ -1665,7 +1665,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def_readonly("polydeg", &GpuPolynomialDetrender::polydeg)
         .def_readonly("epsilon", &GpuPolynomialDetrender::epsilon)
-        .def_readonly("nt_chunk", &GpuPolynomialDetrender::nt_chunk)
+        .def_readonly("nt_window", &GpuPolynomialDetrender::nt_window)
         .def_readonly("warps_per_block", &GpuPolynomialDetrender::warps_per_block)
 
         .def_static("time_selected", &GpuPolynomialDetrender::time_selected,
@@ -1687,9 +1687,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "A clipper's RFI mask has the frequency resolution of the intensity: the initialization raises an\n"
         "exception unless ``nfreq_coarse == nfreq``.\n"
         "\n"
-        "CHUNKING: a clipper's chunk is the whole block it is given -- its statistics cover all\n"
-        "nt_padded samples, the postpadding included -- so there is no ``nt_chunk`` parameter.\n"
-        "The old code's several chunks per block (nt_padded = N*nt_chunk) is implemented by the\n"
+        "THE WINDOW: a clipper's window is the whole block it is given -- its statistics cover all\n"
+        "nt_padded samples, the postpadding included -- so there is no ``nt_window`` parameter.\n"
+        "The old code's several windows per block (nt_padded = N*nt_window) is implemented by the\n"
         "numpy references, not here.")
 
         .def_readonly("axis", &GpuClipperBase::axis,
@@ -1741,10 +1741,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         "strict '<' in the survivor test then masks EVERY sample in the row. That is\n"
         "intentional in the original: no usable statistic means no usable data.\n"
         "\n"
-        "CHUNKING: the old code applies this transform to one 'nt_chunk' block of the\n"
-        "stream at a time, and the result does depend on where those boundaries fall. Here the\n"
-        "chunk is the whole block, all nt_padded samples (the old chain's clippers all have\n"
-        "nt_chunk = 4096, the block length it runs at). Processing several chunks in one call is\n"
+        "THE WINDOW: the old code applies this transform to one window of 'nt_chunk' samples of\n"
+        "the stream at a time, and the result does depend on where the boundaries fall. Here the\n"
+        "window is the whole block, all nt_padded samples (the old chain's clippers all have\n"
+        "nt_chunk = 4096, the block length it runs at). Processing several windows in one call is\n"
         "not implemented; ReferenceIntensityClipper does implement it, so the semantics are\n"
         "pinned down and tested.\n"
         "\n"
@@ -1757,7 +1757,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "\n"
             "Args:\n"
             "    params: a :class:`PipelineTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
-            "        The statistics cover all nt_padded samples (see CHUNKING above).\n"
+            "        The statistics cover all nt_padded samples (see THE WINDOW above).\n"
             "    axis: 'freq', 'time' or 'none' -- which axis the statistic reduces along.\n"
             "    sigma: the FINAL clip threshold, in units of the row's rms.\n"
             "    Df, Dt: downsampling factors for frequency and time.\n"
@@ -1808,7 +1808,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Two things are worth knowing before calling it:\n"
         "\n"
-        "If at most ONE row of a beam has a usable variance, the whole beam's chunk is\n"
+        "If at most ONE row of a beam has a usable variance, the beam's whole window is\n"
         "masked -- including, when exactly one channel has data, that channel. This is the\n"
         "old code's behaviour, reproduced deliberately.\n"
         "\n"
@@ -2104,9 +2104,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "    BonsaiMaskFillingKernel(nfreq, nfreq_coarse, nt, var_weight, w_clamp, seed, warps_per_block=32)\n"
         "\n"
-        "Time is processed in order, in blocks of 32 samples. Each channel has a state, with\n"
+        "Time is processed in order, in *vbins* of 32 samples. Each channel has a state, with\n"
         "three numbers: V (running variance), D (the denominator of the running variance), and\n"
-        "W (running weight), all zero at the start of a stream. For a block with intensities\n"
+        "W (running weight), all zero at the start of a stream. For a vbin with intensities\n"
         "``I[t]``::\n"
         "\n"
         "    wbar = (number of good samples) / 32\n"

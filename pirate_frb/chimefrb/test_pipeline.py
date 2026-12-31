@@ -412,7 +412,7 @@ def _check_arguments():
     _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyScale', 'c': 1.0}, make_params(*G[3:]))  # wrong class
     _expect_raise(ValueError, GpuPolynomialDetrender.from_yaml_dict,
                   {'class_name': 'GpuPolynomialDetrender', 'polydeg': 4, 'epsilon': 0.01,
-                   'nt_chunk': 64, 'axis': 'freq'}, make_params(*G[3:]))                               # wrong axis
+                   'nt_window': 64, 'axis': 'freq'}, make_params(*G[3:]))                              # wrong axis
 
     # An RfiMaskPipeline in the yaml form with (Df, Dt, w_cutoff), which it does not take: refused,
     # with a message that says what to do.
@@ -427,14 +427,14 @@ def _check_arguments():
     del old['Df']
     _expect_raise(ValueError, RfiMaskPipeline.from_yaml_dict, old, make_params(*G[3:]), match="['Dt', 'w_cutoff']")
 
-    # A clipper's yaml form has no nt_chunk; a file that has one is told what to do.
+    # A clipper has no nt_chunk: check_yaml_keys() refuses it, like any key that it doesn't know.
     clip = {'class_name': 'GpuStdDevClipper', 'axis': 'time', 'sigma': 3.0, 'Df': 1, 'Dt': 1, 'two_pass': True}
     assert transform_from_yaml_dict(clip, make_params(64, 0)).to_yaml_dict() == clip
     for name in ('GpuStdDevClipper', 'GpuIntensityClipper'):
         d = dict(clip, class_name=name, nt_chunk=64)
         if name == 'GpuIntensityClipper':
             d.update(niter=2, iter_sigma=3.0)
-        _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(64, 0), match='nt_unpadded')
+        _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(64, 0), match='nt_chunk')
 
     # A clipper at a geometry where its mask would be coarser than its intensity.
     _expect_raise(RuntimeError, PipelineContext, transform_from_yaml_dict(clip, make_params(*G[3:])), make_plan(*G), match='RfiMaskPipeline')

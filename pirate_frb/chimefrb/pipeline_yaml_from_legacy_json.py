@@ -111,7 +111,7 @@ def pipeline_yaml_from_legacy_json(j, nfreq, nfreq_coarse, nt_unpadded=None, nt_
         if name == 'polynomial_detrender':
             _check_keys(e, ['axis', 'polydeg', 'epsilon', 'nt_chunk'])
             return {'class_name': 'GpuPolynomialDetrender', 'polydeg': _int(e, 'polydeg'), 'epsilon': float(e['epsilon']),
-                    'nt_chunk': _int(e, 'nt_chunk') or (nt_unpadded + nt_postpadding),      # 0 means all samples that the detrender sees
+                    'nt_window': _int(e, 'nt_chunk') or (nt_unpadded + nt_postpadding),     # 0 means all samples that the detrender sees
                     'axis': _axis(e)}
 
         if name == 'spline_detrender':
