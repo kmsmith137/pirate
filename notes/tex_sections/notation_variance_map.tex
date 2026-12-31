@@ -27,7 +27,7 @@ $\Omega_n$ & coefficients in $L_r$: $2^n$ for $n \ge 0$, 1 for $n=-1$, 0 for $n<
 }
 
 \notationtable{The variance map.}{
-$v_F$ & input variance of channel $F$ (with a detrender: the variance at the detrender's input in Appendix \ref{sec:lr_varmap}, but $W_F^2 V_F$ in Appendix \ref{sec:detrended_weights}) & \ref{ssec:variance_map_setup} \\
+$v_F$ & input variance of channel $F$ (with a detrender: the variance at the detrender's input in Appendix \ref{sec:lr_varmap}, but before the subtraction in Appendix \ref{sec:asp_weights}) & \ref{ssec:variance_map_setup} \\
 $L$ & the dedisperser as a linear operator, without normalization or coarse-graining & \ref{ssec:variance_map_setup} \\
 $\alpha$, $y_\alpha$ & fine output index $(d,m,p)$, where $d$ is a coarse DM; output variance & \ref{ssec:variance_map_setup} \\
 $A_{\alpha F}$ & variance map, defined by $y_\alpha = \sum_F A_{\alpha F} v_F$ (in Appendix \ref{sec:lr_varmap}, it includes the detrender) & \ref{ssec:variance_map_setup} \\
@@ -90,38 +90,33 @@ $s_{d_c n p}$ & factor by which these correlations raise the variance & \ref{sse
 $\tau_j$, $\bar\tau_n$, $\tau_0$ & time from the pulse crossing group $j$ (or the middle of subband $n$) to the output time; the part of it which is due to the kernels & \ref{ssec:lr_lowrank} \\
 }
 
-\notationtable{Output weights (Appendix \ref{sec:detrended_weights}): detrender and noise state.
-{\rm (\S\ref{ssec:dw_review} translates to the notation of \S\ref{sec:pipeline}--\ref{sec:det}.)}}{
-$I_{Ft}$, ${\cal M}_{Ft}$ & intensity before the mask fill; RFI mask (1 = valid) & \ref{ssec:dw_review} \\
-$V_F$, $W_F$ & noise variance per sample; input weight & \ref{ssec:dw_review} \\
-$z_{Ft}$, $x_{Ft}$ & output of the mask fill; input of the dedisperser & \ref{ssec:dw_review} \\
-${\cal O}$ & outer operator of the detrender, $x = {\cal O} z$ & \ref{ssec:dw_review} \\
-$\psi_j(t)$, $\phi_F$ & time splines; values of the 14 frequency splines at channel $F$ & \ref{ssec:dw_review} \\
-$N_w$, ${\cal W}_b$ & samples per fit window; fit window of chunk $b$ & \ref{ssec:dw_review} \\
-$\Pi$ & projection onto the time splines of one window & \ref{ssec:dw_exact} \\
-$G$, $B$ & sums of $\phi_F \phi_F^T$ over channels, with weights $W_F$ and $v_F$ & \ref{ssec:dw_exact} \\
-$\eta_t$, $\zeta_t$ & sums of $\phi_F L_{Ft}$ over channels, with weights $W_F$ and $v_F$ & \ref{ssec:dw_exact} \\
-$i$, $g_{iF}$ & segment of the tree-freq axis, $0 \le i < 16$; share of channel $F$ in segment $i$ & \ref{ssec:dw_tables} \\
-$\Lambda_k(F)$, $N_\Lambda$ & triangular functions of frequency, $0 \le k < N_\Lambda = 144$ & \ref{ssec:dw_tables} \\
-$\kappa_{\alpha k}$, $S_{\alpha,kk'}$, $\kappa^0_{\alpha k}$ & fixed tables, one set per output $\alpha$ & \ref{ssec:dw_tables}, \ref{ssec:dw_q} \\
-$\nu_k$, $Z_{kk'}$ & noise state, built from $W_F$ and $V_F$ & \ref{ssec:dw_tables} \\
-$X_k$, $Y_k$ & sums of $\Lambda_k(F) \phi_F$ over channels, with weights $W_F$ and $v_F$ & \ref{ssec:dw_tables} \\
-$\nu^x_k$ & like $\nu_k$, with $\langle x_F^2 \rangle$ in place of $v_F$ & \ref{ssec:dw_q} \\
+\notationtable{Snrmap weights of the {\tt aspirational} pipeline (Appendix \ref{sec:asp_weights}): the noise along the sweep.
+{\rm (\S\ref{ssec:aw_code} has the names in the code.)}}{
+$M$, $V$, $W$ & RFI mask; noise variance and data weight, one value per channel and vbin & \ref{ssec:aw_overview} \\
+$X$, $D_X$ & $MW$; the detrender (data minus joint fit) with the weights $X$ & \ref{ssec:aw_overview} \\
+$w_{\beta\bar t}$ & snrmap weight, 1/(standard deviation of the output) & \ref{ssec:aw_overview} \\
+$\bar M_{F\bar t}$, $v_{F\bar t}$ & good fraction of a vbin; variance of $MWI$, before the detrender subtracts anything & \ref{ssec:aw_sweep} \\
+$\Delta$, $\delta$ & delay across the tree's band, in input samples; delay across the full band, in samples of the tree, $\delta = 2^{e-\gamma}\Delta$ & \ref{ssec:aw_sweep} \\
+$\tau_F$, $\tau_j$ & time from the pulse crossing channel $F$ (or group $j$) to the output time & \ref{ssec:aw_sweep} \\
+$s_p(\delta,F)$ & coherence: factor by which the delay inside channel $F$ reduces the variance & \ref{ssec:aw_sweep} \\
+$Q_a(\delta,p)$, $\rho_a(F)$ & its factors, $0 \le a < 3$ & \ref{ssec:aw_sweep} \\
+$C^{(m)}_{aj}$ & sum of $v^m$ over group $j$, with the weights $\rho_a(F)$ & \ref{ssec:aw_sweep} \\
+$T^{(m)}_{an}(\Delta,t)$ & sum of $C^{(m)}_{aj}$ along the sweep, over the groups of subband $n$ & \ref{ssec:aw_sweep} \\
+$Y^{(m)}_\beta$, $U_{\beta a}$ & variance of the output without the subtraction ($m=1$), and the same sum with $v^2$ ($m=2$); its coefficients & \ref{ssec:aw_sweep} \\
+$Y^{\rm flat}_\beta$ & $Y^{(1)}_\beta$ for $v=1$ & \ref{ssec:aw_sweep} \\
+$\kappa_F$, $c_\beta$ & correlation coefficient of channels $F$ and $F+16$; factor by which these correlations raise the variance & \ref{ssec:aw_corr} \\
 }
 
-\notationtable{Output weights (Appendix \ref{sec:detrended_weights}): the weights.}{
-$w_\beta$ & output weight, 1/(standard deviation of the output) & \ref{ssec:dw_intro} \\
-$q_\alpha$, $q^x_\alpha$, $q^x_\beta$ & fraction of the variance that survives the detrender; the same, relative to the power of $x$; its maximum over $\alpha \in \beta$ & \ref{ssec:dw_q} \\
-$\Delta$, $\delta$ & delay across the tree's band, in input samples; the same in samples of the tree, $\delta = \Delta/2^\gamma$ & \ref{ssec:dw_transport} \\
-$\tau_F$, $\tau_j(\Delta)$ & time from the pulse crossing channel $F$ (or group $j$) to the output time & \ref{ssec:dw_transport} \\
-$r_p(\delta, F)$ & factor by which smearing inside channel $F$ reduces the variance & \ref{ssec:dw_transport} \\
-\raggedright $U_a(\delta,p)$, $E_a(F)$, $\hat U_{\beta a}$ & factors in the three-term approximation of $r_p$, $1 \le a \le 3$; the first factor, with its normalization & \ref{ssec:dw_transport} \\
-${\cal P}_F(\bar t)$, $N_s$ & measured power of $x$ in the time step $\bar t$; samples per time step & \ref{ssec:dw_transport} \\
-${\cal C}_{aj}(\bar t)$, $N_J$ & the same, summed over group $j$ with weights $E_a(F)$; number of groups & \ref{ssec:dw_transport} \\
-${\cal T}_{an}(\Delta,t)$ & sum of ${\cal C}_{aj}$ along the dispersion track & \ref{ssec:dw_transport} \\
-$y^x_\beta$ & power of $x$, summed along the track with the weights of the variance map & \ref{ssec:dw_transport} \\
-$s_\beta$ & factor by which correlations between channels raise the variance & \ref{ssec:dw_s} \\
-$q_{\beta i}$ & version of $q^x_\beta$ for each segment $i$ & \ref{ssec:dw_perblock} \\
+\notationtable{Snrmap weights of the {\tt aspirational} pipeline (Appendix \ref{sec:asp_weights}): the surviving share.}{
+$q$, $q_\beta$, $q^{\rm typ}_\beta$ & share of the output noise that survives the detrender; its maximum in a DM cell; the same for the noise of an ordinary beam & \ref{ssec:aw_overview}, \ref{ssec:aw_q} \\
+$\bar w_F$, $\bar v_F$ & averages of $\bar M W$ and $v$ over the chunk & \ref{ssec:aw_q} \\
+$\phi_F$ & values of the 14 frequency splines at channel $F$ & \ref{ssec:aw_q} \\
+$G$, $B$ & sums of $\phi_F \phi_F^T$ over channels, with weights $\bar w_F$ and $\bar v_F$ & \ref{ssec:aw_q} \\
+$H_{Fk}$, $H^*_{Fk}$ & triangular functions of frequency, $0 \le k < 144$; their dual functions & \ref{ssec:aw_q} \\
+$S_{kk'}$, $K_k$, $K^0_k$ & tables, one set per output: frequency fit; time fit; no detrender & \ref{ssec:aw_q} \\
+$P_k$, $R_k$ & sums of $H_{Fk} \phi_F$ over channels, with weights $\bar w_F$ and $\bar v_F$ & \ref{ssec:aw_q} \\
+$\mu_k$, ${\cal L}_{kk'}$, $Z_{kk'}$ & noise state & \ref{ssec:aw_q} \\
+$u_0$, $\chi$ & share of the variance that $S$ doesn't contain, for $\bar v=1$; correction factor & \ref{ssec:aw_q} \\
 }
 
 \notationtable{Appendices \ref{sec:variance_map_bruteforce}, \ref{sec:tree_restrictions} and \ref{sec:dyadic_block}.}{
@@ -148,28 +143,28 @@ $\Delta_{uv}(d)$ & lag difference $L_K(u,d) - L_K(v,d)$ & \ref{ssec:dyadic_lag} 
 \small
 \begin{tabular}{p{0.05\textwidth} p{0.86\textwidth}}
 \toprule
-$a$ & first tree-freq channel of a subband; term in the three-term approximation of $r_p$ (Appendix \ref{sec:detrended_weights}) \\
-$b$ & chunk (Appendices \ref{sec:lr_varmap}, \ref{sec:detrended_weights}); band (Appendix \ref{sec:tree_restrictions}); bit number (Appendix \ref{sec:dyadic_block}) \\
+$a$ & first tree-freq channel of a subband; term in the three-term approximation of $s_p$ (Appendix \ref{sec:asp_weights}) \\
+$b$ & chunk (Appendix \ref{sec:lr_varmap}); band (Appendix \ref{sec:tree_restrictions}); bit number (Appendix \ref{sec:dyadic_block}) \\
 $d$ & coarse DM, $0 \le d < 2^{r-R}$, in $\alpha = (d,m,p)$; but the delay across $2^r$ tree-freq channels in $L_r(f,d)$ and \S\ref{sec:avar_statement}--\ref{sec:avar_sparsetile} \\
-$D$ & number of stored delay rows $D_g$ (\S\ref{sec:variance_map}); matrix $D_{tt'}$ of the time fit (Appendices \ref{sec:lr_varmap}, \ref{sec:detrended_weights}); number of coarse DMs $D_\gamma$ (Appendix \ref{sec:tree_restrictions}) \\
-$\delta$ & lag in $A_p[\delta]$ and $\rho_g[\delta]$; but a delay across the band in Appendix \ref{sec:lr_varmap} (where lags are denoted $\ell$) and Appendix \ref{sec:detrended_weights} \\
-$\Delta$ & delay in input samples (Appendix \ref{sec:detrended_weights}); lag difference $\Delta_{uv}$ (Appendix \ref{sec:dyadic_block}); part of a name in $\Delta C$, $\Delta T^{\rm cross}$, $\Delta_{\rm dd}$ \\
+$D$ & number of stored delay rows $D_g$ (\S\ref{sec:variance_map}); matrix $D_{tt'}$ of the time fit (Appendix \ref{sec:lr_varmap}); detrender $D_X$ (Appendix \ref{sec:asp_weights}); number of coarse DMs $D_\gamma$ (Appendix \ref{sec:tree_restrictions}) \\
+$\delta$ & lag in $A_p[\delta]$ and $\rho_g[\delta]$; but a delay across the band in Appendix \ref{sec:lr_varmap} (where lags are denoted $\ell$) and Appendix \ref{sec:asp_weights} \\
+$\Delta$ & delay in input samples (Appendix \ref{sec:asp_weights}); lag difference $\Delta_{uv}$ (Appendix \ref{sec:dyadic_block}); part of a name in $\Delta C$, $\Delta T^{\rm cross}$, $\Delta_{\rm dd}$ \\
 $e$ & early trigger level; fine DM index within a subband (\S\ref{ssec:avar_map_indices}--\ref{ssec:df_rowtables}); a DM index (Appendix \ref{sec:dyadic_block}) \\
 $g$ & time series (\S\ref{sec:avar_convolver}); group of entries (\S\ref{ssec:df_groups}--\ref{ssec:df_factorize}); share of a channel, if it has two indices \\
-$i$ & delay node (Appendix \ref{sec:lr_varmap}); segment (Appendix \ref{sec:detrended_weights}); otherwise a bit number \\
-$j$ & group of tree-freq channels; time spline $\psi_j$ (Appendix \ref{sec:detrended_weights}); part of a DM index (Appendices \ref{sec:tree_restrictions}, \ref{sec:dyadic_block}) \\
-$k$ & frequency spline (Appendix \ref{sec:lr_varmap}); triangular function (Appendix \ref{sec:detrended_weights}); number of dedispersion steps (\S\ref{sec:avar_sparsetile}) \\
-$K$ & rank of a factorization (\S\ref{ssec:df_factorize}); $\log_2$ of a subband's width, the same as $c_n$ (Appendices \ref{sec:tree_restrictions}, \ref{sec:dyadic_block}) \\
+$i$ & delay node (Appendix \ref{sec:lr_varmap}); otherwise a bit number \\
+$j$ & group of tree-freq channels; part of a DM index (Appendices \ref{sec:tree_restrictions}, \ref{sec:dyadic_block}) \\
+$k$ & frequency spline (Appendix \ref{sec:lr_varmap}); triangular function (Appendix \ref{sec:asp_weights}); number of dedispersion steps (\S\ref{sec:avar_sparsetile}) \\
+$K$ & rank of a factorization (\S\ref{ssec:df_factorize}); table $K_k$ (Appendix \ref{sec:asp_weights}); $\log_2$ of a subband's width, the same as $c_n$ (Appendices \ref{sec:tree_restrictions}, \ref{sec:dyadic_block}) \\
 $L$ & the operator; the response $L_{Ft}$; the lag function $L_r(f,d)$; $\log_2({\tt wt\_dm\_downsampling})$ in \S\ref{ssec:variance_map_setup} and \S\ref{ssec:df_rowtables} \\
 $\lambda$ & peak-finding level, in $p = 3\lambda+q$; lag $\lambda_f$ (Appendix \ref{sec:lr_varmap}); coefficients $\lambda_b(f)$ (Appendix \ref{sec:dyadic_block}) \\
-$\Pi$ & projection onto frequency splines (Appendix \ref{sec:lr_varmap}); onto time splines (Appendix \ref{sec:detrended_weights}) \\
-$q$ & kernel shape, in $p = 3\lambda+q$; time spline (Appendix \ref{sec:lr_varmap}); surviving fraction (Appendix \ref{sec:detrended_weights}) \\
-$\rho$ & autocorrelation $\rho_g$ (\S\ref{sec:avar_convolver}); correlation coefficient of two channels, $\rho_F$ or $\rho_{FF'}$ \\
-$s$ & scalar multiplier of a tile (\S\ref{sec:avar_sparsetile}); singular values (\S\ref{ssec:df_factorize}); factor for correlated channels, if it has indices $d_c n p$ or $\beta$ \\
-$S$ & footprint ${\mathcal S}_F$, stored rows $S_g$, set of rows (\S\ref{sec:variance_map}); table $S_{kk'}$ (Appendix \ref{sec:detrended_weights}) \\
-$T$ & time shift $T(d)$ of a tile (\S\ref{sec:avar_sparsetile}); term of the variance, if it has a superscript (Appendix \ref{sec:lr_varmap}) \\
-$\tau$ & time shift per delay bit (\S\ref{sec:avar_sparsetile}); lag along the dispersion track (\S\ref{ssec:lr_lowrank}, Appendix \ref{sec:detrended_weights}) \\
-$W$ & factor in $Q \, {\rm diag}(s) \, W^T$ (\S\ref{ssec:df_factorize}); input weights $W_F$ (Appendix \ref{sec:detrended_weights}) \\
+$Q$ & factor in $Q \, {\rm diag}(s) \, W^T$ (\S\ref{ssec:df_factorize}); factor $Q_a$ of the coherence (Appendix \ref{sec:asp_weights}); sum ${\cal Q}_j$ of $v_F^2$ (Appendix \ref{sec:lr_varmap}) \\
+$q$ & kernel shape, in $p = 3\lambda+q$; time spline (Appendix \ref{sec:lr_varmap}); surviving share (Appendix \ref{sec:asp_weights}) \\
+$\rho$ & autocorrelation $\rho_g$ (\S\ref{sec:avar_convolver}); correlation coefficient $\rho_F$ of two channels (Appendix \ref{sec:lr_varmap}); factor $\rho_a(F)$ of the coherence (Appendix \ref{sec:asp_weights}) \\
+$s$ & scalar multiplier of a tile (\S\ref{sec:avar_sparsetile}); singular values (\S\ref{ssec:df_factorize}); factor for correlated channels $s_{d_c n p}$ (Appendix \ref{sec:lr_varmap}); coherence $s_p$ (Appendix \ref{sec:asp_weights}) \\
+$S$ & footprint ${\mathcal S}_F$, stored rows $S_g$, set of rows (\S\ref{sec:variance_map}); table $S_{kk'}$ (Appendix \ref{sec:asp_weights}) \\
+$T$ & time shift $T(d)$ of a tile (\S\ref{sec:avar_sparsetile}); term of the variance, such as $T^{\rm own}$ (Appendix \ref{sec:lr_varmap}); sum along the sweep $T^{(m)}_{an}$ (Appendix \ref{sec:asp_weights}) \\
+$\tau$ & time shift per delay bit (\S\ref{sec:avar_sparsetile}); lag along the dispersion track (\S\ref{ssec:lr_lowrank}, Appendix \ref{sec:asp_weights}) \\
+$W$ & factor in $Q \, {\rm diag}(s) \, W^T$ (\S\ref{ssec:df_factorize}); data weights (Appendix \ref{sec:asp_weights}) \\
 \bottomrule
 \end{tabular}
 \end{center}

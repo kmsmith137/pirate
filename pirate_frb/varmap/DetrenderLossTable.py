@@ -29,6 +29,8 @@ delay, H_Fk, with the dual functions H_dual = H (H^T H)^-1:
 
 These are stored for a grid of delays ("nodes") in every subband, and for all peak-finding kernels. The result is
 q = (variance with the detrender) / (variance without), which is interpolated between the nodes.
+
+The derivation is in notes/tex_sections/aspirational_snrmap_weights.tex, in the subsection about q.
 """
 
 import copy

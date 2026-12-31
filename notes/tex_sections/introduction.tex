@@ -367,7 +367,8 @@ every $t$, whatever $W$ is (Lemma 1(c) in \S\ref{sec:proj_def}). In particular, 
 weights, a part of the baseline could be left in this sum. If the fit fails, then the whole chunk counts as masked: $x = 0$, and the
 snrmap weights know about it (\S\ref{sec:jd_stop}).
 
-{\bf Snrmap weights.} {\tt AspirationalSnrmapWeights} predicts the variance of every dedispersed output. Let $g$ be the good
+{\bf Snrmap weights.} {\tt AspirationalSnrmapWeights} predicts the variance of every dedispersed output. This is a summary, and Appendix
+\ref{sec:asp_weights} has the details. Let $g$ be the good
 fraction of a vbin. Averaged over the vbin, the variance of $MWI$ is
 \begin{equation}
 v_f(t) = g_{f\bar t}\, W_{f\bar t}^2\, V_{f\bar t} ,
@@ -397,7 +398,7 @@ q_\beta = \frac{\big( L\, \bar W D_{\bar W}\, \bar N\, D_{\bar W}^T \bar W L^T \
 \end{equation}
 Here, $L$ is the dedispersion transform, and $\langle\cdot\rangle$ is the average over the chunk. With weights that are constant in
 time, the joint fit is just a time fit followed by a frequency fit, and $q_\beta$ follows from tables that only depend on the
-configuration. (The source file of the class {\tt DetrenderLossTable} has the formulas.) We only do this in the trees that start at DM 0,
+configuration. (Appendix \ref{sec:asp_weights} has the formulas.) We only do this in the trees that start at DM 0,
 where we also don't let $q_\beta$ fall below half of its value for an ordinary beam. In the other trees, $q_\beta$ is closer to 1, and
 depends little on the noise. There it is a constant, computed for the noise of an ordinary beam.
 

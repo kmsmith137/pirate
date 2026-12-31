@@ -534,7 +534,7 @@ treats the chunk and its postpadding as fully masked, and clears the RFI mask.
 **The aspirational pipeline.** The pipeline [`configs/chimefrb/pipeline_aspirational.yml`](../configs/chimefrb/pipeline_aspirational.yml) also predicts the
 weights, but it doesn't bring the channels to a variance of its own choice. Each channel is weighted by the inverse of its noise
 variance, which may jump from one moment to the next, and masked samples are 0. Again, there are three transforms that are not
-ports. The theory is in `notes/tex_sections/introduction.tex`.
+ports. The theory is in `notes/tex_sections/introduction.tex` and `notes/tex_sections/aspirational_snrmap_weights.tex`.
 
   - `AspirationalVarianceEstimator` (C++) estimates the noise variance V of every channel, every 32 samples, from the raw data
     within 0.8 s. It creates the globals `V` and `W`. The weight W is 1/V times a power of the frequency, or 0 where V is not

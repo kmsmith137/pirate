@@ -27,11 +27,9 @@ peak-finder's weights (\S\ref{ssec:lr_weights}). It is in {\tt pirate\_frb/chime
 CHIME ({\tt chime\_sb2\_et.yml}, 10 trees, $N_{\rm freq} = 16384$), unless stated otherwise. (This config has time samples of 1 ms. In
 real CHIME data, they are 0.983 ms, and all DMs are 2\% lower.)
 
-{\bf What is not covered.} In other detrenders, such as {\tt MaskFillingJointDetrender}, the weights follow the noise. Then $A$ changes
-with the noise. For the detrender of the {\tt aspirational} pipeline (\S\ref{ssec:aspirational}), the class {\tt
-DetrenderLossTable} computes the share of the output variance that survives. For {\tt MaskFillingJointDetrender}, there is no code
-that computes $A$. Appendix \ref{sec:detrended_weights} proposes an algorithm, but may be out of date. The present section
-doesn't depend on it.
+{\bf What is not covered.} In other detrenders, the weights follow the noise. Then $A$ changes with the noise, and there is no fixed map.
+Appendix \ref{sec:asp_weights} describes the method for the detrender of the {\tt aspirational} pipeline: it computes the share of the output variance
+that survives, for the weights and the noise of the present chunk.
 
 \subsection{The detrender}
 \label{ssec:lr_detrender}

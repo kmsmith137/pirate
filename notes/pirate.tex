@@ -370,9 +370,10 @@ Symbol & Meaning & \S \\
 % for single loud channels; correlated channels; noise that changes with time; how the pipeline computes its
 % weights; accuracy, cost and limits; validation on simulated and real data.
 %
-% Code (implemented, and used by the pipeline, although the title says "proposed"): DetrendedVarianceMap,
+% Code (implemented, and used by the pipeline. "Proposed" in the title means that the pipeline is
+% provisional): DetrendedVarianceMap,
 % DetrendedResponse and ExactDetrendedRows in pirate_frb/varmap; CautiousSnrmapWeights in pirate_frb/chimefrb.
-% DetrenderLossTable (aspirational pipeline) uses the exact formula, too.
+% DetrenderLossTable (aspirational pipeline) uses Proposition L1, too.
 % Read it if: you work on this code. The overview is written such that it can be read alone.
 % Needs: the setup in variance_map.tex, and "The cautious pipeline" in introduction.tex.
 % -------------------------------------------------------------------------------------------------
@@ -381,22 +382,25 @@ Symbol & Meaning & \S \\
 \clearpage
 
 % -------------------------------------------------------------------------------------------------
-% tex_sections/aspirational_output_weights.tex (56 KB)
+% tex_sections/aspirational_snrmap_weights.tex (39 KB)
 %
-% APPENDIX, ASPIRATIONAL PIPELINE: a proposal for output weights if the detrender has weights that vary.
+% APPENDIX, ASPIRATIONAL PIPELINE: how the snrmap weights are computed from the RFI mask, V and W.
 %
-% It was written for an earlier version of the pipeline ("newpipe v1", with MaskFillingJointDetrender), and may
-% be out of date. The variance after the detrender is written as (variance without a detrender, summed along
-% the dispersion track) x (fraction q that survives the detrender) x (factor for correlated channels). There
-% are the exact formula, small tables that make it fast, two versions of the algorithm, and measured
-% accuracy.
+% It describes the present code, starting after the variance estimation. The first subsection has the result, the
+% steps A to E, and the assumptions, and can be read alone. Then: the noise along the dispersion sweep (Y); the
+% share of it that survives the detrender (q), with the exact formula and the tables that approximate it; the
+% factor for correlated channels; where the weight is 0; accuracy and known weaknesses; alternatives that were
+% tested and are worse, or dangerous; a guide to the code (symbols and array names, shapes, which test covers what).
 %
-% Code: nothing in this form. AspirationalSnrmapWeights and DetrenderLossTable are a later version of the same
-% ideas. Their formulas are in introduction.tex and in the docstrings.
-% Read it if: you develop new algorithms for output weights, or want to know where the ideas in
-% AspirationalSnrmapWeights come from. To understand the present code, start with introduction.tex.
+% Code (implemented, and used by the pipeline. "Proposed" in the title means that the pipeline is
+% provisional): AspirationalSnrmapWeights, SweepWeightTables, SweepWeightKernels and
+% ReferenceAspirationalSnrmapWeights in pirate_frb/chimefrb; DetrenderLossTable in pirate_frb/varmap.
+% Read it if: you work on this code, or the snrmap weights of the aspirational pipeline look wrong, or you want
+% to change them. For an overview, "The aspirational pipeline" in introduction.tex is enough.
+% Needs: "The aspirational pipeline" in introduction.tex. The derivations also use the lag function
+% (dedispersion_implementation.tex), and Propositions L1 and L3 in cautious_variance_map.tex.
 % -------------------------------------------------------------------------------------------------
-\input{tex_sections/aspirational_output_weights}
+\input{tex_sections/aspirational_snrmap_weights}
 
 \clearpage
 

@@ -38,6 +38,8 @@ E. q_beta is the share of the noise that survives the detrender. It is small at 
    of the detrender's fit, so in the trees that start at DM 0, it is computed in every chunk, from the averages of (n_good/32) W_F and v_F over the chunk
    (class DetrenderLossTable). In the other trees, it is q_typ, which is q for the noise of an ordinary beam. A lower limit is q_typ/2.
 
+The derivation, the accuracy, and alternatives that were worse are in notes/tex_sections/aspirational_snrmap_weights.tex.
+
 The arrays that only depend on the config (g, rho, U, Y_flat, c, q_typ) are computed in SweepWeightTables.py. Steps C and D are CUDA kernels, in
 SweepWeightKernels.cu. ReferenceAspirationalSnrmapWeights.py has all steps in numpy, for one element of the weights at a time.
 

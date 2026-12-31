@@ -1,0 +1,531 @@
+% A section of notes/pirate.tex, which says what each section is about, and when to read it.
+
+\section{AspirationalPipeline: snrmap weights (proposed)}
+\label{sec:asp_weights}
+
+This section describes how the {\tt aspirational} pipeline computes its snrmap weights $w_{\beta\bar t}$, as implemented in the
+transform {\tt AspirationalSnrmapWeights}. It starts where the variance estimation has finished: the RFI mask $M$, the
+noise variance $V$ and the data weights $W$ are given. (\S\ref{ssec:aspirational} says how $V$ and $W$ are computed, and how the stages fit together.)
+
+\S\ref{ssec:aw_overview} has the whole algorithm. The other subsections derive its two main
+parts, the noise along the sweep $Y$ (\S\ref{ssec:aw_sweep}) and the surviving share $q$ (\S\ref{ssec:aw_q}), and give the details
+(\S\ref{ssec:aw_corr}, \S\ref{ssec:aw_zero}), the accuracy and the known weaknesses (\S\ref{ssec:aw_accuracy}), alternatives that were worse
+(\S\ref{ssec:aw_alternatives}), and a guide to the code and its tests (\S\ref{ssec:aw_code}).
+
+{\bf Notation} is that of the variance map sections: $F$ is a frequency channel ($F=0$ is the highest frequency here), and $f$ is a tree-freq channel.
+(\S\ref{sec:pipeline} writes $f$ for a frequency channel.) A downsampled time is $\bar t$, as in
+\S\ref{sec:pipeline}: a vbin of 32 samples for $M$, $V$, $W$, $v$, but a time cell of 512 samples for $w$ and $Y$. Numbers are for CHIME, with {\tt pipeline\_aspirational.yml} and {\tt
+dedisperser\_sb2\_et\_wt16.yml}: $16384$ channels, chunks of 4096 samples (4.03 s), 16 subbands, 10 trees.
+
+\subsection{Overview}
+\label{ssec:aw_overview}
+
+{\bf The problem.} The detrender computes $x = M W D_{MW} I$, and the dedisperser computes outputs $u$, which are linear in $x$. We want
+$w = 1/({\rm standard\ deviation\ of\ } u)$, for noise alone. The noise of $I$ is independent, with the variance $V$. A baseline in
+$I$ drops out. Let $X = MW$ and $N = {\rm diag}(V)$. Then, for an exact fit,
+\begin{equation}
+{\rm Var}(u) \;=\; L \, X D_X \, N \, D_X^T X \, L^T ,
+\label{eq:aw_exact}
+\end{equation}
+where $L$ is the row of the dedispersion transform for this output. This can't be computed in real time: $X$ jumps from vbin to vbin,
+so $D_X$ is another operator in every chunk, and a sweep can last for more than four minutes.
+
+{\bf The idea: two factors with opposite properties.} Write the variance as
+\begin{equation}
+{\rm Var}(u) \;=\; \underbrace{L\, X N X \, L^T}_{\textstyle Y} \;\times\;
+\underbrace{\frac{L \, X D_X N D_X^T X \, L^T}{L\, X N X \, L^T}}_{\textstyle q} .
+\label{eq:aw_split}
+\end{equation}
+\begin{itemize}
+\item $Y$ is the variance if the detrender only multiplied by $X$, and subtracted nothing. It follows every jump of the mask and
+of the noise, along the whole sweep. But it is just a sum over samples, with fixed coefficients.
+\item $q$ is the share of the noise that survives the subtraction. It is complicated, but it is a ratio, in which fast changes
+largely cancel. So it is computed as if the noise and the weights were constant in time. At high DM it hardly depends on them, and is a fixed table.
+\end{itemize}
+
+{\bf The result.} An element of the weights array is $\beta = $ (tree, DM cell $d_c$, subband $n$, kernel $p$), at a time cell $\bar t$ of 512 input
+samples. Its weight is
+\begin{equation}
+\boxed{\;
+w_{\beta\bar t} \;=\; \big( c_\beta \; q_\beta \; Y^{(1)}_{\beta\bar t} \big)^{-1/2} \;}
+\hspace{1cm} \mbox{or 0, if} \hspace{0.5cm}
+\frac{ \big( Y^{(1)}_{\beta\bar t} \big)^2 }{ Y^{(2)}_{\beta\bar t} \; Y^{\rm flat}_\beta } \le 0.1
+\hspace{0.5cm} \mbox{or the sweep is not filled.}
+\label{eq:aw_result}
+\end{equation}
+$Y^{(1)}$ is an upper limit for $Y$ over the DMs and times of the cell. $Y^{(2)}$ is the same sum with the square of the noise variance, and
+$Y^{\rm flat}$ the same with noise variance 1. The ratio is the effective number of channels that carry the noise, divided by the
+number of channels in the subband. The constant $c_\beta$ (1.00 to 1.08) is for correlated channels.
+
+{\bf Nothing is measured.} The transform doesn't look at the intensity, nor at the output of the dedisperser. So there is no feedback, and a
+burst can't lower its own weight, except through $V$.
+
+\medskip\noindent
+\begin{minipage}{\textwidth}   % keeps the heading with the box
+\hspace*{1.5em}{\bf The algorithm.} The steps have the same letters in the source files.
+\begin{center}
+\fbox{\begin{minipage}{0.94\textwidth}
+\small
+\begin{tabbing}
+\hspace{5mm}\=\hspace{7mm}\=\hspace{7mm}\=\hspace{5mm}\= \kill
+{\bf Once per config} (6 to 10 s; the class {\tt SweepWeightTables}) \\[2pt]
+\> $g_{jF}$, $\rho_a(F)$, $U_{\beta a}$, $Y^{\rm flat}_\beta$ \hspace{0.4cm} for $Y$, \S\ref{ssec:aw_sweep} \\
+\> $S$, $K$, $K^0$, $u_0$, $\chi$ \hspace{0.4cm} for $q$ (the class {\tt DetrenderLossTable}), \S\ref{ssec:aw_q} \\
+\> $q^{\rm typ}_\beta$, $c_\beta$ \hspace{0.4cm} from the noise of an ordinary beam, \S\ref{ssec:aw_q}, \S\ref{ssec:aw_corr} \\[6pt]
+{\bf Once per chunk and beam} (3 to 4 ms) \\[2pt]
+\> A.\> $v_{F\bar t} = \bar M \, W^2 V$ in every channel and vbin \\[2pt]
+\> B.\> for $m=1,2$: sums of $v^m$ over 256 groups of channels, with 3 weightings $\rho_a$ \ $\to$ \ $C^{(m)}_{aj}$, into ring buffers \\[2pt]
+\> E1.\> chunk averages $\bar w_F$, $\bar v_F$ \ $\to$ \ the noise state $\mu_k$, ${\cal L}_{kk'}$, $Z_{kk'}$ \\[2pt]
+\> for each tree: \\
+\>\> E2.\> $q_\beta$ from the noise state, if $\gamma = 0$. Otherwise $q_\beta = q^{\rm typ}_\beta$ \\[2pt]
+\>\> C.\> for each delay $\Delta$ at the edge of a DM cell, output time $t$, and subband $n$: \\
+\>\>\> sum of $C^{(m)}_{aj}$ along the sweep \ $\to$ \ $T^{(m)}_{an}(\Delta, t)$ \\[2pt]
+\>\> D.\> for each element of the weights array: \\
+\>\>\> maximum of $T^{(m)}_{an}$ over the cell, sum over $a$ \ $\to$ \ $Y^{(1)}$, $Y^{(2)}$ \ $\to$ \ $w$
+\end{tabbing}
+\end{minipage}}
+\end{center}
+\end{minipage}
+
+\medskip
+{\bf Input and assumptions.} $V_{F\bar t}$ and $W_{F\bar t}$ have one value per channel and vbin (32 samples). The transform doesn't use
+that $W \propto 1/V$ in this pipeline. It is right for any $V$ and $W$, as long as:
+\begin{itemize}
+\item the detrender is $M W D_{MW}$, with the splines given by {\tt nt\_node} and {\tt nfreq\_intervals};
+\item the noise is independent between samples and channels, except for the correlation in \S\ref{ssec:aw_corr};
+\item $V$ is the true noise variance. An error of $V$ goes directly into $w^{-2}$. RFI that is neither masked nor contained in $V$ makes
+the weights too large.
+\end{itemize}
+
+\subsection{$Y$: the noise along the sweep}
+\label{ssec:aw_sweep}
+
+{\bf Step A: the variance per vbin.} Let $\bar M_{F\bar t}$ be the fraction of the 32 samples that are good. (It is called $g$ in
+\S\ref{ssec:aspirational}.) The variance of $X I$ in channel $F$, averaged over the vbin, is
+\begin{equation}
+v_{F\bar t} \;=\; \bar M_{F\bar t} \, W_{F\bar t}^2 \, V_{F\bar t} .
+\label{eq:aw_v}
+\end{equation}
+The detrender always removes a little of this noise (about 24 numbers per channel and window, and 14 per time sample, in all 0.6\% of the
+variance on ordinary data). We leave it in $v$ on purpose. It is part of $q$, whose denominator is the noise {\em before} the subtraction. So it is
+not counted twice, and not forgotten either. (Safeguard: $v$ is limited to $10^{15}$, and NaN is replaced by this value. Such a channel then has all the
+noise of the subband, and the weight is 0 by the rule in \S\ref{ssec:aw_zero}.)
+
+{\bf Which channel contributes when?} For independent noise with the variance $v_F(t)$, an output at time $t$ has the variance
+$Y = \sum_{F t'} L_{F t'}^2 \, v_F(t')$. At fixed $F$, $L_{Ft'}$ is nonzero only while the pulse crosses the channel. If $v_F$ is
+nearly constant during that time, then
+\begin{equation}
+Y \;=\; \sum_F A_{\alpha F} \; v_F(t - \tau_F) , \hspace{1.5cm} A_{\alpha F} = \sum_{t'} L_{Ft'}^2 ,
+\label{eq:aw_lagged}
+\end{equation}
+where $A$ is the variance map without a detrender (\S\ref{sec:variance_map}), and $\tau_F$ is the time from the pulse crossing channel $F$ to the output
+time. The output time is the arrival time at the lowest frequency of the {\em tree's} band, for all of its subbands
+(\S\ref{sssec:subbanded_dedispersion}). So $\tau_F$ doesn't depend on the subband.
+
+{\bf Two delays.} $\Delta$ is the delay from the top to the bottom of the tree's band, in input samples. It sets the times $\tau_F$. For the shape of
+the pulse inside a channel, what counts is the delay across the full band (all $2^{r_{\rm top}}$ tree-freq channels), in
+samples of the tree, $\delta = 2^{e-\gamma} \Delta$. As in Appendix \ref{sec:lr_varmap}, $(\gamma,e)$ are the downsampling level and the
+early-trigger level of the tree.
+
+{\bf The coherence $s_p$.} Consider channel $F$ in the interior of subband $n$, which has $2^{c_n}$ tree-freq channels. By (\ref{eq:lr_Tfree}) and
+Proposition L3 (\S\ref{ssec:lr_free}), at the first DM of a cell,
+\begin{equation}
+A_{\alpha F} = 2^{-c_n} A_p[0] \; s_p(\delta, F) , \hspace{0.7cm}
+s_p(\delta, F) = \frac{1}{A_p[0]} \sum_{ff'} w_{fF} \, w_{f'F} \, A_p\big[ L_{r_{\rm top}}(f,\delta) - L_{r_{\rm top}}(f',\delta) \big] ,
+\label{eq:aw_coherence}
+\end{equation}
+where $A_p$ is the autocorrelation of the kernel $h_p$, and $w_{fF}$ are the tree-gridding weights. $0 < s_p \le 1$. If the pulse crosses the channel in much less time than the length of the
+kernel, then $s_p = 1$. If it takes longer, the output contains an average over independent noise, and $s_p$ is smaller. (For the shortest
+kernel at the highest DM: 0.80 at the top of the band, 0.18 at the bottom.) The point of (\ref{eq:aw_coherence}) is that $s_p$ {\em does not depend on the subband}, and is
+the same function for all trees.
+
+{\bf Three functions of frequency are enough.} $s_p$ is roughly a smooth function of one variable, the time to cross the channel divided by the length of
+the kernel. Such a function is close to a sum of a few products:
+\begin{equation}
+s_p(\delta, F) \;\approx\; \sum_{a=0}^{2} Q_a(\delta, p) \; \rho_a(F) , \hspace{1.5cm} Q_a, \, \rho_a \ge 0 .
+\label{eq:aw_lowrank}
+\end{equation}
+So the sums over channels are the same for all kernels, DMs and trees. The factors come from a non-negative least-squares fit ({\tt \_fit\_coherence()}) of the {\em
+relative} error. That is the right norm: the relative error of $\sum_F s_p v_F$ is at most the largest relative error
+of $s_p$, for every $v_F \ge 0$. And since nothing is negative, the terms can't cancel. The fit is made for
+$s_p$ averaged over bins of 64 channels, at 512 values of $\delta$. Its error is 0.7\% rms, and 13\% in the worst element (one bin, shortest kernel, low DM).
+
+{\bf Step B: groups of channels.} The tree-freq channels of the full band are divided into 256 groups $j$ of equal size, so each has the same share of the
+dispersion delay. The share of channel $F$ in group $j$ is $g_{jF} = \sum_{f \in j} w_{fF}$. For $m = 1,2$,
+\begin{equation}
+C^{(m)}_{aj}(\bar t) \;=\; \sum_F g_{jF} \; \rho_a(F) \; (v_{F\bar t})^m .
+\label{eq:aw_C}
+\end{equation}
+The square is taken per channel and vbin, before anything is averaged. $C$ is kept in two ring buffers, which are long enough for the longest sweep:
+\begin{center}
+\small
+\begin{tabular}{l l l l l}
+\toprule
+ring buffer & used by & time step & distance of output times & length at CHIME \\
+\midrule
+{\tt fine} & trees with $\gamma = 0$ & 32 samples (one vbin) & 32 samples & 40 s \\
+{\tt coarse} & trees with $\gamma > 0$ & 128 samples (mean of 4 vbins) & 64 samples & 4.4 minutes \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+{\bf Step C: the sum along the sweep.} The tree's band consists of the first $J = 256/2^e$ groups. For subband $n$,
+\begin{equation}
+T^{(m)}_{an}(\Delta, t) \;=\; \sum_{j \in n} C^{(m)}_{aj}(t - \tau_j) , \hspace{1.2cm}
+\tau_j \;=\; \Delta \left( 1 - \frac{j + \frac12}{J} \right) + 8 \cdot 2^\gamma .
+\label{eq:aw_T}
+\end{equation}
+The last term is a typical mean delay of the kernels, the same for all $p$. $C$ is constant within a time step (no interpolation). It is 0 before the start of the
+stream. After the end of the chunk, which is needed for a few output times (see below), the last time step is held. The times are integers in units of $1/(2J)$ samples, so a time step
+begins exactly where it should.
+
+{\bf Step D, first part: the maximum over the cell.} One weight must be safe for all outputs of its cell. So
+\begin{equation}
+Y^{(m)}_{\beta\bar t} \;=\; \sum_{a=0}^2 U_{\beta a} \, \max_{(\Delta,t) \, \in \, {\rm cell}} T^{(m)}_{an}(\Delta, t) .
+\label{eq:aw_Y}
+\end{equation}
+The maximum is over the two DM edges of the cell, and over output times that begin {\em before} the time cell and end {\em after} it:
+\begin{center}
+\small
+\begin{tabular}{l l l l}
+\toprule
+trees & DM cells & before the time cell & after it \\
+\midrule
+$\gamma = 0$ & as in the weights array (16 trial DMs) & 96 samples & 32 samples \\
+$\gamma > 0$ & 64 trial DMs, all with the same weight & 192 samples & 128 samples \\
+\bottomrule
+\end{tabular}
+\end{center}
+The margin before the cell is the length of the longest kernel (64 samples) plus one time step, rounded up. It is needed because an output at time $t$ can contain noise from the times $t - 64$
+to $t$, while (\ref{eq:aw_T}) looks at a single time. The time step is added on both sides, because $C$ is an average over a step: a short burst of noise is
+completely in the sum only at a time that is up to one step earlier or later. The maximum is taken for each $a$ and $m$ separately. Since $U \ge 0$, this is an upper
+limit for the maximum of the sum, and close to it, since the three terms are nearly proportional.
+
+{\bf The normalization of $U$.} $U_{\beta a}$ is $Q_a(\delta, p)$ at the first DM of the cell, times one constant per $\beta$. The constant is chosen such
+that $Y^{(1)}_\beta = Y^{\rm flat}_\beta$ if $v = 1$ everywhere, where $Y^{\rm flat}_\beta$ is the exact variance, from
+{\tt compute\_detrender\_free\_varcoarse()}. This has three effects. The factor $2^{-c_n} A_p[0]$ needs no separate
+treatment. Most of the error of (\ref{eq:aw_lowrank}) cancels. And the channels at the edge of a subband, where (\ref{eq:aw_coherence}) isn't exact, are right on
+average. The first DM of a cell is the one with the largest variance (Corollary 8, \S\ref{ssec:dyadic_theorem}).
+
+\subsection{$q$: the share of the noise that survives the detrender}
+\label{ssec:aw_q}
+
+A long pulse at low DM looks smooth in time and in frequency, so the detrender removes most of it, and most of the corresponding noise.
+Typical values of $q$ (for the full band; the median over all subbands and kernels is in the last column):
+\begin{center}
+\small
+\begin{tabular}{r cccccc c}
+\toprule
+ & \multicolumn{6}{c}{kernel $p$ (length in samples)} & \\
+DM & 0 (1) & 3 (4) & 6 (8) & 9 (16) & 12 (32) & 15 (64) & median \\
+\midrule
+1 & 0.54 & 0.14 & 0.04 & 0.03 & 0.014 & 0.007 & 0.12 \\
+7 & 0.82 & 0.58 & 0.38 & 0.17 & 0.05 & 0.03 & 0.32 \\
+33 & 0.95 & 0.86 & 0.76 & 0.62 & 0.43 & 0.20 & 0.76 \\
+104 & 0.98 & 0.94 & 0.90 & 0.83 & 0.72 & 0.55 & 0.90 \\
+414 & 0.99 & 0.98 & 0.96 & 0.92 & 0.84 & 0.72 & 0.95 \\
+1655 & 0.99 & 0.98 & 0.97 & 0.94 & 0.88 & 0.76 & 0.96 \\
+\bottomrule
+\end{tabular}
+\end{center}
+At high DM, the pulse is in a narrow part of the band at any moment, which is nothing that a smooth function of frequency could describe. Only the time fit matters
+there, and it doesn't depend on the weights, if they are constant in time.
+
+{\bf Step E1: the noise state.} We replace the mask, the weights and the noise by their averages over the chunk, $\langle\cdot\rangle$:
+\begin{equation}
+\bar w_F \;=\; \big\langle \bar M_{F\bar t} \, W_{F\bar t} \big\rangle , \hspace{1.5cm}
+\bar v_F \;=\; \big\langle v_{F\bar t} \big\rangle .
+\label{eq:aw_means}
+\end{equation}
+$\bar w_F$ is the weight of the fit, averaged over good and bad samples, and $\bar v_F$ takes the place of $X N X$. Now $D_X$ is constant in time. The joint
+fit is then a time fit, which is the same for all channels, followed by a frequency fit with the weights $\bar w_F$ (\S\ref{sec:jd_sequential}).
+
+{\bf The exact $q$ for a constant state.} Let $\tilde L_{Ft}$ be the response of the output, with the time fit applied to it, Eq.\ (\ref{eq:lr_tilde}).
+Let $\phi_F \in {\mathbb R}^{14}$ be the values of the frequency splines in channel $F$, and
+\begin{equation}
+G = \sum_F \bar w_F \, \phi_F \phi_F^T , \hspace{1.5cm} B = \sum_F \bar v_F \, \phi_F \phi_F^T .
+\label{eq:aw_GB}
+\end{equation}
+The frequency fit replaces the data $\bar w_F y_F$ by $\bar w_F ( y_F - \phi_F^T G^{-1} \sum_{F'} \bar w_{F'} \phi_{F'} y_{F'} )$. Exchange the names $F$ and $F'$ in the
+second term, to see how the output responds to $y_F$. Since the noise of $\bar w_F y_F$ has the variance $\bar v_F$, the output has the variance
+\begin{equation}
+{\rm Var}(u) \;=\; \sum_F \bar v_F \; \bigg\langle \sum_t \Big( \tilde L_{Ft} - \phi_F^T G^{-1} \sum_{F'} \bar w_{F'} \phi_{F'} \tilde L_{F't} \Big)^2 \bigg\rangle ,
+\label{eq:aw_square}
+\end{equation}
+where $\langle\cdot\rangle$ is now an average over the position of the output time in the chunk. Expand the square. The response enters only through its overlaps
+$\langle \sum_t \tilde L_{Ft} \tilde L_{F't} \rangle = 2^{-c_n} \, \Xi_{FF'}$, which are given by Proposition L1 (\S\ref{ssec:lr_exact}):
+\begin{align}
+{\rm Var}(u) \;=\; 2^{-c_n} \bigg\{ & \sum_F \Xi_{FF} \, \bar v_F \nn \\
+& - \sum_{FF'} \Xi_{FF'} \Big[ 2 \, (\bar v \phi)_F^T \, G^{-1} (\bar w \phi)_{F'} \;-\; (\bar w \phi)_F^T \, G^{-1} B \, G^{-1} (\bar w \phi)_{F'} \Big] \bigg\} ,
+\label{eq:aw_expanded}
+\end{align}
+where $(\bar w\phi)_F = \bar w_F \phi_F$. The first term is what the time fit leaves, and the second is what the frequency fit takes away. The denominator of $q$ is $\sum_F A_{\alpha F} \bar v_F$. It is
+the first term with the autocorrelation $A_p$ in place of $\tilde A_{\gamma p}$. This is the formula of {\tt DetrenderLossTable.exact\_share()}. Three remarks:
+\begin{itemize}
+\item Only ratios matter: $q$ doesn't change if all $\bar w_F$, or all $\bar v_F$, are multiplied by a constant.
+\item $q$ can be larger than 1. The frequency fit carries noise from the rest of the band into the subband. This matters if the subband has much
+smaller weights than the rest. (The largest correct values are about 3.)
+\item $\Xi_{FF'}$ knows nothing about the noise or the weights. But it has $N_{\rm freq}^2$ elements for every output.
+\end{itemize}
+
+{\bf The approximation: 144 triangular functions.} $\Xi_{FF'}$ enters the second term only through sums over channels, in which it is multiplied by $\bar w \phi$ and $\bar v \phi$. So
+we project the response on a few functions of frequency. The tree-freq axis is cut into 16 segments, and each segment into 8 intervals. $H_{Fk}$, $0 \le k < 144$,
+are the 9 triangular functions of each segment, which are 1 at one node, 0 at all others, and linear in between. (If a channel is in two segments, it is divided according to $w_{fF}$. $\sum_k H_{Fk} = 1$ for every
+channel.) A combination of these functions can jump from one segment to the next. That is essential, since the response ends at the edge of the subband, and all subbands consist of whole
+segments. With the dual functions $H^* = H (H^T H)^{-1}$ (pseudo-inverse), the tables are
+\begin{align}
+S_{kk'} &= 2^{-c_n} \sum_{FF'} H^*_{Fk} \; \Xi_{FF'} \; H^*_{F'k'} & & \mbox{(for the frequency fit)} \nn \\
+K_k &= 2^{-c_n} \sum_F H^*_{Fk} \; \Xi_{FF} & & \mbox{(for the time fit)} \label{eq:aw_tables} \\
+K^0_k &= \mbox{as } K_k, \mbox{ with } A_p \mbox{ in place of } \tilde A_{\gamma p} & & \mbox{(no detrender)} \nn
+\end{align}
+for each output. The noise state is, with $P_k = \sum_F H_{Fk} \, \bar w_F \, \phi_F$ and $R_k = \sum_F H_{Fk} \, \bar v_F \, \phi_F$,
+\begin{align}
+\mu_k &= \sum_F H_{Fk} \, \bar v_F , \hspace{1.5cm} {\cal L}_{kk'} \;=\; \sum_F H_{Fk} H_{Fk'} \, \bar v_F , \nn \\
+Z_{kk'} &= R_k^T G^{-1} P_{k'} \,+\, P_k^T G^{-1} R_{k'} \,-\, P_k^T G^{-1} B \, G^{-1} P_{k'} .
+\label{eq:aw_state}
+\end{align}
+Write $S \cdot Z = \sum_{kk'} S_{kk'} Z_{kk'}$ and $K \cdot \mu = \sum_k K_k \mu_k$. Then (\ref{eq:aw_expanded}) becomes $K \cdot \mu - S \cdot Z$. This is exact if $\bar w \phi$, $\bar v \phi$ and $\bar v$ are linear in the intervals. In
+real data they jump from channel to channel, and are replaced by local averages over 1/128 of the band.
+
+{\bf Step E2: $q$ at the nodes.} The difference $K\cdot\mu - S \cdot Z$ can come out negative, if the noise is distributed very unevenly inside the intervals. So we split it into two
+parts that can't be negative, and limit each one:
+\begin{equation}
+q \;=\; \chi \; \frac{ \max\big[\, S \cdot ({\cal L} - Z), \; 0 \,\big] \;+\; \max\big[\, K \cdot \mu - S \cdot {\cal L} , \; \tfrac12 u_0 \, K \cdot \mu \,\big] }{ K^0 \cdot \mu } .
+\label{eq:aw_q}
+\end{equation}
+\begin{itemize}
+\item The first part is the noise in the response's projection on the functions $H$. It is Eq.\ (\ref{eq:aw_square}) with the projection in place of $\tilde L$, i.e.\ a sum of squares. So it
+is only negative by rounding errors.
+\item The second part is the rest: the spikes of $\tilde L$ within an interval, which the frequency fit doesn't touch. $u_0$ is its share of $K\cdot\mu$ if $\bar v = 1$ in all channels. This part is an approximate difference, so we
+don't let it fall below half of its normal share. ($u_0$ is close to 1 for short kernels at high DM, and close to 0 for long kernels at low DM.)
+\item $\chi$ is a correction factor per node and kernel: the ratio of the exact $q$ and the approximate one, for the noise of an ordinary beam. It is between 0.92 and 1.13, and within 5\% of 1 for most elements.
+\end{itemize}
+If $K^0 \cdot \mu$ is less than $10^{-7}$ of its largest value in the tree, then the subband has no noise, and $q = 1$. In $G^{-1}$, a tiny number ($10^{-9} \, {\rm tr}\, G$) is added to the
+diagonal, because the good channels may not constrain all splines.
+
+{\bf Nodes and cells.} The tables exist for some delays $\delta$ in each subband, the ``delay nodes''. They are dense at low DM, where $q$ changes quickly: every 2 samples up to
+$\delta = 16$, every 4 up to 64, every 16 up to 256, then 3.6 per octave (rounded to the delays that the subband has). In the trees with $\gamma > 0$, there are 3 nodes. A tree with early triggers has the same outputs as the
+tree without them (Proposition 1, \S\ref{ssec:restriction_et}, which holds with a detrender too), so there is one set of tables per $\gamma$. Between the nodes, $q$ is linear in $\log(1+\delta)$. $q_\beta$ is the maximum
+over 5 equally spaced delays in the cell, both edges included. Unlike $Y$, $q$ is normally largest at the {\em last} DM of the cell. The product of the two maxima is on the safe side.
+
+{\bf Which $q$ is used.}
+\begin{itemize}
+\item {\em Trees with $\gamma = 0$:} $q_\beta$ from the state of the present chunk, limited to $\frac12 q^{\rm typ}_\beta \le q_\beta \le 20$. The upper limit is only against garbage. (NaN becomes 20 too.)
+\item {\em Trees with $\gamma > 0$:} $q_\beta = q^{\rm typ}_\beta$, which is $q$ for the noise of an ordinary beam (the parameter {\tt typical\_noise}). It is between 0.72 and 0.99.
+\end{itemize}
+The reason is how much $q$ depends on the noise. The table shows by how much the weight would be wrong, if $q^{\rm typ}$ were used for the noise of 16 real beams (with $W \propto
+f^{-1}/V$). Positive means that the weight is too large, which is dangerous.
+\begin{center}
+\small
+\begin{tabular}{l cccccc c}
+\toprule
+ & \multicolumn{6}{c}{$\gamma = 0$, DM range} & \\
+$(q/q^{\rm typ})^{1/2} - 1$, in \% & 0--3 & 3--13 & 13--26 & 26--100 & 100--400 & 400--1700 & $\gamma > 0$ \\
+\midrule
+5\% quantile & $-19$ & $-13$ & $-10$ & $-7$ & $-2.2$ & $-0.2$ & $-0.2$ \\
+95\% quantile & $+17$ & $+11$ & $+8$ & $+6$ & $+2.3$ & $+0.4$ & $+0.1$ \\
+largest & $+29$ & $+26$ & $+24$ & $+23$ & $+13$ & $+7$ & $+0.5$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+In these beams, the lower limit $\frac12 q^{\rm typ}$ matters for 0.6\% of the elements at DM 0--3, for 0.02\% at DM 3--13, and nowhere else.
+
+{\bf Why the lower limit?} The present chunk has one state, but the sweep collects noise from the past, too. Suppose that a subband was good in the last chunk, and has hardly any good channels
+in this one. Then $Y$ still contains the noise of the last chunk, while $q$ was computed for a state that has nothing to do with it. If $q$ came out much too small, the weight would be much
+too large, and there would be false events. With the limit, the weight can't exceed $\sqrt{2}$ times the one with $q^{\rm typ}$. This is a safeguard, not a solution (\S\ref{ssec:aw_accuracy}).
+
+\subsection{$c$: correlated channels}
+\label{ssec:aw_corr}
+
+CHIME's channelizer correlates the noise in the channels $F$ and $F+16$, which have the same position in neighboring coarse channels. Let $\kappa_F$ be the
+correlation coefficient (the parameter {\tt channel\_correlation}: 16 numbers, at most 0.19, periodic in $F$. It is called $\rho_F$ in \S\ref{ssec:lr_corr}.) Without a detrender, the
+variance is larger by the factor
+\begin{equation}
+c_\beta \;=\; \max\left( 1 , \;\; 1 \;+\; \frac{ 2 \sum_F \kappa_F \, \sqrt{v_F \, v_{F+16}} \;\, A_p[\ell_F] / A_p[0] }{ \sum_F v_F } \right) ,
+\label{eq:aw_c}
+\end{equation}
+where $\ell_F$ is the time that the pulse needs from channel $F$ to $F+16$: their distance on the tree-freq axis, as a fraction of the band, times $\delta$. The sums are over
+the channels in the subband, and $A_p$ is linearly interpolated. This is averaged over three delays in the cell. $c_\beta$ is largest at low DM and for long kernels, when both channels are in the output at the same time. It is a fixed
+table, computed for the noise of an ordinary beam, since it depends little on the noise. We assume that the detrender removes the same share of these terms as of the others.
+
+(The {\tt cautious} pipeline uses the same coefficients, but computes the factor from the present noise.)
+
+\subsection{Where the weight is 0}
+\label{ssec:aw_zero}
+
+{\bf Too few channels.} If a few channels carry all the noise of an output, then a little RFI in one of them makes a false event. In addition, $s_p$ was averaged over 64 channels. For a single channel and a short kernel, the
+true value can differ by a factor 2, so $Y$ would be wrong. The rule is
+\begin{equation}
+\frac{N_{\rm eff}}{N_{\rm sub}} \;=\; \frac{ (Y^{(1)}_\beta)^2 }{ Y^{(2)}_\beta \, Y^{\rm flat}_\beta } \;>\; {\tt min\_neff} \;=\; 0.1 ,
+\label{eq:aw_neff}
+\end{equation}
+otherwise $w=0$. To see what it means, let $v$ be constant in time. Then the ratio is
+\begin{equation}
+\frac{ \big( \sum_F A_{\alpha F} \, v_F \big)^2 }{ \sum_F A_{\alpha F} \, v_F^2 \;\, \sum_F A_{\alpha F} } .
+\end{equation}
+This is at most 1 (Cauchy-Schwarz), and if a fraction $\epsilon$ of the
+channels has equal noise and the rest none, it is about $\epsilon$. All channels of the subband count, also those that are always masked. The rule needs no reference level, and doesn't depend on the units. (If $v$ changes
+within the cell, the maxima in $Y^{(1)}$ and $Y^{(2)}$ can come from different sweeps. Then the ratio is not exactly that of one sweep.)
+
+{\bf The sweep is not filled.} At the start of a stream, an output whose sweep reaches back to before the first chunk contains too little noise. The dedisperser and the ring buffers both start from 0, at chunk 0. (During the prelude, both do nothing.)
+The weight is 0 until the start of the time cell is later than the start of the stream by at least
+\begin{equation}
+\Delta_{\rm max} \left( 1 - \frac{a_n}{2^{r_{\rm top}-e}} \right) + 64 + 512 \mbox{ samples} ,
+\end{equation}
+where $\Delta_{\rm max}$ is the delay at the upper DM edge of the cell, and $a_n$ the first tree-freq channel of the subband. This is the time from the top of the subband to the bottom of the tree's band, plus the longest kernel, plus a margin of one time cell. It takes up to 33 s in the trees with
+$\gamma = 0$, and up to 259 s in the last tree.
+
+{\bf After a failed fit,} the detrender sets $x = 0$ and clears the RFI mask (\S\ref{sec:jd_stop}). The transform needs no special case: $\bar M = 0$, so $v = 0$, and the chunk adds no noise to the
+sweeps that contain it. (This is why the transform comes after the detrender, although it doesn't use $x$.)
+
+\subsection{Accuracy and known weaknesses}
+\label{ssec:aw_accuracy}
+
+{\bf The parts,} compared with exact calculations, for the noise of 16 real beams, constant in time, with $W \propto f^{-1}/V$. The numbers are errors of the weight; positive is dangerous.
+\begin{center}
+\small
+\begin{tabular}{l l l}
+\toprule
+ & 5\% to 95\% quantile & extremes \\
+\midrule
+$Y^{(1)}$, shortest kernel & $-0.5$ to $+0.3\%$ & $-2.1$ to $+1.8\%$ \\
+$Y^{(1)}$, longest kernel & $\pm 0.04\%$ & $\pm 0.2\%$ \\
+$q$ at the nodes, DM $< 3$ & $-2.3$ to $+0.8\%$ & $-12$ to $+6\%$ \\
+$q$ at the nodes, DM 3--26 & $-1.3$ to $+0.7\%$ & $-10$ to $+4\%$ \\
+$q$ at the nodes, DM $> 26$ (also $\gamma > 0$) & $-1.5$ to $+0.3\%$ & $-5$ to $+1.6\%$ \\
+$q$ between the nodes, DM $< 26$ (4 beams) & $-2.8$ to $+1.2\%$ & $-8$ to $+3\%$ \\
+$q$ between the nodes, DM $> 26$ (4 beams) & $-1.4$ to $+0.3\%$ & $-3$ to $+1.5\%$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+If large parts of the band have no noise, $q$ can be much too large: the weight is up to 26\% too low, but at most 3\% too high (measured without the factor $\chi$).
+
+{\bf The whole pipeline.} The run directory of {\tt cfrb run\_acq} has the mean square of the normalized output, {\tt nmsq\_tree}$i${\tt .npy}, which should be 1. In 3 beams, 12 to 17 minutes each, averaged over DM ranges:
+\begin{center}
+\small
+\begin{tabular}{l ccc}
+\toprule
+ & DM 0--26 & 26--52 & above, and $\gamma > 0$ \\
+\midrule
+measured / predicted variance $-1$ & $-6$ to $-8\%$ & $-1$ to $-3\%$ & $-2.5$ to 0\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+So the weights are slightly too low. This costs a little sensitivity, but it is the safe side for false events.
+
+{\bf Known weaknesses.}
+\begin{itemize}
+\item {\em The time cells are too long for masks that switch on and off.} The maximum over a cell of 0.5 s, plus its margins, is much larger than the noise in the rest of the cell. With artificial masks that remove half of the data, in gaps of up to a few seconds and in many
+channels at once, the measured rms is 9 to 39\% below the predicted one. In a study with a prototype of the same algorithm and a mask that is 1 s on, 1 s off, about half of the deficit was due to the cell length,
+and a third to the margins and the DM edges. Cells of 64 samples of the tree would remove half of the deficit. (The transform refuses anything but 512 input samples.) On ordinary data, there is almost nothing to gain.
+\item {\em $q$ belongs to one chunk, but the sweep doesn't.} If parts of the band switch on and off separately, $q$ is not right. In the prototype, with 16 patterns of gaps in different parts of the band, the predicted rms was too high by 27\% at DM 0--3, 15\% at DM 3--26, and 3.5\% at
+DM 26--207, on average. That is the safe side. If the whole band switches, a common factor cancels in the ratio, and $q$ is right to a few percent above DM 3.
+\item {\em Gaps shorter than a vbin.} $v$ is an average over good and bad samples. A short kernel at low DM can look only at the good ones, whose variance is larger by $1/\bar M$. If this happens in many channels at the same samples, the weight is too large by up to $\bar M^{-1/2}$.
+The maximum over the cell protects us, unless it is the same in the whole cell. (This follows from the formulas. It has not been studied.)
+\item {\em RFI that the mask misses,} and that is not in $V$, makes the weights too large. This includes RFI that is coherent over many channels, which no quantity per channel can see.
+\item {\em Only CHIME.} Other telescopes need their own {\tt typical\_noise} and {\tt channel\_correlation}, and nothing has been tested for them.
+\end{itemize}
+
+\subsection{Alternatives that were worse}
+\label{ssec:aw_alternatives}
+
+These were tested with the prototype, on CHIME data. Before trying one of them again, read this.
+\begin{center}
+\small
+\begin{tabular}{p{0.36\textwidth} p{0.57\textwidth}}
+\toprule
+alternative & result \\
+\midrule
+mean over the cell, instead of the maximum & {\bf dangerous.} The average rms looks better. But with a mask that is 1 s on, 1 s off, there are $2\times10^5$ values above $7\sigma$ in 5 minutes, instead of none \\
+$q$ per half second, instead of per chunk & {\bf dangerous.} Same test: $2\times10^3$ values above $7\sigma$. $q$ belongs to the moment of the output, but the noise comes from all times along the sweep. Where the band is masked now, $q$ is meaningless \\
+no limit on $N_{\rm eff}$ & {\bf dangerous.} In 24 beams (9.2 hours), 18 events above $8\sigma$ instead of 6. They come from moments when 1 to 4\% of the channels of a subband were left \\
+measured power of $x$ in place of $v$ & it works. But the weights scatter more (0.2 to 0.5\%, instead of 0.06 to 0.09\%), it costs another pass over $x$, and $V$ is still needed for $q$ \\
+$v$ without the noise that the detrender removes, estimated from $M$ and $W$ & {\bf dangerous,} the estimate was up to 78\% too low. The present definition gives the same rms as the exact number, to 0.01\% on ordinary data \\
+a flat state ($V=1$, $W \propto f^{-1}$) in place of {\tt typical\_noise} & the rms is 0.5\% lower at DM $< 207$. $c$ is 1.2\% too high, since there are no dead channels, and the lower limit of $q$ is reached more often \\
+no correction factor $\chi$ & the rms is off by up to 0.4\% (measured with an earlier set of factors) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Guide to the code}
+\label{ssec:aw_code}
+
+\begin{center}
+\small
+\begin{tabular}{p{0.48\textwidth} p{0.45\textwidth}}
+\toprule
+file & content \\
+\midrule
+{\tt chimefrb/AspirationalSnrmapWeights.py} & the transform: steps A, B, E with cupy, launches C and D \\
+{\tt chimefrb/SweepWeightTables.py} & all tables; the file {\tt typical\_noise} \\
+{\tt varmap/DetrenderLossTable.py} & $q$: its tables, the noise state, the exact $q$, the factor $\chi$. Knows nothing about CHIME \\
+{\tt varmap/DetrendedResponse.py} & $\tilde A_{\gamma p}$, $w_{fF}$, $g_{jF}$, the lag function. Shared with the {\tt cautious} pipeline \\
+{\tt SweepWeightKernels.hpp}, {\tt .cu} & steps C and D: {\tt launch\_sweep\_sums()}, {\tt launch\_sweep\_weights()} \\
+{\tt chimefrb/ReferenceAspirationalSnrmapWeights.py} & all steps in numpy, one element at a time \\
+\bottomrule
+\end{tabular}
+\end{center}
+(Python files are in {\tt pirate\_frb}, the kernels in {\tt include/pirate/chimefrb} and {\tt src\_lib/chimefrb}.)
+
+\medskip\noindent
+{\bf Names and shapes.} $N$ and $P$ are the numbers of subbands and kernels of the tree. ``cells'' is the number of DM cells for which $Y$ and $q$ are computed: 2048 for the first tree, 32 to 256 for the others.
+\begin{center}
+\small
+\begin{tabular}{l l l l}
+\toprule
+here & in the code & shape & depends on \\
+\midrule
+$g_{jF}\, \rho_a(F)$ & {\tt group\_matrix} & $(3 \cdot 256, N_{\rm freq})$, sparse & config \\
+$U_{\beta a}$ & {\tt trees[i].U} & (cells, $N$, $P$, 3) & config \\
+$Y^{\rm flat}_\beta$ & {\tt trees[i].Y\_flat} & (cells, $N$, $P$) & config \\
+$c_\beta$, $q^{\rm typ}_\beta$ & {\tt trees[i].c}, {\tt .q\_typ} & (cells, $N$, $P$) & config, typical noise \\
+$\chi$ & {\tt trees[i].correction} & (nodes, $P$) & config, typical noise \\
+$H$, $H^*$ & {\tt loss.H}, {\tt loss.H\_dual} & $(N_{\rm freq}, 144)$ & config \\
+$S_{kk'}$ & {\tt loss.S[gamma]} & (nodes, $P$, 10440), pairs $k \le k'$ & config \\
+$K_k$, $K^0_k$ & {\tt loss.K[gamma]}, {\tt loss.K0[gamma]} & (nodes, $P$, 144) & config \\
+$u_0$ & {\tt loss.unresolved[gamma]} & (nodes, $P$) & config \\
+\midrule
+$v$ & {\tt v} & $(N_{\rm freq}, 128)$ & chunk \\
+$C^{(m)}_{aj}$ & {\tt pa\_rings['fine']}, {\tt ['coarse']} & (1, 2, 3, 256, steps) & past chunks \\
+$T^{(m)}_{an}(\Delta,t)$ & {\tt sums} & (2, 3, cells+1, output times, $N$) & chunk \\
+$\mu_k$, ${\cal L}_{kk'}$, ${\cal L} - Z$ & {\tt state.m}, {\tt .L}, {\tt .L\_minus\_Z} & (144, 1), the others (10440, 1) & chunk \\
+$q_\beta$ & {\tt q[i]} & (cells, $N$, $P$) & chunk, if $\gamma = 0$ \\
+$w_{\beta\bar t}$ & global {\tt snrmap\_weights\_}$i$ & (1, {\tt ndm\_wt}, 8, $N$, $P$) & chunk \\
+\bottomrule
+\end{tabular}
+\end{center}
+There are 840 nodes for $\gamma = 0$, and 48 for each $\gamma > 0$. The largest array is $S$ for $\gamma = 0$ (0.56 GB). The $S$ for $\gamma > 0$ is only used at the start, to compute $q^{\rm typ}$. In all, the transform needs
+0.8 GB of GPU memory. The tables are kept in host memory for the next chain with the same parameters, since a run constructs a new chain for every beam.
+
+\medskip
+{\bf How the tables of $q$ are computed.} $\Xi_{FF'}$ depends on differences of lags only. So for each node, $S$ is a sum of the form $\sum_{ff'} \eta_f \, \tilde A_{\gamma p}(\lambda_f - \lambda_{f'}) \, \eta_{f'}$: add up $H^*$ (on the tree-freq axis) over all
+tree-freq channels with the same lag, Fourier transform in the lag, and multiply by the spectrum of $\tilde A_{\gamma p}$. At low DM this needs double precision, since the detrender removes almost everything.
+
+\medskip
+{\bf Which test covers what.} {\tt test --cfrb} runs {\tt test\_aspirational\_snrmap\_weights.py}, and {\tt test --varmap} runs {\tt test\_detrender\_loss\_table.py}.
+\begin{center}
+\small
+\begin{tabular}{p{0.30\textwidth} p{0.63\textwidth}}
+\toprule
+part & test \\
+\midrule
+steps A to E & the transform against the reference in numpy, random configs and data ({\tt \_test\_against\_loops}) \\
+$U$, $\rho_a$, $c$ & against exact variances, for noise that is constant in time ({\tt \_test\_tables}) \\
+lags, margins, maximum & a burst of noise in a part of the band, against the exact variance at every moment ({\tt \_test\_burst}) \\
+a failed fit & the same weights as for a chunk that is masked ({\tt \_test\_failed\_fits}) \\
+$q$ at the nodes, exact $q$ & with 8 to 32 channels, against explicit fits with dense matrices ({\tt \_check\_against\_explicit\_fits}) \\
+$q_\beta$ with many channels, $\chi$ & with equal weights, against {\tt ExactDetrendedRows} ({\tt \_check\_accuracy}, {\tt \_check\_correction\_factors}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+Not covered by a unit test: the accuracy of $q$ with many channels {\em and} unequal weights, and the approximation that the state is constant during the chunk. For these, use {\tt nmsq} on real data, or {\tt
+DetrenderLossTable.exact\_share()}.
+
+\medskip
+{\bf If you change something else:}
+\begin{itemize}
+\item {\em The detrender.} $q$ assumes the form $M W D_{MW}$, and that the weights of the fit are the ones that multiply the residual.
+\item {\em The vbin length, or where $V$ and $W$ start.} They start {\tt nt\_node} samples before the chunk. The transform only uses the chunk.
+\item {\em The kernels of the peak finder.} The mean delay 8 in (\ref{eq:aw_T}) is a constant in {\tt \_describe\_tree()}. The length of the kernels, and the margins, follow from {\tt max\_width}.
+\item {\em The dedispersion config.} The time cells must have 512 input samples in every tree, and {\tt wt\_dm\_downsampling} must be a multiple of 4. (16 is recommended, since $q$ changes quickly at low DM.)
+\end{itemize}

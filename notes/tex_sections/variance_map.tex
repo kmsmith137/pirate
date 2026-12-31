@@ -105,7 +105,7 @@ and fills the weights array with $(Av)^{-1/2}$, the same for all beams and times
 \item The {\tt fake-bonsai} pipeline for CHIME (\S\ref{ssec:fake_bonsai}). It has a detrender, but uses $A$ only to compare variances: its
 transform {\tt BonsaiSnrmapWeights} rescales the prediction $Av$ to the measured variance of the dedispersion output.
 \item The {\tt aspirational} pipeline for CHIME (\S\ref{ssec:aspirational}). It uses an approximation to $Av$, multiplied by the share of the variance
-that survives its detrender.
+that survives its detrender (Appendix \ref{sec:asp_weights}).
 \end{itemize}
 The {\tt cautious} pipeline uses the map of Appendix \ref{sec:lr_varmap} instead.
 
