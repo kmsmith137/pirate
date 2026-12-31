@@ -1,6 +1,7 @@
 #include "../include/pirate/FrbSifterClient.hpp"
 #include "../include/pirate/XEngineMetadata.hpp"
 #include "../include/pirate/constants.hpp"   // grpc_reconnect_backoff_ms, sifter_timeout_ms, default_poll_cadence_ms
+#include "../include/pirate/network_utils.hpp"   // silence_grpc_info
 #include "../include/pirate/utils.hpp"       // AtomicPrint
 
 #include <algorithm>   // std::min
@@ -92,6 +93,8 @@ FrbSifterClient::FrbSifterClient(const Params &params_) :
     params(params_),
     grpc_state(make_unique<GrpcState>())
 {
+    silence_grpc_info();
+
     xassert(params.sifter_ip_addr.size() > 0);
     xassert_gt(params.rpc_timeout_ms, 0L);
     xassert_gt(params.max_queued_messages, 0L);

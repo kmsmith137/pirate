@@ -1,7 +1,9 @@
 #include "../include/pirate/network_utils.hpp"
 #include "../include/pirate/utils.hpp"    // AtomicPrint
 
+#include <cstdlib>   // getenv()
 #include <cstring>
+#include <mutex>     // call_once()
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
@@ -16,6 +18,8 @@
 
 #include <ksgpu/xassert.hpp>  // note: defines _unlikely()
 #include <ksgpu/rand_utils.hpp>  // ksgpu::default_rng()
+
+#include <absl/log/globals.h>    // absl::SetMinLogLevel()
 
 using namespace std;
 
@@ -766,6 +770,25 @@ bool is_loopback_address(const string &host)
     if (host == "::1" || host == "[::1]") return true;
     if (host.rfind("127.", 0) == 0) return true;   // 127.0.0.0/8
     return false;
+}
+
+
+void silence_grpc_info()
+{
+    static std::once_flag flag;
+
+    std::call_once(flag, []() {
+        // gRPC applies GRPC_VERBOSITY when it is first used, which may be before this call, so
+        // setting the level here could override it.
+        if (getenv("GRPC_VERBOSITY"))
+            return;
+
+        AtomicPrint(2) << "Hiding gRPC INFO messages (to see them, set GRPC_VERBOSITY=INFO)";
+
+        // gRPC logs through absl. The level can't be set with GRPC_VERBOSITY, since gRPC 1.81
+        // doesn't accept GRPC_VERBOSITY=WARNING.
+        absl::SetMinLogLevel(absl::LogSeverityAtLeast::kWarning);
+    });
 }
 
 

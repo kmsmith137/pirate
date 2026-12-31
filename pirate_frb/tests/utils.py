@@ -116,7 +116,7 @@ class SifterServer:
     Callers should delete their FrbSifterClients (and anything holding one, e.g. an FrbServer)
     before the server stops, and the server stops gracefully. Otherwise the client's gRPC
     connection (which can briefly outlive the client) logs a "Got goaway" line when the server
-    stops."""
+    stops. (The line is only visible if GRPC_VERBOSITY=INFO, see silence_grpc_info().)"""
 
     def __enter__(self):
         self.servicer = RecordingSifter()

@@ -8,6 +8,7 @@ import grpc
 from .grpc import frb_search_pb2
 from .grpc import frb_search_pb2_grpc
 from .FileSubscriber import FileSubscriber
+from ..utils import silence_grpc_info
 
 # Our wire-protocol version, stamped onto every request's protocol_version
 # field (see notes/grpc.md). The server rejects any RPC whose value does not
@@ -42,6 +43,7 @@ class FrbSearchClient:
         Args:
             server_address: gRPC server address (e.g. "127.0.0.1:6000")
         """
+        silence_grpc_info()
         self.server_address = server_address
         self.channel = grpc.insecure_channel(server_address)
         self.stub = frb_search_pb2_grpc.FrbSearchStub(self.channel)

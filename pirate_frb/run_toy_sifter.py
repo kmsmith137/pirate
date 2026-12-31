@@ -15,7 +15,7 @@ import grpc
 
 from .rpc.grpc import frb_sifter_pb2
 from .rpc.grpc import frb_sifter_pb2_grpc
-from .utils import atomic_print
+from .utils import atomic_print, silence_grpc_info
 
 
 def _peer_ip(context):
@@ -99,6 +99,8 @@ def run_toy_sifter(addr, max_workers=4):
     'addr' is passed to grpc's add_insecure_port(): use 'ip:port' for a specific
     interface, or '[::]:port' / '0.0.0.0:port' to listen on all interfaces.
     """
+    silence_grpc_info()
+
     # so_reuseport=0: grpc's Linux default (ON) lets two servers silently bind the
     # same port, with connections load-balanced between them -- and defeats the
     # bind-failure check below. See notes/grpc.md ("Creating a grpc server").

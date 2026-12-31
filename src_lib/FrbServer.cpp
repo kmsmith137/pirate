@@ -12,7 +12,7 @@
 #include "../include/pirate/CudaEventRingbuf.hpp"
 #include "../include/pirate/GpuDequantizationKernel.hpp"
 #include "../include/pirate/utils.hpp"               // safe_memcpy_h2g_async
-#include "../include/pirate/network_utils.hpp"       // parse_ip_address, is_loopback_address
+#include "../include/pirate/network_utils.hpp"       // parse_ip_address, is_loopback_address, silence_grpc_info
 
 #include <ksgpu/string_utils.hpp>  // tuple_str()
 
@@ -158,6 +158,8 @@ std::shared_ptr<FrbServer> FrbServer::create(const Params &params)
 
 FrbServer::FrbServer(const Params &p) : params(p)
 {
+    silence_grpc_info();
+
     xassert(params.file_writer);
     xassert(params.receivers.size() > 0);
     xassert(params.rpc_server_address.size() > 0);  // check that string was initialized

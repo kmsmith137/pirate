@@ -12,6 +12,7 @@
 #include <pybind11/stl.h>
 #include <ksgpu/pybind11.hpp>
 
+#include "../include/pirate/network_utils.hpp"   // silence_grpc_info
 #include "../include/pirate/utils.hpp"
 #include "../include/pirate/avx2_utils.hpp"   // test/time_avx2_simulate_4bit_noise
 
@@ -42,7 +43,16 @@ void register_utils_bindings(pybind11::module &m)
           "concurrent writers cannot interleave mid-line. Empty 's' is a "
           "no-op; pass '\\n' for a blank line.");
 
-    // Concurrency smoke test for the above (see 'python -m pirate_frb test --aout').
+    m.def("silence_grpc_info", &silence_grpc_info,
+          py::call_guard<py::gil_scoped_release>(),
+          "Hide INFO messages from the gRPC library, for the whole process. They are mostly noise\n"
+          "(e.g. \"Got goaway\", when a server stops). Warnings and errors are still shown. The first\n"
+          "call prints a message saying so, and later calls do nothing.\n\n"
+          "If the environment variable GRPC_VERBOSITY is set, then this function does nothing, and\n"
+          "gRPC uses the level in the variable. (To see the INFO messages, set GRPC_VERBOSITY=INFO.)\n\n"
+          "Called by the constructor of every gRPC client/server class, in C++ and python.");
+
+    // Concurrency smoke test for atomic_print() (see 'python -m pirate_frb test --aout').
     m.def("test_atomic_print", &test_atomic_print,
           py::arg("fd"), py::arg("nthreads"), py::arg("nlines"), py::arg("line_pad") = 200,
           py::call_guard<py::gil_scoped_release>());

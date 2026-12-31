@@ -94,6 +94,8 @@ FakeXEngine::FakeXEngine(const Params &params_) :
     minichunks_per_chunk(params_.time_samples_per_chunk / 256),
     num_receivers(long(params_.ip_addrs.size()))
 {
+    silence_grpc_info();   // in paced mode, the pacing thread is a gRPC client
+
     if (!params.xmd)
         throw runtime_error("FakeXEngine: xmd is null");
     if (params.ip_addrs.empty())

@@ -261,6 +261,17 @@ void parse_ip_address(const std::string &address, std::string &ip_addr, uint16_t
 bool is_loopback_address(const std::string &host);
 
 
+// Hides INFO messages from the gRPC library, for the whole process. They are mostly noise (e.g.
+// "Got goaway", when a server stops). Warnings and errors are still shown. The first call prints
+// a message saying so, and later calls do nothing.
+//
+// If the environment variable GRPC_VERBOSITY is set, then this function does nothing, and gRPC
+// uses the level in the variable. (To see the INFO messages, set GRPC_VERBOSITY=INFO.)
+//
+// Called by the constructor of every gRPC client/server class, in C++ and python.
+void silence_grpc_info();
+
+
 }  // namespace pirate
 
 #endif // _PIRATE_NETWORK_UTILS_HPP

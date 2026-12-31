@@ -16,6 +16,14 @@ private to `XServer.cpp`, derives from the generated `X::Service` and forwards t
 `FrbServer` is an exception on purpose: it is the whole search, and serving RPCs is a small
 part of what it does.
 
+## Logging
+
+The constructor of every client or server class should call `silence_grpc_info()` (declared in
+`include/pirate/network_utils.hpp`, and in python `pirate_frb.utils`). It hides the gRPC library's
+INFO messages, such as "Got goaway" when a server stops, and keeps its warnings and errors. The
+level applies to the whole process, so the first call prints a message, and later calls do nothing.
+To see the INFO messages, set the environment variable `GRPC_VERBOSITY=INFO`.
+
 ## Creating a grpc server
 
 Checklist for ANY new grpc server, C++ or python (all three existing servers --

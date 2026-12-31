@@ -1,4 +1,5 @@
 #include "../include/pirate/FrbGrouperClient.hpp"
+#include "../include/pirate/network_utils.hpp"   // silence_grpc_info
 
 // See "NDEBUG and libabseil" in notes/build.md for the push_macro trick,
 // and its companion comment on -Wdeprecated-declarations. Uniform grpc
@@ -96,7 +97,9 @@ static void _wait_ready_or_throw(const shared_ptr<grpc::Channel> &channel,
 
 FrbGrouperClient::FrbGrouperClient(const string &grouper_ip_addr_)
     : grouper_ip_addr(grouper_ip_addr_), grpc_state(make_unique<GrpcState>())
-{ }
+{
+    silence_grpc_info();
+}
 
 FrbGrouperClient::~FrbGrouperClient() = default;
 

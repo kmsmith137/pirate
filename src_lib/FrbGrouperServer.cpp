@@ -3,7 +3,7 @@
 #include "../include/pirate/FrbSifterClient.hpp"   // FrbSifterClient::check()
 #include "../include/pirate/GpuGrouperBase.hpp"    // run()
 #include "../include/pirate/constants.hpp"        // default_poll_cadence_ms, grpc_forced_shutdown_deadline_ms
-#include "../include/pirate/network_utils.hpp"    // parse_ip_address, is_loopback_address
+#include "../include/pirate/network_utils.hpp"    // parse_ip_address, is_loopback_address, silence_grpc_info
 #include "../include/pirate/utils.hpp"            // AtomicPrint
 
 // See "NDEBUG and libabseil" in notes/build.md for the push_macro trick,
@@ -226,6 +226,7 @@ std::shared_ptr<FrbGrouperServer> FrbGrouperServer::create(const std::string &ad
 
 FrbGrouperServer::FrbGrouperServer(const std::string &ip_addr) : grouper_ip_addr(ip_addr)
 {
+    silence_grpc_info();
     xassert(ip_addr.size() > 0);
 
     // CUDA IPC requires producer (FrbServer) + consumer (FrbGrouperServer) to be on the
