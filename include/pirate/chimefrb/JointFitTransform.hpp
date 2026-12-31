@@ -12,7 +12,7 @@
 #include <ksgpu/Array.hpp>
 
 #include "JointSplineFit.hpp"
-#include "Transform.hpp"
+#include "PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
@@ -39,7 +39,7 @@ namespace chimefrb {
 // The class FitWindow (JointSplineFit.hpp) makes the fits. It also takes care of the lookback and of failed fits: after a failed
 // fit, FitWindow::mask() is 0 in this beam, and a kernel of the subclass must treat this like any other masked block.
 
-struct JointFitTransform : public GpuTransform
+struct JointFitTransform : public PipelineTransform
 {
     const long nt_node;           // samples between the nodes of the splines in time
     const long nfreq_intervals;   // intervals of the splines in frequency

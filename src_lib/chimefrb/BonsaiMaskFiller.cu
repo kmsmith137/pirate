@@ -73,7 +73,7 @@ double BonsaiMaskFiller::w_clamp_from_timescale(double dt_sample, double reweigh
 
 
 BonsaiMaskFiller::BonsaiMaskFiller(const Params &params_, double variance_timescale_, double reweighting_timescale_) :
-    GpuTransform("BonsaiMaskFiller", params_),
+    PipelineTransform("BonsaiMaskFiller", params_),
     variance_timescale(variance_timescale_),
     reweighting_timescale(reweighting_timescale_),
     seed(params_.get_seed(class_name))
@@ -122,7 +122,7 @@ void BonsaiMaskFiller::check_beam_ids_and_t0(const string &class_name, const vec
 
 void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    // GpuTransform::launch() has checked the arrays, and that beam_ids and t0 are valid or unknown. What is
+    // PipelineTransform::launch() has checked the arrays, and that beam_ids and t0 are valid or unknown. What is
     // left are the kernel's own rules, checked here so that the messages name the transform.
     check_beam_ids_and_t0(class_name, ctx.beam_ids, ctx.t0);
 

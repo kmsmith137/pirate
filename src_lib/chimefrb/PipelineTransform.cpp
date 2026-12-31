@@ -1,4 +1,4 @@
-#include "../../include/pirate/chimefrb/Transform.hpp"
+#include "../../include/pirate/chimefrb/PipelineTransform.hpp"
 #include "../../include/pirate/DedispersionConfig.hpp"
 #include "../../include/pirate/DedispersionPlan.hpp"
 
@@ -24,7 +24,7 @@ namespace chimefrb {
 // Params
 
 
-uint64_t GpuTransform::Params::get_seed(const string &class_name) const
+uint64_t PipelineTransform::Params::get_seed(const string &class_name) const
 {
     if (seed == 0)
         throw runtime_error(class_name + ": the parameter 'seed' is missing (or zero). The transform draws random numbers, and needs a"
@@ -33,7 +33,7 @@ uint64_t GpuTransform::Params::get_seed(const string &class_name) const
 }
 
 
-void GpuTransform::Params::require_detrender(const string &class_name) const
+void PipelineTransform::Params::require_detrender(const string &class_name) const
 {
     if ((detrender_nt_node == 0) || (detrender_nfreq_intervals == 0))
         throw runtime_error(class_name + ": the parameters 'detrender_nt_node' and 'detrender_nfreq_intervals' (the splines of the"
@@ -41,7 +41,7 @@ void GpuTransform::Params::require_detrender(const string &class_name) const
 }
 
 
-GpuTransform::Params GpuTransform::Params::make_for_timing(long nt_unpadded, long nt_postpadding)
+PipelineTransform::Params PipelineTransform::Params::make_for_timing(long nt_unpadded, long nt_postpadding)
 {
     Params ret;
     ret.nt_unpadded = nt_unpadded;
@@ -53,7 +53,7 @@ GpuTransform::Params GpuTransform::Params::make_for_timing(long nt_unpadded, lon
 }
 
 
-shared_ptr<DedispersionPlan> GpuTransform::make_plan_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded)
+shared_ptr<DedispersionPlan> PipelineTransform::make_plan_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded)
 {
     DedispersionConfig config = DedispersionConfig::make_placeholder_for_rfi(nfreq, nfreq_coarse, 400.0, 800.0, 0.98304, nt_unpadded, nbeams);
     return make_shared<DedispersionPlan> (config, DedispersionPlan::Params::minimal());
@@ -65,7 +65,7 @@ shared_ptr<DedispersionPlan> GpuTransform::make_plan_for_timing(long nbeams, lon
 // Constructor
 
 
-long GpuTransform::checked_nt_padded(const string &class_name, long nt_unpadded, long nt_postpadding)
+long PipelineTransform::checked_nt_padded(const string &class_name, long nt_unpadded, long nt_postpadding)
 {
     if ((nt_unpadded < 32) || (nt_unpadded % 32)) {
         stringstream ss;
@@ -84,9 +84,9 @@ long GpuTransform::checked_nt_padded(const string &class_name, long nt_unpadded,
 
 
 // The constructor's checks. Returns 'params'.
-static const GpuTransform::Params &_checked_params(const string &class_name, const GpuTransform::Params &params)
+static const PipelineTransform::Params &_checked_params(const string &class_name, const PipelineTransform::Params &params)
 {
-    GpuTransform::checked_nt_padded(class_name, params.nt_unpadded, params.nt_postpadding);
+    PipelineTransform::checked_nt_padded(class_name, params.nt_unpadded, params.nt_postpadding);
 
     const long nt_node = params.detrender_nt_node, nfreq_intervals = params.detrender_nfreq_intervals;
 
@@ -108,7 +108,7 @@ static int _current_device()
 }
 
 
-GpuTransform::GpuTransform(const string &class_name_, const Params &params_) :
+PipelineTransform::PipelineTransform(const string &class_name_, const Params &params_) :
     class_name(class_name_),
     params(_checked_params(class_name_, params_)),
     nt_unpadded(params_.nt_unpadded),
@@ -122,7 +122,7 @@ GpuTransform::GpuTransform(const string &class_name_, const Params &params_) :
 // initialize()
 
 
-// The rules for the plan's config, see Transform.hpp.
+// The rules for the plan's config, see PipelineTransform.hpp.
 static void _check_config(const string &class_name, const DedispersionConfig &config, long nt_unpadded)
 {
     stringstream ss;
@@ -158,7 +158,7 @@ static void _check_kernels(const string &class_name, const DedispersionPlan::Par
 }
 
 
-void GpuTransform::initialize(const shared_ptr<DedispersionPlan> &plan, PipelineContext &ctx)
+void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, PipelineContext &ctx)
 {
     ctx._check_declaring(class_name + ".initialize()");
 
@@ -193,10 +193,10 @@ void GpuTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pipeline
 }
 
 
-void GpuTransform::initialize_checked(PipelineContext &ctx) { }
+void PipelineTransform::initialize_checked(PipelineContext &ctx) { }
 
 
-void GpuTransform::require_full_resolution_mask() const
+void PipelineTransform::require_full_resolution_mask() const
 {
     if (nfreq != nfreq_coarse) {
         stringstream ss;
@@ -256,8 +256,8 @@ static void _check_data_array(const string &class_name, const char *what, const 
 }
 
 
-void GpuTransform::check_launch_args(const Array<float> &intensity, const Array<uint> &rfi_mask,
-                                     const PipelineContext &ctx) const
+void PipelineTransform::check_launch_args(const Array<float> &intensity, const Array<uint> &rfi_mask,
+                                          const PipelineContext &ctx) const
 {
     auto fail = [this](const string &msg) { throw runtime_error(class_name + ".launch(): " + msg); };
 
@@ -299,7 +299,7 @@ void GpuTransform::check_launch_args(const Array<float> &intensity, const Array<
 }
 
 
-void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+void PipelineTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     check_launch_args(intensity, rfi_mask, ctx);
     launch_checked(intensity, rfi_mask, ctx, stream);
@@ -311,15 +311,15 @@ void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, Pipeli
 // Declaring arrays in a PipelineContext
 
 
-void GpuTransform::_record_name(PipelineArrayKind kind, const string &name)
+void PipelineTransform::_record_name(PipelineArrayKind kind, const string &name)
 {
     if (!_declared_names[kind].insert(name).second)
         throw runtime_error(class_name + ": " + kind_to_string(kind) + " array '" + name + "' is declared twice");
 }
 
 
-PipelineArray<void> GpuTransform::_declare(PipelineContext &ctx, PipelineArrayKind kind, const string &name,
-                                           Dtype dtype, const vector<long> &shape, bool do_export)
+PipelineArray<void> PipelineTransform::_declare(PipelineContext &ctx, PipelineArrayKind kind, const string &name,
+                                                Dtype dtype, const vector<long> &shape, bool do_export)
 {
     ctx._check_declaring(class_name + ": array '" + name + "'");
     _record_name(kind, name);
@@ -330,8 +330,8 @@ PipelineArray<void> GpuTransform::_declare(PipelineContext &ctx, PipelineArrayKi
 }
 
 
-PipelineArray<void> GpuTransform::_attach(PipelineContext &ctx, const string &name, Dtype dtype,
-                                          const optional<vector<long>> &shape, bool previous_launch)
+PipelineArray<void> PipelineTransform::_attach(PipelineContext &ctx, const string &name, Dtype dtype,
+                                               const optional<vector<long>> &shape, bool previous_launch)
 {
     const string what = class_name + ".attach_global()";
     ctx._check_declaring(what);

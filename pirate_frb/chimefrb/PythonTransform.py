@@ -1,27 +1,27 @@
-"""GpuPythonTransform: the base class of every chimefrb transform written in python.
+"""PythonTransform: the base class of every chimefrb transform written in python.
 
 This is the file to read before writing one. See the class docstring; ExamplePythonTransform.py is a
 complete example.
 
-Its own base class, GpuTransform, is C++ (bound with pybind11): it owns the array
+Its own base class, PipelineTransform, is C++ (bound with pybind11): it owns the array
 geometry and the checked launch(), and its python-side methods are in cpp_transforms.py.
 This class is plain python. Everything a python transform inherits that is specific to
 being written in python -- the constructor, the methods a subclass defines, and the hook
 the C++ side calls -- is in this file.
 """
 
-from .cpp_transforms import GpuTransform
+from .cpp_transforms import PipelineTransform
 
 
-class GpuPythonTransform(GpuTransform):
+class PythonTransform(PipelineTransform):
     """Base class of a chimefrb transform written in python.
 
     A transform processes one (nbeams, nfreq, nt_padded) block of intensity and its RFI mask, in
     place, on the GPU, and is anything a :class:`Pipeline` or :class:`RfiMaskPipeline` can run.
     The block's time axis is ``nt_unpadded`` samples followed by ``nt_postpadding`` samples of
-    the data after them, which the chain sees as context (see :class:`GpuTransform`). To write one::
+    the data after them, which the chain sees as context (see :class:`PipelineTransform`). To write one::
 
-        class MyTransform(GpuPythonTransform):
+        class MyTransform(PythonTransform):
             def __init__(self, params, tau):
                 super().__init__(params)
                 self.tau = float(tau)
@@ -45,7 +45,7 @@ class GpuPythonTransform(GpuTransform):
 
     :class:`ExamplePythonTransform` is a complete example, without arrays of its own, in fifty lines.
 
-    **Parameters.** The first constructor argument of every transform, ``params``, is a :class:`GpuTransformParams`. It has
+    **Parameters.** The first constructor argument of every transform, ``params``, is a :class:`PipelineTransformParams`. It has
     what the transforms of a chain have in common: the length of the block, the splines
     of the detrender, and the random seed. It is afterwards available as ``self.params``. The splines and the seed can be missing, so a transform that needs them checks that, for
     example with ``params.get_seed('MyTransform')``. Its other parameters are its own constructor arguments, and
@@ -54,22 +54,22 @@ class GpuPythonTransform(GpuTransform):
     **Two stages.** The constructor only knows what is in the yaml file. It should check everything that can be checked with this, so
     that a bad file is refused immediately, and shouldn't use the GPU. The number of beams, the channels, the length of a time sample and the
     dedispersion plan (``self.dedispersion_plan``) are known in the second stage, ``initialize_checked(ctx)``. A transform that
-    doesn't need it doesn't define it. See :class:`GpuTransform`.
+    doesn't need it doesn't define it. See :class:`PipelineTransform`.
 
     - ``initialize_checked()`` is called once, when the context is constructed. **Don't keep its argument
       ``ctx``:** it is a temporary object. (In ``launch_checked()``, ``ctx`` is the caller's context.)
 
     **Slow transforms.** A transform with a running average that takes longer than a block to settle sets ``self.prelude_timescale``
-    (seconds, see :class:`GpuTransform`), in either stage.
+    (seconds, see :class:`PipelineTransform`), in either stage.
 
     **Search transforms.** A transform that computes the weights of the search sets ``self.uses_dedispersion_weights = True`` in its
-    constructor. One that runs dedispersion kernels also sets ``self.uses_dedispersion_kernels = True``. See :class:`GpuTransform`.
+    constructor. One that runs dedispersion kernels also sets ``self.uses_dedispersion_kernels = True``. See :class:`PipelineTransform`.
 
     **Arrays.** Besides the intensity and the RFI mask, all arrays belong to a
     :class:`PipelineContext`, which describes the three kinds: scratch, pstate and globals. The
     transform declares them in ``initialize_checked()``, with the methods
-    :meth:`~GpuTransform.add_scratch`, :meth:`~GpuTransform.add_pstate`,
-    :meth:`~GpuTransform.create_global` and :meth:`~GpuTransform.attach_global`. Each returns a
+    :meth:`~PipelineTransform.add_scratch`, :meth:`~PipelineTransform.add_pstate`,
+    :meth:`~PipelineTransform.create_global` and :meth:`~PipelineTransform.attach_global`. Each returns a
     :class:`PipelineArray`, and ``ctx[...]`` turns it into a cupy array at launch time.
 
     - A transform that needs an earlier block's values of a global keeps a copy in a pstate array. If the
@@ -116,21 +116,21 @@ class GpuPythonTransform(GpuTransform):
     states the whole interface.
 
     Three things to know about the class hierarchy. A pipeline accepts any
-    :class:`GpuTransform`, C++ or python, so the ``isinstance`` checks in the package test
+    :class:`PipelineTransform`, C++ or python, so the ``isinstance`` checks in the package test
     that class, not this one. Subclassing one of the C++ transforms in python works for
     python methods (a different ``to_yaml_dict``, say), but a ``launch_checked()`` or ``initialize_checked()`` defined
     there is NOT called: those classes' computation is C++, and ``launch()`` runs the C++ one.
     And a subclass that forgets ``super().__init__()`` gets pybind11's ``TypeError:
-    ...GpuTransform.__init__() must be called when overriding __init__``, which names the
+    ...PipelineTransform.__init__() must be called when overriding __init__``, which names the
     C++ base rather than this class.
 
     Attributes (read-only):
 
-    - ``params`` (:class:`GpuTransformParams`) -- the constructor's argument.
+    - ``params`` (:class:`PipelineTransformParams`) -- the constructor's argument.
     - ``nt_unpadded``, ``nt_postpadding`` -- the block, from ``params``; ``nt_padded`` -- the arrays' time length,
       ``nt_unpadded + nt_postpadding``.
     - From the second stage on: ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``dt_sample``, ``freq_range``, ``dedispersion_plan`` and
-      ``cuda_device_id``, on which ``launch()`` must run (see :class:`GpuTransform`).
+      ``cuda_device_id``, on which ``launch()`` must run (see :class:`PipelineTransform`).
     """
 
     def __init__(self, params):
@@ -138,10 +138,10 @@ class GpuPythonTransform(GpuTransform):
 
         Parameters
         ----------
-        params : GpuTransformParams
+        params : PipelineTransformParams
             ``launch()`` will be given an intensity of shape (nbeams, nfreq,
             nt_padded), and an RFI mask of shape (nbeams, nfreq_coarse, nt_padded//32), where ``nt_padded =
-            nt_unpadded + nt_postpadding`` is from these parameters. The docstring of :class:`GpuTransformParams` has the rules.
+            nt_unpadded + nt_postpadding`` is from these parameters. The docstring of :class:`PipelineTransformParams` has the rules.
 
         Raises
         ------
@@ -156,10 +156,10 @@ class GpuPythonTransform(GpuTransform):
 
         Called by :meth:`launch` after the arguments have been validated, with the pipeline's stream made
         current. See the class docstring for the contract."""
-        raise NotImplementedError(f'{type(self).__name__} must define launch_checked(); see GpuPythonTransform')
+        raise NotImplementedError(f'{type(self).__name__} must define launch_checked(); see PythonTransform')
 
     def _dispatch_launch_checked(self, intensity, rfi_mask, ctx, stream_ptr):
-        # Called from C++ -- GpuTransform::launch(), through the pybind11 trampoline in
+        # Called from C++ -- PipelineTransform::launch(), through the pybind11 trampoline in
         # src_pybind11/pirate_pybind11_chimefrb.cpp -- after the arguments have been checked.
         # Making the stream current is what lets cupy code in launch_checked() run in order with
         # the rest of the chain.
@@ -172,11 +172,11 @@ class GpuPythonTransform(GpuTransform):
         """The transform's yaml form: ``{'class_name': <python class name>, **parameters}``.
 
         Defined by the subclass (see the class docstring)."""
-        raise NotImplementedError(f'{type(self).__name__} must define to_yaml_dict(); see GpuPythonTransform')
+        raise NotImplementedError(f'{type(self).__name__} must define to_yaml_dict(); see PythonTransform')
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given :class:`GpuTransformParams`.
+        """The inverse of :meth:`to_yaml_dict`, with the given :class:`PipelineTransformParams`.
 
         Defined by the subclass (see the class docstring)."""
-        raise NotImplementedError(f'{cls.__name__} must define from_yaml_dict(); see GpuPythonTransform')
+        raise NotImplementedError(f'{cls.__name__} must define from_yaml_dict(); see PythonTransform')

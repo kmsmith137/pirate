@@ -44,7 +44,7 @@ import threading
 import numpy as np
 
 from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFiller, ChimePipeline,
-               ExamplePythonTransform, GpuPythonTransform, Pipeline, RfiMaskExtractor,
+               ExamplePythonTransform, PythonTransform, Pipeline, RfiMaskExtractor,
                RfiMaskPipeline)
 from .testutils import ToyClockTransform, ToyStatefulTransform, make_context, make_params, make_plan
 from ..core import SlabAllocator
@@ -55,7 +55,7 @@ from .testutils import default_rng as _default_rng
 from .utils import pack_rfi_mask
 
 
-class ToyBlockSpy(GpuPythonTransform):
+class ToyBlockSpy(PythonTransform):
     """Appends (ctx.is_prelude, ctx.iblock) to the list 'seen' in every launch, and does nothing else."""
 
     def __init__(self, params):

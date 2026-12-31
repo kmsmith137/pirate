@@ -11,19 +11,19 @@ position, and not the chain's input or output. The chains are a plain Pipeline, 
 RfiMaskPipeline, whose transforms work on the caller's mask, at the resolution of the mask. The
 expected bytes come from numpy's packbits(), not from utils.pack_rfi_mask().
 
-Half of the draws have a postpadding (nt_postpadding > 0, see GpuTransform): the toys then act on
+Half of the draws have a postpadding (nt_postpadding > 0, see PipelineTransform): the toys then act on
 all nt_padded samples, and the extractor must copy the unpadded part of the mask only.
 """
 
 import numpy as np
 
-from . import GpuPythonTransform, Pipeline, PipelineContext, RfiMaskExtractor, RfiMaskPipeline
+from . import PythonTransform, Pipeline, PipelineContext, RfiMaskExtractor, RfiMaskPipeline
 from ..utils import atomic_print
 from .utils import LEGACY_EXTRACT_KEY, legacy_chain_from_json, pack_rfi_mask, unpack_rfi_mask
 from .testutils import default_rng as _default_rng, make_context, random_good_samples, random_nt_postpadding, make_params, make_plan
 
 
-class ToyClipper(GpuPythonTransform):
+class ToyClipper(PythonTransform):
     """Toy transform: masks the samples where the intensity exceeds 'cutoff'.
 
     A sample of a mask channel is masked if the intensity of any of its r = nfreq/nfreq_coarse channels
@@ -56,7 +56,7 @@ class ToyClipper(GpuPythonTransform):
         return cls(params, cutoff=d['cutoff'])
 
 
-class ToyMaskEveryOther(GpuPythonTransform):
+class ToyMaskEveryOther(PythonTransform):
     """Toy transform: masks every other channel of the mask, starting at channel 1.
 
     It is the transform AFTER the extractor in the tests: its effect must not be in the extracted
@@ -151,7 +151,7 @@ def _check_plain(cp, rng, verbose):
         atomic_print(f'    test_rfi_mask_extractor: {tag}: ok')
 
 
-class ToyReadMask(GpuPythonTransform):
+class ToyReadMask(PythonTransform):
     """Attaches the global 'array_name', and keeps a copy of what it reads in the attribute 'seen'."""
 
     def __init__(self, params, array_name):

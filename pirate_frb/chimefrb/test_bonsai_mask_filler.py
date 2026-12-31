@@ -1,6 +1,6 @@
 """Randomized unit tests for BonsaiMaskFiller, and for the parameters that the yaml reader gives to the transforms of a chain.
 
-BonsaiMaskFiller is the mask filler as a transform. It needs an optional member of GpuTransformParams, the seed.
+BonsaiMaskFiller is the mask filler as a transform. It needs an optional member of PipelineTransformParams, the seed.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -23,7 +23,7 @@ apart. How often they are exactly equal is printed once, as a diagnostic.
 The parameters (_check_params_from_reader()): a random chain in yaml form, with containers (Pipeline,
 RfiMaskPipeline, and a container written outside the package) nested up to two deep, and leaves
 (BonsaiMaskFiller, and one that does nothing).
-Every leaf must get the reader's GpuTransformParams, at any depth, except that nfreq is the number of mask channels inside an
+Every leaf must get the reader's PipelineTransformParams, at any depth, except that nfreq is the number of mask channels inside an
 RfiMaskPipeline; the chain's prelude_timescale must be the largest of its elements'; and the chain's yaml form must
 be the one that it was read from. Then the refusals: a filler with no
 seed, and a seed key in a container or in the filler's element.
@@ -34,7 +34,7 @@ import tempfile
 
 import numpy as np
 
-from . import (BonsaiMaskFiller, BonsaiMaskFillingKernel, GpuContainerBase, GpuPythonTransform, Pipeline,
+from . import (BonsaiMaskFiller, BonsaiMaskFillingKernel, PipelineContainerBase, PythonTransform, Pipeline,
                PipelineContext)
 from ..utils import atomic_print
 from .test_bonsai_mask_filling_kernel import random_intensity, random_state, random_stream
@@ -157,10 +157,10 @@ def _check_rates(rng, ndraws=20):
 
 # -------------------------------------------------------------------------------------------------
 #
-# What the yaml reader gives to a transform at any depth: its GpuTransformParams
+# What the yaml reader gives to a transform at any depth: its PipelineTransformParams
 
 
-class _Plain(GpuPythonTransform):
+class _Plain(PythonTransform):
     """A leaf that does nothing."""
     def launch_checked(self, intensity, rfi_mask, ctx):
         pass
@@ -205,7 +205,7 @@ def random_layout(rng, depth=0, in_rfi=False):
 
 def _leaves(t):
     """The leaves of a built chain, at any depth."""
-    if isinstance(t, GpuContainerBase):
+    if isinstance(t, PipelineContainerBase):
         return [x for e in t.transforms for x in _leaves(e)]
     return [t]
 

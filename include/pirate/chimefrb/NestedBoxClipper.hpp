@@ -6,7 +6,7 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
-#include "Transform.hpp"
+#include "PipelineTransform.hpp"
 #include "WrmsKernel.hpp"
 
 namespace pirate {
@@ -37,7 +37,7 @@ namespace chimefrb {
 //   - The statistics cover all nt_padded samples of a block. Boxes don't cross into the
 //     previous block.
 
-struct GpuNestedBoxClipper : public GpuTransform
+struct GpuNestedBoxClipper : public PipelineTransform
 {
     // A box size is {frequency channels, time samples}. All four numbers are powers of two.
     //
@@ -51,7 +51,7 @@ struct GpuNestedBoxClipper : public GpuTransform
     //
     // The mask must have the resolution of the intensity (nfreq_coarse == nfreq, checked by initialize()).
     //
-    // Throws std::runtime_error if an argument breaks these rules, or those of GpuTransform.
+    // Throws std::runtime_error if an argument breaks these rules, or those of PipelineTransform.
     GpuNestedBoxClipper(const Params &params,
                         const std::array<long,2> &outer, const std::array<long,2> &inner, double sigma,
                         const std::optional<std::array<long,2>> &lags,
@@ -75,7 +75,7 @@ struct GpuNestedBoxClipper : public GpuTransform
 
     void initialize_checked(PipelineContext &ctx) override;
 
-    // See GpuTransform::launch(). The intensity is only read, and bits of the RFI mask are cleared.
+    // See PipelineTransform::launch(). The intensity is only read, and bits of the RFI mask are cleared.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 

@@ -509,7 +509,7 @@ opposite order: the data are detrended, then the variance is estimated from the 
 \label{sec:rfi}
 
 RFI removal is represented as an {\tt RfiMaskPipeline} object, which contains a sequence of 
-{\tt GpuTransform} objects:
+{\tt PipelineTransform} objects:
 
 \begin{itemize}
 
@@ -517,7 +517,7 @@ RFI removal is represented as an {\tt RfiMaskPipeline} object, which contains a 
 intensity data, and a boolean mask $M_{\bar f t}$ which is initialized to the ``packet loss'' mask: a record
 of which data is missing. (When data is missing, it is usually because an $X$-engine node is offline.)
 
-\item Inside the {\tt RfiMaskPipeline}, the {\tt GpuTransform} objects run in sequence. 
+\item Inside the {\tt RfiMaskPipeline}, the {\tt PipelineTransform} objects run in sequence. 
 Each transform can modify the arrays  $(I_{\bar ft}, M_{\bar f t})$ in place. 
 Our current transform chains consist of two types of objects, {\em clippers} and {\em detrenders}.
 Clipper objects enlarge the mask $M_{\bar f t}$, based on computing summary statistics from the

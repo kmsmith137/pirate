@@ -5,7 +5,7 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
-#include "Transform.hpp"
+#include "PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
@@ -38,11 +38,11 @@ namespace chimefrb {
 // PERSISTENT STATE: S and nu of the last vbins of the block, as many as the next launch needs. All zeros is the start of a
 // stream. Launches must be consecutive blocks.
 //
-// GEOMETRY RULES, besides those of GpuTransform: nfreq is a multiple of 64, nt_lookback a multiple of 32, and the saved
+// GEOMETRY RULES, besides those of PipelineTransform: nfreq is a multiple of 64, nt_lookback a multiple of 32, and the saved
 // vbins must come from a single block, i.e. nt_lookback/32 + line_halfwidth <= nt_unpadded/32. And 25 MHz are at most 1024
 // channels, as for CHIME.
 
-struct AspirationalVarianceEstimator : public GpuTransform
+struct AspirationalVarianceEstimator : public PipelineTransform
 {
     static constexpr long nfreq_per_group = 64;     // channels that share a local median
     static constexpr double local_MHz = 25.0;       // the local median is over a range of this width
@@ -84,7 +84,7 @@ struct AspirationalVarianceEstimator : public GpuTransform
 
     void initialize_checked(PipelineContext &ctx) override;
 
-    // See GpuTransform::launch(). The intensity and the mask are only read.
+    // See PipelineTransform::launch(). The intensity and the mask are only read.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 

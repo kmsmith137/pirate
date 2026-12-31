@@ -1,7 +1,7 @@
-"""Tests for Pipeline and RfiMaskPipeline, and for the python side of GpuTransform.
+"""Tests for Pipeline and RfiMaskPipeline, and for the python side of PipelineTransform.
 
 Pipeline and RfiMaskPipeline are the containers of the chimefrb port. The python side of
-GpuTransform is tested together with GpuPythonTransform, the base class of every transform written
+PipelineTransform is tested together with PythonTransform, the base class of every transform written
 in python.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
@@ -30,7 +30,7 @@ it; the containers' yaml files, and the legacy json's block length; every commit
 configs/chimefrb/ (every pipeline can be built); a list of arguments that
 must be refused; the base class's contract for a python subclass (the arguments
 launch_checked() receives, the stream, the error messages); one smoke launch of a chain of the
-REAL transforms; ExamplePythonTransform on planted outliers; GpuTransformParams, the parameters that the
+REAL transforms; ExamplePythonTransform on planted outliers; PipelineTransformParams, the parameters that the
 transforms of a chain have in common (a missing one is refused by the transforms that need it); and the two stages of the
 initialization (what each one refuses, and what is only known after the second).
 
@@ -44,9 +44,9 @@ import tempfile
 import numpy as np
 import yaml
 
-from . import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, ExamplePythonTransform, GpuBadChannelMask, GpuContainerBase,
-               GpuIntensityClipper, GpuPolynomialDetrender, GpuPythonTransform,
-               GpuNestedBoxClipper, GpuSplineDetrender, GpuStdDevClipper, GpuTransform,
+from . import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, ExamplePythonTransform, GpuBadChannelMask, PipelineContainerBase,
+               GpuIntensityClipper, GpuPolynomialDetrender, PythonTransform,
+               GpuNestedBoxClipper, GpuSplineDetrender, GpuStdDevClipper, PipelineTransform,
                JointDetrender, MaskFillingJointDetrender, RfiMaskPipeline, Pipeline, PipelineContext)
 from .utils import (legacy_chain_from_json, pack_rfi_mask, transform_from_json_dict, transform_from_yaml_dict,
                     unpack_rfi_mask, yaml_string)
@@ -58,12 +58,12 @@ from .testutils import (ToyGlobalSource, ToyStatefulTransform, default_rng as _d
 
 # -------------------------------------------------------------------------------------------------
 #
-# Toy transforms. Each is a complete transform (GpuPythonTransform supplies the checked launch),
+# Toy transforms. Each is a complete transform (PythonTransform supplies the checked launch),
 # so they also exercise the base class and the 'classes=' mechanism of the yaml reader, which
 # is how the reader finds classes that are not part of pirate_frb.chimefrb.
 
 
-class _ToyAdd(GpuPythonTransform):
+class _ToyAdd(PythonTransform):
     """intensity += c, with a scratch array.
 
     It has a scratch array, which it fills with NaNs: if this overlaps with the downsampled intensity of
@@ -89,7 +89,7 @@ class _ToyAdd(GpuPythonTransform):
         return cls(params, d['c'])
 
 
-class _ToyScale(GpuPythonTransform):
+class _ToyScale(PythonTransform):
     """intensity *= m."""
 
     def __init__(self, params, m):
@@ -108,7 +108,7 @@ class _ToyScale(GpuPythonTransform):
         return cls(params, d['m'])
 
 
-class _ToyZeroChannels(GpuPythonTransform):
+class _ToyZeroChannels(PythonTransform):
     """Masks every step-th channel of the mask: rfi_mask[:, ::step, :] = 0."""
 
     def __init__(self, params, step):
@@ -127,7 +127,7 @@ class _ToyZeroChannels(GpuPythonTransform):
         return cls(params, d['step'])
 
 
-class _ToyThreshold(GpuPythonTransform):
+class _ToyThreshold(PythonTransform):
     """Masks every sample whose intensity exceeds 'cutoff'. Needs nfreq == nfreq_coarse."""
 
     def __init__(self, params, cutoff):
@@ -149,10 +149,10 @@ class _ToyThreshold(GpuPythonTransform):
         return cls(params, d['cutoff'])
 
 
-class _ToyContainer(GpuContainerBase):
+class _ToyContainer(PipelineContainerBase):
     """The smallest possible container: runs its elements in order, at its own geometry.
 
-    It exercises GpuContainerBase's helpers, and it stands in for a container written
+    It exercises PipelineContainerBase's helpers, and it stands in for a container written
     OUTSIDE pirate_frb.chimefrb, which is the case chimefrb.utils has to get right (see
     _check_container_base)."""
 
@@ -179,7 +179,7 @@ class _ToyContainer(GpuContainerBase):
 class _DuckTransform:
     """Has every attribute and method of a transform, but neither of the base classes.
 
-    It subclasses neither GpuPythonTransform nor GpuTransform. A pipeline must refuse it: the base
+    It subclasses neither PythonTransform nor PipelineTransform. A pipeline must refuse it: the base
     class is where the launch checks live."""
 
     def __init__(self, params):
@@ -197,7 +197,7 @@ class _DuckTransform:
         return {'class_name': '_DuckTransform'}
 
 
-class _ToySpy(GpuPythonTransform):
+class _ToySpy(PythonTransform):
     """Records what its launch_checked() was handed, then adds 1 to its state.
 
     It records what it was handed (the current stream, the device pointers of the two arrays, the mask's
@@ -219,7 +219,7 @@ class _ToySpy(GpuPythonTransform):
         ctx[self.pa_count][...] += 1
 
 
-class _ToyGlobal(GpuPythonTransform):
+class _ToyGlobal(PythonTransform):
     """A transform that writes or reads the global 'x'.
 
     If 'value' is not None: creates the global 'x' and sets it to this value. Otherwise: reads the
@@ -623,7 +623,7 @@ def _check_arguments():
     _expect_raise(ValueError, PipelineContext, rfi(), make_plan(B, C, C, T), match='nfreq == nfreq_coarse')       # nothing to downsample
     _expect_raise(ValueError, PipelineContext, RfiMaskPipeline([rfi()]), make_plan(*G), match='nfreq == nfreq_coarse')
     _expect_raise(ValueError, PipelineContext, rfi(), make_plan(B, 96, 48, T), match='multiple of 32')
-    _expect_raise(TypeError, Pipeline, [add, _DuckTransform(make_params(*G[3:]))])                          # not a GpuTransform
+    _expect_raise(TypeError, Pipeline, [add, _DuckTransform(make_params(*G[3:]))])                          # not a PipelineTransform
 
     # A container refuses elements that see the same arrays (nt_padded) but split them
     # differently into the block and its postpadding: the full time geometry must agree.
@@ -673,14 +673,14 @@ def _check_arguments():
 
 
 def _check_base_class(cp):
-    """GpuPythonTransform's contract for a python transform.
+    """PythonTransform's contract for a python transform.
 
     A launch goes through the C++ base class and back: launch_checked() runs on the launch stream, sees
     the caller's arrays (not copies) and context; a failed check names the subclass; a missing
-    launch_checked() is a NotImplementedError; a python class that skips GpuPythonTransform is
+    launch_checked() is a NotImplementedError; a python class that skips PythonTransform is
     refused at its first launch; the C++ constructor takes every argument by keyword;
     check_yaml_keys() checks by class name; and every transform, C++ or python, is a
-    GpuTransform."""
+    PipelineTransform."""
 
     # The arrays are (B, F, T) with T = U + P = nt_padded: a transform with postpadding sees it.
     (B, F, C, U, P) = (2, 64, 16, 96, 32)
@@ -742,22 +742,22 @@ def _check_base_class(cp):
 
     # The stubs a subclass must replace, reached through the trampoline (launch_checked) or
     # directly (to_yaml_dict).
-    bare = GpuPythonTransform(make_params(U, P))
+    bare = PythonTransform(make_params(U, P))
     _expect_raise(NotImplementedError, bare.launch, intensity, rfi_mask, make_context(bare, plan))
     _expect_raise(NotImplementedError, bare.to_yaml_dict)
 
-    # A python class that subclasses the C++ base directly, skipping GpuPythonTransform, is
+    # A python class that subclasses the C++ base directly, skipping PythonTransform, is
     # constructible but has no dispatcher for the trampoline to call: its first launch is a
     # RuntimeError that says where to derive from, and its launch_checked() is never reached.
-    class _Direct(GpuTransform):
+    class _Direct(PipelineTransform):
         def __init__(self):
             super().__init__(class_name='_Direct', params=make_params(U, P))
 
         def launch_checked(self, intensity, rfi_mask, ctx):
-            raise AssertionError('a launch_checked() defined outside GpuPythonTransform was called')
+            raise AssertionError('a launch_checked() defined outside PythonTransform was called')
 
-    for t in (GpuTransform('Bare', make_params(U, P)), _Direct()):
-        _expect_raise(RuntimeError, t.launch, intensity, rfi_mask, make_context(t, plan), match='GpuPythonTransform')
+    for t in (PipelineTransform('Bare', make_params(U, P)), _Direct()):
+        _expect_raise(RuntimeError, t.launch, intensity, rfi_mask, make_context(t, plan), match='PythonTransform')
         assert (t.nbeams, t.nfreq, t.nfreq_coarse, t.nt_unpadded, t.nt_postpadding, t.nt_padded) == (B, F, C, U, P, T), repr(t)
 
     # check_yaml_keys() by name: the class's own name, exactly the given keys.
@@ -768,9 +768,9 @@ def _check_base_class(cp):
 
     bcm = GpuBadChannelMask(make_params(U, P), [(500.0, 520.0)])
     for t in (bcm, spy, Pipeline([spy]), RfiMaskPipeline([_ToyAdd(make_params(U, P), 1.0)])):
-        assert isinstance(t, GpuTransform), f'{type(t).__name__} is not a GpuTransform'
-    assert isinstance(spy, GpuPythonTransform) and isinstance(Pipeline([spy]), GpuPythonTransform)
-    assert not isinstance(bcm, GpuPythonTransform)
+        assert isinstance(t, PipelineTransform), f'{type(t).__name__} is not a PipelineTransform'
+    assert isinstance(spy, PythonTransform) and isinstance(Pipeline([spy]), PythonTransform)
+    assert not isinstance(bcm, PythonTransform)
 
 
 def _check_launch_arguments(cp, rng):
@@ -965,11 +965,11 @@ def _check_devices(cp):
 
 
 def _check_container_base(cp):
-    """GpuContainerBase: the base class of a transform that runs other transforms.
+    """PipelineContainerBase: the base class of a transform that runs other transforms.
 
     The case that matters is a container defined OUTSIDE pirate_frb.chimefrb.
     chimefrb.utils decides whether to pass 'classes' down to a factory by testing
-    issubclass(cls, GpuContainerBase), so such a container must have its own elements
+    issubclass(cls, PipelineContainerBase), so such a container must have its own elements
     resolved from the caller's list. Code that named the two pipeline classes instead would
     raise "unknown transform class_name '_ToyAdd'" here -- telling the caller to pass a class
     they had already passed."""
@@ -991,11 +991,11 @@ def _check_container_base(cp):
     (gi, _) = _run(cp, back, make_context(back, make_plan(*G)), np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
     _assert_equal(gi, 9.0 * np.ones((B, F, T), dtype=np.float32), 'intensity through _ToyContainer')
 
-    # Containers are GpuContainerBase; leaf transforms are not.
-    assert isinstance(p, GpuContainerBase) and isinstance(back.transforms[0], GpuContainerBase)
-    assert isinstance(RfiMaskPipeline([_ToyAdd(make_params(U, P), 1.0)]), GpuContainerBase)
-    assert not isinstance(_ToyAdd(make_params(*G[3:]), 1.0), GpuContainerBase)
-    assert not isinstance(GpuBadChannelMask(make_params(*G[3:]), [(500.0, 520.0)]), GpuContainerBase)
+    # Containers are PipelineContainerBase; leaf transforms are not.
+    assert isinstance(p, PipelineContainerBase) and isinstance(back.transforms[0], PipelineContainerBase)
+    assert isinstance(RfiMaskPipeline([_ToyAdd(make_params(U, P), 1.0)]), PipelineContainerBase)
+    assert not isinstance(_ToyAdd(make_params(*G[3:]), 1.0), PipelineContainerBase)
+    assert not isinstance(GpuBadChannelMask(make_params(*G[3:]), [(500.0, 520.0)]), PipelineContainerBase)
 
     # check_transforms(), called by name: it reports the class it was called on.
     (ts, params) = _ToyContainer.check_transforms([_ToyAdd(make_params(*G[3:]), 1.0)])
@@ -1011,7 +1011,7 @@ def _check_container_base(cp):
 
 
 def _check_params(rng):
-    """GpuTransformParams: the copies, the rules, the optional parameters, and what a container does with them.
+    """PipelineTransformParams: the copies, the rules, the optional parameters, and what a container does with them.
 
     A transform that needs an optional parameter must raise an exception if it is missing. In a container, transforms can
     have parameters that are missing in others, but not different ones."""
@@ -1061,7 +1061,7 @@ def _check_params(rng):
         _expect_raise(ValueError, Pipeline, [_ToyAdd(p, 1.0), _ToyAdd(p.replace(**{k: getattr(p, k) + 1}), 1.0)], match=k)
 
 
-class _ToyFlags(GpuPythonTransform):
+class _ToyFlags(PythonTransform):
     """Does nothing, but has the given flags."""
 
     def __init__(self, params, weights, kernels):
@@ -1077,7 +1077,7 @@ def _flags(t):
 
 
 def _check_initialize(rng):
-    """GpuTransform.initialize(): what a transform gets from the dedispersion plan, and which plans it refuses.
+    """PipelineTransform.initialize(): what a transform gets from the dedispersion plan, and which plans it refuses.
 
     Also the flags uses_dedispersion_{weights,kernels} in containers. (The flags of the transforms that are not toys:
     _check_config_files(). A transform that is initialized twice: test_pipeline_context.py.)"""
@@ -1157,7 +1157,7 @@ def _check_initialize(rng):
     _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(params, 1.0), _ToyFlags(params, True, False)], match='_ToyFlags is a part of the search')
 
 
-# Attributes of C++ transforms that are only known after the initialization, besides those of GpuTransform.
+# Attributes of C++ transforms that are only known after the initialization, besides those of PipelineTransform.
 _FIT_COUNTS = ('flag_counts', 'iteration_counts', 'failed_counts', 'limit_counts')
 _LATE_ATTRIBUTES = {
     'GpuBadChannelMask': ('nmasked', 'keep'),
@@ -1471,9 +1471,9 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     """One random pipeline of toy transforms, launched and checked against its closed-form result.
 
     It is then round-tripped through yaml; on iteration 0, also the legacy json reader, the
-    committed configs/chimefrb/ files, the refused arguments, GpuPythonTransform's contract for a
+    committed configs/chimefrb/ files, the refused arguments, PythonTransform's contract for a
     python transform, the device rules, a smoke launch of the real transforms,
-    ExamplePythonTransform, GpuTransformParams, and the two stages of the initialization."""
+    ExamplePythonTransform, PipelineTransformParams, and the two stages of the initialization."""
 
     try:
         import cupy as cp

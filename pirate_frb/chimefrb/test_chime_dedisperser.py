@@ -383,7 +383,7 @@ def _draw_config(rng, tspc_multiple=1):
     (gpu_valid).
 
     Every draw so far has had stage-2 dd_rank >= 3 (the registry's cdd2 kernels all do), and a chunk
-    that is a multiple of 32 samples (a rule of GpuTransform), but
+    that is a multiple of 32 samples (a rule of PipelineTransform), but
     the redraw costs nothing, and keeps the test from failing if a smaller kernel is added.
 
     nchunks is at least the deepest lag in chunks plus 2, so that the deepest-lagged data

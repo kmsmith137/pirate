@@ -156,7 +156,7 @@ def _check_settings(name):
 def _check_yaml(rng, name):
     """The yaml form: a round trip through text, with random parameters, and what the reader refuses.
 
-    What is in GpuTransformParams is not in the yaml form. (_check_params() in test_pipeline.py tests what happens if a parameter is missing.)"""
+    What is in PipelineTransformParams is not in the yaml form. (_check_params() in test_pipeline.py tests what happens if a parameter is missing.)"""
     g = (int(rng.integers(1, 3)), 64, int(rng.choice([4, 64])), 128, 64)
     lo = float(rng.uniform(300, 600))
     values = dict(seed=int(rng.integers(1, 1 << 62)), nt_node=int(rng.choice([32, 64])), nfreq_intervals=int(rng.integers(1, 5)))

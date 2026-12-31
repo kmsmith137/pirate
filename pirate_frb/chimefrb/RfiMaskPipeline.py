@@ -8,12 +8,12 @@ for the plain (undownsampled) container.
 """
 
 from ..pirate_pybind11 import DedispersionPlan
-from .GpuContainerBase import GpuContainerBase
+from .PipelineContainerBase import PipelineContainerBase
 from .cpp_transforms import GpuWiDownsamplingKernel
 from .utils import check_json_keys
 
 
-class RfiMaskPipeline(GpuContainerBase):
+class RfiMaskPipeline(PipelineContainerBase):
     """An ordered list of transforms, run at the frequency resolution of the RFI mask.
 
     They run on a downsampled copy of the intensity and on the caller's mask.
@@ -41,7 +41,7 @@ class RfiMaskPipeline(GpuContainerBase):
     seen outside, unless it is exported (as :class:`RfiMaskExtractor` does). So a mask filler doesn't belong in an
     RfiMaskPipeline: its output would be discarded, and later transforms would not find its variance estimates.
 
-    An RfiMaskPipeline is itself a transform (a :class:`GpuContainerBase`), so it is normally
+    An RfiMaskPipeline is itself a transform (a :class:`PipelineContainerBase`), so it is normally
     one element of a :class:`Pipeline`.
 
     Attributes (read-only):
@@ -103,7 +103,7 @@ class RfiMaskPipeline(GpuContainerBase):
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         # Steps 1-2 of the class docstring. The pipeline's stream is current
-        # (GpuTransform.launch() made it so), and every launch below defaults to it.
+        # (PipelineTransform.launch() made it so), and every launch below defaults to it.
         i_ds = ctx[self.pa_i_ds]
         self._downsampler.launch_masked(i_ds, None, intensity, rfi_mask)
         for t in self.transforms:

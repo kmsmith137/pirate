@@ -49,7 +49,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ..pirate_pybind11 import launch_sweep_sums, launch_sweep_weights
-from .GpuPythonTransform import GpuPythonTransform
+from .PythonTransform import PythonTransform
 from .SweepWeightTables import (CORRELATED_DISTANCE, NGROUPS, NT_CELL, Q_MAX, SweepWeightTables, check_loss_correction,
                                 check_typical_noise, read_loss_correction, read_typical_noise)
 from .utils import get_search_config
@@ -86,7 +86,7 @@ def _get_tables(config, typical_noise, loss_correction, channel_correlation, **d
     return _last_tables[1]
 
 
-class AspirationalSnrmapWeights(GpuPythonTransform):
+class AspirationalSnrmapWeights(PythonTransform):
     """Peak-finding weights, predicted from the noise variance of every channel at every moment.
 
     The peak finder looks for outputs of the dedisperser that are much larger than their noise. This transform computes how much
@@ -176,7 +176,7 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
 
         Parameters
         ----------
-        params : GpuTransformParams
+        params : PipelineTransformParams
             It must have the splines of the detrender. The dedispersion config must have one beam. See the class docstring for the other
             requirements on it. Early triggers and any set of subbands are allowed.
         min_neff : float

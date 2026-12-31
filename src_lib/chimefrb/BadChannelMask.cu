@@ -140,7 +140,7 @@ static long _count_masked(const Array<uint8_t> &keep)
 
 
 GpuBadChannelMask::GpuBadChannelMask(const Params &params_, const vector<pair<double,double>> &mask_ranges_, long warps_per_block_) :
-    GpuTransform("GpuBadChannelMask", params_),
+    PipelineTransform("GpuBadChannelMask", params_),
     mask_ranges(_checked_ranges(mask_ranges_)),
     warps_per_block(_checked_warps(warps_per_block_))
 { }

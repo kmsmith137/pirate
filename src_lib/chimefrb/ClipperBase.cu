@@ -21,17 +21,17 @@ namespace chimefrb {
 // -------------------------------------------------------------------------------------------------
 //
 // Constructor helpers. _checked_params() runs the clipper's argument checks and returns
-// 'params', so that the constructor can call it as an argument of the GpuTransform
+// 'params', so that the constructor can call it as an argument of the PipelineTransform
 // constructor -- i.e. before any member is initialized, since a base class is
 // initialized first. That ordering is load-bearing: T_ds divides by Dt, so a Dt
 // of 0 has to be rejected before it is computed.
 
 
-static const GpuTransform::Params &_checked_params(const char *class_name, const GpuTransform::Params &params, long Df, long Dt,
-                                                   long niter, double iter_sigma)
+static const PipelineTransform::Params &_checked_params(const char *class_name, const PipelineTransform::Params &params, long Df, long Dt,
+                                                        long niter, double iter_sigma)
 {
     // The time geometry is checked first, since the last check below needs nt_padded.
-    const long nt_padded = GpuTransform::checked_nt_padded(class_name, params.nt_unpadded, params.nt_postpadding);
+    const long nt_padded = PipelineTransform::checked_nt_padded(class_name, params.nt_unpadded, params.nt_postpadding);
 
     if (Df < 1)
         throw runtime_error(string(class_name) + ": expected Df >= 1");
@@ -83,7 +83,7 @@ static long _wrms_R(ClipperAxis axis, long B, long F_ds, long T_ds)
 
 GpuClipperBase::GpuClipperBase(const char *class_name_, const Params &params_, ClipperAxis axis_, long Df_, long Dt_,
                                long niter_, double iter_sigma_, bool two_pass_) :
-    GpuTransform(class_name_, _checked_params(class_name_, params_, Df_, Dt_, niter_, iter_sigma_)),
+    PipelineTransform(class_name_, _checked_params(class_name_, params_, Df_, Dt_, niter_, iter_sigma_)),
     axis(axis_), Df(Df_), Dt(Dt_),
     niter(niter_), iter_sigma(iter_sigma_), two_pass(two_pass_),
     T_ds(xdiv(nt_padded, Dt_))

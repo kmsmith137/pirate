@@ -4,7 +4,7 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
-#include "Transform.hpp"
+#include "PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
@@ -52,16 +52,16 @@ namespace chimefrb {
 //
 // IMPLEMENTATION: two kernels, the gate and then the fit; see the .cu file.
 //
-// See GpuTransform in Transform.hpp for launch(), and notes/chimefrb.md for the porting rules this
+// See PipelineTransform in PipelineTransform.hpp for launch(), and notes/chimefrb.md for the porting rules this
 // class follows.
 
-struct GpuPolynomialDetrender : public GpuTransform
+struct GpuPolynomialDetrender : public PipelineTransform
 {
     // (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) is the geometry of the arrays
-    // launch() will be given, as in GpuTransform, with nt_padded a multiple of nt_chunk: one fit
+    // launch() will be given, as in PipelineTransform, with nt_padded a multiple of nt_chunk: one fit
     // per (beam, channel, chunk), over all nt_padded samples.
     //
-    // Throws on whatever GpuTransform throws on, polydeg outside 0..8, epsilon <= 0, nt_chunk not a
+    // Throws on whatever PipelineTransform throws on, polydeg outside 0..8, epsilon <= 0, nt_chunk not a
     // positive multiple of 64, nt_padded not a multiple of nt_chunk, or
     // warps_per_block not one of 4, 8, 16.
     //
@@ -75,7 +75,7 @@ struct GpuPolynomialDetrender : public GpuTransform
     GpuPolynomialDetrender(const Params &params, long polydeg, double epsilon, long nt_chunk,
                            long warps_per_block = 16);
 
-    // Inherited from GpuTransform: nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding,
+    // Inherited from PipelineTransform: nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding,
     // nt_padded (the array geometry; nt_padded a multiple of nt_chunk), and launch().
     const long polydeg;                // degree; the fit has polydeg+1 coefficients
     const double epsilon;              // gate threshold (the production chain uses 0.01)
@@ -89,7 +89,7 @@ struct GpuPolynomialDetrender : public GpuTransform
     void initialize_checked(PipelineContext &ctx) override;
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
-    // the stream. Called by GpuTransform::launch(), which checks the arguments first.
+    // the stream. Called by PipelineTransform::launch(), which checks the arguments first.
     //
     //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. One fit
     //               per (beam, channel, chunk). The fitted polynomial is subtracted in place

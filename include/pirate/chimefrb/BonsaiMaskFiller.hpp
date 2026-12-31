@@ -9,7 +9,7 @@
 #include <ksgpu/Array.hpp>
 
 #include "BonsaiMaskFillingKernel.hpp"
-#include "Transform.hpp"
+#include "PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
@@ -54,14 +54,14 @@ namespace chimefrb {
 // dt_sample = 0.983e-3.
 //
 // If V, D and W start from zero, then W needs the time reweighting_timescale to settle. This is
-// GpuTransform::prelude_timescale.
+// PipelineTransform::prelude_timescale.
 
-struct BonsaiMaskFiller : public GpuTransform
+struct BonsaiMaskFiller : public PipelineTransform
 {
     // Needs Params::seed. nt_unpadded must be a multiple of 128 (the
     // kernel's rule). The timescales are in seconds.
     //
-    // Throws on whatever GpuTransform throws on, and on variance_timescale or reweighting_timescale not positive and finite. initialize()
+    // Throws on whatever PipelineTransform throws on, and on variance_timescale or reweighting_timescale not positive and finite. initialize()
     // throws if var_weight is not in (0, 0.2) (a variance timescale too short for the time sample).
     BonsaiMaskFiller(const Params &params, double variance_timescale, double reweighting_timescale);
 
@@ -80,7 +80,7 @@ struct BonsaiMaskFiller : public GpuTransform
     void initialize_checked(PipelineContext &ctx) override;
 
     // launch_checked(): asynchronously launch the kernel once per beam, and return without
-    // synchronizing. Called by GpuTransform::launch(), which checks the arguments first.
+    // synchronizing. Called by PipelineTransform::launch(), which checks the arguments first.
     //
     //   intensity   shape (nbeams, nfreq, nt_padded). Filled in place on the first nt_unpadded
     //               samples; the postpadding is not touched.

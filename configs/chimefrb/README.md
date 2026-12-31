@@ -305,7 +305,7 @@ needs one weight per 64 trial DMs, and says so.
 
 At the start of a run, some transforms need time to settle. So `run_acq` first plays the beginning of the data backwards, for twice the time that the
 slowest transform needs. This "prelude" is not searched. Its length is not a parameter in the files, since every transform computes its own
-time from its other parameters (`GpuTransform.prelude_timescale`). The slowest transforms are:
+time from its other parameters (`PipelineTransform.prelude_timescale`). The slowest transforms are:
 
 - In the three fake-bonsai pipelines, the one that fills the mask: its weights take the time `reweighting_timescale`, 400 seconds, to settle.
 - In the other two, two clippers in `rfi_21_03_07_nested_box.yml`, with `memory: [60.0, 0.003]`: 60 seconds.
@@ -331,7 +331,7 @@ time from its other parameters (`GpuTransform.prelude_timescale`). The slowest t
 - **The three fake-bonsai pipelines** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
   three.
 - **If a transform depends on a parameter of another one,** then it should be a key at the root of the pipeline file, like the splines and the
-  seed, so that the two can't disagree. (This needs a new member of `GpuTransform::Params`, see `notes/chimefrb.md`.)
+  seed, so that the two can't disagree. (This needs a new member of `PipelineTransform::Params`, see `notes/chimefrb.md`.)
 - **The sample length and the numbers of channels** are only in the dedispersion file (`time_sample_ms`, `zone_nfreq`, `zone_nfreq_coarse`).
   The RFI mask has one channel per coarse channel, so `zone_nfreq_coarse` must be the number of coarse channels in the data files (this is checked).
 - **The GPU memory** of the three fake-bonsai pipelines is in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_pipeline.py`. If a pipeline needs more

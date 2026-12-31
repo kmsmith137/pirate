@@ -68,8 +68,8 @@ explicitly), but if you're unsure, just ask.
 
 ## The transform interface
 
-Every step of a pipeline is a "transform", a subclass of the C++ class `GpuTransform`
-(`include/pirate/chimefrb/Transform.hpp`). There are ports of the old RFI transforms and of bonsai's mask filler, and new
+Every step of a pipeline is a "transform", a subclass of the C++ class `PipelineTransform`
+(`include/pirate/chimefrb/PipelineTransform.hpp`). There are ports of the old RFI transforms and of bonsai's mask filler, and new
 transforms. `docs/source/classes/chimefrb/index.md` lists them all, and says what each one does. Two of them run other
 transforms: `Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline` (`rf_pipelines::wi_sub_pipeline`), which are
 python. The base class owns the geometry
@@ -82,10 +82,10 @@ virtual method is `initialize_checked()` (see "Two stages" below), which the non
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
 `launch(intensity, rfi_mask, ctx, stream=None)`; the `check_yaml_keys()` classmethod; and `__repr__`. A transform with a slow
 running average sets the member `prelude_timescale` (below). A transform written in python subclasses
-`GpuPythonTransform` (`pirate_frb/chimefrb/GpuPythonTransform.py`), a plain python class on
+`PythonTransform` (`pirate_frb/chimefrb/PythonTransform.py`), a plain python class on
 top of the base that holds the constructor, the `launch_checked()` and yaml stubs a
 subclass replaces, the hook the trampoline calls, and the docstring a python author reads.
-One that RUNS other transforms subclasses `GpuContainerBase` one level further down (the
+One that RUNS other transforms subclasses `PipelineContainerBase` one level further down (the
 two pipeline classes are those): it supplies what they share, and it is the class the
 readers in `pirate_frb/chimefrb/utils.py` test in order to pass the extra `classes`
 argument down to a container's factory. That file
@@ -96,8 +96,8 @@ base is what prefixes its error messages), and only transforms
 with a legacy json form get a `from_json_dict()`. `pirate_frb cfrb json2yaml` converts
 the RFI removal of an old json chain to yaml.
 
-**Common parameters.** What the transforms of a chain have in common is in one struct, `GpuTransform::Params` (python:
-`GpuTransformParams`), the first constructor argument of every transform. It has `nt_unpadded` and `nt_postpadding`
+**Common parameters.** What the transforms of a chain have in common is in one struct, `PipelineTransform::Params` (python:
+`PipelineTransformParams`), the first constructor argument of every transform. It has `nt_unpadded` and `nt_postpadding`
 (below), and two optional parts: the splines that the joint detrenders fit (`detrender_nt_node`, `detrender_nfreq_intervals`), and the
 random `seed`. A
 parameter belongs there if it would be a bug for two transforms to disagree about it. For example, the transform that predicts the
@@ -119,16 +119,16 @@ What only the second stage can find: a number of channels that a transform can't
 that no transform creates.
 
 **The dedispersion config defines the data.** (It is a member of the plan.) It describes the data that the
-transform receives: an `RfiMaskPipeline` initializes its transforms with another plan, where `zone_nfreq = zone_nfreq_coarse`. `GpuTransform::initialize()` checks
+transform receives: an `RfiMaskPipeline` initializes its transforms with another plan, where `zone_nfreq = zone_nfreq_coarse`. `PipelineTransform::initialize()` checks
 three rules. The config has one frequency zone. Its `time_samples_per_chunk` is `nt_unpadded`. And `beams_per_gpu` is `beams_per_batch`: a
 chain keeps state from block to block, for the beams of one block, so if there were several batches, then every batch would need its own chain.
 For RFI removal without a search, `DedispersionConfig::make_placeholder_for_rfi()` makes a config whose trees are made up.
 
-**What a transform needs from the plan** is in two flags, members of `GpuTransform` that its constructor sets. The transforms that compute the weights
+**What a transform needs from the plan** is in two flags, members of `PipelineTransform` that its constructor sets. The transforms that compute the weights
 of the search have `uses_dedispersion_weights`: they need the real config, and not a placeholder. `ChimeDedisperser` also has `uses_dedispersion_kernels`: it
 needs a complete plan, with the ring buffer and the kernels' parameters, and with `input_freq_descending=true`. All others work with a
 minimal plan, which takes no time to construct (a complete one takes a second). A container has the logical "or" of its elements' flags. They are known before the
-plan is made, so `ChimePipelineConfig.build_plan(chain)` makes a complete one only if the chain needs it. `GpuTransform::initialize()` compares the flags with the plan.
+plan is made, so `ChimePipelineConfig.build_plan(chain)` makes a complete one only if the chain needs it. `PipelineTransform::initialize()` compares the flags with the plan.
 It can't recognize a placeholder, so code that makes one (`utils.make_placeholder_plan()`), such as `reproduce_rfimask`, must check that the chain
 has neither flag (`utils.check_no_search()`). An `RfiMaskPipeline` refuses transforms with these flags, since they need the data at full resolution.
 
@@ -587,7 +587,7 @@ filler paragraph above).
 
 A chain keeps GPU memory from its construction, so it
 runs on the device it was built on: every transform records it (`cuda_device_id`),
-`GpuTransform::launch()` raises if another device is current, a container refuses elements
+`PipelineTransform::launch()` raises if another device is current, a container refuses elements
 built on another device, and `ChimePipeline` runs on the chain's device. (CUDA's current device is per thread, and a new thread
 starts on device 0, so a producer thread must select it.)
 

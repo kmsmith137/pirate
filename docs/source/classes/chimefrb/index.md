@@ -58,10 +58,10 @@ A class that is a port of old code says so. The others are new. The numpy refere
 
 * - [`PipelineContext`](PipelineContext.md)
   - Owns the GPU arrays that the transforms of a chain declare: workspace, state that is kept from block to block, and named arrays that one transform passes to later ones.
-* - [`GpuTransform`](GpuTransform.md)
+* - [`PipelineTransform`](PipelineTransform.md)
   - Base class of every transform: the methods that declare arrays, a checked `launch()`, and reading/writing its yaml form.
-* - &emsp;&#8627;&nbsp;[`GpuTransformParams`](GpuTransformParams.md)
-  - *Helper.* The parameters that the transforms of a chain have in common: the dedispersion plan, whose config defines the data (beams, channels, length of a time sample, band), the length of a block, the splines of the detrender, and the random seed. The first constructor argument of every transform.
+* - &emsp;&#8627;&nbsp;[`PipelineTransformParams`](PipelineTransformParams.md)
+  - *Helper.* The parameters that the transforms of a chain have in common: the length of a block, the splines of the detrender, and the random seed. The first constructor argument of every transform.
 * - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](GpuBadChannelMask.md)
   - *Subclass.* Masks a fixed list of bad frequency ranges, in whole channels of the mask. Ranges outside the band are ignored. Port of `rf_pipelines::badchannel_mask`.
 * - &emsp;&#8627;&nbsp;[`GpuPolynomialDetrender`](GpuPolynomialDetrender.md)
@@ -96,13 +96,13 @@ A class that is a port of old code says so. The others are new. The numpy refere
   - *Helper.* Downsamples the intensity by (Df, Dt), weighted by float32 weights or by an RFI mask, and sums the weights. Port of `rf_kernels::wi_downsampler`. (Also used by `RfiMaskPipeline`.)
 * - &emsp;&#8627;&nbsp;[`GpuNestedBoxClipper`](GpuNestedBoxClipper.md)
   - *Subclass.* Masks boxes in the (frequency, time) plane with RFI too weak to be seen in single samples, such as digital TV: compares the sums of the smaller boxes inside each box with independent noise.
-* - &emsp;&#8627;&nbsp;[`GpuPythonTransform`](GpuPythonTransform.md)
+* - &emsp;&#8627;&nbsp;[`PythonTransform`](PythonTransform.md)
   - *Subclass.* Base class of a transform written in python (cupy): define `launch_checked()` and the yaml methods.
 * - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](ExamplePythonTransform.md)
   - *Subclass.* A worked example in fifty lines: a 3-sigma clip per channel.
 * - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](RfiMaskExtractor.md)
   - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); copies the mask at that point to the global `extracted_rfi_mask`.
-* - &emsp;&emsp;&#8627;&nbsp;[`GpuContainerBase`](GpuContainerBase.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`PipelineContainerBase`](PipelineContainerBase.md)
   - *Subclass.* Base class of a transform that runs other transforms.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](Pipeline.md)
   - *Subclass.* Runs a list of transforms in order; the whole search is one. Reads the old rf_pipelines json configs. Port of `rf_pipelines::pipeline`.
@@ -120,7 +120,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 :class: chimefrb-classes
 
 * - [`ChimeDedisperser`](ChimeDedisperser.md)
-  - A transform (subclass of `GpuPythonTransform`), the last one of a chain. One beam through pirate's GPU kernels: *x*<sub>*ft*</sub> -> dedispersed trees -> peak finding with the weights &omega;<sub>*dsp*</sub> that an earlier transform has created. Also the variance of the output before weighting, which the normalization reads.
+  - A transform (subclass of `PythonTransform`), the last one of a chain. One beam through pirate's GPU kernels: *x*<sub>*ft*</sub> -> dedispersed trees -> peak finding with the weights &omega;<sub>*dsp*</sub> that an earlier transform has created. Also the variance of the output before weighting, which the normalization reads.
 ```
 
 ## Normalization (once per block)
@@ -133,7 +133,7 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 :class: chimefrb-classes
 
 * - [`BonsaiSnrmapWeights`](BonsaiSnrmapWeights.md)
-  - A transform (subclass of `GpuPythonTransform`), between the mask filler and the dedisperser. From the mask filler's `V` and `W`, and the variance that was measured in the dedisperser's output of the previous block: the weights &omega;<sub>*dsp*</sub> and the trigger mask of the block. Holds the pieces below.
+  - A transform (subclass of `PythonTransform`), between the mask filler and the dedisperser. From the mask filler's `V` and `W`, and the variance that was measured in the dedisperser's output of the previous block: the weights &omega;<sub>*dsp*</sub> and the trigger mask of the block. Holds the pieces below.
 * - [`ReferenceBonsaiSnrmapWeights`](ReferenceBonsaiSnrmapWeights.md)
   - The same outside of a chain, in bonsai's order: once per chunk, after it is dedispersed. Used only by tests.
 * - &emsp;&#8627;&nbsp;[`ChimeTreeAdapter`](ChimeTreeAdapter.md)
@@ -145,9 +145,9 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 * - &emsp;&#8627;&nbsp;[`ChimeVarianceEstimator`](ChimeVarianceEstimator.md)
   - *Helper, one per tree.* Bonsai's estimator: bin weights &Omega; from predicted and measured variance, interpolated to &omega;; and the trigger mask.
 * - [`CautiousSnrmapWeights`](CautiousSnrmapWeights.md)
-  - A transform (subclass of `GpuPythonTransform`), before the dedisperser. Computes the weights from the global `N_out`, the noise variance of every channel of the dedisperser's input, which an earlier transform has chosen. It needs no feedback from the output. (`pirate_frb.varmap.DetrendedVarianceMap` does most of the work.)
+  - A transform (subclass of `PythonTransform`), before the dedisperser. Computes the weights from the global `N_out`, the noise variance of every channel of the dedisperser's input, which an earlier transform has chosen. It needs no feedback from the output. (`pirate_frb.varmap.DetrendedVarianceMap` does most of the work.)
 * - [`AspirationalSnrmapWeights`](AspirationalSnrmapWeights.md)
-  - A transform (subclass of `GpuPythonTransform`), before the dedisperser. Computes the weights from the RFI mask and the globals `V` and `W`, for data that were detrended with the weights `W`: it adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed. It needs no feedback from the output. (`pirate_frb.varmap.DetrenderLossTable` computes the part that the detrender removes.)
+  - A transform (subclass of `PythonTransform`), before the dedisperser. Computes the weights from the RFI mask and the globals `V` and `W`, for data that were detrended with the weights `W`: it adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed. It needs no feedback from the output. (`pirate_frb.varmap.DetrenderLossTable` computes the part that the detrender removes.)
 ```
 
 ## Running the whole search on saved data
@@ -181,7 +181,7 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 (chimefrb-writing-transform)=
 ## Writing your own transform
 
-Every transform is a subclass of `GpuTransform` (the module docstring of
+Every transform is a subclass of `PipelineTransform` (the module docstring of
 `pirate_frb.chimefrb.utils` states the whole interface): it processes one
 `(nbeams, nfreq, nt_padded)` block of intensity, and its RFI mask at `nfreq_coarse` channels, through
 `launch(intensity, rfi_mask, ctx, stream=None)`, which the base class supplies and which
@@ -189,7 +189,7 @@ checks its arguments before running the transform's `launch_checked()`, and it r
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The block is `nt_unpadded`
 samples followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
 transform normally treats them all alike. Most of the transforms above
-are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
+are C++. To write one in python, subclass `PythonTransform`: a constructor that calls
 `super().__init__(params)`, a
 `initialize_checked(ctx)` if it needs to know the shape of the data, or arrays of its own, a
 `launch_checked(intensity, rfi_mask, ctx)` that does the work in
@@ -199,10 +199,10 @@ cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair:
 # my_transforms.py
 import cupy as cp
 import numpy as np
-from pirate_frb.chimefrb import GpuPythonTransform
+from pirate_frb.chimefrb import PythonTransform
 from pirate_frb.chimefrb.utils import unpack_rfi_mask
 
-class ChannelNormalizer(GpuPythonTransform):
+class ChannelNormalizer(PythonTransform):
     """Divides each channel by its rms, estimated with an averaging time of 'tau' seconds."""
 
     def __init__(self, params, tau):
@@ -316,17 +316,17 @@ the samples where `keep` is False, with `keep` at the mask's resolution,
 `(nbeams, nfreq_coarse, nt_padded)`. The intensity at a masked sample can be NaN, so select it out
 (`cp.where(good, intensity, 0)`) rather than multiply it by zero.
 
-`ExamplePythonTransform` is a complete example in fifty lines, and the `GpuPythonTransform`
+`ExamplePythonTransform` is a complete example in fifty lines, and the `PythonTransform`
 docstring states the contract (`launch_checked()` gets checked cupy arrays, views of the
-caller's, with the pipeline's stream current). `GpuPythonTransform` is plain python, in
-`pirate_frb/chimefrb/GpuPythonTransform.py`. Its base class is C++, and checks the arguments of
+caller's, with the pipeline's stream current). `PythonTransform` is plain python, in
+`pirate_frb/chimefrb/PythonTransform.py`. Its base class is C++, and checks the arguments of
 `launch()`: a failed check raises `RuntimeError` with a message starting with your class's name
 (`ChannelNormalizer.launch(): expected 'rfi_mask' of shape (1, 64, 2), got (1, 64, 1)`).
 Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 `launch_checked()` is a `NotImplementedError` at the first launch. In python, a class defined outside
 `pirate_frb.chimefrb` is handed to the yaml readers as `classes=[ChannelNormalizer]`.
 
-The first constructor argument of every transform, `params`, is a `GpuTransformParams`: what the transforms of a chain have in
+The first constructor argument of every transform, `params`, is a `PipelineTransformParams`: what the transforms of a chain have in
 common. The reader makes it from the keys at the root of the pipeline file. It has the length of a block, the splines of the detrenders and the random seed.
 The last two are optional, so a transform that needs them must check: `params.require_detrender('ChannelNormalizer')`
 and `params.get_seed('ChannelNormalizer')` raise an exception with a clear message.
@@ -343,7 +343,7 @@ If a transform computes the weights of the search (the globals `snrmap_weights_{
 `self.uses_dedispersion_weights = True`. A dedisperser of your own also sets `self.uses_dedispersion_kernels = True`, if it runs pirate's
 dedispersion kernels. These flags protect the transform from being used with a dedispersion plan that is only good for RFI removal.
 
-A transform that RUNS other transforms subclasses `GpuContainerBase` instead, one level
+A transform that RUNS other transforms subclasses `PipelineContainerBase` instead, one level
 further down. That is how the yaml reader knows to pass `classes` on
 to it, so that the elements it holds are resolved too.
 
@@ -376,15 +376,11 @@ ChimeVarianceRingbuf
 ExamplePythonTransform
 GpuBadChannelMask
 GpuClipperBase
-GpuContainerBase
 GpuIntensityClipper
 GpuNestedBoxClipper
 GpuPolynomialDetrender
-GpuPythonTransform
 GpuSplineDetrender
 GpuStdDevClipper
-GpuTransform
-GpuTransformParams
 GpuWiDownsamplingKernel
 GpuWrmsKernel
 JointDetrender
@@ -392,7 +388,11 @@ JointFitTransform
 joint_spline_fit
 MaskFillingJointDetrender
 Pipeline
+PipelineContainerBase
 PipelineContext
+PipelineTransform
+PipelineTransformParams
+PythonTransform
 ReferenceBonsaiSnrmapWeights
 RfiMaskExtractor
 RfiMaskPipeline

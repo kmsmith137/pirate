@@ -332,7 +332,7 @@ static long _nfreq_local(long nfreq, pair<double,double> freq_range)
 
 AspirationalVarianceEstimator::AspirationalVarianceEstimator(
     const Params &params_, double max_drift_, double max_sigma_, double min_V_local_, double min_V_band_, double alpha_) :
-    GpuTransform("AspirationalVarianceEstimator", params_),
+    PipelineTransform("AspirationalVarianceEstimator", params_),
     nt_lookback(params_.detrender_nt_node),
     max_drift(max_drift_),
     max_sigma(max_sigma_),

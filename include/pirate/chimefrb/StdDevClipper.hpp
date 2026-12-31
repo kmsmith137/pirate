@@ -54,7 +54,7 @@ struct GpuStdDevClipper : public GpuClipperBase
     //
     // Throws on axis == NONE, sigma < 0, or an unsupported warps_per_block, and on
     // everything GpuClipperBase checks: nfreq % (32*Df) != 0 or nt_padded % (32*Dt) != 0;
-    // nbeams < 1; Df < 1; Dt < 1; the time geometry (GpuTransform).
+    // nbeams < 1; Df < 1; Dt < 1; the time geometry (PipelineTransform).
     //
     // 'sigma' is step 3's threshold, in units of the standard deviation OF THE VARIANCES.
     // Unlike rf_kernels, which requires sigma >= 1, any sigma >= 0 is accepted; note that
@@ -74,14 +74,14 @@ struct GpuStdDevClipper : public GpuClipperBase
     const double sigma;            // step-3 threshold, in units of sd(variances)
     const long warps_per_block;    // 4, 8, 16 or 32; step 4 only
 
-    // Inherited from GpuClipperBase and GpuTransform: class_name, nbeams, nfreq, nfreq_coarse
+    // Inherited from GpuClipperBase and PipelineTransform: class_name, nbeams, nfreq, nfreq_coarse
     // (== nfreq), nt_unpadded, nt_postpadding, nt_padded, axis, Df, Dt, two_pass;
     // the derived geometry F_ds, T_ds, wrms_L, wrms_R (the rows per beam are wrms_R /
     // nbeams); the scratch arrays; launch(); and niter and iter_sigma, which are always 1 and 0
     // here.
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
-    // the stream. Called by GpuTransform::launch(), which checks the arguments first.
+    // the stream. Called by PipelineTransform::launch(), which checks the arguments first.
     //
     // All arrays are fully contiguous, and in GPU memory.
     //

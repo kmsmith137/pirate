@@ -8,7 +8,7 @@ It has four parts:
   4. DenseProjection, exact_tolerance(): for the tests of the numpy code itself, in float64.
 
 "Geometry" always means the tuple (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals). In the code, its members are
-called B, F, C, U, P, h, nf. geometry_params() makes the GpuTransformParams of a transform from it, and geometry_plan() the DedispersionPlan.
+called B, F, C, U, P, h, nf. geometry_params() makes the PipelineTransformParams of a transform from it, and geometry_plan() the DedispersionPlan.
 
 The numbers marked MEASURED are from the records that the check functions make if they get a list ``measure``. (Then they don't assert
 their tolerances.) ``pirate_frb dev coverage --cfrb`` uses the same records.
@@ -31,7 +31,7 @@ EPS64 = float(np.finfo(np.float64).eps)
 
 
 def geometry_params(geometry, **kwargs):
-    """The GpuTransformParams for a geometry (see the module docstring). The keyword arguments are those of make_params()."""
+    """The PipelineTransformParams for a geometry (see the module docstring). The keyword arguments are those of make_params()."""
     (B, F, C, U, P, h, nf) = geometry
     return make_params(U, P, nt_node=h, nfreq_intervals=nf, **kwargs)
 

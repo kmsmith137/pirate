@@ -1,6 +1,6 @@
 #include "../../include/pirate/chimefrb/JointSplineFit.hpp"
 #include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
-#include "../../include/pirate/chimefrb/Transform.hpp"
+#include "../../include/pirate/chimefrb/PipelineTransform.hpp"
 #include "../../include/pirate/constants.hpp"
 #include "../../include/pirate/inlines.hpp"
 
@@ -122,7 +122,7 @@ static long freq_interval(long f, long nfreq, long nif, double *u = nullptr)
 
 void JointSplineFit::check_splines(const string &class_name, long nt_unpadded, long nt_postpadding, long nt_node, long nfreq_intervals)
 {
-    const long nt_padded = GpuTransform::checked_nt_padded(class_name, nt_unpadded, nt_postpadding);
+    const long nt_padded = PipelineTransform::checked_nt_padded(class_name, nt_unpadded, nt_postpadding);
     stringstream ss;
     ss << class_name << ": ";
 

@@ -1,7 +1,7 @@
-# GpuTransform
+# PipelineTransform
 
 ```{eval-rst}
-.. autoclass:: pirate_frb.chimefrb.GpuTransform
+.. autoclass:: pirate_frb.chimefrb.PipelineTransform
    :members:
 
 .. autofunction:: pirate_frb.chimefrb.utils.pack_rfi_mask

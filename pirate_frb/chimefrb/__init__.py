@@ -22,10 +22,10 @@ directories, with the accessors ``ChimeRunReader`` has too. ``show_run.py`` repo
 either code (``pirate_frb cfrb show_run``) and ``compare_runs.py`` compares two
 (``pirate_frb cfrb compare_runs``), both built on ``run_helpers.py``.
 
-Every transform is a subclass of ``GpuTransform`` (the interface is stated in
-``utils.py``); one written in python subclasses ``GpuPythonTransform``, and the
+Every transform is a subclass of ``PipelineTransform`` (the interface is stated in
+``utils.py``); one written in python subclasses ``PythonTransform``, and the
 worked example ``ExamplePythonTransform`` shows how. One that RUNS other transforms
-subclasses ``GpuContainerBase``, as ``Pipeline`` and ``RfiMaskPipeline`` do.
+subclasses ``PipelineContainerBase``, as ``Pipeline`` and ``RfiMaskPipeline`` do.
 
 Where things live: the ported transforms and kernels are C++, bound with pybind11, and
 their python side (the method injections) is in ``cpp_transforms.py``, except for the three
@@ -43,7 +43,7 @@ from ..pirate_pybind11 import AssembledChunk, GpuClipperBase
 # cpp_transforms.py holds the python side of every OTHER pybind11 class in this subpackage.
 # It applies the injections as an import side effect and re-exports the classes, so it is
 # imported first: from here on, these names are the injected classes.
-from .cpp_transforms import (GpuTransform, GpuTransformParams, GpuBadChannelMask, GpuIntensityClipper,
+from .cpp_transforms import (PipelineTransform, PipelineTransformParams, GpuBadChannelMask, GpuIntensityClipper,
                              GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                              GpuWiDownsamplingKernel, GpuWrmsKernel, JointFitTransform, JointDetrender,
                              BonsaiMaskFiller, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender,
@@ -61,9 +61,9 @@ from .BonsaiMaskFillingKernel import BonsaiMaskFillingKernel
 # The fit that the subclasses of JointFitTransform make, as a function of one array.
 from .JointSplineFit import JointSplineFitSettings, joint_spline_fit
 
-# GpuPythonTransform, the base class of a transform written in python, is plain python on
-# top of GpuTransform.
-from .GpuPythonTransform import GpuPythonTransform
+# PythonTransform, the base class of a transform written in python, is plain python on
+# top of PipelineTransform.
+from .PythonTransform import PythonTransform
 
 # The numpy reference for each class above. The standalone functions in those files
 # (badchannel_keep, clip_1d, wrms_iterate, ...) are NOT re-exported: import them from the
@@ -89,13 +89,13 @@ from .ReferenceCautiousDetrender import ReferenceCautiousDetrender
 from .ReferenceAspirationalVarianceEstimator import ReferenceAspirationalVarianceEstimator
 
 # The transform that marks where a chain's RFI mask is taken, and copies it out (python, on
-# GpuPythonTransform).
+# PythonTransform).
 from .RfiMaskExtractor import RfiMaskExtractor
 
 # The two pipeline classes that run transforms. Nothing from utils.py is re-exported either
 # (read_yaml, transform_from_yaml_dict, YAML_WIDTH, ...): import from pirate_frb.chimefrb.utils.
 from .ExamplePythonTransform import ExamplePythonTransform
-from .GpuContainerBase import GpuContainerBase
+from .PipelineContainerBase import PipelineContainerBase
 from .Pipeline import Pipeline
 from .RfiMaskPipeline import RfiMaskPipeline
 

@@ -8,7 +8,7 @@
 // AssembledChunkReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel. The function joint_spline_fit() has a python wrapper, in
 // JointSplineFit.py.
 //
-// Class docstrings are here (option 1 in notes/docstrings.md), except for those of GpuTransform and AssembledChunkReader, which
+// Class docstrings are here (option 1 in notes/docstrings.md), except for those of PipelineTransform and AssembledChunkReader, which
 // are in python (option 2).
 //
 // The numpy reference of a transform or kernel is in pirate_frb/chimefrb/Reference<ClassName>.py.
@@ -45,7 +45,7 @@
 #include "../include/pirate/chimefrb/SplineDetrender.hpp"
 #include "../include/pirate/chimefrb/StdDevClipper.hpp"
 #include "../include/pirate/chimefrb/SweepWeightKernels.hpp"
-#include "../include/pirate/chimefrb/Transform.hpp"
+#include "../include/pirate/chimefrb/PipelineTransform.hpp"
 #include "../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
 #include "../include/pirate/chimefrb/WrmsKernel.hpp"
 #include "../include/pirate/DedispersionConfig.hpp"
@@ -124,7 +124,7 @@ static Array<float> _decode_dst(const AssembledChunk &self, optional<Array<float
 }
 
 
-// For .def_property_readonly(): the getter of a member of a transform which is only known after GpuTransform::initialize(), and
+// For .def_property_readonly(): the getter of a member of a transform which is only known after PipelineTransform::initialize(), and
 // has a meaningless value before. The getter throws an exception then.
 template<typename C, typename T>
 static auto _late(const std::string &name, T C::*member)
@@ -138,18 +138,18 @@ static auto _late(const std::string &name, T C::*member)
 }
 
 
-// PyGpuTransform: the python side of GpuTransform (a pybind11 "trampoline"). When a
-// python class subclasses GpuTransform, pybind11 constructs this class in its place, so
+// PyPipelineTransform: the python side of PipelineTransform (a pybind11 "trampoline"). When a
+// python class subclasses PipelineTransform, pybind11 constructs this class in its place, so
 // that the virtual methods launch_checked() and initialize_checked() reach the python subclass.
-struct PyGpuTransform : public GpuTransform
+struct PyPipelineTransform : public PipelineTransform
 {
-    using GpuTransform::GpuTransform;
+    using PipelineTransform::PipelineTransform;
 
-    // Called by GpuTransform::launch() after the argument checks. Hands everything to ONE python method,
-    // GpuPythonTransform._dispatch_launch_checked() (pirate_frb/chimefrb/GpuPythonTransform.py),
+    // Called by PipelineTransform::launch() after the argument checks. Hands everything to ONE python method,
+    // PythonTransform._dispatch_launch_checked() (pirate_frb/chimefrb/PythonTransform.py),
     // which makes the stream current and calls the subclass's launch_checked(intensity,
     // rfi_mask, ctx). Keeping that handling in python keeps it readable from python. A python class that
-    // subclasses GpuTransform directly, rather than GpuPythonTransform, has no such method, and its first
+    // subclasses PipelineTransform directly, rather than PythonTransform, has no such method, and its first
     // launch() is refused here.
     //
     // The arrays reach python as new cupy objects on the caller's memory (the ksgpu caster's
@@ -160,17 +160,17 @@ struct PyGpuTransform : public GpuTransform
     {
         py::gil_scoped_acquire gil;   // launch() is bound with the GIL released
 
-        py::function f = py::get_override(static_cast<const GpuTransform *>(this),
+        py::function f = py::get_override(static_cast<const PipelineTransform *>(this),
                                           "_dispatch_launch_checked");
         if (!f)
             throw std::runtime_error(class_name + ": a transform written in python must derive from"
-                                     " GpuPythonTransform (pirate_frb.chimefrb), not from"
-                                     " GpuTransform directly; see GpuPythonTransform.py");
+                                     " PythonTransform (pirate_frb.chimefrb), not from"
+                                     " PipelineTransform directly; see PythonTransform.py");
 
         f(intensity, rfi_mask, py::cast(&ctx, py::return_value_policy::reference), reinterpret_cast<uintptr_t>(stream));
     }
 
-    // Called by GpuTransform::initialize(). A python class that needs nothing from this stage doesn't define this
+    // Called by PipelineTransform::initialize(). A python class that needs nothing from this stage doesn't define this
     // method, and then the C++ default is called.
     //
     // The context is passed by reference: with the default policy, python would get a copy of it (or an
@@ -181,11 +181,11 @@ struct PyGpuTransform : public GpuTransform
     {
         py::gil_scoped_acquire gil;
 
-        py::function f = py::get_override(static_cast<const GpuTransform *>(this), "initialize_checked");
+        py::function f = py::get_override(static_cast<const PipelineTransform *>(this), "initialize_checked");
         if (f)
             f(py::cast(&ctx, py::return_value_policy::reference));
         else
-            GpuTransform::initialize_checked(ctx);
+            PipelineTransform::initialize_checked(ctx);
     }
 };
 
@@ -655,9 +655,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "The description of one array in a :class:`PipelineContext`. It holds no memory: the array itself\n"
         "is ``ctx[a]``.\n"
         "\n"
-        "A transform gets its PipelineArrays from the methods :meth:`GpuTransform.add_scratch`,\n"
-        ":meth:`~GpuTransform.add_pstate`, :meth:`~GpuTransform.create_global` and\n"
-        ":meth:`~GpuTransform.attach_global`, and keeps them as attributes.\n"
+        "A transform gets its PipelineArrays from the methods :meth:`PipelineTransform.add_scratch`,\n"
+        ":meth:`~PipelineTransform.add_pstate`, :meth:`~PipelineTransform.create_global` and\n"
+        ":meth:`~PipelineTransform.attach_global`, and keeps them as attributes.\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
@@ -682,7 +682,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     // initialize_checked() of python transforms.
     py::class_<PipelineContext>(m, "PipelineContext",
         "Owns the GPU arrays of a chain of transforms, except the intensity and the RFI mask (which are\n"
-        "arguments of :meth:`GpuTransform.launch`). There are three kinds:\n"
+        "arguments of :meth:`PipelineTransform.launch`). There are three kinds:\n"
         "\n"
         "- **scratch**: workspace. Private to the transform that declares it. Contains garbage at the start of\n"
         "  a launch, since the transforms of a chain share the memory.\n"
@@ -697,11 +697,11 @@ void register_chimefrb_bindings(pybind11::module &m)
         "of the chain to an early step of the next block. Such a global is in the memory of the pstate arrays, so\n"
         "it is zero in the first launch, and keeps its values until its creator runs.\n"
         "\n"
-        "Each transform declares its arrays in ``initialize_checked()`` (see :class:`GpuPythonTransform`).\n"
+        "Each transform declares its arrays in ``initialize_checked()`` (see :class:`PythonTransform`).\n"
         "\n"
         "Usage::\n"
         "\n"
-        "    chain = Pipeline(...)               # or any other GpuTransform\n"
+        "    chain = Pipeline(...)               # or any other PipelineTransform\n"
         "    ctx = PipelineContext(chain, plan)  # initializes all transforms, in order\n"
         "    ctx.allocate()\n"
         "\n"
@@ -711,7 +711,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "        chain.launch(intensity, rfi_mask, ctx)\n"
         "        a = ctx.get_global('name')      # valid on the launch stream, until the next launch\n"
         "\n"
-        "The :class:`~pirate_frb.DedispersionPlan` ``plan`` also says what the data look like, see :class:`GpuTransform`.\n"
+        "The :class:`~pirate_frb.DedispersionPlan` ``plan`` also says what the data look like, see :class:`PipelineTransform`.\n"
         "\n"
         "A transform can only be used in one context, and a context for one stream of blocks: to start again\n"
         "from \"no history\", make a new chain and a new context. One thread at a time may use the context. If\n"
@@ -733,7 +733,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``iblock`` (int) -- blocks since the first one that is not prelude: 0, 1, 2, ...; -1 (the default) in\n"
         "  the prelude, or if unknown.\n"
         "\n"
-        "For ``initialize_checked()`` of a container, i.e. a transform that runs others (:class:`GpuContainerBase`):\n"
+        "For ``initialize_checked()`` of a container, i.e. a transform that runs others (:class:`PipelineContainerBase`):\n"
         "\n"
         "- ``scratch_pos`` (int) -- where the next scratch array starts, in bytes. The elements of a container\n"
         "  run one after another, so they can use the same memory: the container saves the value before the\n"
@@ -746,9 +746,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``scratch_nbytes``, ``pstate_nbytes``, ``global_nbytes`` (int) -- sizes of the memory blocks. They can\n"
         "  be used before :meth:`allocate`.\n")
 
-        .def(py::init<GpuTransform &, const std::shared_ptr<DedispersionPlan> &>(), py::arg("chain"), py::arg("plan").none(false),
-            "Initializes the chain (a :class:`GpuTransform`) with a :class:`~pirate_frb.DedispersionPlan`, see\n"
-            ":meth:`GpuTransform.initialize`. The chain runs on the CUDA device that is current now. The context's own memory is\n"
+        .def(py::init<PipelineTransform &, const std::shared_ptr<DedispersionPlan> &>(), py::arg("chain"), py::arg("plan").none(false),
+            "Initializes the chain (a :class:`PipelineTransform`) with a :class:`~pirate_frb.DedispersionPlan`, see\n"
+            ":meth:`PipelineTransform.initialize`. The chain runs on the CUDA device that is current now. The context's own memory is\n"
             "not allocated yet.")
 
         .def("allocate", &PipelineContext::allocate, py::call_guard<py::gil_scoped_release>(),
@@ -760,7 +760,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "The global with this name, as a cupy array. Raises an exception if there is none.\n"
             "\n"
             "A global that is created inside an :class:`RfiMaskPipeline` is not visible, unless its creator exports\n"
-            "it (:meth:`GpuTransform.create_global`).")
+            "it (:meth:`PipelineTransform.create_global`).")
         .def("has_global", &PipelineContext::has_global, py::arg("name"),
             "Whether there is a global with this name. Can be used before :meth:`allocate`.")
 
@@ -787,13 +787,13 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_property_readonly("global_nbytes", &PipelineContext::global_nbytes)
         ;
 
-    // GpuTransform::Params: Python injections in cpp_transforms.py:
+    // PipelineTransform::Params: Python injections in cpp_transforms.py:
     //   - replace, __repr__
     //
     // Read-only, so that nobody can change the parameters of an existing transform.
-    py::class_<GpuTransform::Params>(m, "GpuTransformParams",
+    py::class_<PipelineTransform::Params>(m, "PipelineTransformParams",
         "The parameters that the transforms of a chain have in common, as far as they are known before the data. It is\n"
-        "the first constructor argument of every transform (:class:`GpuTransform`).\n"
+        "the first constructor argument of every transform (:class:`PipelineTransform`).\n"
         "\n"
         "For example, the transform that computes the weights of the search must know the splines of the detrender.\n"
         "If each had its own parameters, then a mismatch would give wrong weights. A parameter that only one\n"
@@ -802,11 +802,11 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Usually constructed by :meth:`ChimePipelineConfig.build_chain`, from the yaml files. By hand (all\n"
         "arguments are keyword-only)::\n"
         "\n"
-        "    params = GpuTransformParams(nt_unpadded=4096, nt_postpadding=1024, detrender_nt_node=512,\n"
+        "    params = PipelineTransformParams(nt_unpadded=4096, nt_postpadding=1024, detrender_nt_node=512,\n"
         "                                detrender_nfreq_intervals=6, seed=137)\n"
         "\n"
         "All transforms of a chain get the same parameters. What is known later (the number of beams, the frequency channels, the\n"
-        "length of a time sample, the dedispersion plan) is an argument of :meth:`GpuTransform.initialize`.\n"
+        "length of a time sample, the dedispersion plan) is an argument of :meth:`PipelineTransform.initialize`.\n"
         "\n"
         "**Required parameters:**\n"
         "\n"
@@ -824,7 +824,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "The attributes have the same names, and are read-only. :meth:`replace` makes a modified copy.\n")
 
         .def(py::init([](long nt_unpadded, long nt_postpadding, long detrender_nt_node, long detrender_nfreq_intervals, uint64_t seed) {
-                GpuTransform::Params p;
+                PipelineTransform::Params p;
                 p.nt_unpadded = nt_unpadded;
                 p.nt_postpadding = nt_postpadding;
                 p.detrender_nt_node = detrender_nt_node;
@@ -836,53 +836,53 @@ void register_chimefrb_bindings(pybind11::module &m)
             py::arg("detrender_nt_node") = 0, py::arg("detrender_nfreq_intervals") = 0, py::arg("seed") = 0,
             "See the class docstring. The values are checked later, by the constructors of the transforms.")
 
-        .def_readonly("nt_unpadded", &GpuTransform::Params::nt_unpadded)
-        .def_readonly("nt_postpadding", &GpuTransform::Params::nt_postpadding)
-        .def_readonly("detrender_nt_node", &GpuTransform::Params::detrender_nt_node)
-        .def_readonly("detrender_nfreq_intervals", &GpuTransform::Params::detrender_nfreq_intervals)
-        .def_readonly("seed", &GpuTransform::Params::seed)
+        .def_readonly("nt_unpadded", &PipelineTransform::Params::nt_unpadded)
+        .def_readonly("nt_postpadding", &PipelineTransform::Params::nt_postpadding)
+        .def_readonly("detrender_nt_node", &PipelineTransform::Params::detrender_nt_node)
+        .def_readonly("detrender_nfreq_intervals", &PipelineTransform::Params::detrender_nfreq_intervals)
+        .def_readonly("seed", &PipelineTransform::Params::seed)
 
-        .def("get_seed", &GpuTransform::Params::get_seed, py::arg("class_name"),
+        .def("get_seed", &PipelineTransform::Params::get_seed, py::arg("class_name"),
             "The seed. Raises RuntimeError if there is none.")
-        .def("require_detrender", &GpuTransform::Params::require_detrender, py::arg("class_name"),
+        .def("require_detrender", &PipelineTransform::Params::require_detrender, py::arg("class_name"),
             "Raises RuntimeError if the two ``detrender_*`` parameters are not given.")
         ;
 
-    // GpuTransform: the base class of every transform. Python injections in
+    // PipelineTransform: the base class of every transform. Python injections in
     // pirate_frb/chimefrb/cpp_transforms.py, which also carries the class docstring
     // (option 2 in notes/docstrings.md): launch() with stream=None, the
-    // check_yaml_keys() classmethod, and __repr__. The python-only side is GpuPythonTransform
+    // check_yaml_keys() classmethod, and __repr__. The python-only side is PythonTransform
     // (see the trampoline above).
     //
-    py::class_<GpuTransform, PyGpuTransform>(m, "GpuTransform")
-        .def(py::init<const std::string &, const GpuTransform::Params &>(), py::arg("class_name"), py::arg("params"),
-            "The C++ constructor, called by GpuPythonTransform.__init__() with the python class's\n"
-            "name. Not for direct use: a bare GpuTransform has no computation to launch.")
+    py::class_<PipelineTransform, PyPipelineTransform>(m, "PipelineTransform")
+        .def(py::init<const std::string &, const PipelineTransform::Params &>(), py::arg("class_name"), py::arg("params"),
+            "The C++ constructor, called by PythonTransform.__init__() with the python class's\n"
+            "name. Not for direct use: a bare PipelineTransform has no computation to launch.")
 
-        .def_readonly("params", &GpuTransform::params)
-        .def_readonly("nt_unpadded", &GpuTransform::nt_unpadded)
-        .def_readonly("nt_postpadding", &GpuTransform::nt_postpadding)
-        .def_readonly("nt_padded", &GpuTransform::nt_padded)
+        .def_readonly("params", &PipelineTransform::params)
+        .def_readonly("nt_unpadded", &PipelineTransform::nt_unpadded)
+        .def_readonly("nt_postpadding", &PipelineTransform::nt_postpadding)
+        .def_readonly("nt_padded", &PipelineTransform::nt_padded)
 
-        .def_property_readonly("is_initialized", &GpuTransform::is_initialized)
+        .def_property_readonly("is_initialized", &PipelineTransform::is_initialized)
 
         // Known after initialize().
-        .def_property_readonly("dedispersion_plan", _late("dedispersion_plan", &GpuTransform::dedispersion_plan))
-        .def_property_readonly("nbeams", _late("nbeams", &GpuTransform::nbeams))
-        .def_property_readonly("nfreq", _late("nfreq", &GpuTransform::nfreq))
-        .def_property_readonly("nfreq_coarse", _late("nfreq_coarse", &GpuTransform::nfreq_coarse))
-        .def_property_readonly("dt_sample", _late("dt_sample", &GpuTransform::dt_sample))
-        .def_property_readonly("freq_range", _late("freq_range", &GpuTransform::freq_range))
-        .def_property_readonly("cuda_device_id", _late("cuda_device_id", &GpuTransform::cuda_device_id))
+        .def_property_readonly("dedispersion_plan", _late("dedispersion_plan", &PipelineTransform::dedispersion_plan))
+        .def_property_readonly("nbeams", _late("nbeams", &PipelineTransform::nbeams))
+        .def_property_readonly("nfreq", _late("nfreq", &PipelineTransform::nfreq))
+        .def_property_readonly("nfreq_coarse", _late("nfreq_coarse", &PipelineTransform::nfreq_coarse))
+        .def_property_readonly("dt_sample", _late("dt_sample", &PipelineTransform::dt_sample))
+        .def_property_readonly("freq_range", _late("freq_range", &PipelineTransform::freq_range))
+        .def_property_readonly("cuda_device_id", _late("cuda_device_id", &PipelineTransform::cuda_device_id))
 
         // Not read-only, since python transforms set them.
-        .def_readwrite("uses_dedispersion_weights", &GpuTransform::uses_dedispersion_weights)
-        .def_readwrite("uses_dedispersion_kernels", &GpuTransform::uses_dedispersion_kernels)
-        .def_property("prelude_timescale", _late("prelude_timescale", &GpuTransform::prelude_timescale),
-            [](GpuTransform &self, double x) { self.prelude_timescale = x; })
+        .def_readwrite("uses_dedispersion_weights", &PipelineTransform::uses_dedispersion_weights)
+        .def_readwrite("uses_dedispersion_kernels", &PipelineTransform::uses_dedispersion_kernels)
+        .def_property("prelude_timescale", _late("prelude_timescale", &PipelineTransform::prelude_timescale),
+            [](PipelineTransform &self, double x) { self.prelude_timescale = x; })
 
         .def("launch",
-            [](const GpuTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+            [](const PipelineTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
                uintptr_t stream_ptr) {
                 self.launch(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
             },
@@ -894,7 +894,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         // Not called through these bindings for a chain's outermost transform (the PipelineContext constructor
         // is C++), but for the elements of the containers, which are python. It keeps the GIL, since it calls the
         // initialize_checked() of python transforms.
-        .def("initialize", &GpuTransform::initialize, py::arg("plan").none(false), py::arg("ctx"),
+        .def("initialize", &PipelineTransform::initialize, py::arg("plan").none(false), py::arg("ctx"),
             "The second stage of the initialization, see the class docstring. To be called once: by the constructor of\n"
             ":class:`PipelineContext` for the outermost transform of a chain, and by ``initialize_checked()`` of a container for its\n"
             "elements.\n"
@@ -904,15 +904,15 @@ void register_chimefrb_bindings(pybind11::module &m)
             "class docstring, if the plan doesn't have what ``uses_dedispersion_kernels`` says, or if the transform was\n"
             "initialized before. After an exception, the transform can't be used any more.")
 
-        .def("initialize_checked", &GpuTransform::initialize_checked, py::arg("ctx"),
+        .def("initialize_checked", &PipelineTransform::initialize_checked, py::arg("ctx"),
             "The transform's own part of :meth:`initialize`, which calls it: computes what depends on the data, and declares the\n"
             "arrays that the transform needs in ``ctx``, a :class:`PipelineContext`. By default, it does nothing.")
 
-        .def("require_full_resolution_mask", &GpuTransform::require_full_resolution_mask,
+        .def("require_full_resolution_mask", &PipelineTransform::require_full_resolution_mask,
             "For ``initialize_checked()``: raises RuntimeError if ``nfreq != nfreq_coarse``.")
 
         .def("add_scratch",
-            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
+            [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
                 return self.add_scratch(ctx, name, dtype, shape);
             },
             py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"),
@@ -922,13 +922,13 @@ void register_chimefrb_bindings(pybind11::module &m)
             "The shape includes the beam axis, and dimensions can be zero. Within one transform, and one kind of\n"
             "array, names must be unique.")
         .def("add_pstate",
-            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
+            [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
                 return self.add_pstate(ctx, name, dtype, shape);
             },
             py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"),
             "Declares a pstate array. See :meth:`add_scratch`.")
         .def("create_global",
-            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype,
+            [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype,
                bool do_export) {
                 return self.create_global(ctx, name, dtype, shape, do_export);
             },
@@ -939,7 +939,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "pipeline. So the code that launches the chain can read it, and so can later transforms of the\n"
             "outermost pipeline, but not those inside the RfiMaskPipeline.")
         .def("attach_global",
-            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const optional<std::vector<long>> &shape, Dtype dtype,
+            [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const optional<std::vector<long>> &shape, Dtype dtype,
                bool previous_launch) {
                 return self.attach_global(ctx, name, dtype, shape, previous_launch);
             },
@@ -956,7 +956,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
     // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml and
     // legacy-json methods; see the top of this file).
-    py::class_<GpuSplineDetrender, GpuTransform>(m, "GpuSplineDetrender",
+    py::class_<GpuSplineDetrender, PipelineTransform>(m, "GpuSplineDetrender",
         "A port of rf_kernels::spline_detrender, the frequency-direction detrender of the\n"
         "old CHIME FRB search's RFI chain.\n"
         "\n"
@@ -986,23 +986,23 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Attributes (read-only):\n"
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`GpuTransform`.\n"
+        "  :class:`PipelineTransform`.\n"
         "- ``nbins``, ``epsilon`` -- the constructor arguments.\n"
         "- ``N_phi`` (int) -- number of spline coefficients, 2*(nbins+1).\n"
         "- ``nfrange``, ``channels_per_range``, ``solve_threads`` -- launch geometry, known after the initialization;\n"
         "  of interest to timing runs only.\n")
 
-        .def(py::init<const GpuTransform::Params &, long, double>(),
+        .def(py::init<const PipelineTransform::Params &, long, double>(),
             py::arg("params"), py::arg("nbins"), py::arg("epsilon"),
             "Create a GpuSplineDetrender.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. All nt_padded samples are detrended alike.\n"
+            "    params: a :class:`PipelineTransformParams`. All nt_padded samples are detrended alike.\n"
             "    nbins: equal bins; the spline is C^1 across bin edges.\n"
             "    epsilon: regularization strength (the production chain uses 3e-4).\n"
             "\n"
             "Raises:\n"
-            "    RuntimeError: on a geometry that GpuTransform refuses, nbins < 1, or epsilon <= 0. The initialization\n"
+            "    RuntimeError: on a geometry that PipelineTransform refuses, nbins < 1, or epsilon <= 0. The initialization\n"
             "        raises it if nfreq < nbins.")
 
         .def_readonly("nbins", &GpuSplineDetrender::nbins)
@@ -1098,7 +1098,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         py::arg("weights"), py::arg("sequential"), py::arg("settings"), py::arg("stream_ptr"));
 
     // JointFitTransform: Python injections in cpp_transforms.py (the yaml methods, launch_timed() and launch_for_test()).
-    py::class_<JointFitTransform, GpuTransform>(m, "JointFitTransform",
+    py::class_<JointFitTransform, PipelineTransform>(m, "JointFitTransform",
         "Base class of the transforms that fit splines in time and in frequency together. It has what they share: the\n"
         "splines, the data before the block, the counters, and simulated noise. It can't be constructed on its own.\n"
         "\n"
@@ -1130,7 +1130,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**Not reproducible bit for bit:** the fit adds floats in random order. Results can only be compared with tolerances.\n"
         "\n"
-        "**Arguments of the constructors.** The first argument of every subclass is ``params`` (:class:`GpuTransformParams`). It must\n"
+        "**Arguments of the constructors.** The first argument of every subclass is ``params`` (:class:`PipelineTransformParams`). It must\n"
         "have the splines: ``nt_node`` is ``params.detrender_nt_node``, and ``nfreq_intervals`` is ``params.detrender_nfreq_intervals``.\n"
         "So all transforms of a chain fit the same splines. The optional keyword ``settings`` (:class:`JointSplineFitSettings`) is for\n"
         "tests and studies, and not in the yaml form. The solver makes at most 16 iterations, unless the settings or the subclass say\n"
@@ -1222,7 +1222,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- those of :class:`JointFitTransform`.\n"
         "- ``weights`` (str or None) -- the constructor argument.\n")
 
-        .def(py::init<const GpuTransform::Params &, const std::optional<std::string> &, const JointSplineFitSettings &>(),
+        .def(py::init<const PipelineTransform::Params &, const std::optional<std::string> &, const JointSplineFitSettings &>(),
             py::arg("params"), py::arg("weights") = py::none(), py::kw_only(), py::arg("settings") = dflt)
 
         .def_readonly("weights", &JointDetrender::weights)
@@ -1287,7 +1287,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end of the unpadded\n"
         "  block, summed over launches.\n")
 
-        .def(py::init<const GpuTransform::Params &, double, double, double, const JointSplineFitSettings &>(),
+        .def(py::init<const PipelineTransform::Params &, double, double, double, const JointSplineFitSettings &>(),
             py::arg("params"), py::arg("variance_timescale"), py::arg("reweighting_timescale"),
             py::arg("mask_fill_variance_floor"), py::kw_only(), py::arg("settings") = dflt)
 
@@ -1345,7 +1345,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running mean's state: V at the\n"
         "  end of the unpadded block, and its denominator D.\n")
 
-        .def(py::init<const GpuTransform::Params &, double, double, const JointSplineFitSettings &>(),
+        .def(py::init<const PipelineTransform::Params &, double, double, const JointSplineFitSettings &>(),
             py::arg("params"), py::arg("variance_timescale"), py::arg("variance_correction"),
             py::kw_only(), py::arg("settings") = dflt)
 
@@ -1410,7 +1410,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end of the unpadded\n"
         "  block, summed over launches.\n")
 
-        .def(py::init<const GpuTransform::Params &, double, double, double, const JointSplineFitSettings &>(),
+        .def(py::init<const PipelineTransform::Params &, double, double, double, const JointSplineFitSettings &>(),
             py::arg("params"), py::arg("n_out_timescale"), py::arg("mask_fill_variance_floor"), py::arg("spectral_index"),
             py::kw_only(), py::arg("settings") = dflt)
 
@@ -1424,7 +1424,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
     // AspirationalVarianceEstimator: Python injections in cpp_transforms.py (the yaml methods;
     // see the top of this file).
-    py::class_<AspirationalVarianceEstimator, GpuTransform>(m, "AspirationalVarianceEstimator",
+    py::class_<AspirationalVarianceEstimator, PipelineTransform>(m, "AspirationalVarianceEstimator",
         "Estimates the noise variance V of every channel, every 32 samples, from the raw data, and decides\n"
         "how much weight W every channel gets in the search. ``launch()`` creates the globals ``V`` and ``W``, for\n"
         "later transforms that detrend and dedisperse the data. It doesn't change the intensity or the RFI\n"
@@ -1485,7 +1485,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Attributes (read-only):\n"
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`GpuTransform`.\n"
+        "  :class:`PipelineTransform`.\n"
         "- ``nt_lookback`` -- ``params.detrender_nt_node``.\n"
         "- ``max_drift``, ``max_sigma``, ``min_V_local``, ``min_V_band``, ``alpha`` -- the constructor arguments.\n"
         "- ``line_halfwidth`` (int) -- the line at vbin i is fitted to the vbins from ``i - line_halfwidth`` to\n"
@@ -1494,13 +1494,13 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``pa_local_median``, ``pa_band_median`` (:class:`PipelineArray`) -- the medians, scratch arrays of shape\n"
         "  (nbeams, nfreq/64, nt) and (nbeams, 1, nt), where nt is the time length of V. For tests.\n")
 
-        .def(py::init<const GpuTransform::Params &, double, double, double, double, double>(),
+        .def(py::init<const PipelineTransform::Params &, double, double, double, double, double>(),
             py::arg("params"), py::arg("max_drift"), py::arg("max_sigma"), py::arg("min_V_local"),
             py::arg("min_V_band"), py::arg("alpha"),
             "Create an AspirationalVarianceEstimator.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. It must have the splines if the chain has a joint\n"
+            "    params: a :class:`PipelineTransformParams`. It must have the splines if the chain has a joint\n"
             "        detrender.\n"
             "    max_drift: the fastest change of the noise that a source in the beam can make, as a fraction\n"
             "        per second.\n"
@@ -1530,7 +1530,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
     // BonsaiMaskFiller: Python injections in cpp_transforms.py (the yaml methods;
     // see the top of this file).
-    py::class_<BonsaiMaskFiller, GpuTransform>(m, "BonsaiMaskFiller",
+    py::class_<BonsaiMaskFiller, PipelineTransform>(m, "BonsaiMaskFiller",
         "Bonsai's mask filler as a transform, the last one before the dedisperser's: on each beam,\n"
         "masked samples are replaced by noise of the channel's running variance, and every sample\n"
         "is multiplied by the channel's running weight, IN PLACE, by\n"
@@ -1563,7 +1563,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    var_weight = 32 dt_sample / (variance_timescale**(2/3) * dt_sample**(1/3))\n"
         "    w_clamp = 32 dt_sample / reweighting_timescale\n"
         "\n"
-        "The filler's ``prelude_timescale`` (see :class:`GpuTransform`) is ``reweighting_timescale``, since W changes by at\n"
+        "The filler's ``prelude_timescale`` (see :class:`PipelineTransform`) is ``reweighting_timescale``, since W changes by at\n"
         "most 1 in this time.\n"
         "\n"
         "The constructor argument ``params`` must have the seed. In a yaml\n"
@@ -1576,23 +1576,23 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Attributes (read-only):\n"
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`GpuTransform`.\n"
+        "  :class:`PipelineTransform`.\n"
         "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array.\n"
         "- ``seed`` (int, 64 bits) -- from ``params``.\n"
         "- ``variance_timescale``, ``reweighting_timescale`` (float, seconds) -- the constructor arguments.\n"
         "- ``var_weight``, ``w_clamp`` (float) -- the kernel's rates, from the formulas above. Known after the initialization.\n")
 
-        .def(py::init<const GpuTransform::Params &, double, double>(),
+        .def(py::init<const PipelineTransform::Params &, double, double>(),
             py::arg("params"), py::arg("variance_timescale"), py::arg("reweighting_timescale"),
             "Create a BonsaiMaskFiller.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. It must have the seed, and nt_unpadded\n"
+            "    params: a :class:`PipelineTransformParams`. It must have the seed, and nt_unpadded\n"
             "        must be a multiple of 128.\n"
             "    variance_timescale, reweighting_timescale: in seconds (see the class docstring).\n"
             "\n"
             "Raises:\n"
-            "    RuntimeError: on parameters that GpuTransform refuses or that are missing, nt_unpadded not a\n"
+            "    RuntimeError: on parameters that PipelineTransform refuses or that are missing, nt_unpadded not a\n"
             "        multiple of 128, or a timescale that is not positive and finite. The initialization raises it if\n"
             "        var_weight is outside (0, 0.2).")
 
@@ -1606,7 +1606,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
     // GpuPolynomialDetrender: Python injections in cpp_transforms.py (the yaml and
     // legacy-json methods; see the top of this file).
-    py::class_<GpuPolynomialDetrender, GpuTransform>(m, "GpuPolynomialDetrender",
+    py::class_<GpuPolynomialDetrender, PipelineTransform>(m, "GpuPolynomialDetrender",
         "A port of rf_pipelines::polynomial_detrender along the time axis, the only axis\n"
         "the old CHIME FRB search's production RFI chain ran it on.\n"
         "\n"
@@ -1642,16 +1642,16 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Attributes (read-only):\n"
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`GpuTransform`.\n"
+        "  :class:`PipelineTransform`.\n"
         "- ``polydeg``, ``epsilon``, ``nt_chunk``, ``warps_per_block`` -- the constructor arguments.\n")
 
-        .def(py::init<const GpuTransform::Params &, long, double, long, long>(),
+        .def(py::init<const PipelineTransform::Params &, long, double, long, long>(),
             py::arg("params"), py::arg("polydeg"), py::arg("epsilon"), py::arg("nt_chunk"),
             py::arg("warps_per_block") = 16,
             "Create a GpuPolynomialDetrender.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. nt_padded must be a multiple of nt_chunk (one fit per\n"
+            "    params: a :class:`PipelineTransformParams`. nt_padded must be a multiple of nt_chunk (one fit per\n"
             "        beam, channel and chunk, over all nt_padded samples).\n"
             "    polydeg: degree of the fit, 0..8 (the production chain uses 4).\n"
             "    epsilon: gate threshold, > 0 (the production chain uses 0.01).\n"
@@ -1660,7 +1660,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "    warps_per_block: 4, 8 or 16. A performance knob; does not change the result.\n"
             "\n"
             "Raises:\n"
-            "    RuntimeError: on an argument outside those ranges, or a geometry that GpuTransform\n"
+            "    RuntimeError: on an argument outside those ranges, or a geometry that PipelineTransform\n"
             "        refuses.")
 
         .def_readonly("polydeg", &GpuPolynomialDetrender::polydeg)
@@ -1678,8 +1678,8 @@ void register_chimefrb_bindings(pybind11::module &m)
     // GpuClipperBase: bound without a constructor. It exists so that the attributes the
     // clippers share (axis, statistic parameters, derived geometry) are bound, and
     // documented, once; the clippers are bound as its subclasses.
-    py::class_<GpuClipperBase, GpuTransform>(m, "GpuClipperBase",
-        "What the chimefrb clippers have in common, on top of GpuTransform: axis,\n"
+    py::class_<GpuClipperBase, PipelineTransform>(m, "GpuClipperBase",
+        "What the chimefrb clippers have in common, on top of PipelineTransform: axis,\n"
         "(Df, Dt), the per-row mean and variance of the good samples (downsample, transpose if\n"
         "axis == FREQ, then GpuWrmsKernel), and the scratch arrays. Not constructible on its own:\n"
         "GpuIntensityClipper and GpuStdDevClipper derive from it.\n"
@@ -1750,13 +1750,13 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "launch() modifies ``rfi_mask`` only; ``intensity`` is read.")
 
-        .def(py::init<const GpuTransform::Params &, ClipperAxis, double, long, long, long, double, bool, long>(),
+        .def(py::init<const PipelineTransform::Params &, ClipperAxis, double, long, long, long, double, bool, long>(),
             py::arg("params"), py::arg("axis"), py::arg("sigma"), py::arg("Df"), py::arg("Dt"), py::arg("niter"),
             py::arg("iter_sigma"), py::arg("two_pass"), py::arg("warps_per_block") = 16,
             "Create a GpuIntensityClipper.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
+            "    params: a :class:`PipelineTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
             "        The statistics cover all nt_padded samples (see CHUNKING above).\n"
             "    axis: 'freq', 'time' or 'none' -- which axis the statistic reduces along.\n"
             "    sigma: the FINAL clip threshold, in units of the row's rms.\n"
@@ -1771,11 +1771,11 @@ void register_chimefrb_bindings(pybind11::module &m)
             "\n"
             "Raises:\n"
             "    RuntimeError: unless nfreq is divisible by 32*Df and nt_padded by 32*Dt; also\n"
-            "        on a geometry that GpuTransform refuses, Df < 1,\n"
+            "        on a geometry that PipelineTransform refuses, Df < 1,\n"
             "        Dt < 1, niter < 1, sigma < 0, iter_sigma < 0, or an unsupported\n"
             "        warps_per_block.")
 
-        // The shared attributes are bound on GpuClipperBase and GpuTransform.
+        // The shared attributes are bound on GpuClipperBase and PipelineTransform.
         .def_readonly("sigma", &GpuIntensityClipper::sigma,
             "FINAL clip threshold, in units of the row's rms (not iter_sigma)")
         .def_readonly("warps_per_block", &GpuIntensityClipper::warps_per_block,
@@ -1822,13 +1822,13 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "launch() modifies ``rfi_mask`` only; ``intensity`` is read.")
 
-        .def(py::init<const GpuTransform::Params &, ClipperAxis, double, long, long, bool, long>(),
+        .def(py::init<const PipelineTransform::Params &, ClipperAxis, double, long, long, bool, long>(),
             py::arg("params"), py::arg("axis"), py::arg("sigma"), py::arg("Df"), py::arg("Dt"), py::arg("two_pass"),
             py::arg("warps_per_block") = 16,
             "Create a GpuStdDevClipper.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
+            "    params: a :class:`PipelineTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
             "        The statistics cover all nt_padded samples.\n"
             "    axis: 'time' or 'freq' ('none' is not supported; see above).\n"
             "    sigma: the clip threshold, in units of the standard deviation OF THE\n"
@@ -1841,10 +1841,10 @@ void register_chimefrb_bindings(pybind11::module &m)
             "\n"
             "Raises:\n"
             "    RuntimeError: on axis NONE; unless nfreq is divisible by 32*Df and nt_padded by\n"
-            "        32*Dt; and on a geometry that GpuTransform refuses,\n"
+            "        32*Dt; and on a geometry that PipelineTransform refuses,\n"
             "        Df < 1, Dt < 1, sigma < 0, or an unsupported warps_per_block.")
 
-        // The shared attributes are bound on GpuClipperBase and GpuTransform.
+        // The shared attributes are bound on GpuClipperBase and PipelineTransform.
         .def_readonly("sigma", &GpuStdDevClipper::sigma,
             "Clip threshold, in units of the standard deviation of the variances")
         .def_readonly("warps_per_block", &GpuStdDevClipper::warps_per_block,
@@ -1859,7 +1859,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
     // GpuNestedBoxClipper: Python injections in cpp_transforms.py (the yaml methods;
     // see the top of this file).
-    py::class_<GpuNestedBoxClipper, GpuTransform>(m, "GpuNestedBoxClipper",
+    py::class_<GpuNestedBoxClipper, PipelineTransform>(m, "GpuNestedBoxClipper",
         "Masks boxes in the (frequency, time) plane that contain RFI too weak to be seen in single\n"
         "samples, such as digital TV. Not a port: the old CHIME FRB search has no counterpart.\n"
         "\n"
@@ -1883,7 +1883,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "where boxes have been flagged repeatedly: the fraction of flagged samples, averaged over\n"
         "about ``timescale`` seconds, must be above ``fraction``. (The average is kept for each half outer\n"
         "box in frequency, and includes the present block. ``timescale`` is also the transform's\n"
-        "``prelude_timescale``, see :class:`GpuTransform`.) This spares isolated bright pulses. But a\n"
+        "``prelude_timescale``, see :class:`PipelineTransform`.) This spares isolated bright pulses. But a\n"
         "pulsar with frequent bright pulses can switch on the masking by itself.\n"
         "\n"
         "The numpy class :class:`ReferenceNestedBoxClipper` has the exact definition.\n"
@@ -1912,13 +1912,13 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``pa_average`` (:class:`PipelineArray`) -- with ``memory``, the pstate array with the running average,\n"
         "  one number per beam and half outer box in frequency.\n")
 
-        .def(py::init<const GpuTransform::Params &, const std::array<long,2> &, const std::array<long,2> &, double,
+        .def(py::init<const PipelineTransform::Params &, const std::array<long,2> &, const std::array<long,2> &, double,
                       const std::optional<std::array<long,2>> &, const std::optional<std::array<double,2>> &>(),
             py::arg("params"), py::arg("outer"), py::arg("inner"), py::arg("sigma"), py::arg("lags"), py::arg("memory"),
             "Create a GpuNestedBoxClipper.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
+            "    params: a :class:`PipelineTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
             "    outer: size of an outer box, (channels, time samples). Two powers of two, at least 2.\n"
             "        nfreq must be a multiple of outer[0], and nt_unpadded of outer[1].\n"
             "    inner: size of an inner box. Two powers of two, at most outer.\n"
@@ -1928,7 +1928,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "        in [0, 1).\n"
             "\n"
             "Raises:\n"
-            "    RuntimeError: if an argument breaks these rules, or those of GpuTransform.")
+            "    RuntimeError: if an argument breaks these rules, or those of PipelineTransform.")
 
         .def_readonly("outer", &GpuNestedBoxClipper::outer)
         .def_readonly("inner", &GpuNestedBoxClipper::inner)
@@ -1946,7 +1946,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
     // GpuBadChannelMask: Python injections in cpp_transforms.py (the yaml and legacy-json
     // methods; see the top of this file). Its __init__ also normalizes 'mask_ranges' to python floats.
-    py::class_<GpuBadChannelMask, GpuTransform>(m, "GpuBadChannelMask",
+    py::class_<GpuBadChannelMask, PipelineTransform>(m, "GpuBadChannelMask",
         "Masks whole frequency channels. A port of rf_pipelines::badchannel_mask, which the old\n"
         "CHIME FRB search used at the start of its RFI chain to remove channels known in\n"
         "advance to be bad.\n"
@@ -1968,24 +1968,24 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Attributes (read-only):\n"
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`GpuTransform`.\n"
+        "  :class:`PipelineTransform`.\n"
         "- ``mask_ranges``, ``warps_per_block`` -- the constructor arguments.\n"
         "- ``nmasked`` (int) -- number of masked channels of the RFI mask. Known after the initialization.\n"
         "- ``keep`` (cupy uint8 array, shape (nfreq_coarse,)) -- 1 = keep, 0 = mask. Known after the initialization.\n")
 
-        .def(py::init<const GpuTransform::Params &, const std::vector<std::pair<double,double>> &, long>(),
+        .def(py::init<const PipelineTransform::Params &, const std::vector<std::pair<double,double>> &, long>(),
             py::arg("params"), py::arg("mask_ranges"), py::arg("warps_per_block") = 4,
             "Create a GpuBadChannelMask.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. The channels are masked over all nt_padded samples.\n"
+            "    params: a :class:`PipelineTransformParams`. The channels are masked over all nt_padded samples.\n"
             "    mask_ranges: sequence of (lo, hi) pairs in MHz, each with lo < hi, in any\n"
             "        order; overlaps are fine.\n"
             "    warps_per_block: performance knob, 4, 8, 16 or 32; must not change the\n"
             "        result. See time_selected().\n"
             "\n"
             "Raises:\n"
-            "    RuntimeError: on params that GpuTransform refuses, a range with lo >= hi, or an\n"
+            "    RuntimeError: on params that PipelineTransform refuses, a range with lo >= hi, or an\n"
             "        unsupported warps_per_block.")
 
         .def_readonly("mask_ranges", &GpuBadChannelMask::mask_ranges)

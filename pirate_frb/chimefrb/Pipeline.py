@@ -3,20 +3,20 @@
 A python port of rf_pipelines::pipeline, the container the old CHIME FRB search's RFI chain
 was built from. Its companion RfiMaskPipeline (rf_pipelines::wi_sub_pipeline) runs a list of
 transforms on a copy of the intensity downsampled to the resolution of the RFI mask
-instead. Both are containers (GpuContainerBase, which supplies what they share) and
+instead. Both are containers (PipelineContainerBase, which supplies what they share) and
 transforms themselves, so they nest.
 """
 
-from .GpuContainerBase import GpuContainerBase
+from .PipelineContainerBase import PipelineContainerBase
 from .utils import check_json_keys
 
 
-class Pipeline(GpuContainerBase):
+class Pipeline(PipelineContainerBase):
     """An ordered list of transforms, run one after another on the same block of data.
 
     A port of rf_pipelines::pipeline, the container the old CHIME FRB search's RFI chain was
     built from. Each transform sees the output of the one before it. A Pipeline is itself a
-    transform (a :class:`GpuContainerBase`, so it may hold other containers), so pipelines
+    transform (a :class:`PipelineContainerBase`, so it may hold other containers), so pipelines
     nest, and an :class:`RfiMaskPipeline` -- the old code's downsampled sub-pipeline -- can be
     one of its elements. A chain usually comes from a file: see ``Pipeline.read_yaml_file()`` and
     ``Pipeline.read_json_file()``. ``launch()`` runs every transform in order, on the caller's
@@ -47,8 +47,8 @@ class Pipeline(GpuContainerBase):
         Parameters
         ----------
         transforms : sequence
-            One or more transforms (:class:`GpuTransform` subclasses), all with the same
-            :class:`GpuTransformParams`.
+            One or more transforms (:class:`PipelineTransform` subclasses), all with the same
+            :class:`PipelineTransformParams`.
         """
         (transforms, params) = self.check_transforms(transforms)
         super().__init__(params, transforms)
@@ -57,7 +57,7 @@ class Pipeline(GpuContainerBase):
         self.initialize_transforms(self.dedispersion_plan, ctx)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
-        # The pipeline's stream is current (GpuTransform.launch() made it so), which each
+        # The pipeline's stream is current (PipelineTransform.launch() made it so), which each
         # transform's launch() defaults to.
         for t in self.transforms:
             t.launch(intensity, rfi_mask, ctx)

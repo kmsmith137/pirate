@@ -4,7 +4,7 @@ The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybin
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
 needs, with ksgpu.inject_methods, and re-exports them. That is a default for the CUDA stream (the current
 cupy stream), the yaml methods of the transforms, the legacy-json methods of the five ported RFI transforms,
-and conversions of constructor arguments. What all transforms share is in the first section (GpuTransform).
+and conversions of constructor arguments. What all transforms share is in the first section (PipelineTransform).
 
 The numpy reference for each class -- which is the interesting code, and much longer -- is in its own
 Reference<ClassName>.py.
@@ -25,7 +25,7 @@ import ksgpu
 
 from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, GpuBadChannelMask,
                                GpuIntensityClipper, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
-                               GpuTransform, GpuTransformParams, GpuWiDownsamplingKernel, GpuWrmsKernel, JointDetrender,
+                               PipelineTransform, PipelineTransformParams, GpuWiDownsamplingKernel, GpuWrmsKernel, JointDetrender,
                                JointFitTransform, MaskFillingJointDetrender, PipelineArray, PipelineContext)
 
 from .utils import axis_from_json, check_json_keys
@@ -33,12 +33,12 @@ from .utils import axis_from_json, check_json_keys
 
 # -------------------------------------------------------------------------------------------------
 #
-# GpuTransformParams (C++: GpuTransform::Params): what the transforms of a chain have in common.
+# PipelineTransformParams (C++: PipelineTransform::Params): what the transforms of a chain have in common.
 
 
-@ksgpu.inject_methods(GpuTransformParams)
-class GpuTransformParamsInjections:
-    # No class docstring here: GpuTransformParams' docstring lives in the pybind11 binding (option 1 in
+@ksgpu.inject_methods(PipelineTransformParams)
+class PipelineTransformParamsInjections:
+    # No class docstring here: PipelineTransformParams' docstring lives in the pybind11 binding (option 1 in
     # notes/docstrings.md).
 
     # All parameters: the names of the constructor's arguments, and of the attributes.
@@ -46,21 +46,21 @@ class GpuTransformParamsInjections:
 
     def replace(self, **kwargs):
         """A copy with other values for the given parameters, e.g. ``params.replace(seed=5)``."""
-        return GpuTransformParams(**{**{k: getattr(self, k) for k in self.names}, **kwargs})
+        return PipelineTransformParams(**{**{k: getattr(self, k) for k in self.names}, **kwargs})
 
     def __repr__(self):
         given = [f'{k}={getattr(self, k)}' for k in self.names if (k == 'nt_postpadding') or getattr(self, k)]
-        return f'GpuTransformParams({", ".join(given)})'
+        return f'PipelineTransformParams({", ".join(given)})'
 
 
 # -------------------------------------------------------------------------------------------------
 #
-# GpuTransform: the base class of every chimefrb transform, C++ or python. Everything it
+# PipelineTransform: the base class of every chimefrb transform, C++ or python. Everything it
 # gains here is inherited by every class further down.
 
 
-@ksgpu.inject_methods(GpuTransform)
-class GpuTransformInjections:
+@ksgpu.inject_methods(PipelineTransform)
+class PipelineTransformInjections:
     """Base class of every chimefrb transform, which is anything that a pipeline can run.
 
     The pipelines are :class:`Pipeline` and :class:`RfiMaskPipeline`.
@@ -119,12 +119,12 @@ class GpuTransformInjections:
     consecutive channels of the intensity. The intensity at a masked sample can be anything,
     NaN included.
 
-    The class is C++ (``include/pirate/chimefrb/Transform.hpp``), and so are most transforms. To write one in python,
-    subclass :class:`GpuPythonTransform`, not this class; its docstring is the how-to.
+    The class is C++ (``include/pirate/chimefrb/PipelineTransform.hpp``), and so are most transforms. To write one in python,
+    subclass :class:`PythonTransform`, not this class; its docstring is the how-to.
 
     Attributes (read-only):
 
-    - ``params`` (:class:`GpuTransformParams`) -- the first argument of every transform's constructor. It has the
+    - ``params`` (:class:`PipelineTransformParams`) -- the first argument of every transform's constructor. It has the
       parameters that the transforms of a chain have in common.
     - ``nt_unpadded``, ``nt_postpadding`` -- the time samples of a block, from ``params``: a positive multiple of 32, and a
       multiple of 32 (0 allowed).
@@ -157,7 +157,7 @@ class GpuTransformInjections:
     """
 
     # Save reference to C++ method
-    _cpp_launch = GpuTransform.launch
+    _cpp_launch = PipelineTransform.launch
 
     def launch(self, intensity, rfi_mask, ctx, stream=None):
         """Run the transform on one block (async; does not sync the stream).
@@ -268,7 +268,7 @@ class PipelineContextInjections:
 # -------------------------------------------------------------------------------------------------
 #
 # The two compute kernels. Unlike everything else in this file these are NOT transforms:
-# they do not subclass GpuTransform and a Pipeline cannot run them. They are the pieces the
+# they do not subclass PipelineTransform and a Pipeline cannot run them. They are the pieces the
 # clippers are built from, exposed to python because the unit tests rebuild a clipper out of
 # them and compare. Each injection gives launch() and launch_masked() a stream=None default
 # meaning "the current cupy stream", since the C++ signature takes a raw stream pointer, and
@@ -409,7 +409,7 @@ class GpuWrmsKernelInjections:
 
 # -------------------------------------------------------------------------------------------------
 #
-# The five ported RFI transforms. launch() is inherited from GpuTransform; what each injection
+# The five ported RFI transforms. launch() is inherited from PipelineTransform; what each injection
 # adds is the yaml pair every transform has (to_yaml_dict / from_yaml_dict) plus, since all
 # five have a legacy rf_pipelines form, from_json_dict(). utils.py states the interface those
 # methods follow. GpuBadChannelMask also wraps its constructor, to normalize the MHz ranges.
@@ -461,7 +461,7 @@ def _as_range_list(mask_ranges):
 @ksgpu.inject_methods(GpuBadChannelMask)
 class GpuBadChannelMaskInjections:
     # No class docstring here: GpuBadChannelMask's docstring lives in the pybind11 binding
-    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform; this
+    # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this
     # injector normalizes the constructor's range arguments, and adds the yaml and
     # legacy-json methods (utils.py).
 
@@ -473,7 +473,7 @@ class GpuBadChannelMaskInjections:
 
         Parameters
         ----------
-        params : GpuTransformParams
+        params : PipelineTransformParams
             The channels that are masked are those of the RFI mask, over all ``nt_padded`` samples.
         mask_ranges : sequence of (lo, hi) pairs
             Frequency ranges to mask, in MHz, each with lo < hi, in any order. Parts outside the
@@ -493,7 +493,7 @@ class GpuBadChannelMaskInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`GpuTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
         cls.check_yaml_keys(d, BADCHANNEL_MASK_YAML_KEYS)
         return cls(params, d['mask_ranges'])
 
@@ -519,7 +519,7 @@ INTENSITY_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt
 @ksgpu.inject_methods(GpuIntensityClipper)
 class GpuIntensityClipperInjections:
     # No class docstring here: GpuIntensityClipper's docstring lives in the pybind11
-    # binding (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform;
+    # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
     # this injector adds the yaml and legacy-json methods (utils.py).
 
     def to_yaml_dict(self):
@@ -534,7 +534,7 @@ class GpuIntensityClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`GpuTransformParams`).
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
 
         Raises an exception on an ``nt_chunk`` key, with a message."""
         _refuse_clipper_nt_chunk(cls, d)
@@ -565,7 +565,7 @@ STD_DEV_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'Df', 'Dt', 'two_pass')
 @ksgpu.inject_methods(GpuStdDevClipper)
 class GpuStdDevClipperInjections:
     # No class docstring here: GpuStdDevClipper's docstring lives in the pybind11 binding
-    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform; this
+    # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this
     # injector adds the yaml and legacy-json methods (utils.py).
 
     def to_yaml_dict(self):
@@ -579,7 +579,7 @@ class GpuStdDevClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`GpuTransformParams`).
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
 
         Raises an exception on an ``nt_chunk`` key, with a message."""
         _refuse_clipper_nt_chunk(cls, d)
@@ -608,7 +608,7 @@ POLYNOMIAL_DETRENDER_YAML_KEYS = ('polydeg', 'epsilon', 'nt_chunk', 'axis')
 @ksgpu.inject_methods(GpuPolynomialDetrender)
 class GpuPolynomialDetrenderInjections:
     # No class docstring here: GpuPolynomialDetrender's docstring lives in the pybind11
-    # binding (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform;
+    # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
     # this injector adds the yaml and legacy-json methods (utils.py).
 
     def to_yaml_dict(self):
@@ -620,7 +620,7 @@ class GpuPolynomialDetrenderInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`GpuTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
         cls.check_yaml_keys(d, POLYNOMIAL_DETRENDER_YAML_KEYS)
         if d['axis'] != 'time':
             raise ValueError(f"GpuPolynomialDetrender.from_yaml_dict: axis={d['axis']!r}, but this class"
@@ -653,7 +653,7 @@ SPLINE_DETRENDER_YAML_KEYS = ('nbins', 'epsilon', 'axis')
 @ksgpu.inject_methods(GpuSplineDetrender)
 class GpuSplineDetrenderInjections:
     # No class docstring here: GpuSplineDetrender's docstring lives in the pybind11
-    # binding (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform;
+    # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
     # this injector adds the yaml and legacy-json methods (utils.py).
 
     def to_yaml_dict(self):
@@ -665,7 +665,7 @@ class GpuSplineDetrenderInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`GpuTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
         cls.check_yaml_keys(d, SPLINE_DETRENDER_YAML_KEYS)
         if d['axis'] != 'freq':
             raise ValueError(f"GpuSplineDetrender.from_yaml_dict: axis={d['axis']!r}, but this class"
@@ -700,7 +700,7 @@ NESTED_BOX_CLIPPER_YAML_KEYS = ('outer', 'inner', 'sigma', 'lags', 'memory')
 @ksgpu.inject_methods(GpuNestedBoxClipper)
 class GpuNestedBoxClipperInjections:
     # No class docstring here: GpuNestedBoxClipper's docstring lives in the pybind11 binding
-    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform.
+    # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform.
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``).
@@ -714,7 +714,7 @@ class GpuNestedBoxClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`GpuTransformParams`).
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
 
         All keys are required."""
         cls.check_yaml_keys(d, NESTED_BOX_CLIPPER_YAML_KEYS)
@@ -747,7 +747,7 @@ class JointFitTransformInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`GpuTransformParams`).
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
 
         Every key is required."""
         name = cls.__name__
@@ -813,7 +813,7 @@ BONSAI_MASK_FILLER_YAML_KEYS = ('variance_timescale', 'reweighting_timescale')
 @ksgpu.inject_methods(BonsaiMaskFiller)
 class BonsaiMaskFillerInjections:
     # No class docstring here: BonsaiMaskFiller's docstring lives in the pybind11 binding
-    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform; this injector
+    # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this injector
     # adds the yaml methods (utils.py).
 
     def to_yaml_dict(self):
@@ -823,7 +823,7 @@ class BonsaiMaskFillerInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`GpuTransformParams`).
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
 
         Both keys are required."""
         cls.check_yaml_keys(d, BONSAI_MASK_FILLER_YAML_KEYS)
@@ -842,7 +842,7 @@ ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS = ('max_drift', 'max_sigma', 'min_V_lo
 @ksgpu.inject_methods(AspirationalVarianceEstimator)
 class AspirationalVarianceEstimatorInjections:
     # No class docstring here: AspirationalVarianceEstimator's docstring lives in the pybind11 binding
-    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform; this injector adds
+    # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this injector adds
     # the yaml methods (utils.py).
 
     def to_yaml_dict(self):
@@ -852,7 +852,7 @@ class AspirationalVarianceEstimatorInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`GpuTransformParams`).
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
 
         Every key is required."""
         cls.check_yaml_keys(d, ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS)

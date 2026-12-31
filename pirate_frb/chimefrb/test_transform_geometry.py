@@ -1,7 +1,7 @@
 """Tests of the time geometry that every chimefrb transform shares.
 
 The geometry is ``nt_unpadded``, ``nt_postpadding``, and
-``nt_padded = nt_unpadded + nt_postpadding`` (see GpuTransform).
+``nt_padded = nt_unpadded + nt_postpadding`` (see PipelineTransform).
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -13,11 +13,11 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
    nt_padded. What it catches is code that sizes something by nt_unpadded where nt_padded is
    meant: a word count, a scratch array, a kernel grid, a statistic's row length.
 
-2. KEYWORD CONSTRUCTION, every iteration: every bound transform built by keyword, from GpuTransformParams
+2. KEYWORD CONSTRUCTION, every iteration: every bound transform built by keyword, from PipelineTransformParams
    with distinct U and P, and its
    attributes read back. A pybind11 ``py::arg`` name is free text: a list whose names do not
    match the constructor's slots compiles, and a caller writing that keyword would set the wrong
-   number. The python base class GpuPythonTransform is included.
+   number. The python base class PythonTransform is included.
 
 3. THE CONSTRUCTORS' GEOMETRY CHECKS, at iteration 0: nt_unpadded a positive multiple of 32,
    nt_postpadding a multiple of 32 (0 accepted), and no default for nt_postpadding. The clippers
@@ -27,8 +27,8 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 import numpy as np
 
 from . import (ExamplePythonTransform, GpuBadChannelMask, GpuIntensityClipper, GpuNestedBoxClipper,
-               GpuPolynomialDetrender, GpuPythonTransform, GpuSplineDetrender, GpuStdDevClipper,
-               GpuTransform, GpuTransformParams, Pipeline, PipelineContext, RfiMaskPipeline)
+               GpuPolynomialDetrender, PythonTransform, GpuSplineDetrender, GpuStdDevClipper,
+               PipelineTransform, PipelineTransformParams, Pipeline, PipelineContext, RfiMaskPipeline)
 from ..utils import atomic_print
 from .testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples,
                         make_context, make_params, make_plan, random_good_samples)
@@ -182,8 +182,8 @@ def _check_keyword_construction(rng):
 
     common = dict(params=make_params(U, P))
     made = [
-        GpuTransform(class_name='Bare', **common),
-        GpuPythonTransform(**common),
+        PipelineTransform(class_name='Bare', **common),
+        PythonTransform(**common),
         GpuBadChannelMask(mask_ranges=[(500.0, 520.0)], **common),
         GpuIntensityClipper(axis='time', sigma=3.0, Df=1, Dt=1, niter=2, iter_sigma=3.0, two_pass=True, **common),
         GpuStdDevClipper(axis='freq', sigma=3.0, Df=1, Dt=1, two_pass=True, **common),
@@ -203,13 +203,13 @@ def _check_keyword_construction(rng):
 def _check_constructor_args():
     """Check 3 of the module docstring, for every leaf and the base classes.
 
-    Each factory takes a GpuTransformParams, and the other arguments are fixed. Bad parameters are a RuntimeError from C++."""
+    Each factory takes a PipelineTransformParams, and the other arguments are fixed. Bad parameters are a RuntimeError from C++."""
 
     (B, C) = (1, 64)
     ranges = [(500.0, 520.0)]
     makers = {
-        'GpuTransform': lambda p: GpuTransform('GpuTransform', p),
-        'GpuPythonTransform': lambda p: GpuPythonTransform(p),
+        'PipelineTransform': lambda p: PipelineTransform('PipelineTransform', p),
+        'PythonTransform': lambda p: PythonTransform(p),
         'GpuBadChannelMask': lambda p: GpuBadChannelMask(p, ranges),
         'GpuIntensityClipper': lambda p: GpuIntensityClipper(p, 'time', 3.0, 1, 1, 2, 3.0, True),
         'GpuStdDevClipper': lambda p: GpuStdDevClipper(p, 'time', 3.0, 1, 1, True),
@@ -238,8 +238,8 @@ def _check_constructor_args():
         else:
             PipelineContext(make(make_params(64, 0)), make_plan(B, C, C // 2, 64))
 
-    _expect_raise(TypeError, GpuTransformParams, nt_unpadded=64)                # no default for nt_postpadding
-    _expect_raise(TypeError, GpuTransformParams, 64, 0)                         # keywords only
+    _expect_raise(TypeError, PipelineTransformParams, nt_unpadded=64)                # no default for nt_postpadding
+    _expect_raise(TypeError, PipelineTransformParams, 64, 0)                         # keywords only
     # The polynomial detrender's nt_chunk must divide the padded block.
     _expect_raise(RuntimeError, GpuPolynomialDetrender, make_params(128, 64), 2, 0.01, 128)
 

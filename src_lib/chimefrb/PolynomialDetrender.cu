@@ -407,10 +407,10 @@ static long _checked_warps(long warps_per_block)
 
 
 // Returns 'params', after checking the time geometry and nt_chunk: the base class is initialized before 'nt_chunk' is.
-static const GpuTransform::Params &_checked_params(const GpuTransform::Params &params, long nt_chunk)
+static const PipelineTransform::Params &_checked_params(const PipelineTransform::Params &params, long nt_chunk)
 {
     const long nt_unpadded = params.nt_unpadded, nt_postpadding = params.nt_postpadding;
-    const long nt_padded = GpuTransform::checked_nt_padded("GpuPolynomialDetrender", nt_unpadded, nt_postpadding);
+    const long nt_padded = PipelineTransform::checked_nt_padded("GpuPolynomialDetrender", nt_unpadded, nt_postpadding);
     _checked_nt_chunk(nt_chunk);
     if (nt_padded % nt_chunk != 0) {
         stringstream ss;
@@ -424,7 +424,7 @@ static const GpuTransform::Params &_checked_params(const GpuTransform::Params &p
 
 GpuPolynomialDetrender::GpuPolynomialDetrender(const Params &params_, long polydeg_, double epsilon_,
                                                long nt_chunk_, long warps_per_block_) :
-    GpuTransform("GpuPolynomialDetrender", _checked_params(params_, nt_chunk_)),
+    PipelineTransform("GpuPolynomialDetrender", _checked_params(params_, nt_chunk_)),
     polydeg(_checked_polydeg(polydeg_)),
     epsilon(_checked_epsilon(epsilon_)),
     nt_chunk(_checked_nt_chunk(nt_chunk_)),

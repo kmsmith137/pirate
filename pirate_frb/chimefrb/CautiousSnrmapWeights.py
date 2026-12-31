@@ -8,7 +8,7 @@ The test is test_cautious_snrmap_weights.py.
 import numpy as np
 
 from ..varmap import DetrendedVarianceMap
-from .GpuPythonTransform import GpuPythonTransform
+from .PythonTransform import PythonTransform
 from .utils import get_search_config
 
 
@@ -37,7 +37,7 @@ def _get_map(config, **kwargs):
     return _last_map[1]
 
 
-class CautiousSnrmapWeights(GpuPythonTransform):
+class CautiousSnrmapWeights(PythonTransform):
     """Peak-finding weights, computed from the noise level of the dedisperser's input.
 
     The weights bring the peak finder's output to units of its standard deviation, if the noise level of
@@ -116,7 +116,7 @@ class CautiousSnrmapWeights(GpuPythonTransform):
 
         Parameters
         ----------
-        params : GpuTransformParams
+        params : PipelineTransformParams
             ``nt_unpadded`` must be a multiple of 512, and it must have the splines of the detrender. The dedispersion config
             must have one beam. Early triggers and any set of subbands are allowed. See
             :class:`~pirate_frb.varmap.DetrendedVarianceMap` for the other requirements on the config.

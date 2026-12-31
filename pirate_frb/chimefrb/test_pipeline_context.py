@@ -1,4 +1,4 @@
-"""Tests for PipelineContext and PipelineArray, and for the methods of GpuTransform that declare arrays.
+"""Tests for PipelineContext and PipelineArray, and for the methods of PipelineTransform that declare arrays.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -18,7 +18,7 @@ The containers and transforms of the package are tested in their own files.
 
 import numpy as np
 
-from . import GpuPythonTransform, PipelineContext
+from . import PythonTransform, PipelineContext
 from ..utils import atomic_print
 from .testutils import default_rng as _default_rng, make_params, make_plan
 
@@ -49,11 +49,11 @@ def _new_context(t):
     return PipelineContext(t, make_plan(*_GEOMETRY))
 
 
-class _Toy(GpuPythonTransform):
+class _Toy(PythonTransform):
     """A transform that declares the arrays in 'decls'.
 
     'decls' is a list of (method, name, shape, dtype, kwargs), where 'method' is the name of one of
-    GpuTransform's four declaring methods. Keeps the PipelineArrays in 'pas', in the same order.
+    PipelineTransform's four declaring methods. Keeps the PipelineArrays in 'pas', in the same order.
 
     A launch writes _global_value() to the globals that the toy has created, and checks the values of those that
     it has attached."""
@@ -529,7 +529,7 @@ def _check_errors(cp):
             _expect(ctx.allocate, f'device {ctx.cuda_device_id}')
 
     # A transform that declares nothing, and a context without memory.
-    ctx = _new_context(GpuPythonTransform(make_params(*_GEOMETRY[3:])))
+    ctx = _new_context(PythonTransform(make_params(*_GEOMETRY[3:])))
     ctx.allocate()
     ctx.poison_for_test()
     assert (ctx.scratch_nbytes, ctx.pstate_nbytes, ctx.global_nbytes) == (0, 0, 0)

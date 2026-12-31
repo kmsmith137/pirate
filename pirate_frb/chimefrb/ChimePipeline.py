@@ -12,7 +12,7 @@ import threading
 
 import numpy as np
 
-from .cpp_transforms import GpuTransform, PipelineContext
+from .cpp_transforms import PipelineTransform, PipelineContext
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from .RfiMaskExtractor import RfiMaskExtractor
 
@@ -28,7 +28,7 @@ class ChimePipeline:
         pipe.finish()
 
     The chain can be anything from RFI removal alone to a whole search. The class only knows its geometry (see
-    :class:`GpuTransform`), and that it may contain an :class:`RfiMaskExtractor`.
+    :class:`PipelineTransform`), and that it may contain an :class:`RfiMaskExtractor`.
 
     **Blocks.** The chunks are decoded into GPU blocks of intensity and RFI mask. Block k is the
     ``chunks_per_block = nt_unpadded // nt`` chunks starting at chunk ``k * chunks_per_block`` (its unpadded part),
@@ -119,7 +119,7 @@ class ChimePipeline:
 
         Parameters
         ----------
-        chain : GpuTransform
+        chain : PipelineTransform
             Newly constructed: a :class:`Pipeline` (or any transform), for one beam. Its
             ``nt_unpadded`` is the block length and its ``nt_postpadding`` the postpadding, both
             multiples of the chunk length (checked at the first chunk), with ``nt_postpadding <=
@@ -149,12 +149,12 @@ class ChimePipeline:
             If there is more than one beam, or ``nt_postpadding > nt_unpadded``, or ``prescale``
             is not a positive number, or the stream is on another device.
         RuntimeError
-            If the chain can't be initialized (see :meth:`GpuTransform.initialize`), e.g. because it was used before.
+            If the chain can't be initialized (see :meth:`PipelineTransform.initialize`), e.g. because it was used before.
         """
         import cupy as cp
 
-        if not isinstance(chain, GpuTransform):
-            raise TypeError(f'ChimePipeline: expected a transform (a GpuTransform subclass),'
+        if not isinstance(chain, PipelineTransform):
+            raise TypeError(f'ChimePipeline: expected a transform (a PipelineTransform subclass),'
                             f' got {type(chain).__name__}')
         if plan.config.beams_per_batch != 1:
             raise ValueError(f'ChimePipeline: expected a dedispersion plan for one beam (this version'

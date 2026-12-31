@@ -381,11 +381,11 @@ LIB_SRCFILES = \
   src_lib/chimefrb/MaskFillingJointDetrender.cu \
   src_lib/chimefrb/NestedBoxClipper.cu \
   src_lib/chimefrb/PipelineContext.cpp \
+  src_lib/chimefrb/PipelineTransform.cpp \
   src_lib/chimefrb/PolynomialDetrender.cu \
   src_lib/chimefrb/SplineDetrender.cu \
   src_lib/chimefrb/StdDevClipper.cu \
   src_lib/chimefrb/SweepWeightKernels.cu \
-  src_lib/chimefrb/Transform.cpp \
   src_lib/chimefrb/WiDownsamplingKernel.cu \
   src_lib/chimefrb/WrmsKernel.cu \
   src_lib/loose_ends/cpu_downsample.cpp \
@@ -471,8 +471,8 @@ PYFILES = \
   pirate_frb/chimefrb/ReferenceStdDevClipper.py \
   pirate_frb/chimefrb/ReferenceWiDownsamplingKernel.py \
   pirate_frb/chimefrb/ReferenceWrmsKernel.py \
-  pirate_frb/chimefrb/GpuContainerBase.py \
-  pirate_frb/chimefrb/GpuPythonTransform.py \
+  pirate_frb/chimefrb/PipelineContainerBase.py \
+  pirate_frb/chimefrb/PythonTransform.py \
   pirate_frb/chimefrb/cpp_transforms.py \
   pirate_frb/chimefrb/ExamplePythonTransform.py \
   pirate_frb/chimefrb/Pipeline.py \
@@ -709,11 +709,11 @@ HFILES = \
   include/pirate/chimefrb/MaskFillingJointDetrender.hpp \
   include/pirate/chimefrb/NestedBoxClipper.hpp \
   include/pirate/chimefrb/PipelineContext.hpp \
+  include/pirate/chimefrb/PipelineTransform.hpp \
   include/pirate/chimefrb/PolynomialDetrender.hpp \
   include/pirate/chimefrb/SplineDetrender.hpp \
   include/pirate/chimefrb/StdDevClipper.hpp \
   include/pirate/chimefrb/SweepWeightKernels.hpp \
-  include/pirate/chimefrb/Transform.hpp \
   include/pirate/chimefrb/WiDownsamplingKernel.hpp \
   include/pirate/chimefrb/WrmsKernel.hpp \
   include/pirate/chimefrb/bonsai_device.hpp \

@@ -1,5 +1,5 @@
-#ifndef _PIRATE_CHIMEFRB_TRANSFORM_HPP
-#define _PIRATE_CHIMEFRB_TRANSFORM_HPP
+#ifndef _PIRATE_CHIMEFRB_PIPELINE_TRANSFORM_HPP
+#define _PIRATE_CHIMEFRB_PIPELINE_TRANSFORM_HPP
 
 #include <map>
 #include <set>
@@ -24,7 +24,7 @@ namespace chimefrb {
 #endif
 
 
-// GpuTransform: the base class of every chimefrb transform -- anything that a
+// PipelineTransform: the base class of every chimefrb transform -- anything that a
 // Pipeline or RfiMaskPipeline (pirate_frb.chimefrb) can run. A transform processes one
 // (nbeams, nfreq, nt_padded) block of intensity and its RFI mask, in place, on the GPU.
 //
@@ -54,7 +54,7 @@ namespace chimefrb {
 //
 // The transform looks its arrays up when it is launched:
 //
-//   struct VarianceEstimator : public GpuTransform
+//   struct VarianceEstimator : public PipelineTransform
 //   {
 //       PipelineArray<float> pa_state;    // pstate, shape (nbeams, nfreq)
 //       PipelineArray<float> pa_V;        // global, shape (nbeams, nfreq, nt_padded/32)
@@ -92,18 +92,18 @@ namespace chimefrb {
 // (launch() with a cupy stream, the yaml key check, __repr__)
 // is injected onto this class from pirate_frb/chimefrb/cpp_transforms.py; what a
 // transform WRITTEN in python needs (its constructor, the methods it defines, the hook the
-// trampoline calls) is the plain python subclass GpuPythonTransform in
-// pirate_frb/chimefrb/GpuPythonTransform.py, which is the class python authors derive
+// trampoline calls) is the plain python subclass PythonTransform in
+// pirate_frb/chimefrb/PythonTransform.py, which is the class python authors derive
 // from. See notes/chimefrb.md for the porting rules the chimefrb classes follow.
 
-struct GpuTransform
+struct PipelineTransform
 {
     // Params: the parameters that the transforms of a chain have in common, as far as they are known before the data (see "two
     // stages" above). It is the first constructor argument of every transform. (For example, the transform that computes the weights of the
     // search must know the splines of the detrender. If each had its own parameters, then a mismatch would give wrong weights.) A
     // parameter that only one transform needs is an ordinary constructor argument.
     //
-    // The python name is pirate_frb.chimefrb.GpuTransformParams.
+    // The python name is pirate_frb.chimefrb.PipelineTransformParams.
     struct Params
     {
         // The time samples of a block. Both must be set.
@@ -136,8 +136,8 @@ struct GpuTransform
     //
     // Throws std::runtime_error if nt_unpadded or nt_postpadding is not allowed, if only one of the two detrender parameters is
     // given, or if one is negative.
-    GpuTransform(const std::string &class_name, const Params &params);
-    virtual ~GpuTransform() = default;
+    PipelineTransform(const std::string &class_name, const Params &params);
+    virtual ~PipelineTransform() = default;
 
     const std::string class_name;
     const Params params;
@@ -329,4 +329,4 @@ private:
 
 }}  // namespace pirate::chimefrb
 
-#endif  // _PIRATE_CHIMEFRB_TRANSFORM_HPP
+#endif  // _PIRATE_CHIMEFRB_PIPELINE_TRANSFORM_HPP

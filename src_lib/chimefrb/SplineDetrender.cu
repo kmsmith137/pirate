@@ -454,7 +454,7 @@ static long _checked_nbins(long nbins)
 
 
 GpuSplineDetrender::GpuSplineDetrender(const Params &params_, long nbins_, double epsilon_) :
-    GpuTransform("GpuSplineDetrender", params_),
+    PipelineTransform("GpuSplineDetrender", params_),
     nbins(_checked_nbins(nbins_)),
     epsilon(_checked_epsilon(epsilon_)),
     N_phi(2*(nbins_+1))

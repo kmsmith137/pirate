@@ -11,7 +11,7 @@ normalized_mean_square() with a loop over rows.
 
 import numpy as np
 
-from .GpuPythonTransform import GpuPythonTransform
+from .PythonTransform import PythonTransform
 from .utils import get_search_config
 
 
@@ -181,7 +181,7 @@ def normalized_mean_square(tree, output_variance, weights):
     return m * w * w
 
 
-class ChimeDedisperser(GpuPythonTransform):
+class ChimeDedisperser(PythonTransform):
     """Dedisperses one beam of CHIME data, with peak-finding weights from an earlier transform.
 
     It is the last transform of a chain, and uses pirate's dedispersion kernels. It reads the unpadded
@@ -286,7 +286,7 @@ class ChimeDedisperser(GpuPythonTransform):
 
         Parameters
         ----------
-        params : GpuTransformParams
+        params : PipelineTransformParams
             The dedispersion plan must have the kernels, for data with the highest frequency
             first: ``DedispersionPlan(config, input_freq_descending=True)``. See the class docstring for the requirements on the dedispersion config
             (e.g. ``configs/chimefrb/dedisperser_nosb.yml``).

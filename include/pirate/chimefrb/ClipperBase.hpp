@@ -5,7 +5,7 @@
 #include <ksgpu/Array.hpp>
 
 #include "ClipperAxis.hpp"
-#include "Transform.hpp"
+#include "PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
@@ -15,8 +15,8 @@ namespace chimefrb {
 
 
 // GpuClipperBase: what the chimefrb clippers have in common -- axis, (Df, Dt), the per-row
-// wrms statistic, the chunking, and the scratch arrays -- on top of GpuTransform
-// (Transform.hpp), which supplies the array geometry and the checked launch(). Not a
+// wrms statistic, the chunking, and the scratch arrays -- on top of PipelineTransform
+// (PipelineTransform.hpp), which supplies the array geometry and the checked launch(). Not a
 // transform on its own: GpuIntensityClipper and GpuStdDevClipper derive from it, each
 // adding its own threshold and its own final kernel(s).
 //
@@ -42,7 +42,7 @@ namespace chimefrb {
 // CHUNKING. The old code applies each clipper to one 'nt_chunk' block of the stream at a
 // time, and the result does depend on where those boundaries fall. Here a clipper's chunk is
 // the whole block it is given: its statistics cover all nt_padded samples, the postpadding
-// included (see GpuTransform). So it reproduces an old clipper whose nt_chunk is the block
+// included (see PipelineTransform). So it reproduces an old clipper whose nt_chunk is the block
 // length when nt_postpadding = 0 -- the production RFI chain, whose clippers all have nt_chunk
 // = 4096, runs at nt_unpadded = 4096 -- and with a postpadding, its statistics also see the
 // nt_postpadding samples after the block. There is no 'nt_chunk' parameter: the block length is
@@ -55,11 +55,11 @@ namespace chimefrb {
 //
 // Not constructible on its own (the constructor is protected), and adds no virtual
 // functions of its own: the virtual launch_checked() that the clippers override is
-// GpuTransform's.
+// PipelineTransform's.
 
-struct GpuClipperBase : public GpuTransform
+struct GpuClipperBase : public PipelineTransform
 {
-    // Inherited from GpuTransform: class_name, nbeams, nfreq, nt_unpadded, nt_postpadding, nt_padded
+    // Inherited from PipelineTransform: class_name, nbeams, nfreq, nt_unpadded, nt_postpadding, nt_padded
     // (the full-resolution array shape is (nbeams, nfreq, nt_padded)), nfreq_coarse (== nfreq), and
     // launch().
     const ClipperAxis axis;
@@ -87,7 +87,7 @@ protected:
     // ..." rather than "GpuClipperBase: ...".
     //
     // Throws on: nt_padded % (32*Dt) != 0 (the 32 is GpuWiDownsamplingKernel's output tile size, and the clip kernels' warp
-    // width); Df < 1; Dt < 1; niter < 1; iter_sigma < 0; and whatever GpuTransform throws on (the time geometry). The derived class
+    // width); Df < 1; Dt < 1; niter < 1; iter_sigma < 0; and whatever PipelineTransform throws on (the time geometry). The derived class
     // checks its own parameters.
     GpuClipperBase(const char *class_name, const Params &params, ClipperAxis axis, long Df, long Dt, long niter,
                    double iter_sigma, bool two_pass);
@@ -112,7 +112,7 @@ protected:
     };
 
     // Launches steps 1-2 on 'stream', without synchronizing. Called from the clippers'
-    // launch_checked(), so the arguments have already been checked by GpuTransform::launch().
+    // launch_checked(), so the arguments have already been checked by PipelineTransform::launch().
     StatisticOutputs _launch_statistic(const ksgpu::Array<float> &intensity,
                                        const ksgpu::Array<uint> &rfi_mask,
                                        PipelineContext &ctx,

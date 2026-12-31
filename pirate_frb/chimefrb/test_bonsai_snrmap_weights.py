@@ -117,7 +117,7 @@ def toy_measured_variances(t):
 def random_config_and_kwargs(rng):
     """A random config, and arguments that BonsaiSnrmapWeights accepts.
 
-    Returns a config whose blocks are a multiple of 32 samples (a rule of GpuTransform), and arguments
+    Returns a config whose blocks are a multiple of 32 samples (a rule of PipelineTransform), and arguments
     that BonsaiSnrmapWeights accepts."""
     from .test_chime_tree_adapter import _random_config
 

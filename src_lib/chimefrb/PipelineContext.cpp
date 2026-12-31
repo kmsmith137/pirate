@@ -1,5 +1,5 @@
 #include "../../include/pirate/chimefrb/PipelineContext.hpp"
-#include "../../include/pirate/chimefrb/Transform.hpp"
+#include "../../include/pirate/chimefrb/PipelineTransform.hpp"
 #include "../../include/pirate/constants.hpp"
 #include "../../include/pirate/inlines.hpp"   // align_up()
 
@@ -49,7 +49,7 @@ static int _current_device()
 }
 
 
-PipelineContext::PipelineContext(GpuTransform &chain, const shared_ptr<DedispersionPlan> &plan) :
+PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<DedispersionPlan> &plan) :
     cuda_device_id(_current_device()),
     _context_id(_new_context_id()),
     _globals(1)
@@ -68,7 +68,7 @@ void PipelineContext::_check_declaring(const string &what) const
 {
     if (!_declaring)
         throw runtime_error(what + ": transforms are only initialized, and arrays declared, while the constructor of PipelineContext runs"
-                            " (it calls GpuTransform::initialize())");
+                            " (it calls PipelineTransform::initialize())");
 }
 
 

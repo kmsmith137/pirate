@@ -1,16 +1,16 @@
-"""GpuContainerBase: the base class of every chimefrb transform that runs OTHER transforms.
+"""PipelineContainerBase: the base class of every chimefrb transform that runs OTHER transforms.
 
 Pipeline and RfiMaskPipeline are the two in this package; a user may write another. See
 the class docstring for what a subclass supplies and what it inherits.
 """
 
-from .GpuPythonTransform import GpuPythonTransform
-from .cpp_transforms import GpuTransform, GpuTransformParams
+from .PythonTransform import PythonTransform
+from .cpp_transforms import PipelineTransform, PipelineTransformParams
 from .utils import (legacy_chain_from_json, pipeline_yaml_header, read_json, read_yaml, transform_from_json_dict,
                     transform_from_yaml_dict, write_yaml)
 
 
-class GpuContainerBase(GpuPythonTransform):
+class PipelineContainerBase(PythonTransform):
     """Base class of a transform that runs other transforms.
 
     A container is a transform whose work is done by a list of other transforms: it holds
@@ -42,8 +42,8 @@ class GpuContainerBase(GpuPythonTransform):
     ``from_yaml_dict()`` takes an argument that a leaf transform's does not -- ``classes`` --
     because a container has to pass it down when it builds its elements.
     ``chimefrb.utils.transform_from_yaml_dict()`` decides whether to supply that argument by
-    testing ``issubclass(cls, GpuContainerBase)``, so a container written outside this package
-    is recognized exactly as the two here are. Deriving from :class:`GpuPythonTransform` and
+    testing ``issubclass(cls, PipelineContainerBase)``, so a container written outside this package
+    is recognized exactly as the two here are. Deriving from :class:`PythonTransform` and
     merely LOOKING like a container is not enough: the argument would be dropped, and the
     container's own elements would then fail to resolve.
 
@@ -51,7 +51,7 @@ class GpuContainerBase(GpuPythonTransform):
 
         from_yaml_dict(cls, d, params, classes=None)
 
-    which is the one way it differs from the signatures in :class:`GpuPythonTransform`'s
+    which is the one way it differs from the signatures in :class:`PythonTransform`'s
     docstring. It is not declared here (there is nothing useful a base could do in it), just
     required.
 
@@ -76,8 +76,8 @@ class GpuContainerBase(GpuPythonTransform):
     def check_transforms(cls, transforms):
         """Validate a sequence of transforms that are to share one block.
 
-        The rules: each is a :class:`GpuTransform` (which guarantees the geometry attributes and
-        the checked ``launch()``), and all have the same :class:`GpuTransformParams`. An optional parameter
+        The rules: each is a :class:`PipelineTransform` (which guarantees the geometry attributes and
+        the checked ``launch()``), and all have the same :class:`PipelineTransformParams`. An optional parameter
         can be missing in some of the transforms. Returns ``(tuple_of_transforms, params)``,
         where a parameter is only missing if it is missing in all of them.
 
@@ -98,28 +98,28 @@ class GpuContainerBase(GpuPythonTransform):
         params = {}                                    # name -> value, for the parameters that are given
         for (i, t) in enumerate(transforms):
             what = f'{who}: transforms[{i}] ({type(t).__name__})'
-            if not isinstance(t, GpuTransform):
-                raise TypeError(f"{what} is not a transform: it does not subclass GpuTransform; see"
+            if not isinstance(t, PipelineTransform):
+                raise TypeError(f"{what} is not a transform: it does not subclass PipelineTransform; see"
                                 f" pirate_frb.chimefrb.utils for what a transform is")
 
-            for k in GpuTransformParams.names:
+            for k in PipelineTransformParams.names:
                 v = getattr(t.params, k)
                 if (k not in required) and not v:
                     continue           # an optional parameter that is missing
                 if params.setdefault(k, v) != v:
                     raise ValueError(f'{what} has the parameter {k}={v}, but an earlier transform has {params[k]}; all transforms'
-                                     f' of a pipeline have the same GpuTransformParams')
+                                     f' of a pipeline have the same PipelineTransformParams')
 
-        return (transforms, GpuTransformParams(**params))
+        return (transforms, PipelineTransformParams(**params))
 
     def __init__(self, params, transforms):
         """Called by the ``__init__`` of a subclass, after :meth:`check_transforms`.
 
         Parameters
         ----------
-        params : GpuTransformParams
+        params : PipelineTransformParams
             As returned by :meth:`check_transforms`.
-        transforms : tuple of GpuTransform
+        transforms : tuple of PipelineTransform
             As returned by :meth:`check_transforms`.
         """
         super().__init__(params)
@@ -188,7 +188,7 @@ class GpuContainerBase(GpuPythonTransform):
         Parameters
         ----------
         filename : str
-        params : GpuTransformParams
+        params : PipelineTransformParams
             What the file doesn't have: the length of the block, and the optional parameters that the transforms need.
         classes : sequence of type or None, optional
             Transform classes of your own that the file may name (matched by class name);

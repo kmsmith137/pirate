@@ -7,7 +7,7 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
-#include "Transform.hpp"
+#include "PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
@@ -34,18 +34,18 @@ namespace chimefrb {
 //
 // The kernel writes only the masked channels, so its cost is proportional to their number. The
 // intensity is never touched: it is a launch() argument only because every chimefrb transform
-// takes the same arguments (see GpuTransform in Transform.hpp). The transform declares no arrays.
+// takes the same arguments (see PipelineTransform in PipelineTransform.hpp). The transform declares no arrays.
 //
 // See notes/chimefrb.md for the porting rules this class follows.
 
-struct GpuBadChannelMask : public GpuTransform
+struct GpuBadChannelMask : public PipelineTransform
 {
     // The masked channels are cleared over all nt_padded samples. No optional member of 'params' is used.
     //
     // 'mask_ranges' are (lo, hi) pairs in MHz, each with lo < hi, in any order; overlaps are
     // fine.
     //
-    // Throws on whatever GpuTransform throws on; on a range with lo >= hi; and on an
+    // Throws on whatever PipelineTransform throws on; on a range with lo >= hi; and on an
     // unsupported warps_per_block.
     //
     // 'warps_per_block' is a performance knob, not a semantic one: it must not change the
@@ -71,7 +71,7 @@ struct GpuBadChannelMask : public GpuTransform
     void initialize_checked(PipelineContext &ctx) override;
 
     // launch_checked(): asynchronously launch the kernel, and return without synchronizing
-    // the stream. Called by GpuTransform::launch(), which checks the arguments first.
+    // the stream. Called by PipelineTransform::launch(), which checks the arguments first.
     //
     //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
     //               Never touched.

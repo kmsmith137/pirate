@@ -1,17 +1,17 @@
 """ExamplePythonTransform: a worked example of a chimefrb transform written in cupy.
 
-It is built on top of GpuPythonTransform, and exists to show the shape of a transform -- the
+It is built on top of PythonTransform, and exists to show the shape of a transform -- the
 constructor, the second stage of the initialization, the computation, the two yaml methods -- and is not meant for use:
 GpuIntensityClipper is the real thing (see the class docstring). It declares no arrays, since cupy allocates the
-few temporaries that it needs from its memory pool. Nothing here needs C++: GpuPythonTransform.py is
+few temporaries that it needs from its memory pool. Nothing here needs C++: PythonTransform.py is
 the whole base class a python transform sees.
 """
 
-from .GpuPythonTransform import GpuPythonTransform
+from .PythonTransform import PythonTransform
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
-class ExamplePythonTransform(GpuPythonTransform):
+class ExamplePythonTransform(PythonTransform):
     """Masks every sample more than ``sigma`` standard deviations from its row's mean.
 
     Per (beam, channel) row, over time (all ``nt_padded`` samples): the mean and variance of the
@@ -26,7 +26,7 @@ class ExamplePythonTransform(GpuPythonTransform):
     ``>=`` where this uses ``>``. It is here as the example to copy when writing a transform
     in cupy, not as something to run.
 
-    Attributes (read-only): those of :class:`GpuTransform`, and ``sigma``.
+    Attributes (read-only): those of :class:`PipelineTransform`, and ``sigma``.
     """
 
     def __init__(self, params, sigma=3.0):

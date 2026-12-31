@@ -15,7 +15,7 @@ namespace chimefrb {
 
 
 // Throws if the splines are missing in 'params', or not allowed.
-static long _checked_nt_node(const string &class_name, const GpuTransform::Params &params)
+static long _checked_nt_node(const string &class_name, const PipelineTransform::Params &params)
 {
     params.require_detrender(class_name);
     JointSplineFit::check_splines(class_name, params.nt_unpadded, params.nt_postpadding, params.detrender_nt_node, params.detrender_nfreq_intervals);
@@ -23,7 +23,7 @@ static long _checked_nt_node(const string &class_name, const GpuTransform::Param
 }
 
 
-static optional<uint64_t> _checked_seed(const string &class_name, const GpuTransform::Params &params, bool uses_noise)
+static optional<uint64_t> _checked_seed(const string &class_name, const PipelineTransform::Params &params, bool uses_noise)
 {
     if (!uses_noise)
         return nullopt;
@@ -38,7 +38,7 @@ static optional<uint64_t> _checked_seed(const string &class_name, const GpuTrans
 
 JointFitTransform::JointFitTransform(const string &class_name_, const Params &params_, const JointSplineFitSettings &settings_,
                                      long num_joint_fits, bool uses_noise, long default_max_iterations) :
-    GpuTransform(class_name_, params_),
+    PipelineTransform(class_name_, params_),
     nt_node(_checked_nt_node(class_name_, params_)),
     nfreq_intervals(params_.detrender_nfreq_intervals),
     settings(JointSplineFit::checked_settings(class_name_, settings_, default_max_iterations)),

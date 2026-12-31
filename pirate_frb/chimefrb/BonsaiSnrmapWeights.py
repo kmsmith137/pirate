@@ -12,11 +12,11 @@ from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, variance_record
-from .GpuPythonTransform import GpuPythonTransform
+from .PythonTransform import PythonTransform
 from .utils import get_search_config
 
 
-class BonsaiSnrmapWeights(GpuPythonTransform):
+class BonsaiSnrmapWeights(PythonTransform):
     """Bonsai's running normalization of the dedisperser's output, as a transform.
 
     (See notes/chimefrb.tex, sections 8 and 9.) In a chain, it comes after a mask filler, and before the
@@ -84,7 +84,7 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
 
         Parameters
         ----------
-        params : GpuTransformParams
+        params : PipelineTransformParams
             The dedispersion config must have one beam, and no early triggers (:class:`ChimeTreeAdapter`).
         nfreq_bins, nbins, nclip0 : int, optional
             Frequency bins of the variance record, DM bins per tree, and the DM indices left out at the bottom of

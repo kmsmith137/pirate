@@ -94,7 +94,7 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
     (detrender_*) are only used if the file has a joint detrender. The files
     of the last block are not compared if there is postpadding."""
 
-    from . import AssembledChunk, AssembledChunkReader, ChimePipeline, GpuTransformParams, RfiMaskPipeline
+    from . import AssembledChunk, AssembledChunkReader, ChimePipeline, PipelineTransformParams, RfiMaskPipeline
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
     from .utils import check_no_search, make_placeholder_plan
     from ..core import SlabAllocator
@@ -106,8 +106,8 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
     # file must match (ChimePipeline checks).
     md = AssembledChunk.from_msgpack(os.path.join(acqdir, pairs[0][0]), metadata_only=True)
 
-    params = GpuTransformParams(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
-                                detrender_nt_node=detrender_nt_node, detrender_nfreq_intervals=detrender_nfreq_intervals)
+    params = PipelineTransformParams(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
+                                     detrender_nt_node=detrender_nt_node, detrender_nfreq_intervals=detrender_nfreq_intervals)
     chain = RfiMaskPipeline.read_yaml_file(rfi_file, params)
     check_no_search(chain, rfi_file)
     plan = make_placeholder_plan(1, md.nfreq, md.nfreq_coarse, nt_unpadded, time_sample_ms=1.0e3*md.fpga_counts_per_sample*SECONDS_PER_FPGA_COUNT)

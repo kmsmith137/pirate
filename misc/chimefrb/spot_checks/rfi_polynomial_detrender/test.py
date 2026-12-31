@@ -172,7 +172,7 @@ def main():
     gpu = None
     try:
         import cupy as cp
-        from pirate_frb.chimefrb import GpuPolynomialDetrender, GpuTransformParams, PipelineContext
+        from pirate_frb.chimefrb import GpuPolynomialDetrender, PipelineTransformParams, PipelineContext
         gpu = (cp, GpuPolynomialDetrender)
     except ImportError:
         t.note("GpuPolynomialDetrender or cupy not available: comparing the numpy reference only")
@@ -195,7 +195,7 @@ def main():
         # The GPU takes an RFI mask, which can express weights 0 and 1 only.
         if (gpu is not None) and (axis == 'time') and np.all((x[1] == 0) | (x[1] == 1)):
             (cp, Gpu) = gpu
-            params = GpuTransformParams(nt_unpadded=T, nt_postpadding=0)
+            params = PipelineTransformParams(nt_unpadded=T, nt_postpadding=0)
             det = Gpu(params, polydeg, epsilon, nt_chunk)
             gi = cp.asarray(x[0][None])
             gm = cp.asarray(pack_rfi_mask(x[1][None] > 0))

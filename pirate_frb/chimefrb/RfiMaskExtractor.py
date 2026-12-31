@@ -5,11 +5,11 @@ its one interesting role -- the point at which the CHIME L1 server captured the 
 the class docstring for where the mask goes.
 """
 
-from .GpuPythonTransform import GpuPythonTransform
+from .PythonTransform import PythonTransform
 from .utils import check_json_keys
 
 
-class RfiMaskExtractor(GpuPythonTransform):
+class RfiMaskExtractor(PythonTransform):
     """Copies the RFI mask at its position in a chain into a global array.
 
     ITS POSITION IN THE CHAIN DEFINES THE MASK: the mask is copied as it is when the chain
@@ -24,7 +24,7 @@ class RfiMaskExtractor(GpuPythonTransform):
     WHERE THE MASK GOES. The transform creates the global ``array_name`` (see
     :class:`PipelineContext`), of shape ``(nbeams, nfreq_coarse, nt_unpadded//32)``, uint32: the UNPADDED part
     of the mask, in the mask's own format (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask`). The
-    postpadding (the last ``nt_postpadding`` samples, see :class:`GpuTransform`) is not copied:
+    postpadding (the last ``nt_postpadding`` samples, see :class:`PipelineTransform`) is not copied:
     it is the next block's data, whose mask comes from that block.
 
     The global is exported: an extractor inside an :class:`RfiMaskPipeline`, where most chains have it,
@@ -38,7 +38,7 @@ class RfiMaskExtractor(GpuPythonTransform):
     Attributes (read-only):
 
     - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
-      the geometry, see :class:`GpuTransform`.
+      the geometry, see :class:`PipelineTransform`.
     - ``array_name`` (str) -- the name of the global.
     """
 
@@ -49,7 +49,7 @@ class RfiMaskExtractor(GpuPythonTransform):
 
         Parameters
         ----------
-        params : GpuTransformParams
+        params : PipelineTransformParams
         array_name : str, optional
             The name of the global that the mask is copied to. The default is the one that
             :class:`ChimePipeline` reads.

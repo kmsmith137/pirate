@@ -127,7 +127,7 @@ class ChimeOfflineDedisperser:
     dedisperser's input grows, and the running estimator's stability test fails. (The running averages of
     :class:`CautiousVarianceEstimator` and :class:`CautiousDetrender` settle within a minute.) So before the
     data, :meth:`run` feeds the chain a prelude, sized by the chain's
-    ``prelude_timescale`` (the largest of its transforms', see :class:`GpuTransform`):
+    ``prelude_timescale`` (the largest of its transforms', see :class:`PipelineTransform`):
     the first files of the data, played backwards (the files in reverse order, each reversed
     by ``AssembledChunk.time_reversed()``), with timestamps that end exactly where the data
     begin. The chain sees one continuous stream, the mirror image of the data's

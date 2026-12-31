@@ -4,15 +4,15 @@ The helpers: turning a yaml or legacy-json ``class_name`` into a class, the axis
 yaml/json file functions. Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`, for the bit-packed
 RFI mask.
 
-WHAT A TRANSFORM IS. A subclass of :class:`GpuTransform`, which is anything a
+WHAT A TRANSFORM IS. A subclass of :class:`PipelineTransform`, which is anything a
 :class:`Pipeline` or :class:`RfiMaskPipeline` can run. Most are C++. A transform written in python subclasses
-:class:`GpuPythonTransform`, which is plain python on top of it -- ``ExamplePythonTransform`` (the
-worked example) and anything a user writes. ``GpuPythonTransform``'s docstring says how. A transform that RUNS other
-transforms subclasses :class:`GpuContainerBase` one level further down: the two pipeline
+:class:`PythonTransform`, which is plain python on top of it -- ``ExamplePythonTransform`` (the
+worked example) and anything a user writes. ``PythonTransform``'s docstring says how. A transform that RUNS other
+transforms subclasses :class:`PipelineContainerBase` one level further down: the two pipeline
 classes are those, and its ``from_yaml_dict`` takes the extra ``classes`` argument (see SERIALIZATION). Every
 transform has::
 
-    params                   GpuTransformParams: the parameters that the transforms of a
+    params                   PipelineTransformParams: the parameters that the transforms of a
                              chain have in common, the first argument of the constructor
     nt_unpadded,             ints: the block's time samples, then the samples after them
       nt_postpadding         that the chain also sees ("postpadding"; may be 0) (from params)
@@ -25,9 +25,9 @@ transform has::
     nfreq_coarse             int: the channels of its RFI mask, a divisor of nfreq
     dt_sample, freq_range    floats: seconds per time sample; (lowest, highest) frequency in MHz
 
-    initialize(plan, ctx)                                  inherited from GpuTransform
+    initialize(plan, ctx)                                  inherited from PipelineTransform
     initialize_checked(ctx)                                computes what depends on the data, and declares the arrays that it needs
-    launch(intensity, rfi_mask, ctx, stream=None)          inherited from GpuTransform
+    launch(intensity, rfi_mask, ctx, stream=None)          inherited from PipelineTransform
     to_yaml_dict()                                         -> dict
     from_yaml_dict(d, params)                              classmethod -> instance
 
@@ -39,7 +39,7 @@ mask-saving role::
 
 TWO STAGES. The constructor (or ``from_yaml_dict()``) only knows what is in the yaml file. ``initialize()`` is called by the constructor of
 :class:`PipelineContext`, with a dedispersion plan, and ``prelude_timescale`` and the attributes below it are only known after that. The
-docstring of :class:`GpuTransform` has more.
+docstring of :class:`PipelineTransform` has more.
 
 Most transforms treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the unpadded part only.
 
@@ -50,10 +50,10 @@ ARRAYS. The intensity and the RFI mask are arguments of ``launch()``. All other 
 :class:`PipelineContext`, whose docstring describes the three kinds: scratch, pstate and globals. A
 transform declares its arrays in ``initialize_checked()``, which the context's constructor calls, with
 the methods ``add_scratch()``, ``add_pstate()``, ``create_global()`` and ``attach_global()`` of
-:class:`GpuTransform`. So a transform belongs to one context, and a context to one stream of blocks. A new
+:class:`PipelineTransform`. So a transform belongs to one context, and a context to one stream of blocks. A new
 stream (another beam, or data after a gap) needs a new chain and a new context.
 
-THE launch() CONTRACT. ``launch()`` is GpuTransform's; it checks everything below and
+THE launch() CONTRACT. ``launch()`` is PipelineTransform's; it checks everything below and
 raises RuntimeError, naming the transform, on a violation, before running the transform's
 ``launch_checked()``.
 
@@ -83,7 +83,7 @@ SERIALIZATION.
   ``d['class_name']`` is the class's
   own name and that the other keys are EXACTLY the expected ones (a misspelled key must not
   silently become a default), then constructs. The ``check_yaml_keys()`` classmethod of
-  GpuTransform does both checks.
+  PipelineTransform does both checks.
 - FILES. ``write_yaml_file()`` and ``read_yaml_file()`` of a container write and read its dict,
   and nothing else. A whole pipeline, with everything that is in ``params``, is described by
   three yaml files (:class:`ChimePipelineConfig`). One of them, the rfi file, is the dict of an
@@ -304,7 +304,7 @@ def resolve_class(class_name, classes=None):
     Raises
     ------
     ValueError
-        If nothing of that name is found, or what is found is not a GpuTransform subclass. For a class that older yaml files name,
+        If nothing of that name is found, or what is found is not a PipelineTransform subclass. For a class that older yaml files name,
         the message says what to write instead.
     """
 
@@ -351,7 +351,7 @@ def load_module_classes(filename):
     OSError
         If there is no such file.
     """
-    from .cpp_transforms import GpuTransform   # here, not at module level: import cycle
+    from .cpp_transforms import PipelineTransform   # here, not at module level: import cycle
 
     path = os.path.abspath(filename)
     (directory, basename) = os.path.split(path)
@@ -368,35 +368,35 @@ def load_module_classes(filename):
     if (found is None) or not os.path.samefile(found, path):
         raise ValueError(f'load_module_classes: importing {name!r} gives another module ({found}), not {path}. Rename the file')
 
-    ret = [c for c in vars(module).values() if isinstance(c, type) and issubclass(c, GpuTransform)
+    ret = [c for c in vars(module).values() if isinstance(c, type) and issubclass(c, PipelineTransform)
            and (c.__module__.split('.')[0] != 'pirate_frb')]
     if not ret:
-        raise ValueError(f'load_module_classes: {path} defines no transform class (a subclass of GpuPythonTransform)')
+        raise ValueError(f'load_module_classes: {path} defines no transform class (a subclass of PythonTransform)')
     return ret
 
 
 def _checked_transform_class(cls, class_name):
-    from .cpp_transforms import GpuTransform   # here, not at module level: import cycle
-    if not (isinstance(cls, type) and issubclass(cls, GpuTransform)):
-        raise ValueError(f"{class_name!r} is not a transform class (it does not subclass GpuTransform)")
+    from .cpp_transforms import PipelineTransform   # here, not at module level: import cycle
+    if not (isinstance(cls, type) and issubclass(cls, PipelineTransform)):
+        raise ValueError(f"{class_name!r} is not a transform class (it does not subclass PipelineTransform)")
     return cls
 
 
 def transform_from_yaml_dict(d, params, classes=None):
-    """Build the transform that the yaml dict ``d`` describes, with the given :class:`GpuTransformParams`.
+    """Build the transform that the yaml dict ``d`` describes, with the given :class:`PipelineTransformParams`.
 
     Dispatches on ``d['class_name']`` (see :func:`resolve_class`). The argument ``classes`` is only passed on to a
-    CONTAINER -- a transform that runs other transforms, i.e. a :class:`GpuContainerBase` -- which needs it in order
+    CONTAINER -- a transform that runs other transforms, i.e. a :class:`PipelineContainerBase` -- which needs it in order
     to resolve its own elements, at any depth. So the factory of any other transform has the plain signature (d, params).
     """
 
-    from .GpuContainerBase import GpuContainerBase     # here, not at module level: import cycle
+    from .PipelineContainerBase import PipelineContainerBase     # here, not at module level: import cycle
 
     if not isinstance(d, dict) or ('class_name' not in d):
         raise ValueError(f"expected a dict with a 'class_name' key describing a transform, got {d!r}")
 
     cls = resolve_class(d['class_name'], classes)
-    if issubclass(cls, GpuContainerBase):
+    if issubclass(cls, PipelineContainerBase):
         return cls.from_yaml_dict(d, params, classes=classes)
     return cls.from_yaml_dict(d, params)
 
@@ -440,7 +440,7 @@ IGNORED_JSON_CLASSES = frozenset([
 def transform_from_json_dict(d, params):
     """Build the transform that one element of a legacy rf_pipelines json describes.
 
-    It is built with the given :class:`GpuTransformParams`. Returns None if the element is one of
+    It is built with the given :class:`PipelineTransformParams`. Returns None if the element is one of
     :data:`IGNORED_JSON_CLASSES`, or a ``mask_counter`` that is not the marked extraction point.
 
     A whole file should go through :func:`legacy_chain_from_json`, which does the marking;
@@ -579,17 +579,17 @@ def legacy_chain_from_json(d, nfreq, nfreq_coarse, nt_unpadded=None, nt_postpadd
         nt_postpadding = 0
 
     from .RfiMaskPipeline import RfiMaskPipeline        # here, not at module level: import cycle
-    from .cpp_transforms import GpuTransformParams
+    from .cpp_transforms import PipelineTransformParams
     for e in _legacy_sub_pipelines(d):
         RfiMaskPipeline.check_json_channels(e, nfreq, nfreq_coarse)
 
-    chain = transform_from_json_dict(d, GpuTransformParams(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding))
+    chain = transform_from_json_dict(d, PipelineTransformParams(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding))
     check_no_search(chain, 'legacy_chain_from_json')
     return chain
 
 
 # CHIME's sample length: 384 FPGA counts of 2.56 us (bonsai's dt_sample). In milliseconds, as in a DedispersionConfig, and in seconds, as
-# in GpuTransform.dt_sample.
+# in PipelineTransform.dt_sample.
 CHIME_TIME_SAMPLE_MS = 0.98304
 CHIME_DT_SAMPLE = 1.0e-3 * CHIME_TIME_SAMPLE_MS
 
@@ -646,7 +646,7 @@ def pipeline_yaml_header(class_name, from_json=False):
                  'default_files.rfi in a pipeline file (see configs/chimefrb/README.md).']
     else:
         lines = ['A list of chimefrb transforms. To read it:',
-                 f'  chain = pirate_frb.chimefrb.{class_name}.read_yaml_file(filename, params)      # params: a GpuTransformParams']
+                 f'  chain = pirate_frb.chimefrb.{class_name}.read_yaml_file(filename, params)      # params: a PipelineTransformParams']
     if from_json:
         lines += ['It was converted from the "rf_pipelines" json format,'
                   " using 'pirate_frb cfrb json2yaml'."]
@@ -658,7 +658,7 @@ def _checked_seed(seed, what):
     """The seed as a python int, after checking that it is an integer in [1, 2**64).
 
     The seed is from a pipeline file or an argument ('what' says which, for the message). Zero is refused, since it means
-    "no seed" in GpuTransformParams."""
+    "no seed" in PipelineTransformParams."""
     try:
         s = operator.index(seed)    # a python or numpy integer, not a float
     except TypeError:

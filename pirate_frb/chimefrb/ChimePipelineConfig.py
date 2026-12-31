@@ -10,7 +10,7 @@ import re
 import yaml
 
 from .Pipeline import Pipeline
-from .cpp_transforms import GpuTransformParams
+from .cpp_transforms import PipelineTransformParams
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from .utils import _checked_seed, transform_from_yaml_dict
 
@@ -203,7 +203,7 @@ class ChimePipelineConfig:
         self.dedispersion_config = dd
         self.nfreq = dd.zone_nfreq[0]
         self.nfreq_coarse = dd.zone_nfreq_coarse[0]
-        self.dt_sample = 1.0e-3 * dd.time_sample_ms        # as in GpuTransform.dt_sample
+        self.dt_sample = 1.0e-3 * dd.time_sample_ms        # as in PipelineTransform.dt_sample
         # The yaml form of each transform, with the contents of the rfi file.
         self._transforms = [(rfi if _is_from_rfi_file(t) else t) for t in d['transforms']]
 
@@ -262,7 +262,7 @@ class ChimePipelineConfig:
     def build_chain(self, classes=(), ntransforms=None):
         """Builds a new chain. (A chain can only be used for one stream of data, so every stream needs its own.)
 
-        This is only the first stage of the initialization (see :class:`GpuTransform`): the dedispersion file is not used, nor the GPU. The
+        This is only the first stage of the initialization (see :class:`PipelineTransform`): the dedispersion file is not used, nor the GPU. The
         next step is to construct a :class:`PipelineContext`, or a :class:`ChimePipeline`, with the plan from :meth:`build_plan`.
 
         Parameters
@@ -285,9 +285,9 @@ class ChimePipelineConfig:
                                  f' is out of range')
             transforms = transforms[:ntransforms]
 
-        params = GpuTransformParams(nt_unpadded=self.nt_unpadded, nt_postpadding=self.nt_postpadding,
-                                    detrender_nt_node=self.detrender_nt_node, detrender_nfreq_intervals=self.detrender_nfreq_intervals,
-                                    seed=self.seed)
+        params = PipelineTransformParams(nt_unpadded=self.nt_unpadded, nt_postpadding=self.nt_postpadding,
+                                         detrender_nt_node=self.detrender_nt_node, detrender_nfreq_intervals=self.detrender_nfreq_intervals,
+                                         seed=self.seed)
         return Pipeline([transform_from_yaml_dict(t, params, classes) for t in transforms])
 
     def build_plan(self, chain, nbeams=None):
@@ -298,7 +298,7 @@ class ChimePipelineConfig:
 
         Parameters
         ----------
-        chain : GpuTransform
+        chain : PipelineTransform
             Its attribute ``uses_dedispersion_kernels`` says whether the plan must have the kernels.
         nbeams : int or None, optional
             Replaces the beam counts of the dedispersion file. None means the file's, where ``beams_per_gpu`` must be

@@ -351,7 +351,7 @@ static bool _is_power_of_two(long n)
 
 // Checks all arguments of the constructor, and returns sigma. Called after the base class is constructed,
 // so that a bad nt_unpadded is reported as such.
-static double _checked_sigma(const string &class_name, const GpuTransform::Params &params, const array<long,2> &outer,
+static double _checked_sigma(const string &class_name, const PipelineTransform::Params &params, const array<long,2> &outer,
                              const array<long,2> &inner, double sigma, const optional<array<long,2>> &lags,
                              const optional<array<double,2>> &memory)
 {
@@ -388,7 +388,7 @@ static double _checked_sigma(const string &class_name, const GpuTransform::Param
 GpuNestedBoxClipper::GpuNestedBoxClipper(const Params &params_,
                                          const array<long,2> &outer_, const array<long,2> &inner_, double sigma_,
                                          const optional<array<long,2>> &lags_, const optional<array<double,2>> &memory_) :
-    GpuTransform("GpuNestedBoxClipper", params_),
+    PipelineTransform("GpuNestedBoxClipper", params_),
     outer(outer_),
     inner(inner_),
     sigma(_checked_sigma(class_name, params_, outer_, inner_, sigma_, lags_, memory_)),

@@ -316,7 +316,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                py::arg("time_sample_ms"), py::arg("time_samples_per_chunk"), py::arg("nbeams"),
                "A config for code that runs RFI removal without a search, e.g. unit tests and timing.\n\n"
                "(A chimefrb transform gets the shape of its data from a DedispersionConfig, see\n"
-               ":class:`~pirate_frb.chimefrb.GpuTransformParams`.) The arguments define the data. Everything\n"
+               ":class:`~pirate_frb.chimefrb.PipelineTransformParams`.) The arguments define the data. Everything\n"
                "else is made up, so that validate() succeeds: float32, and a single tree of rank\n"
                "ceil(log2(nfreq)). Don't search with it.\n\n"
                "Args:\n"

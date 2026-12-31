@@ -6,8 +6,8 @@ import collections
 
 import numpy as np
 
-from .GpuPythonTransform import GpuPythonTransform
-from .cpp_transforms import GpuTransformParams, PipelineContext
+from .PythonTransform import PythonTransform
+from .cpp_transforms import PipelineTransformParams, PipelineContext
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, make_placeholder_plan, pack_rfi_mask, unpack_rfi_mask
 
 
@@ -28,9 +28,9 @@ def default_rng(rng=None):
 
 
 def make_params(nt_unpadded, nt_postpadding, *, nt_node=0, nfreq_intervals=0, seed=0):
-    """A GpuTransformParams, with shorter names. If (B, F, C, U, P) is the geometry in our tests, this needs (U, P)."""
-    return GpuTransformParams(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding, detrender_nt_node=nt_node,
-                              detrender_nfreq_intervals=nfreq_intervals, seed=int(seed))
+    """A PipelineTransformParams, with shorter names. If (B, F, C, U, P) is the geometry in our tests, this needs (U, P)."""
+    return PipelineTransformParams(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding, detrender_nt_node=nt_node,
+                                   detrender_nfreq_intervals=nfreq_intervals, seed=int(seed))
 
 
 def make_plan(nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding=0, *, config=None, dt_sample=None, freq_range=CHIME_FREQ_RANGE,
@@ -200,7 +200,7 @@ def random_weight_base(rng, n, kind):
 def random_nt_postpadding(rng, max_words=64):
     """A random nt_postpadding: 0 half of the time, and otherwise 32*k samples.
 
-    nt_postpadding is the samples after a block that a chain also sees (see GpuTransform). 0 is the
+    nt_postpadding is the samples after a block that a chain also sees (see PipelineTransform). 0 is the
     plain block, without postpadding; k is uniform in 1..max_words."""
     if rng.uniform() < 0.5:
         return 0
@@ -323,7 +323,7 @@ def make_context(t, plan):
     return ctx
 
 
-class ToyGlobalSource(GpuPythonTransform):
+class ToyGlobalSource(PythonTransform):
     """Takes the place of another transform in a test.
 
     It creates globals with given names, and fills them at each launch with values that the test has
@@ -353,7 +353,7 @@ def weight_arrays(plan):
     return {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(shapes)}
 
 
-class ToySnrmapWeights(GpuPythonTransform):
+class ToySnrmapWeights(PythonTransform):
     """Takes the place of BonsaiSnrmapWeights in a test.
 
     It creates the globals ``snrmap_weights_{i}`` with random values, and if 'trigger_mask' is True,
@@ -445,7 +445,7 @@ class ToyCautiousWeights(ToySnrmapWeights):
         return cp.asarray(self.noise(ctx.iblock)[1])
 
 
-class ToyStatefulTransform(GpuPythonTransform):
+class ToyStatefulTransform(PythonTransform):
     """A deterministic transform that keeps state between blocks (pstate), for tests.
 
     It is for testing the code that carries that state: the containers (test_pipeline.py) and the
@@ -509,7 +509,7 @@ class ToyStatefulTransform(GpuPythonTransform):
         return cls(params, d['period'])
 
 
-class ToyClockTransform(GpuPythonTransform):
+class ToyClockTransform(PythonTransform):
     """A deterministic transform whose output depends on the block's beam ids and ``t0``, for tests.
 
     See :class:`PipelineContext` for the two. It is for the tests that check that the right ones reach a

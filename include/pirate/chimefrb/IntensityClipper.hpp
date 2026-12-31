@@ -51,7 +51,7 @@ struct GpuIntensityClipper : public GpuClipperBase
     //
     // Throws on sigma < 0 or an unsupported warps_per_block, and on everything
     // GpuClipperBase checks: nfreq % (32*Df) != 0 or nt_padded % (32*Dt) != 0; nbeams < 1;
-    // Df < 1; Dt < 1; niter < 1; iter_sigma < 0; the time geometry (GpuTransform).
+    // Df < 1; Dt < 1; niter < 1; iter_sigma < 0; the time geometry (PipelineTransform).
     //
     // 'sigma' is the FINAL clip threshold, in units of the row's rms.
     // 'iter_sigma' is the threshold used BY THE STATISTIC'S REFINEMENTS, in the same
@@ -79,12 +79,12 @@ struct GpuIntensityClipper : public GpuClipperBase
     const double sigma;            // FINAL clip threshold, in rms units (not iter_sigma)
     const long warps_per_block;    // 4, 8, 16 or 32; intensity_clip only
 
-    // Inherited from GpuClipperBase and GpuTransform: class_name, nbeams, nfreq, nfreq_coarse
+    // Inherited from GpuClipperBase and PipelineTransform: class_name, nbeams, nfreq, nfreq_coarse
     // (== nfreq), nt_unpadded, nt_postpadding, nt_padded, axis, Df, Dt, niter, iter_sigma,
     // two_pass; the derived geometry F_ds, T_ds, wrms_L, wrms_R; the scratch arrays; and launch().
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
-    // the stream. Called by GpuTransform::launch(), which checks the arguments first.
+    // the stream. Called by PipelineTransform::launch(), which checks the arguments first.
     //
     // All arrays are fully contiguous, and in GPU memory.
     //

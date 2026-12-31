@@ -24,7 +24,7 @@ import textwrap
 
 import numpy as np
 
-from . import (AssembledChunk, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipeline, ChimePipelineConfig, GpuPythonTransform,
+from . import (AssembledChunk, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipeline, ChimePipelineConfig, PythonTransform,
                PipelineContext)
 from ..utils import atomic_print
 from .test_pipeline import _expect_raise
@@ -32,7 +32,7 @@ from .testutils import ToyClockTransform, ToyStatefulTransform, default_rng as _
 from .utils import load_module_classes, yaml_string
 
 
-class ToyUsesDetrender(GpuPythonTransform):
+class ToyUsesDetrender(PythonTransform):
     """A transform that needs the splines of the detrender, and does nothing."""
 
     def __init__(self, params):
@@ -295,10 +295,10 @@ def _check_errors(tmp):
 _MODULE_TEXT = '''
 import cupy as cp
 import numpy as np
-from pirate_frb.chimefrb import GpuPythonTransform
+from pirate_frb.chimefrb import PythonTransform
 
 
-class RunningVariance(GpuPythonTransform):
+class RunningVariance(PythonTransform):
     def __init__(self, params, tau):
         super().__init__(params)
         self.tau = float(tau)           # in blocks
@@ -319,7 +319,7 @@ class RunningVariance(GpuPythonTransform):
         ctx[self.pa_V][...] = avg
 
 
-class DumpGlobal(GpuPythonTransform):
+class DumpGlobal(PythonTransform):
     def __init__(self, params, array_name, outdir):
         super().__init__(params)
         (self.array_name, self.outdir) = (array_name, outdir)

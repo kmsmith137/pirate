@@ -5,7 +5,7 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
-#include "Transform.hpp"
+#include "PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
@@ -52,24 +52,24 @@ namespace chimefrb {
 //
 // STATELESS: nothing is kept from one block to the next.
 //
-// See GpuTransform in Transform.hpp for launch(), and notes/chimefrb.md for the porting rules this
+// See PipelineTransform in PipelineTransform.hpp for launch(), and notes/chimefrb.md for the porting rules this
 // class follows.
 
-struct GpuSplineDetrender : public GpuTransform
+struct GpuSplineDetrender : public PipelineTransform
 {
     // (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) is the geometry of the arrays
-    // launch() will be given, as in GpuTransform; initialize() builds the tables and the kernel geometry
+    // launch() will be given, as in PipelineTransform; initialize() builds the tables and the kernel geometry
     // from it. The detrender treats all nt_padded samples alike. Note that the order of the sums
     // over channels depends on nt_padded (through channels_per_range), so the same data detrended
     // at two different nt_padded can differ by float32 roundoff.
     //
-    // Throws on whatever GpuTransform throws on, nbins < 1, or epsilon <= 0; and initialize() if nfreq < nbins (every bin must
+    // Throws on whatever PipelineTransform throws on, nbins < 1, or epsilon <= 0; and initialize() if nfreq < nbins (every bin must
     // hold at least one channel). The old code's nfreq >= 16*nbins was an AVX2
     // convenience and is not carried over.
     GpuSplineDetrender(const Params &params,
                        long nbins, double epsilon);
 
-    // Inherited from GpuTransform: nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding,
+    // Inherited from PipelineTransform: nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding,
     // nt_padded (the array geometry), and launch().
     const long nbins;                  // equal bins; the spline is C^1 across bin edges
     const double epsilon;              // regularization strength (see the class comment)
@@ -92,7 +92,7 @@ struct GpuSplineDetrender : public GpuTransform
     void initialize_checked(PipelineContext &ctx) override;
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
-    // the stream. Called by GpuTransform::launch(), which checks the arguments first.
+    // the stream. Called by PipelineTransform::launch(), which checks the arguments first.
     //
     //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. The
     //               fitted baseline is subtracted in place at EVERY channel, masked or not.

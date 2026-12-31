@@ -18,7 +18,7 @@ namespace chimefrb {
 }}  // editor auto-indent
 #endif
 
-struct GpuTransform;   // defined in Transform.hpp
+struct PipelineTransform;   // defined in PipelineTransform.hpp
 
 
 // The three kinds of arrays that a transform can declare (see PipelineContext below).
@@ -30,7 +30,7 @@ extern const char *kind_to_string(PipelineArrayKind kind);    // "unset", "globa
 // PipelineArray: the description of one array in a PipelineContext. It holds no memory: the array
 // itself is ctx[a].
 //
-// A transform gets its PipelineArrays from GpuTransform::add_scratch(), add_pstate(), create_global()
+// A transform gets its PipelineArrays from PipelineTransform::add_scratch(), add_pstate(), create_global()
 // and attach_global(), which it calls in initialize_checked(), and keeps them as members.
 //
 // If T=void, the datatype is only known at runtime (as in ksgpu::Array).
@@ -63,7 +63,7 @@ struct PipelineArray
 
 
 // PipelineContext: owns the GPU arrays of a chain of transforms, except the intensity and the RFI mask
-// (which are arguments of GpuTransform::launch()). There are three kinds:
+// (which are arguments of PipelineTransform::launch()). There are three kinds:
 //
 //   scratch   Workspace. Private to the transform that declares it. Contains garbage at the start of a
 //             launch, since the transforms of a chain share the memory.
@@ -76,14 +76,14 @@ struct PipelineArray
 //             all of it in every launch, and nobody else modifies it.
 //
 // A global can also be read by a transform that comes BEFORE its creator, if it asks for the values of the
-// previous launch (GpuTransform::attach_global() with previous_launch=true). This is for feedback from a late
+// previous launch (PipelineTransform::attach_global() with previous_launch=true). This is for feedback from a late
 // step of the chain to an early step of the next block. Such a global is in the memory of the pstate arrays
 // (its 'kind' is pstate), so it is zero in the first launch, and keeps its values until its creator runs.
 //
 // How to use it:
 //
-//   Pipeline chain(...);            // or any other GpuTransform
-//   PipelineContext ctx(chain, plan);     // initializes all transforms, in order: GpuTransform::initialize(plan)
+//   Pipeline chain(...);            // or any other PipelineTransform
+//   PipelineContext ctx(chain, plan);     // initializes all transforms, in order: PipelineTransform::initialize(plan)
 //   ctx.allocate();
 //
 //   for (...) {                     // blocks of data, in time order
@@ -102,7 +102,7 @@ struct PipelineContext
     // Calls chain.initialize(plan), which declares the arrays. The context's own memory is not allocated yet. The context doesn't keep a
     // reference to the chain. Throws an exception if chain.initialize() does, or if a transform reads a global with
     // previous_launch=true, and nobody creates it.
-    PipelineContext(GpuTransform &chain, const std::shared_ptr<DedispersionPlan> &plan);
+    PipelineContext(PipelineTransform &chain, const std::shared_ptr<DedispersionPlan> &plan);
 
     // Noncopyable: transforms declare their arrays in one particular context.
     PipelineContext(const PipelineContext &) = delete;
@@ -126,7 +126,7 @@ struct PipelineContext
 
     // For the code that launches the chain: the globals by name. A global that is created inside an
     // RfiMaskPipeline (more generally, between push_globals() and pop_globals()) is not visible, unless its
-    // creator exports it (GpuTransform::create_global()).
+    // creator exports it (PipelineTransform::create_global()).
     template<typename T>
     ksgpu::Array<T> get_global(const std::string &name) const
     { return (*this)[PipelineArray<T>(_find_global("PipelineContext.get_global()", name))]; }
@@ -166,10 +166,10 @@ struct PipelineContext
     void poison_for_test(cudaStream_t stream);
 
 private:
-    friend struct GpuTransform;    // its declaring methods call the private methods below
+    friend struct PipelineTransform;    // its declaring methods call the private methods below
 
     const long _context_id;        // a different positive number for each context
-    bool _declaring = false;       // true while the constructor calls GpuTransform::initialize()
+    bool _declaring = false;       // true while the constructor calls PipelineTransform::initialize()
     bool _allocated = false;
 
     long _scratch_nbytes = 0;      // the largest end of any scratch array
