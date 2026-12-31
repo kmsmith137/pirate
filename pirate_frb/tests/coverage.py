@@ -1529,12 +1529,12 @@ def _sec_chimefrb(rep, ndraw):
 
     # ---- The driver tests' streams: postpadding, the end of the stream, the stateful toy
 
-    from ..chimefrb import test_chime_pipeline as cpt
+    from ..chimefrb import test_chime_pipeline_runner as cpt
 
-    rep.section('chimefrb ChimePipeline test draws',
-                subtitle=f'{ndraw} draws each of test_chime_pipeline.random_run_geometry() and'
+    rep.section('chimefrb ChimePipelineRunner test draws',
+                subtitle=f'{ndraw} draws each of test_chime_pipeline_runner.random_run_geometry() and'
                          f' random_chain_layout() (with and without a sub-pipeline)',
-                consumer='test --cfrb: test_chime_pipeline, test_chime_offline_dedisperser (P only),'
+                consumer='test --cfrb: test_chime_pipeline_runner, test_chime_offline_dedisperser (P only),'
                          ' test_compare_runs, test_show_run (through _draw_case)')
 
     (p0, pmid, pfull, partial, none) = (0, 0, 0, 0, 0)

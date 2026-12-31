@@ -15,7 +15,7 @@ pipelines are in ``configs/chimefrb/``, with a README that says which transforms
 all classes.
 
 Around the pipelines: a reader for CHIME's msgpack data files (``AssembledChunk`` for one,
-``AssembledChunkReader`` for a list); ``ChimePipeline``, which runs a chain on a stream of these; and
+``AssembledChunkReader`` for a list); ``ChimePipelineRunner``, which runs a chain on a stream of these; and
 ``ChimeOfflineDedisperser`` (``pirate_frb cfrb run_acq``), which searches saved data and writes a run directory per
 beam (``ChimeRunWriter``, ``ChimeRunReader``). ``BonsaiRunReader`` reads the old pipeline's run
 directories, with the accessors ``ChimeRunReader`` has too. ``show_run.py`` reports on a run of
@@ -101,7 +101,7 @@ from .RfiMaskPipeline import RfiMaskPipeline
 
 # The driver: runs a chain on a stream of AssembledChunks. The results are the chain's globals, and
 # one RFI mask per chunk. Not a transform.
-from .ChimePipeline import ChimePipeline
+from .ChimePipelineRunner import ChimePipelineRunner
 
 # Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host
 # only): the beam's variance record, and one estimator per tree. The record's entries are

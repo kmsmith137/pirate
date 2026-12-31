@@ -1,4 +1,4 @@
-"""Randomized unit tests for ChimePipeline.
+"""Randomized unit tests for ChimePipelineRunner.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -43,7 +43,7 @@ import threading
 
 import numpy as np
 
-from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFiller, ChimeDedisperser, ChimePipeline,
+from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFiller, ChimeDedisperser, ChimePipelineRunner,
                ExamplePythonTransform, PythonTransform, Pipeline, RfiMaskExtractor,
                RfiMaskPipeline)
 from .testutils import ToyClockTransform, ToyStatefulTransform, make_context, make_params, make_plan
@@ -71,7 +71,7 @@ def _expect_raise(exc, f, *args, **kwds):
         f(*args, **kwds)
     except exc:
         return
-    raise AssertionError(f'test_chime_pipeline: expected {exc.__name__} from {f}')
+    raise AssertionError(f'test_chime_pipeline_runner: expected {exc.__name__} from {f}')
 
 
 # -------------------------------------------------------------------------------------------------
@@ -116,7 +116,7 @@ def make_chunk_sequence(rng, nchunks, nfreq_coarse, nupfreq, nt_coarse, ichunk0,
 
 
 def random_postpadding_chunks(rng, cpb):
-    """A random postpadding for a ChimePipeline test, in chunks.
+    """A random postpadding for a ChimePipelineRunner test, in chunks.
 
     It is 0 half of the time, the plain block that every chain in configs/ runs at, and otherwise
     uniform in 1..cpb, so that a postpadding as long as the block (the most the driver allows) is
@@ -443,10 +443,10 @@ def check_run(cp, rng, verbose):
 
     with TempChunkFiles(chunks, rng) as filenames:
         if stream_mode == 'explicit':
-            pipe = ChimePipeline(chain, plan, prescale, stream=s)
+            pipe = ChimePipelineRunner(chain, plan, prescale, stream=s)
         else:
             with stream_context():
-                pipe = ChimePipeline(chain, plan, prescale)
+                pipe = ChimePipelineRunner(chain, plan, prescale)
         assert pipe.has_rfimask == pipe.ctx.has_global('extracted_rfi_mask'), tag
         nmasks = nproc * cpb if pipe.has_rfimask else 0
         assert pipe.stream.ptr == (s.ptr if (s is not None) else cp.cuda.get_current_stream().ptr), tag
@@ -496,11 +496,11 @@ def check_run(cp, rng, verbose):
                 _compare_gpu(cp, s_W, oracle.ctx.get_global('W'), f'{tag} block {k} W')
 
     if verbose:
-        atomic_print(f'    test_chime_pipeline: {tag}: ok')
+        atomic_print(f'    test_chime_pipeline_runner: {tag}: ok')
 
 
 def check_errors(cp, rng):
-    """Checks the errors that a ChimePipeline raises, and its shutdown.
+    """Checks the errors that a ChimePipelineRunner raises, and its shutdown.
 
     Covers construction errors, the chunk checks, the partial block (dropped by finish()), the
     latch, and stop()."""
@@ -511,11 +511,11 @@ def check_errors(cp, rng):
     chain = lambda: Pipeline([RfiMaskExtractor(make_params(cpb * nt, 0))])
 
     plan = make_plan(1, nfreq, nfreq_coarse, cpb * nt)
-    new = lambda c, x=1.0, **kwargs: ChimePipeline(c, plan, x, **kwargs)
+    new = lambda c, x=1.0, **kwargs: ChimePipelineRunner(c, plan, x, **kwargs)
 
     # Construction.
-    _expect_raise(ValueError, ChimePipeline, chain(), make_plan(2, nfreq, nfreq_coarse, cpb * nt), 1.0)           # nbeams
-    _expect_raise(RuntimeError, ChimePipeline, chain(), make_plan(1, nfreq, nfreq_coarse, 2 * cpb * nt), 1.0)     # another block length
+    _expect_raise(ValueError, ChimePipelineRunner, chain(), make_plan(2, nfreq, nfreq_coarse, cpb * nt), 1.0)           # nbeams
+    _expect_raise(RuntimeError, ChimePipelineRunner, chain(), make_plan(1, nfreq, nfreq_coarse, 2 * cpb * nt), 1.0)     # another block length
     _expect_raise(ValueError, new, Pipeline([RfiMaskExtractor(make_params(cpb * nt, cpb * nt + nt))]))            # P > U
     _expect_raise(ValueError, new, chain(), 0.0)                                              # prescale
     _expect_raise(TypeError, new, 'not a chain')
@@ -532,7 +532,7 @@ def check_errors(cp, rng):
         assert pipe.cuda_device_id == pipe.ctx.cuda_device_id == pipe.chain.cuda_device_id == other
 
     # The arguments after prescale are keyword-only.
-    _expect_raise(TypeError, ChimePipeline, chain(), plan, 1.0, None)
+    _expect_raise(TypeError, ChimePipelineRunner, chain(), plan, 1.0, None)
 
     # Without an extractor of the default name, there are no masks to take.
     for c in (Pipeline([ToyBlockSpy(make_params(cpb * nt, 0))]),
@@ -587,7 +587,7 @@ def check_errors(cp, rng):
 
         # A chain whose mask does not have one channel per coarse channel; one whose postpadding
         # is not a whole number of chunks.
-        pipe = ChimePipeline(chain(), make_plan(1, nfreq, nfreq, cpb * nt), 1.0)
+        pipe = ChimePipelineRunner(chain(), make_plan(1, nfreq, nfreq, cpb * nt), 1.0)
         _expect_raise(ValueError, pipe.put_chunk, read(0))
         pipe = new(Pipeline([RfiMaskExtractor(make_params(cpb * nt, 32))]))
         _expect_raise(ValueError, pipe.put_chunk, read(0))
@@ -644,7 +644,7 @@ def check_errors(cp, rng):
 # -------------------------------------------------------------------------------------------------
 
 
-def test_chime_pipeline(iteration=0, rng=None, verbose=False):
+def test_chime_pipeline_runner(iteration=0, rng=None, verbose=False):
     """One random stream against the oracle in the module docstring.
 
     On iteration 0, also every error path."""
@@ -653,7 +653,7 @@ def test_chime_pipeline(iteration=0, rng=None, verbose=False):
         import cupy as cp
     except ImportError:
         if verbose:
-            atomic_print('    test_chime_pipeline: cupy not available, skipped')
+            atomic_print('    test_chime_pipeline_runner: cupy not available, skipped')
         return
 
     rng = _default_rng(rng)

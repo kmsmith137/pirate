@@ -1,6 +1,6 @@
 """The 'pirate_frb cfrb reproduce_rfimask' subcommand: reproduce an acquisition's saved RFI masks.
 
-It runs the RFI removal of a pipeline file on the acquisition, on the GPU, with ChimePipeline, and
+It runs the RFI removal of a pipeline file on the acquisition, on the GPU, with ChimePipelineRunner, and
 compares the mask with the one the CHIME L1 server saved in real time.
 
 The GPU counterpart of misc/chimefrb/01-reproduce-rfimask.py, which does the same with the
@@ -8,7 +8,7 @@ old code, and whose file rules and report format this follows so that the two re
 side: the files must be consecutive, they are trimmed at either end to whole blocks aligned
 the way the L1 server aligned them, and the result is the fraction of mask samples in each
 of the four (saved, new) x (masked, unmasked) combinations. With postpadding, the last block
-is not processed, since it has none (see ChimePipeline): its
+is not processed, since it has none (see ChimePipelineRunner): its
 files are listed, and not compared.
 """
 
@@ -87,7 +87,7 @@ def _unpack(packed):
 
 
 def _rfi_removal(filename):
-    """The beginning of the Pipeline in a file, up to the transform that has the RfiMaskExtractor whose mask ChimePipeline.get_rfimask() returns."""
+    """The beginning of the Pipeline in a file, up to the transform that has the RfiMaskExtractor whose mask ChimePipelineRunner.get_rfimask() returns."""
 
     from . import Pipeline, RfiMaskExtractor
 
@@ -109,7 +109,7 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
     Only the transforms up to the one with the RfiMaskExtractor are run. The files of the last block are not compared if the pipeline has
     postpadding."""
 
-    from . import AssembledChunk, AssembledChunkReader, ChimePipeline
+    from . import AssembledChunk, AssembledChunkReader, ChimePipelineRunner
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
     from .utils import check_no_search, make_placeholder_plan
     from ..core import SlabAllocator
@@ -118,7 +118,7 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
 
     # The first file's header fixes the chunk length, the channel counts and the sample length,
     # which the chain is initialized for: the RFI mask has one channel per coarse channel. Every later
-    # file must match (ChimePipeline checks).
+    # file must match (ChimePipelineRunner checks).
     md = AssembledChunk.from_msgpack(os.path.join(acqdir, pairs[0][0]), metadata_only=True)
 
     chain = _rfi_removal(pipeline_file)
@@ -147,7 +147,7 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
     import cupy as cp
     with cp.cuda.Device(gpu):
         stream = cp.cuda.Stream(non_blocking=True)
-    pipe = ChimePipeline(chain, plan, prescale, stream=stream, cuda_device_id=gpu)
+    pipe = ChimePipelineRunner(chain, plan, prescale, stream=stream, cuda_device_id=gpu)
 
     # The producer: files -> chunks -> the driver, passing each file's saved mask to the
     # consumer through a queue (the chunk itself is dropped once put_chunk() returns).

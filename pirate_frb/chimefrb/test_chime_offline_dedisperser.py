@@ -2,11 +2,11 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
 
-A random small config, a random chain (test_chime_pipeline.random_chain(), with a random
+A random small config, a random chain (test_chime_pipeline_runner.random_chain(), with a random
 postpadding of p chunks, 0 half of the time) with a BonsaiMaskFiller with the drawn seed
 and a reweighting timescale (= its prelude timescale, except as below) of a few blocks, then BonsaiSnrmapWeights and
 ChimeDedisperser, make a pipeline (search_pipeline()). A
-few blocks of random chunks (test_chime_pipeline.make_chunk_sequence()) go through
+few blocks of random chunks (test_chime_pipeline_runner.make_chunk_sequence()) go through
 ChimeOfflineDedisperser.run(), so that the prelude is sometimes the whole of the data and
 sometimes capped at twice the timescale. Half the draws have the prelude, and half start from
 zero without it. The run directory is then compared, BIT FOR BIT, with the same pieces run by
@@ -98,7 +98,7 @@ def random_search_config(rng):
     from .ChimeOfflineDedisperser import NANOSECONDS_PER_FPGA_COUNT
     from .ChimeTreeAdapter import ChimeTreeAdapter
     from .ChimeTransferMatrix import ChimeTransferMatrix
-    from .test_chime_pipeline import random_coarse_geometry
+    from .test_chime_pipeline_runner import random_coarse_geometry
 
     for _ in range(200):
         (nfreq_coarse, nupfreq) = random_coarse_geometry(rng)
@@ -140,7 +140,7 @@ def _draw_case(rng):
     The config is a :func:`random_search_config`. The chain has no mask filler yet: :func:`with_filler`
     appends one, with the seed and a timescale the caller draws."""
 
-    from .test_chime_pipeline import make_chunk_sequence, random_chain, random_postpadding_chunks
+    from .test_chime_pipeline_runner import make_chunk_sequence, random_chain, random_postpadding_chunks
 
     (config, nfreq_coarse, nupfreq, nt_coarse, cpb) = random_search_config(rng)
     (nfreq, nt) = (nfreq_coarse * nupfreq, 16 * nt_coarse)
@@ -180,10 +180,10 @@ def _draw_case(rng):
 def with_filler(chain, tau, seed):
     """'chain' followed by a BonsaiMaskFiller.
 
-    The filler is appended by test_chime_pipeline.append_filler(). It has
+    The filler is appended by test_chime_pipeline_runner.append_filler(). It has
     bonsai's variance timescale (200 s), reweighting_timescale = tau (seconds), and 'seed'."""
     from . import BonsaiMaskFiller
-    from .test_chime_pipeline import append_filler
+    from .test_chime_pipeline_runner import append_filler
     return append_filler(chain, BonsaiMaskFiller(make_params(chain.nt_unpadded, chain.nt_postpadding, seed=seed), 200.0, tau))
 
 
@@ -278,7 +278,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     from . import AssembledChunk, BonsaiMaskFiller, BonsaiMaskFillingKernel, ReferenceBonsaiSnrmapWeights
     from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
     from .ChimeVarianceRingbuf import variance_record
-    from .test_chime_pipeline import OracleChain, decode_block
+    from .test_chime_pipeline_runner import OracleChain, decode_block
 
     chunks = [AssembledChunk.from_msgpack(fn) for fn in filenames]
     ((nfreq,), (nfreq_coarse,), ntime) = (config.zone_nfreq, config.zone_nfreq_coarse, chain.nt_unpadded)

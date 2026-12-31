@@ -449,7 +449,7 @@ class ToyStatefulTransform(PythonTransform):
     """A deterministic transform that keeps state between blocks (pstate), for tests.
 
     It is for testing the code that carries that state: the containers (test_pipeline.py) and the
-    drivers (test_chime_pipeline.py, test_chime_offline_dedisperser.py). It is not an RFI algorithm.
+    drivers (test_chime_pipeline_runner.py, test_chime_offline_dedisperser.py). It is not an RFI algorithm.
 
     The state is one float32 number s per (beam, channel) row, zero at the start of a stream.
     A launch:
@@ -513,7 +513,7 @@ class ToyClockTransform(PythonTransform):
     """A deterministic transform whose output depends on the block's beam ids and ``t0``, for tests.
 
     See :class:`PipelineContext` for the two. It is for the tests that check that the right ones reach a
-    chain: the drivers' (test_chime_pipeline.py, test_chime_offline_dedisperser.py). It is not an
+    chain: the drivers' (test_chime_pipeline_runner.py, test_chime_offline_dedisperser.py). It is not an
     RFI algorithm.
 
     A launch adds c(beam_ids[b], t0 + t) to the intensity of beam b at time t (counted from the

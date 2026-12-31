@@ -96,7 +96,7 @@ class _FitCounters:
 class ChimeOfflineDedisperser:
     """Runs a :class:`Pipeline` on beams of saved data.
 
-    A :class:`ChimePipeline` feeds a beam's files to the pipeline,
+    A :class:`ChimePipelineRunner` feeds a beam's files to the pipeline,
     and the results go to a run directory, which :class:`ChimeRunReader` reads. Usage::
 
         pipeline = Pipeline.read_yaml_file('configs/chimefrb/pipeline_fake_bonsai.yml')
@@ -116,7 +116,7 @@ class ChimeOfflineDedisperser:
     weights are right (see :class:`ChimeRunReader`). :meth:`run` makes a new copy of the pipeline for each beam's data, since the transforms keep state from block to block.
 
     POSTPADDING. With a pipeline whose ``nt_postpadding`` is not 0, every block is processed with
-    the data after it as context (see :class:`ChimePipeline`), so the run's last block,
+    the data after it as context (see :class:`ChimePipelineRunner`), so the run's last block,
     which has none, is not processed: of N selected blocks, N-1 are searched. The run directory
     covers those: ``files.txt``, ``rfimask.npy`` and the manifest's ``nchunks`` describe the
     processed blocks only, while ``inputs.nfiles``, ``first_file`` and ``last_file`` keep
@@ -199,7 +199,7 @@ class ChimeOfflineDedisperser:
             Whether the chain is fed the time-reversed prelude before the data. See the
             class docstring.
         prescale : float, optional
-            As in :class:`ChimePipeline`. The default is the L1 server's.
+            As in :class:`ChimePipelineRunner`. The default is the L1 server's.
         save_rfimask : bool, optional
             Whether to save the RFI mask of every data file (``rfimask.npy``, read by
             :meth:`ChimeRunReader.rfimask`): about 100 MB for a 13-minute beam. A chain without
@@ -258,7 +258,7 @@ class ChimeOfflineDedisperser:
             The files, consecutive and in time order, from one beam: a :class:`FileSelection`
             from :func:`select_files` (whose dropped files and report go in the manifest), or
             a list of paths. Blocks start at the first file, so the first file must be aligned
-            (``ichunk % files_per_block == 0``, which ChimePipeline checks, and its
+            (``ichunk % files_per_block == 0``, which ChimePipelineRunner checks, and its
             ``fpga_begin`` a multiple of a block's FPGA counts, which this checks), and the
             count must be a whole number of blocks: two at least with postpadding, since the last
             one is not processed then.
@@ -323,7 +323,7 @@ class ChimeOfflineDedisperser:
             raise ValueError(f'ChimeOfflineDedisperser.run(): {rundir} exists and is not empty')
 
         with cp.cuda.Device(self.cuda_device_id):
-            # One stream for everything: ChimePipeline and every copy run on it, since each is
+            # One stream for everything: ChimePipelineRunner and every copy run on it, since each is
             # made or called inside this block.
             with cp.cuda.Stream(non_blocking=True):
                 try:
@@ -380,7 +380,7 @@ class ChimeOfflineDedisperser:
         the last prelude block is handled during the data's first chunks, and the last data
         block is never launched (pipe.finish() drops it): nproc data blocks are handled."""
         import cupy as cp
-        from . import AssembledChunkReader, ChimePipeline
+        from . import AssembledChunkReader, ChimePipelineRunner
 
         ntime = self.pipeline.nt_unpadded
         fpc = int(first.fpga_counts_per_sample)
@@ -389,7 +389,7 @@ class ChimeOfflineDedisperser:
         if self._plan is None:
             self._plan = self.pipeline.make_plan(self.dedispersion_config, input_freq_descending=True)
         chain = self.pipeline.clone()
-        pipe = ChimePipeline(chain, self._plan, self.prescale)
+        pipe = ChimePipelineRunner(chain, self._plan, self.prescale)
         ctx = pipe.ctx
         ChimeRunWriter.check_globals(chain, ctx)
 

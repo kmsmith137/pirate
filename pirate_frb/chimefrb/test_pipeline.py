@@ -1049,7 +1049,7 @@ def _check_initialize(rng):
     _check_config_files(). A transform that is initialized twice: test_pipeline_context.py.)"""
 
     from ..pirate_pybind11 import DedispersionPlan
-    from . import ChimeDedisperser, ChimePipeline
+    from . import ChimeDedisperser, ChimePipelineRunner
     from .utils import check_no_search
 
     # What the plan says, inside and outside of an RfiMaskPipeline.
@@ -1103,7 +1103,7 @@ def _check_initialize(rng):
         assert _flags(elements[0]) == _flags(chain) == (weights, kernels)
         assert _flags(elements[1]) == (False, False)
         PipelineContext(chain, complete if kernels else minimal)
-        ChimePipeline(chain=_ToyFlags(params, weights, kernels), plan=complete, prescale=1.0)
+        ChimePipelineRunner(chain=_ToyFlags(params, weights, kernels), plan=complete, prescale=1.0)
         if weights:
             _expect_raise(ValueError, check_no_search, chain, 'my_file.yml', match='my_file.yml: the chain has a transform')
         else:
@@ -1113,7 +1113,7 @@ def _check_initialize(rng):
     for (plan, weights, match) in ((minimal, True, '_ToyFlags: expected a dedispersion plan with'), (ascending, True, 'input_freq_descending=false'),
                                    (no_kernels, True, 'gpu_kernels=false'), (complete, False, 'implies')):
         make = lambda: _ToyFlags(params, weights, True)
-        for f in (lambda: PipelineContext(make(), plan), lambda: ChimePipeline(make(), plan, 1.0)):
+        for f in (lambda: PipelineContext(make(), plan), lambda: ChimePipelineRunner(make(), plan, 1.0)):
             _expect_raise(RuntimeError, f, match=match)
         _expect_raise(RuntimeError, PipelineContext, Pipeline([_ToyAdd(params, 1.0), make()]), plan, match=match.replace('_ToyFlags', 'Pipeline'))
         if plan is not complete:

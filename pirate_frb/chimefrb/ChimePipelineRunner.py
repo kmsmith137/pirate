@@ -1,11 +1,11 @@
-"""ChimePipeline: runs a chain of chimefrb transforms on a stream of AssembledChunks.
+"""ChimePipelineRunner: runs a chain of chimefrb transforms on a stream of AssembledChunks.
 
 Chunks go in (e.g. from an AssembledChunkReader), are decoded on the GPU (ChimeDequantizationKernel), and are
 assembled into blocks, on which the chain is launched. The results are in the chain's global arrays. The class
 knows nothing about what the chain computes. See the class docstring.
 
 ChimeOfflineDedisperser uses it to search saved data, and 'pirate_frb cfrb reproduce_rfimask' to compare the
-RFI mask of a chain with the masks that the telescope saved. The test is test_chime_pipeline.py.
+RFI mask of a chain with the masks that the telescope saved. The test is test_chime_pipeline_runner.py.
 """
 
 import threading
@@ -17,14 +17,14 @@ from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from .RfiMaskExtractor import RfiMaskExtractor
 
 
-class ChimePipeline:
+class ChimePipelineRunner:
     """Runs a chain of transforms on one beam's stream of :class:`AssembledChunk` objects. Usage::
 
-        pipe = ChimePipeline(chain, plan, 1.0e-4)    # constructs and allocates the chain's context, pipe.ctx
-        for chunk in chunks:                         # in time order
-            if pipe.put_chunk(chunk):                # True: a block was launched
+        pipe = ChimePipelineRunner(chain, plan, 1.0e-4)    # constructs and allocates the chain's context, pipe.ctx
+        for chunk in chunks:                               # in time order
+            if pipe.put_chunk(chunk):                      # True: a block was launched
                 snr = pipe.ctx.get_global('coarse_snr_0')
-                ...                                  # read the block's results, on the same CUDA stream
+                ...                                        # read the block's results, on the same CUDA stream
         pipe.finish()
 
     The chain can be anything from RFI removal alone to a whole search. The class only knows its geometry (see
@@ -49,7 +49,7 @@ class ChimePipeline:
 
     **The context.** A chain belongs to one :class:`PipelineContext`, which this class constructs, and keeps state from
     block to block. So a second stream of chunks (another beam, or data after a gap) needs a new chain and a new
-    ChimePipeline. Before each launch, the class sets ``ctx.beam_ids``, ``ctx.t0``, ``ctx.is_prelude`` and
+    ChimePipelineRunner. Before each launch, the class sets ``ctx.beam_ids``, ``ctx.t0``, ``ctx.is_prelude`` and
     ``ctx.iblock``.
 
     **Prelude.** A stream can start with blocks that are only there to let slow transforms settle (see ``is_prelude`` in
@@ -115,7 +115,7 @@ class ChimePipeline:
     """
 
     def __init__(self, chain, plan, prescale, *, stream=None, check_alignment=True, cuda_device_id=None):
-        """Create a ChimePipeline.
+        """Create a ChimePipelineRunner.
 
         Parameters
         ----------
@@ -154,20 +154,20 @@ class ChimePipeline:
         import cupy as cp
 
         if not isinstance(chain, PipelineTransform):
-            raise TypeError(f'ChimePipeline: expected a transform (a PipelineTransform subclass),'
+            raise TypeError(f'ChimePipelineRunner: expected a transform (a PipelineTransform subclass),'
                             f' got {type(chain).__name__}')
         if plan.config.beams_per_batch != 1:
-            raise ValueError(f'ChimePipeline: expected a dedispersion plan for one beam (this version'
+            raise ValueError(f'ChimePipelineRunner: expected a dedispersion plan for one beam (this version'
                              f' drives one beam), got {plan.config.beams_per_batch}')
         # A longer postpadding would have three blocks or more in assembly at once, which the
         # single block buffer (see put_chunk()) does not support.
         if chain.nt_postpadding > chain.nt_unpadded:
-            raise ValueError(f'ChimePipeline: expected a chain with nt_postpadding <= nt_unpadded, got'
+            raise ValueError(f'ChimePipelineRunner: expected a chain with nt_postpadding <= nt_unpadded, got'
                              f' nt_unpadded={chain.nt_unpadded}, nt_postpadding={chain.nt_postpadding}')
 
         prescale = float(prescale)
         if not (prescale > 0.0) or not np.isfinite(prescale):
-            raise ValueError(f'ChimePipeline: expected a positive finite prescale, got {prescale!r}')
+            raise ValueError(f'ChimePipelineRunner: expected a positive finite prescale, got {prescale!r}')
 
         self.cuda_device_id = int(cp.cuda.Device().id) if (cuda_device_id is None) else int(cuda_device_id)
         with cp.cuda.Device(self.cuda_device_id):
@@ -236,11 +236,11 @@ class ChimePipeline:
             if stream is None:
                 stream = cp.cuda.get_current_stream()
             elif not isinstance(stream, (cp.cuda.Stream, cp.cuda.ExternalStream)):
-                raise TypeError(f'ChimePipeline: expected stream to be a cupy stream or None,'
+                raise TypeError(f'ChimePipelineRunner: expected stream to be a cupy stream or None,'
                                 f' got {type(stream).__name__}')
             # The legacy default stream has device_id -1: it is every device's.
             if stream.device_id not in (-1, self.cuda_device_id):
-                raise ValueError(f'ChimePipeline: the stream is on device {stream.device_id},'
+                raise ValueError(f'ChimePipelineRunner: the stream is on device {stream.device_id},'
                                  f' and cuda_device_id is {self.cuda_device_id}')
             self.stream = stream
             self.intensity = cp.empty((1, self.nfreq, self.nt_padded), dtype=cp.float32)
@@ -264,7 +264,7 @@ class ChimePipeline:
         a = self.ctx.get_global(name)
         want = (1, self.nfreq_coarse, self.nt_unpadded // 32)
         if (a.shape != want) or (a.dtype != np.uint32):
-            raise ValueError(f'ChimePipeline: expected the global {name!r} to be a uint32 array of shape'
+            raise ValueError(f'ChimePipelineRunner: expected the global {name!r} to be a uint32 array of shape'
                              f' {want}, got {a.dtype} {a.shape}')
         return a
 
@@ -280,7 +280,7 @@ class ChimePipeline:
         """Fix the chunk geometry from the first chunk, and allocate what depends on it."""
         import cupy as cp
 
-        who = 'ChimePipeline'
+        who = 'ChimePipelineRunner'
         if chunk.nfreq != self.nfreq:
             raise ValueError(f'{who}: the chunk has {chunk.nfreq} channels, the chain {self.nfreq}')
         if chunk.nfreq_coarse != self.nfreq_coarse:
@@ -324,7 +324,7 @@ class ChimePipeline:
         flag 'prelude' only changes at a block start, and only from True to False. At a block start,
         also records the block's absolute time and its flag."""
 
-        who = 'ChimePipeline.put_chunk()'
+        who = 'ChimePipelineRunner.put_chunk()'
         if chunk.metadata_only:
             raise ValueError(f'{who}: {chunk.filename!r} was read with metadata_only=True and has no arrays')
         if chunk.binning != 1:
@@ -382,11 +382,11 @@ class ChimePipeline:
 
     def _raise_if_unusable(self, where):
         if self._error is not None:
-            raise RuntimeError(f'ChimePipeline.{where}(): a previous call raised'
+            raise RuntimeError(f'ChimePipelineRunner.{where}(): a previous call raised'
                                f' ({self._error!r}); the GPU state may be out of sync, so construct'
-                               f' a fresh ChimePipeline') from self._error
+                               f' a fresh ChimePipelineRunner') from self._error
         if self._stopped:
-            raise RuntimeError(f'ChimePipeline.{where}(): called on a stopped instance')
+            raise RuntimeError(f'ChimePipelineRunner.{where}(): called on a stopped instance')
 
     def stop(self, e=None):
         """Put the instance in the stopped state, and wake any blocked thread.
@@ -484,7 +484,7 @@ class ChimePipeline:
         with self._cond:
             self._raise_if_unusable('put_chunk')
             if self._finished:
-                raise RuntimeError('ChimePipeline.put_chunk(): called after finish()')
+                raise RuntimeError('ChimePipelineRunner.put_chunk(): called after finish()')
             i = self._nput
 
         try:
@@ -587,7 +587,7 @@ class ChimePipeline:
         import cupy as cp
 
         if not self.has_rfimask:
-            raise RuntimeError(f'ChimePipeline.get_rfimask(): the chain has no RfiMaskExtractor with the default array_name'
+            raise RuntimeError(f'ChimePipelineRunner.get_rfimask(): the chain has no RfiMaskExtractor with the default array_name'
                                f' ({RfiMaskExtractor.DEFAULT_ARRAY_NAME!r}), so there are no masks to take')
 
         with self._cond:
@@ -610,7 +610,7 @@ class ChimePipeline:
                 out = self._empty_pinned(shape, dtype=np.uint8)
             elif (not isinstance(out, np.ndarray)) or (out.dtype != np.uint8) \
                     or (tuple(out.shape) != shape) or (not out.flags.c_contiguous):
-                raise ValueError(f'ChimePipeline.get_rfimask(): expected out to be a C-contiguous'
+                raise ValueError(f'ChimePipelineRunner.get_rfimask(): expected out to be a C-contiguous'
                                  f' uint8 numpy array of shape {shape}, got {type(out).__name__}'
                                  + (f' {out.dtype} {tuple(out.shape)}' if isinstance(out, np.ndarray) else ''))
 
@@ -647,6 +647,6 @@ class ChimePipeline:
             self._cond.notify_all()
 
     def __repr__(self):
-        return (f'ChimePipeline(nfreq={self.nfreq}, nt_unpadded={self.nt_unpadded},'
+        return (f'ChimePipelineRunner(nfreq={self.nfreq}, nt_unpadded={self.nt_unpadded},'
                 f' nt_postpadding={self.nt_postpadding}, nt={self.nt}, prescale={self.prescale:g},'
                 f' put={self.nchunks_put}, got={self.nchunks_got})')

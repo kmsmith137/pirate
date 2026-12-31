@@ -206,7 +206,7 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 
 | global | shape | created by | read by |
 |---|---|---|---|
-| `extracted_rfi_mask` | (1, nfreq_coarse, nt_unpadded/32) | `RfiMaskExtractor` (exported) | `ChimePipeline.get_rfimask()` |
+| `extracted_rfi_mask` | (1, nfreq_coarse, nt_unpadded/32) | `RfiMaskExtractor` (exported) | `ChimePipelineRunner.get_rfimask()` |
 | `V`, `W` | (1, nfreq, nt_padded/32) | the mask filler | `BonsaiSnrmapWeights`, `ChimeRunWriter` |
 | `V` (cautious) | (1, nfreq, nt_padded/32) | `CautiousVarianceEstimator` | `CautiousDetrender`, `ChimeRunWriter` |
 | `N_out` (cautious) | (1, nfreq, nt_padded/32) | `CautiousDetrender` | `CautiousSnrmapWeights`, `ChimeRunWriter` |
@@ -559,7 +559,7 @@ its mask-saving role -- the CHIME L1 server saved the mask at the LAST mask_coun
 chain and used the others for statistics, so the legacy-json reader
 (`chimefrb.utils.legacy_chain_from_json`, behind `cfrb json2yaml`) turns that one into an extractor and skips the rest.
 
-`ChimePipeline` (`pirate_frb/chimefrb/ChimePipeline.py`, python) runs a chain on a stream of chunks: it decodes them, assembles
+`ChimePipelineRunner` (`pirate_frb/chimefrb/ChimePipelineRunner.py`, python) runs a chain on a stream of chunks: it decodes them, assembles
 them into blocks, and launches the chain on each block, on one CUDA stream. The results are the chain's globals, which a driver
 reads with `pipe.ctx.get_global()`. The class doesn't know what the chain computes. The chain can be RFI removal alone, or
 a whole search. The chain's `nfreq_coarse` must be that of the chunks, which is checked. Points that matter
@@ -571,7 +571,7 @@ to a driver (the class docstring has the details):
     dropped (`finish()`; N whole blocks give the results of N-1). The postpadding must be a whole
     number of chunks, and at most one block.
   - *Context.* The class constructs the chain's context, so a second stream of chunks needs a new chain and a new
-    `ChimePipeline`. It tells the chain the chunks' beam id, the block's `t0` (from its first chunk, which must therefore start at a
+    `ChimePipelineRunner`. It tells the chain the chunks' beam id, the block's `t0` (from its first chunk, which must therefore start at a
     whole sample), and whether the block is a prelude block (`put_chunk(chunk, prelude=True)`).
   - *Validity.* `put_chunk()` returns True when it has launched a block. The block's results are then valid on the class's stream until
     the next `put_chunk()`. The stream is the constructor's argument, by default the cupy stream that is current when the class is
@@ -590,12 +590,12 @@ filler paragraph above).
 A chain keeps GPU memory from its construction, so it
 runs on the device it was built on: every transform records it (`cuda_device_id`),
 `PipelineTransform::launch()` raises if another device is current, a container refuses elements
-built on another device, and `ChimePipeline` runs on the chain's device. (CUDA's current device is per thread, and a new thread
+built on another device, and `ChimePipelineRunner` runs on the chain's device. (CUDA's current device is per thread, and a new thread
 starts on device 0, so a producer thread must select it.)
 
 `ChimeOfflineDedisperser` (`pirate_frb/chimefrb/ChimeOfflineDedisperser.py`, `pirate_frb cfrb run_acq`) runs a pipeline on saved
 data, one beam after another. It is constructed from a `Pipeline` and a `DedispersionConfig`. For each beam, `run(files, rundir)` makes a clone of the pipeline, feeds the
-files to it with a `ChimePipeline`, and writes a run directory (`ChimeRunWriter`), which `ChimeRunReader` reads. It is pirate's
+files to it with a `ChimePipelineRunner`, and writes a run directory (`ChimeRunWriter`), which `ChimeRunReader` reads. It is pirate's
 counterpart of `02-run-oldpipe.py`, and both choose
 their files with `acquisition.select_files()`, so block k of one is block k of the other. The chain must create the globals
 `coarse_snr_{i}` and `argmax_token_{i}`. Everything else is optional.

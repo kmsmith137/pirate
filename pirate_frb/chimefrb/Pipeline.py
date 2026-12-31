@@ -51,7 +51,7 @@ class Pipeline(PipelineContainerBase):
     Pipeline is always at the root, never in a list of transforms.
 
     One ``launch()`` processes exactly one (nbeams, nfreq, nt_padded) block. Assembling the blocks from a stream of data is the caller's
-    job. For CHIME's data files, :class:`ChimePipeline` does it. All transforms use the same scratch memory (see
+    job. For CHIME's data files, :class:`ChimePipelineRunner` does it. All transforms use the same scratch memory (see
     :class:`PipelineContext`), and each sees the globals that those before it have created.
 
     Attributes (read-only):

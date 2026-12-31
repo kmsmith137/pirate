@@ -37,7 +37,7 @@ A pipeline is a chain of transforms: RFI removal, detrending and mask filling, t
 :width: 100%
 :class: chimefrb-classes
 
-* - [`ChimePipeline`](ChimePipeline.md)
+* - [`ChimePipelineRunner`](ChimePipelineRunner.md)
   - Runs a chain of transforms on a stream of chunks: decodes them, assembles them into blocks, and launches the chain on each. The results are the chain's globals, and optionally one RFI mask per chunk. The chain can be a whole search (`ChimeOfflineDedisperser`), or RFI removal alone (`pirate_frb cfrb reproduce_rfimask`).
 * - &emsp;&#8627;&nbsp;[`ChimeDequantizationKernel`](ChimeDequantizationKernel.md)
   - *Helper.* Decodes one block of data files into the intensity (times the prescale) and the RFI mask that the RFI chain runs on. A coarse channel is masked where any of its fine channels is missing.
@@ -156,7 +156,7 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 :class: chimefrb-classes
 
 * - [`ChimeOfflineDedisperser`](ChimeOfflineDedisperser.md)
-  - Runs a `Pipeline` on saved data, one beam after another, with a `ChimePipeline` (`pirate_frb cfrb run_acq`). Writes a run directory per beam. The data are preceded by a time-reversed prelude, whose length the chain's `prelude_timescale` sets.
+  - Runs a `Pipeline` on saved data, one beam after another, with a `ChimePipelineRunner` (`pirate_frb cfrb run_acq`). Writes a run directory per beam. The data are preceded by a time-reversed prelude, whose length the chain's `prelude_timescale` sets.
 * - &emsp;&#8627;&nbsp;[`ChimeRunWriter`](ChimeRunWriter.md)
   - *Helper.* Writes the run directory's per-chunk arrays: the triggers, the trigger mask, and the diagnostics of `BonsaiSnrmapWeights`, if the pipeline has one.
 ```
@@ -290,7 +290,7 @@ later transforms with `create_global()`; and an array that an earlier transform 
 - `attach_global(..., previous_launch=True)`: the transform reads a global that a *later* transform creates, and gets the
   values of the previous launch, or zeros in the first launch.
 
-To run a chain by hand, construct its context, and allocate it. (`ChimePipeline` does this for a stream of chunks.) The context
+To run a chain by hand, construct its context, and allocate it. (`ChimePipelineRunner` does this for a stream of chunks.) The context
 needs a dedispersion plan, which also says what the data look like:
 
 ```python
@@ -360,7 +360,7 @@ CautiousVarianceEstimator
 ChimeDedisperser
 ChimeDequantizationKernel
 ChimeOfflineDedisperser
-ChimePipeline
+ChimePipelineRunner
 ChimeRunReader
 ChimeRunWriter
 ChimeTransferMatrix

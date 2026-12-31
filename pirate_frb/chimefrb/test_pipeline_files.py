@@ -2,7 +2,7 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
 
-Every iteration draws a random pipeline (test_chime_pipeline.random_chain(), sometimes with a mask filler, and sometimes
+Every iteration draws a random pipeline (test_chime_pipeline_runner.random_chain(), sometimes with a mask filler, and sometimes
 with BonsaiSnrmapWeights and ChimeDedisperser at the end), and writes it to a pipeline file. Random transforms, at any depth, go to files of their
 own, in random directories, which are included. Then:
 
@@ -23,7 +23,7 @@ import textwrap
 
 import numpy as np
 
-from . import (AssembledChunk, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipeline, Pipeline, PipelineContext,
+from . import (AssembledChunk, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipelineRunner, Pipeline, PipelineContext,
                PythonTransform)
 from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
@@ -94,7 +94,7 @@ def _write_with_includes(rng, d, tmp):
 def _check_random_pipeline(rng, tmp):
     """One random pipeline (see the module docstring). Returns a summary string."""
     from .test_chime_offline_dedisperser import random_search_config
-    from .test_chime_pipeline import append_filler, random_chain, random_filler, random_postpadding_chunks
+    from .test_chime_pipeline_runner import append_filler, random_chain, random_filler, random_postpadding_chunks
 
     (dd, nfreq_coarse, nupfreq, nt_coarse, cpb) = random_search_config(rng)
     nt = 16 * nt_coarse
@@ -322,7 +322,7 @@ def _check_module(rng, tmp):
     """A pipeline with two transforms from a file (see the module docstring)."""
     from .test_assembled_chunk_reader import TempChunkFiles
     from .test_chime_offline_dedisperser import random_search_config
-    from .test_chime_pipeline import decode_block, make_chunk_sequence
+    from .test_chime_pipeline_runner import decode_block, make_chunk_sequence
 
     (dd, nfreq_coarse, nupfreq, nt_coarse, cpb) = random_search_config(rng)
     (nfreq, nt) = (nfreq_coarse * nupfreq, 16 * nt_coarse)
@@ -343,7 +343,7 @@ def _check_module(rng, tmp):
     assert [c.__name__ for c in classes] == ['RunningVariance', 'DumpGlobal']
 
     pipeline = Pipeline.from_yaml_dict(d, classes=classes)
-    pipe = ChimePipeline(pipeline, pipeline.make_plan(dd, input_freq_descending=True), 1.0)
+    pipe = ChimePipelineRunner(pipeline, pipeline.make_plan(dd, input_freq_descending=True), 1.0)
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
     avg = np.zeros((1, nfreq))
     with TempChunkFiles(chunks, rng) as filenames:
