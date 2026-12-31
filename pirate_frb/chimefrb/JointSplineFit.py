@@ -1,6 +1,6 @@
 """The joint spline fit as a python function, for data of any origin.
 
-The subclasses of ``JointFitTransform`` make the same fit on a stream of blocks.
+The subclasses of ``JointFitTransform`` make the same fit on a stream of chunks.
 :func:`joint_spline_fit` makes it once, on one array, and says how well it went.
 """
 

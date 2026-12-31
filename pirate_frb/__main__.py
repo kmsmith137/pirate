@@ -1912,10 +1912,10 @@ def parse_cfrb_json2yaml(subparsers):
                         help=f'channels of the RFI mask (default {CHIME_NFREQ_COARSE}, the coarse'
                              f' channels of CHIME\'s data)')
     parser.add_argument('--nt-unpadded', type=int, default=None, metavar='N',
-                        help='the block length (default: the nt_chunk the legacy clippers agree on;'
+                        help='the chunk length (default: the nt_chunk the legacy clippers agree on;'
                              ' required if they all have 0; if given, it must equal theirs)')
     parser.add_argument('--nt-postpadding', type=int, default=0, metavar='P',
-                        help='the samples after each block that the chain also sees (default 0, as in the'
+                        help='the samples after each chunk that the chain also sees (default 0, as in the'
                              ' old code)')
     parser.add_argument('-w', '--width', type=int, default=YAML_WIDTH, metavar='COLS',
                         help=f"wrap each transform's parameters at COLS columns (default {YAML_WIDTH});"
@@ -1930,7 +1930,7 @@ def cfrb_json2yaml(args):
     exactly one at the top level. The other elements of the chain, such as the detrenders after it,
     are printed to stderr: they belong in a pipeline file.
 
-    The geometry flags are needed since not every chain can run at every block shape, and one that can't is
+    The geometry flags are needed since not every chain can run at every geometry, and one that can't is
     refused. The yaml does not record the geometry.
 
     The conversion is done by chimefrb.pipeline_yaml_from_legacy_json(), whose docstring has the rules. Its
@@ -1966,7 +1966,7 @@ def cfrb_json2yaml(args):
     # First header line: a command line that regenerates this file, so that a reader
     # can reproduce the layout. Built from the parsed
     # arguments and the pipeline rather than sys.argv, so that every flag appears with the value
-    # used even when it was left at its default (the block length then comes from the
+    # used even when it was left at its default (the chunk length then comes from the
     # clippers). The 'pirate_frb' prefix is literal (argv[0] is the __main__.py path under
     # 'python -m pirate_frb').
     cmdline = (f'pirate_frb cfrb json2yaml {shlex.quote(args.json_file)}'
@@ -2084,13 +2084,13 @@ def cfrb_time_pipeline(args):
         rfi_mask0 = cp.full(mask_shape, 0xffffffff, dtype=cp.uint32)
         intensity = cp.empty(shape, dtype=cp.float32)
         rfi_mask = cp.empty(mask_shape, dtype=cp.uint32)
-        # The transforms keep their state from launch to launch, as in a stream of blocks. The blocks here
+        # The transforms keep their state from launch to launch, as in a stream of chunks. The chunks here
         # are unrelated, so the history means nothing, but costs the same. Likewise t0 advances by
-        # nt_unpadded per chunk, and iblock by 1.
+        # nt_unpadded per chunk, and ichunk by 1.
         ctx.allocate()
         ctx.beam_ids = list(range(nbeams))
         ctx.t0 = 0
-        ctx.iblock = 0
+        ctx.ichunk = 0
 
         def one_chunk():
             cp.cuda.runtime.memcpyAsync(intensity.data.ptr, intensity0.data.ptr,
@@ -2099,7 +2099,7 @@ def cfrb_time_pipeline(args):
                                         rfi_mask0.nbytes, d2d, stream.ptr)
             chain.launch(intensity, rfi_mask, ctx, stream=stream)
             ctx.t0 += nt_unpadded
-            ctx.iblock += 1
+            ctx.ichunk += 1
 
         one_chunk()
         stream.synchronize()
@@ -2137,7 +2137,7 @@ def parse_cfrb_reproduce_rfimask(subparsers):
                         help=f'multiply the intensity by this at decode time (default 1; the real-time'
                              f' pipeline used {REALTIME_PRESCALE:g})')
     parser.add_argument('--nfiles', type=int, default=0, metavar='N',
-                        help='after trimming, use only the first N files (a multiple of the files per block), for a quick run')
+                        help='after trimming, use only the first N files (a multiple of the files per chunk), for a quick run')
     parser.add_argument('--nthreads', type=int, default=4, help='file-reading threads (default 4)')
     parser.add_argument('--pinned', action='store_true',
                         help='read the files into pinned host memory (a dummy-mode SlabAllocator), so their copies to the GPU are DMAs')
@@ -2179,16 +2179,16 @@ def parse_cfrb_run_acq(subparsers):
     parser.add_argument('--seed', type=int, default=None,
                         help="replaces the seed in the pipeline file, which selects the noise that is put under the mask")
     parser.add_argument('--no-prelude', action='store_true',
-                        help='start from zero at the first data block, as bonsai did, instead of'
+                        help='start from zero at the first data chunk, as bonsai did, instead of'
                              ' after the time-reversed prelude')
-    parser.add_argument('--max-blocks', type=int, default=0, metavar='N',
-                        help="use only the first N blocks, of the pipeline file's nt_unpadded samples each (default: all)")
+    parser.add_argument('--max-chunks', type=int, default=0, metavar='N',
+                        help="use only the first N chunks, of the pipeline file's nt_unpadded samples each (default: all)")
     parser.add_argument('--no-rfimask', action='store_true',
                         help='do not save the RFI mask of every file (rfimask.npy, about 100 MB for a'
                              ' 13-minute beam)')
     parser.add_argument('-g', '--gpu', type=int, default=0, help='GPU to use (default 0)')
     parser.add_argument('-j', '--nthreads', type=int, default=4, help='file-reading threads (default 4)')
-    parser.add_argument('-v', '--verbose', action='store_true', help='progress every 50 blocks')
+    parser.add_argument('-v', '--verbose', action='store_true', help='progress every 50 chunks')
 
 
 def cfrb_run_acq(args):
@@ -2213,8 +2213,8 @@ def cfrb_run_acq(args):
     for (acqdir, name) in zip(args.acqdirs, names):
         try:
             # Every CHIME file is 1024 samples (ch_frb_io's nt_per_assembled_chunk); run()
-            # checks the files against the block length.
-            sel = select_files(acqdir, max_blocks=args.max_blocks, files_per_chunk=pipeline.nt_unpadded // 1024)
+            # checks the files against the chunk length.
+            sel = select_files(acqdir, max_chunks=args.max_chunks, files_per_chunk=pipeline.nt_unpadded // 1024)
             if sel.report is not None:
                 atomic_print(f'{acqdir}: not one valid subacquisition; using the largest\n{sel.report}')
             m = s.run(sel, os.path.join(args.outdir, name))
@@ -2223,7 +2223,7 @@ def cfrb_run_acq(args):
 
         run = ChimeRunReader(os.path.join(args.outdir, name))
         g = run.global_max()
-        p = m['prelude'] or {'nblocks': 0, 'wall_time': 0.0, 'mask_mismatch_samples': []}
+        p = m['prelude'] or {'nchunks': 0, 'wall_time': 0.0, 'mask_mismatch_samples': []}
         (pm, dm) = (p['mask_mismatch_samples'], m['data']['mask_mismatch_samples'])
         nbad = lambda x: sum(1 for v in x if v)                  # None: no masks to compare
         nnone = sum(1 for v in pm + dm if v is None)
@@ -2237,10 +2237,10 @@ def cfrb_run_acq(args):
         tm = '' if (tmp is None) else ('; trigger mask after the burn-in: ' + ('no live rows' if tmp['all'] is None else f"{tmp['all']:.3f}%"))
         nw = len(m['inputs'].get('files_without_postpadding') or [])
         dropped = f" (and {nw} files without postpadding, not processed)" if nw else ''
-        atomic_print(f"{name}: {m['nchunks']} blocks{dropped} after a prelude of {p['nblocks']},"
+        atomic_print(f"{name}: {m['nchunks']} chunks{dropped} after a prelude of {p['nchunks']},"
                      f" {p['wall_time']:.1f} + {m['data']['wall_time']:.1f} s; masks differ from"
-                     f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks"
-                     + (f" ({nnone} blocks had no masks to compare);" if nnone else ";")
+                     f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data chunks"
+                     + (f" ({nnone} chunks had no masks to compare);" if nnone else ";")
                      + f" {gmax}{tm}")
 
 
@@ -2261,7 +2261,7 @@ status is 1 only if the runs cannot be compared (not of the same files, or trees
 in a common grid).
 
 Two runs of the same files can differ in length: a run of a pirate pipeline with postpadding
-(nt_postpadding in the pipeline file) does not process the last block of its files, so it has one chunk
+(nt_postpadding in the pipeline file) does not process the last chunk of its files, so it has one chunk
 fewer than a run without. If the shorter run's files are the first files of the longer one's,
 the runs are compared over the chunks both have, and the report's header says how many chunks
 were left out.
@@ -2353,12 +2353,12 @@ beams are not of one code and config.
 Each section gives the totals over beams first, then a line per beam:
   - what the run is, its trees, the grid (the coarsest DM and time cells of its trees, into which
     every tree's coarse cells nest), the data, and for pirate with postpadding, the files not
-    processed (the last block, which has no data after it);
-  - cost, from the manifest: pirate's wall time of the prelude and of the data, per block against
-    the block's duration, the running estimator's time per block, GPU memory and disk; bonsai's
+    processed (the last chunk, which has no data after it);
+  - cost, from the manifest: pirate's wall time of the prelude and of the data, per chunk against
+    the chunk's duration, the running estimator's time per chunk, GPU memory and disk; bonsai's
     wall time, time per chunk and peak RSS;
   - the front end: the percentage of mask samples that the RFI chain masks (rfimask.npy), and for
-    pirate, the blocks where its mask differs from the one saved in the files, the blocks in which a
+    pirate, the chunks where its mask differs from the one saved in the files, the chunks in which a
     spline fit failed or did not converge, and with a CautiousSnrmapWeights, how N_out changes;
   - startup: per DM bin (8 per DM range of the grid), the first chunk in which the run is live at
     the bin's grid rows, for every trial ("fully live") or some trial; for pirate, also the running
@@ -2386,7 +2386,7 @@ Each section gives the totals over beams first, then a line per beam:
     parser.add_argument('--beams', nargs='+', default=None, metavar='NAME', help='only these beams (e.g. beam_2121)')
     parser.add_argument('-j', '--nproc', type=int, default=4, help='beams read in parallel processes (default 4)')
     parser.add_argument('-v', '--verbose', action='store_true',
-                        help='more detail: the 10th and 90th percentiles of nmsq, the blocks where the masks differ, the'
+                        help='more detail: the 10th and 90th percentiles of nmsq, the chunks where the masks differ, the'
                              ' estimator\'s startup per beam, the largest events with their winners, every pulse')
 
 
@@ -2413,7 +2413,7 @@ problems, at the size of CHIME's pipelines (one beam, 16384 channels). Prints a 
 how the solver stopped, and how large the errors are. Without --exact, it takes a few seconds.
 
 The cases:
-  easy                 an ordinary block, for comparison
+  easy                 an ordinary RFI mask, for comparison
   staircase, coarse_staircase, diagonal_band
                        splines in time and in frequency are hard to tell apart: the solver converges slowly
   linked_blocks, interval_edges
@@ -2421,7 +2421,7 @@ The cases:
   sparse_channels      channels with 8 good samples. Many splines, which they hardly constrain, are left out
                        of the fit
   few_good_samples_1 to _6
-                       the final RFI masks of six real blocks with strong RFI: the solver would diverge in
+                       the final RFI masks of six real chunks with strong RFI: the solver would diverge in
                        float32 before it has converged
   large_offsets        the channels have offsets of 100 times the noise rms: the solver stops too early,
                        at the level of float32 rounding, but the result is good"""

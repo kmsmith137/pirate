@@ -50,12 +50,12 @@ def _cost(run):
     """What the run's manifest says about its cost (None where it does not say)."""
     m = run.manifest
     if run.code != 'pirate':
-        return dict(wall=m.get('wall_time'), spb=m.get('seconds_per_chunk'), rss_gb=m.get('peak_rss_gb'))
+        return dict(wall=m.get('wall_time'), spch=m.get('seconds_per_chunk'), rss_gb=m.get('peak_rss_gb'))
     (p, q) = (m.get('prelude'), m.get('data') or {})
     disk = m.get('disk_bytes')
-    return dict(prelude_blocks=(p['nblocks'] if p else 0), prelude_wall=(p['wall_time'] if p else None),
-                prelude_spb=(p['seconds_per_block'] if p else None), data_wall=q.get('wall_time'),
-                data_spb=q.get('seconds_per_block'), wall=m.get('wall_time'), gpu_gb=m.get('gpu_memory_gb'),
+    return dict(prelude_chunks=(p['nchunks'] if p else 0), prelude_wall=(p['wall_time'] if p else None),
+                prelude_spch=(p['seconds_per_chunk'] if p else None), data_wall=q.get('wall_time'),
+                data_spch=q.get('seconds_per_chunk'), wall=m.get('wall_time'), gpu_gb=m.get('gpu_memory_gb'),
                 disk_gb=(None if disk is None else disk / 1e9))
 
 
@@ -63,15 +63,15 @@ def _frontend(run):
     """The front end's masks: how much is masked, and how much differs from the saved masks.
 
     The percentage of mask samples masked in each chunk (rfimask.npy, None if the run has none);
-    for pirate, the manifest's per-block counts of mask samples where the RFI chain's mask differs
+    for pirate, the manifest's per-chunk counts of mask samples where the RFI chain's mask differs
     from the one saved in the files ('prelude' None without a prelude)."""
     out = dict(masked=None)
     m = run.rfimask()
     if (m is not None) and (m.shape[0] % run.nchunks == 0):
-        fpc = m.shape[0] // run.nchunks
+        fpch = m.shape[0] // run.nchunks
         masked = np.empty(run.nchunks)
         for k in range(run.nchunks):
-            a = np.asarray(m[k * fpc:(k + 1) * fpc])
+            a = np.asarray(m[k * fpch:(k + 1) * fpch])
             masked[k] = 100.0 * (1.0 - int(np.bitwise_count(a).sum()) / (a.size * 8))   # a set bit is unmasked
         out['masked'] = masked
     if run.code == 'pirate':
@@ -271,7 +271,7 @@ def show_beam(beam, rundir, opts):
     files = run.files()
     res = dict(beam=beam, code=run.code, nchunks=run.nchunks, chunk_seconds=G.chunk_seconds,
                nfiles=(None if files is None else len(files)))
-    # Pirate's RFI chain's postpadding, and the files of the last block, not processed with it.
+    # Pirate's RFI chain's postpadding, and the files of the last chunk, not processed with it.
     res['postpadding'] = (run.nt_postpadding, len(run.files_without_postpadding)) if (run.code == 'pirate') else (0, 0)
     res['cost'] = _cost(run)
     res['frontend'] = _frontend(run)
@@ -411,7 +411,7 @@ def _report_header(say, runset, res, run0, G):
             say(f'    {r["beam"]}: {r["nchunks"]} chunks of {r["chunk_seconds"]:.3f} s' + (f' ({r["nfiles"]} files)' if r['nfiles'] is not None else ''))
     pads = {r['postpadding'] for r in res}
     if pads != {(0, 0)}:
-        say('  postpadding: the RFI chain saw the samples after each block, and the last block of the files, which has'
+        say('  postpadding: the RFI chain saw the samples after each chunk, and the last chunk of the files, which has'
             ' none, was not processed:')
         if len(pads) == 1:
             ((p, nw),) = pads
@@ -427,27 +427,27 @@ def _report_cost(say, res):
         say('', f'Cost (from the manifest): wall time, seconds per chunk and real-time factor (a chunk is {cs:.3f} s), peak RSS.')
         c = [r['cost'] for r in res]
         mean = lambda k: (np.mean([x[k] for x in c]) if all(x[k] is not None for x in c) else None)
-        spb = mean('spb')
-        say(f'  mean over beams: {_fmt(mean("wall"), ".1f")} s, {_fmt(spb, ".3f")} s per chunk'
-            + (f' ({cs / spb:.1f}x real time)' if spb else '') + f', peak RSS {_fmt(mean("rss_gb"), ".2f")} GB;'
+        spch = mean('spch')
+        say(f'  mean over beams: {_fmt(mean("wall"), ".1f")} s, {_fmt(spch, ".3f")} s per chunk'
+            + (f' ({cs / spch:.1f}x real time)' if spch else '') + f', peak RSS {_fmt(mean("rss_gb"), ".2f")} GB;'
             f' all beams {sum(x["wall"] or 0.0 for x in c):.1f} s')
         for r in res:
             x = r['cost']
-            say(f'    {r["beam"]}: {_fmt(x["wall"], ".1f")} s, {_fmt(x["spb"], ".3f")} s per chunk, peak RSS {_fmt(x["rss_gb"], ".2f")} GB')
+            say(f'    {r["beam"]}: {_fmt(x["wall"], ".1f")} s, {_fmt(x["spch"], ".3f")} s per chunk, peak RSS {_fmt(x["rss_gb"], ".2f")} GB')
         return
-    say('', f'Cost (from the manifest), per beam: wall time of the prelude and of the data, and per block against the block\'s'
+    say('', f'Cost (from the manifest), per beam: wall time of the prelude and of the data, and per chunk against the chunk\'s'
         f' {cs:.3f} s (real-time factor); the whole run; GPU memory and disk.')
-    say(f'    {"beam":12s} {"prelude s":>9s} {"per block":>9s} {"data s":>7s} {"per block":>9s} {"x RT":>6s}'
+    say(f'    {"beam":12s} {"prelude s":>9s} {"per chunk":>9s} {"data s":>7s} {"per chunk":>9s} {"x RT":>6s}'
         f' {"total s":>7s} {"GPU GB":>6s} {"disk GB":>7s}')
 
     def line(name, x):
-        rt = (cs / x['data_spb']) if x['data_spb'] else None
-        say(f'    {name:12s} {_fmt(x["prelude_wall"], "9.2f"):>9s} {_fmt(x["prelude_spb"], "9.4f"):>9s}'
-            f' {_fmt(x["data_wall"], "7.2f"):>7s} {_fmt(x["data_spb"], "9.4f"):>9s} {_fmt(rt, "5.0f"):>5s}x'
+        rt = (cs / x['data_spch']) if x['data_spch'] else None
+        say(f'    {name:12s} {_fmt(x["prelude_wall"], "9.2f"):>9s} {_fmt(x["prelude_spch"], "9.4f"):>9s}'
+            f' {_fmt(x["data_wall"], "7.2f"):>7s} {_fmt(x["data_spch"], "9.4f"):>9s} {_fmt(rt, "5.0f"):>5s}x'
             f' {_fmt(x["wall"], "7.2f"):>7s} {_fmt(x["gpu_gb"], "6.2f"):>6s} {_fmt(x["disk_gb"], "7.3f"):>7s}')
 
     c = [r['cost'] for r in res]
-    keys = [k for k in c[0] if k != 'prelude_blocks']
+    keys = [k for k in c[0] if k != 'prelude_chunks']
     line('mean', {k: (float(np.mean([x[k] for x in c])) if all(x[k] is not None for x in c) else None) for k in keys})
     for r in res:
         line(r['beam'], r['cost'])
@@ -470,11 +470,11 @@ def _report_frontend(say, res, verbose):
         say('  The RFI chain\'s mask against the one saved in the files: not recorded by this code (01-reproduce-rfimask.py'
             ' compares them, reading the files).')
         return
-    say('  The RFI chain\'s mask against the one saved in the files (the manifest): the blocks where they differ, and the mask'
-        ' samples that differ; a prelude block is named by the data block it plays backwards.')
+    say('  The RFI chain\'s mask against the one saved in the files (the manifest): the chunks where they differ, and the mask'
+        ' samples that differ; a prelude chunk is named by the data chunk it plays backwards.')
 
     def summary(xs):
-        """(blocks that differ, samples, blocks with no saved mask, blocks) of a list of counts."""
+        """(chunks that differ, samples, chunks with no saved mask, chunks) of a list of counts."""
         return (sum(1 for v in xs if v), sum(v for v in xs if v), sum(1 for v in xs if v is None), len(xs))
 
     tot = {}
@@ -485,7 +485,7 @@ def _report_frontend(say, res, verbose):
                 tot[part] = tuple(a + b for (a, b) in zip(tot.get(part, (0, 0, 0, 0)), summary(xs)))
 
     def text(part, s):
-        return (f'{part}: {s[0]} of {s[3]} blocks, {s[1]} samples' + (f' ({s[2]} blocks with no saved mask to compare)' if s[2] else ''))
+        return (f'{part}: {s[0]} of {s[3]} chunks, {s[1]} samples' + (f' ({s[2]} chunks with no saved mask to compare)' if s[2] else ''))
 
     say('  all beams: ' + '; '.join(text(part, tot[part]) if part in tot else f'{part}: none' for part in ('prelude', 'data')))
     for r in res:
@@ -498,8 +498,8 @@ def _report_frontend(say, res, verbose):
             parts.append(text(part, summary(xs)))
             if verbose:
                 n = len(xs)
-                blocks = sorted((n - 1 - j) if (part == 'prelude') else j for (j, v) in enumerate(xs) if v)
-                parts[-1] += f' [{", ".join(str(b) for b in blocks)}]'
+                chunks = sorted((n - 1 - j) if (part == 'prelude') else j for (j, v) in enumerate(xs) if v)
+                parts[-1] += f' [{", ".join(str(b) for b in chunks)}]'
         say(f'    {r["beam"]}: ' + '; '.join(parts))
     _report_fits(say, res)
     if res[0]['frontend']['noise'] is not None:
@@ -518,18 +518,18 @@ _OLD_FAILURES = {'GpuJointDetrender': 'the result of the failed fit was used', '
 
 def _report_fits(say, res):
     """The part of the front end about the spline fits (ChimeRunReader.fits())."""
-    say('  Spline fits: blocks in which a fit has failed (the block then counts as masked, unless the line says otherwise), and in which the solver has not converged; and'
-        ' the channels below the lower limit of the variance, mean per block.')
+    say('  Spline fits: chunks in which a fit has failed (the chunk then counts as masked, unless the line says otherwise), and in which the solver has not converged; and'
+        ' the channels below the lower limit of the variance, mean per chunk.')
     for r in res:
         fits = r['frontend']['fits']
         if not fits:
             say(f'    {r["beam"]}: ' + ('not recorded' if (fits is None) else 'none'))
         for x in fits or []:
-            (bad, flagged) = (x['failed_blocks'], x['flagged_blocks'])
+            (bad, flagged) = (x['failed_chunks'], x['flagged_chunks'])
             name = x['class_name'] + (f' ({x["nfreq"]} channels)' if ('nfreq' in x) else '')
             bad_text = ranges_text(bad) + (f'; {_OLD_FAILURES[x["class_name"]]}' if (x['class_name'] in _OLD_FAILURES) else '')
             say(f'    {r["beam"]}: {name}: failed in {len(bad)}' + (f' ({bad_text})' if bad else '')
-                + f', not converged in {len(flagged)}' + (f' ({ranges_text(flagged)})' if flagged else '') + f' of {r["nchunks"]} blocks'
+                + f', not converged in {len(flagged)}' + (f' ({ranges_text(flagged)})' if flagged else '') + f' of {r["nchunks"]} chunks'
                 + f' (prelude: {x["prelude_failed"]}, {x["prelude_flagged"]})'
                 + (f'; {np.mean(x["floored_channels"]):.1f} channels' if x['floored_channels'] else ''))
 

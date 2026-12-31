@@ -66,7 +66,7 @@ sws_sums(const float *ring, float *sums, const SweepSumArgs a)
         float x = 0.0f;
         for (int j = s*width; j < (s+1)*width; j++) {
             const int t = 2 * a.ngroups * tout - delay * (2*a.ngroups - 2*j - 1);
-            const int step = min(t >> a.log2_steps, a.nring_new - 1);     // relative to the block. (The shift rounds down, also if t < 0.)
+            const int step = min(t >> a.log2_steps, a.nring_new - 1);     // relative to the chunk. (The shift rounds down, also if t < 0.)
             int pos = a.ring_pos + step;
             pos += (pos < 0) ? a.nring : 0;
             x += ring[long(j) * a.nring + pos];
@@ -174,7 +174,7 @@ struct SweepWeightArgs
 // One thread per (DM cell, time cell, subband) of the weights array. It computes all P profiles.
 //
 // The reads and writes are not whole cache lines per warp: the lanes are neighboring subbands, whose data are up to
-// P floats apart. At CHIME's size, this kernel takes 0.6 ms per block for all trees, and sws_sums() 1.1 ms.
+// P floats apart. At CHIME's size, this kernel takes 0.6 ms per chunk for all trees, and sws_sums() 1.1 ms.
 
 __global__ void __launch_bounds__(128)
 sws_weights(const float *sums, const float *factors, const float *flat_variance, const float *loss, const int *first_cell,

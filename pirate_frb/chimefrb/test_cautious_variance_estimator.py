@@ -6,8 +6,8 @@ check_kernels() compares the CUDA kernels with the numpy reference on a random s
 
   - THE SUMS OF SQUARES, against those of the exact fit, on well-constrained windows. The kernels' residual differs from the exact one by a
     vector e, whose length is at most ExactFit.tolerance(). The square root of a sum of squares is the length of a vector, too. So if
-    q is the square root of the sum of one (channel, vbin), and q' that of the reference, then the sum of (q - q')^2 is at most |e|^2.
-  - THE RUNNING VARIANCE V, against the reference's recursion on the KERNELS' sums since the first block, within float32 rounding.
+    q is the square root of the sum of one (channel, vbin of 32 samples), and q' that of the reference, then the sum of (q - q')^2 is at most |e|^2.
+  - THE RUNNING VARIANCE V, against the reference's recursion on the KERNELS' sums since the first chunk, within float32 rounding.
 
 The yaml form and the arguments are tested in test_joint_fit_transform.py.
 """
@@ -48,7 +48,7 @@ def check_kernels(rng, large=False, measure=None):
             elif c.fits[0].well:
                 c.require('squares', float(np.sqrt(((np.sqrt(got) - np.sqrt(want))**2).sum())), c.fits[0].tolerance(c.flags[0], c.iterations[0]))
         else:
-            # V and its denominator D are averages of numbers >= 0. Every vbin since the first block adds a few roundings.
+            # V and its denominator D are averages of numbers >= 0. Every vbin since the first chunk adds a few roundings.
             assert name in ('V', 'state'), name
             c.require(name, float((np.abs(got - want) / np.maximum(want, 1.0e-300)).max()), TOL_VD * EPS32 * (1 + (c.k + 1) * U // 32))
 

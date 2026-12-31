@@ -35,13 +35,13 @@ _ALIGNMENT = 128
 # Toy transforms.
 
 
-def _global_value(name, iblock):
+def _global_value(name, ichunk):
     """The test value of a global in one launch.
 
-    This is the value that the creator of a global 'g<n>' writes in launch 'iblock' (>= 0), and what a
-    reader of the previous launch's values sees in the first launch (iblock = -1). Every dtype can
+    This is the value that the creator of a global 'g<n>' writes in launch 'ichunk' (>= 0), and what a
+    reader of the previous launch's values sees in the first launch (ichunk = -1). Every dtype can
     represent it, and it differs between consecutive launches."""
-    return 0 if (iblock < 0) else 1 + (int(name[1:]) + 7*iblock) % 100
+    return 0 if (ichunk < 0) else 1 + (int(name[1:]) + 7*ichunk) % 100
 
 
 def _new_context(t):
@@ -70,12 +70,12 @@ class _Toy(PythonTransform):
     def launch_checked(self, intensity, rfi_mask, ctx):
         for ((method, name, _, _, kwargs), pa) in zip(self.decls, self.pas):
             if method == 'create_global':
-                ctx[pa][...] = _global_value(name, ctx.iblock)
+                ctx[pa][...] = _global_value(name, ctx.ichunk)
             elif method == 'attach_global':
                 previous = kwargs.get('previous_launch', False)
-                want = _global_value(name, ctx.iblock - (1 if previous else 0))
+                want = _global_value(name, ctx.ichunk - (1 if previous else 0))
                 assert (ctx[pa] == want).all(), \
-                    f'test_pipeline_context: launch {ctx.iblock}: global {name!r} ({kwargs}): expected {want}, got {ctx[pa]}'
+                    f'test_pipeline_context: launch {ctx.ichunk}: global {name!r} ({kwargs}): expected {want}, got {ctx[pa]}'
 
 
 class _ToyContainer(_Toy):
@@ -295,7 +295,7 @@ def _check_launches(cp, rng, ctx, root):
 
     for i in range(int(rng.integers(1, 4))):
         ctx.poison_for_test()        # must not touch the values of the previous launch
-        ctx.iblock = i
+        ctx.ichunk = i
         root.launch(intensity, rfi_mask, ctx)
 
 
@@ -534,13 +534,13 @@ def _check_errors(cp):
     ctx.poison_for_test()
     assert (ctx.scratch_nbytes, ctx.pstate_nbytes, ctx.global_nbytes) == (0, 0, 0)
 
-    # What the caller sets for each block.
+    # What the caller sets for each chunk.
     assert (ctx.t0, ctx.beam_ids) == (-1, [])
     (ctx.t0, ctx.beam_ids) = (1 << 40, [3, 7])
     assert (ctx.t0, ctx.beam_ids) == (1 << 40, [3, 7])
-    assert (ctx.is_prelude, ctx.iblock) == (False, -1)
-    (ctx.is_prelude, ctx.iblock) = (True, 1 << 40)
-    assert (ctx.is_prelude, ctx.iblock) == (True, 1 << 40)
+    assert (ctx.is_prelude, ctx.ichunk) == (False, -1)
+    (ctx.is_prelude, ctx.ichunk) = (True, 1 << 40)
+    assert (ctx.is_prelude, ctx.ichunk) == (True, 1 << 40)
 
 
 def test_pipeline_context(iteration=0, rng=None, verbose=False):

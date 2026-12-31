@@ -64,10 +64,10 @@ class PipelineTransformInjections:
 
     The pipelines are :class:`Pipeline` and :class:`RfiMaskPipeline`.
 
-    A transform processes one (nbeams, nfreq, nt_padded) block of intensity and its RFI mask,
-    in place, on the GPU, through :meth:`launch`, which checks its arguments and then runs the
-    transform's computation. Which of the two arrays a transform modifies is stated in its
-    class docstring.
+    A transform processes one chunk of data after another: an intensity array of shape
+    (nbeams, nfreq, nt_padded) and its RFI mask, in place, on the GPU, through :meth:`launch`,
+    which checks its arguments and then runs the transform's computation. Which of the
+    two arrays a transform modifies is stated in its class docstring.
 
     **A transform is initialized in two stages.** The reason is that a real-time server reads its yaml files when it starts, but learns the
     shape of the data much later.
@@ -87,7 +87,7 @@ class PipelineTransformInjections:
 
     Rules for the dedispersion config:
 
-    - ``beams_per_gpu == beams_per_batch``. A chain keeps state from block to block, for the beams of one block. If there
+    - ``beams_per_gpu == beams_per_batch``. A chain keeps state from chunk to chunk, for the beams of one batch. If there
       are several batches, then every batch needs its own chain, and a config with the beam counts of one batch.
     - There is one frequency zone.
     - ``time_samples_per_chunk == nt_unpadded``.
@@ -95,21 +95,24 @@ class PipelineTransformInjections:
     The transforms inside an :class:`RfiMaskPipeline` get another plan than the others, whose config has
     ``zone_nfreq = zone_nfreq_coarse``.
 
-    The time axis of a block has two parts: ``nt_unpadded`` samples, the block proper, then
-    ``nt_postpadding`` samples of the data that follow it, which the chain sees as context, so
-    ``nt_padded = nt_unpadded + nt_postpadding``. A driver that runs a chain on a stream of
-    blocks keeps the chain's output on the unpadded part only. Most transforms treat all
+    **A chunk** is the pipeline's unit of time, as in the rest of pirate: ``nt_unpadded`` new samples, which is
+    ``time_samples_per_chunk`` of the dedispersion config (4096 samples, about 4 seconds, in our CHIME pipelines).
+
+    The arrays are longer. Their time axis has two parts: the chunk, then ``nt_postpadding`` samples of the data that
+    follow it (the "postpadding", which is not a part of the chunk), so ``nt_padded = nt_unpadded + nt_postpadding``.
+    The chain sees the postpadding as context. A driver that runs a chain on a stream of chunks keeps the chain's output
+    for the chunk only, and the postpadding comes again at the start of the next chunk. Most transforms treat all
     ``nt_padded`` samples alike. With ``nt_postpadding = 0`` the two lengths are the same.
 
     All other arrays belong to a :class:`PipelineContext`, ``ctx``: workspace (scratch), state that is
-    kept from one block to the next (pstate), and named arrays that one transform passes to later ones
+    kept from one chunk to the next (pstate), and named arrays that one transform passes to later ones
     (globals). A transform declares the arrays that it needs in :meth:`initialize_checked`, with the methods
     :meth:`add_scratch`, :meth:`add_pstate`, :meth:`create_global` and :meth:`attach_global`. So a
     transform belongs to the one context that is constructed from its chain.
 
-    The context also says which block it is: ``ctx.beam_ids``, and ``ctx.t0``, the absolute index
-    (counted from FPGA count 0) of the time sample ``intensity[..., 0]``, the first of the unpadded
-    part. (Postpadding sample j is then ``t0 + nt_unpadded + j``, the index the next block gives it.)
+    The context also says which chunk it is: ``ctx.beam_ids``, and ``ctx.t0``, the absolute index
+    (counted from FPGA count 0) of the time sample ``intensity[..., 0]``, the first of the chunk.
+    (Postpadding sample j is then ``t0 + nt_unpadded + j``, the index the next chunk gives it.)
     Either may be unknown; a transform that needs them raises an exception then.
 
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
@@ -125,15 +128,15 @@ class PipelineTransformInjections:
 
     - ``params`` (:class:`PipelineTransformParams`) -- the first argument of every transform's constructor. It has the
       parameters that the transforms of a chain have in common.
-    - ``nt_unpadded``, ``nt_postpadding`` -- the time samples of a block, from ``params``: a positive multiple of 32, and a
-      multiple of 32 (0 allowed).
+    - ``nt_unpadded``, ``nt_postpadding`` -- the time samples of a chunk, and those after it, from ``params``: a positive
+      multiple of 32, and a multiple of 32 (0 allowed).
     - ``nt_padded`` -- ``nt_unpadded + nt_postpadding``, the arrays' time length.
     - ``is_initialized`` (bool) -- whether the second stage is done.
 
     These are only known after the initialization, and raise RuntimeError before:
 
     - ``dedispersion_plan`` -- the :class:`~pirate_frb.DedispersionPlan`. The next five attributes are from its config.
-    - ``nbeams``, ``nfreq``, ``nfreq_coarse`` -- the other two dimensions of a block. ``nfreq`` is a multiple of ``nfreq_coarse``.
+    - ``nbeams``, ``nfreq``, ``nfreq_coarse`` -- the other dimensions of the two arrays. ``nfreq`` is a multiple of ``nfreq_coarse``.
     - ``dt_sample`` (float) -- the length of a time sample, in seconds.
     - ``freq_range`` (tuple) -- the (lowest, highest) frequency of the band, in MHz. Channel 0 has the HIGHEST frequency.
     - ``cuda_device_id`` -- the CUDA device that was current at the initialization. The transform's
@@ -149,7 +152,7 @@ class PipelineTransformInjections:
       a ring buffer and the parameters of the kernels, for data with the highest frequency first. Then ``uses_dedispersion_weights`` must be True too. False by
       default; a container has the logical "or" of its elements.
     - ``prelude_timescale`` (float, seconds) -- how long the transform needs to settle if it starts with all pstate arrays zero,
-      e.g. the time constant of its slowest running average. 0 (the default) if it settles within a block. A
+      e.g. the time constant of its slowest running average. 0 (the default) if it settles within a chunk. A
       container has the maximum of its elements'. :class:`ChimeOfflineDedisperser` runs the chain for twice this time before it uses
       the output (the "prelude"). A real-time driver ignores it.
 
@@ -159,7 +162,7 @@ class PipelineTransformInjections:
     _cpp_launch = PipelineTransform.launch
 
     def launch(self, intensity, rfi_mask, ctx, stream=None):
-        """Run the transform on one block (async; does not sync the stream).
+        """Run the transform on one chunk (async; does not sync the stream).
 
         Checks the arguments, then runs the transform's ``launch_checked()`` on ``stream``. Which
         of the two arrays a transform modifies is stated in its class docstring.
@@ -174,7 +177,7 @@ class PipelineTransformInjections:
             (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format).
         ctx : PipelineContext
             The context that was constructed from this transform, or from the chain that contains it,
-            and allocated. Its ``beam_ids``, ``t0``, ``is_prelude`` and ``iblock`` describe the block, and
+            and allocated. Its ``beam_ids``, ``t0``, ``is_prelude`` and ``ichunk`` describe the chunk, and
             are set by the caller.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
@@ -184,7 +187,7 @@ class PipelineTransformInjections:
         RuntimeError
             If the transform has not been initialized; if the current CUDA device is not ``cuda_device_id``; if an array has the wrong shape, is
             not C-contiguous, is not on the GPU, or overlaps the other one; if ``ctx`` is not
-            allocated, or if its ``beam_ids``, ``t0`` or ``iblock`` are invalid; or if this transform's arrays were
+            allocated, or if its ``beam_ids``, ``t0`` or ``ichunk`` are invalid; or if this transform's arrays were
             declared in another context.
         TypeError
             If an argument is not a cupy array, or has the wrong dtype.
@@ -657,7 +660,7 @@ class JointFitTransformInjections:
         name = cls.__name__
         if 'mask_if_unconverged' in d:
             raise ValueError(f"{name}: the parameter 'mask_if_unconverged' no longer exists: please delete this line from the yaml"
-                             " file. A block whose fit fails is now always treated as fully masked, as with 'true'.")
+                             " file. If a fit fails, the chunk and its postpadding are now always treated as fully masked, as with 'true'.")
         cls.check_yaml_keys(d, cls.yaml_keys)
         for k in cls.yaml_keys:
             if isinstance(d[k], bool):          # C++ would take True as 1

@@ -729,7 +729,7 @@ JointSplineFitInfo joint_spline_fit(Array<float> &residual, const Array<float> &
         throw runtime_error(ss.str());
     }
 
-    // For the kernels, a window is a "lookback" of nt_node samples, and a block with at least nt_node samples of postpadding.
+    // For the kernels, a window is a "lookback" of nt_node samples, and a chunk with at least nt_node samples of postpadding.
     // The fit treats all samples alike. So the data can be split in this way, and the result is put together again.
     const JointSplineFit fit("joint_spline_fit()", B, F, FR, NT - 2*HT, HT, HT, nfreq_intervals, settings, default_max_iterations);
 
@@ -743,15 +743,15 @@ JointSplineFitInfo joint_spline_fit(Array<float> &residual, const Array<float> &
         xassert(weights.is_fully_contiguous() && weights.on_gpu());
     }
 
-    const Array<float> look({B, F, HT}, af_gpu), block({B, F, T}, af_gpu);
-    const Array<uint> look_mask({B, FR, HT/32}, af_gpu), block_mask({B, FR, T/32}, af_gpu);
+    const Array<float> look({B, F, HT}, af_gpu), chunk({B, F, T}, af_gpu);
+    const Array<uint> look_mask({B, FR, HT/32}, af_gpu), chunk_mask({B, FR, T/32}, af_gpu);
     _copy_columns(look.data, HT, d.data, NT, HT, B*F, stream);
-    _copy_columns(block.data, T, d.data + HT, NT, T, B*F, stream);
+    _copy_columns(chunk.data, T, d.data + HT, NT, T, B*F, stream);
     _copy_columns(look_mask.data, HT/32, rfi_mask.data, NT/32, HT/32, B*FR, stream);
-    _copy_columns(block_mask.data, T/32, rfi_mask.data + HT/32, NT/32, T/32, B*FR, stream);
+    _copy_columns(chunk_mask.data, T/32, rfi_mask.data + HT/32, NT/32, T/32, B*FR, stream);
 
     JdArgs a;
-    fit.init_args(a, block.data, block_mask.data, look.data, look_mask.data);
+    fit.init_args(a, chunk.data, chunk_mask.data, look.data, look_mask.data);
     const Array<char> scratch({fit.scratch_nbytes()}, af_gpu);
     fit.set_scratch(a, scratch.data);
     if (weights.size > 0) {
@@ -764,7 +764,7 @@ JointSplineFitInfo joint_spline_fit(Array<float> &residual, const Array<float> &
     fit.solve(a, sequential, stream);
     jd_launch_write(a, int(F/FR), nullptr, nullptr, /*lookback=*/true, stream);
     _copy_columns(residual.data, NT, a.look, HT, HT, B*F, stream);
-    _copy_columns(residual.data + HT, NT, block.data, T, T, B*F, stream);
+    _copy_columns(residual.data + HT, NT, chunk.data, T, T, B*F, stream);
 
     vector<JdCgState> state(B);
     vector<int> flag(B);
@@ -872,7 +872,7 @@ static void _expect_error(const function<void()> &f, const string &match)
 
 void FitWindow::test()
 {
-    // Up to 640 samples (two blocks of the kernels in time), and up to 320 channels (two blocks in frequency).
+    // Up to 640 samples (two thread blocks of the kernels in time), and up to 320 channels (two in frequency).
     // nt_unpadded is often not a multiple of 128, the time samples of a warp.
     const long HT = rand_element({32L, 64L, 128L});
     const long U = HT * rand_int(1, min(640/HT, jd_nit_max - 3L) + 1), T = U + HT * rand_int(1, 3);
@@ -962,14 +962,14 @@ void FitWindow::test()
         }
 
         // The same fit in all forms of the output. write() replaces the data, so they are restored each time.
-        const Array<float> block0 = args.intensity.clone(), look0({B, F, HT}, af_gpu);
+        const Array<float> chunk0 = args.intensity.clone(), look0({B, F, HT}, af_gpu);
         CUDA_CALL(cudaMemcpy(look0.data, a.look, look0.size * sizeof(float), cudaMemcpyDeviceToDevice));
         const Array<float> x0 = get_data();
         auto output = [&](const FitOutput &out) {
             w.write(out);
             w._have_lookback = true;
             const Array<float> ret = get_data();
-            CUDA_CALL(cudaMemcpy(args.intensity.data, block0.data, block0.size * sizeof(float), cudaMemcpyDeviceToDevice));
+            CUDA_CALL(cudaMemcpy(args.intensity.data, chunk0.data, chunk0.size * sizeof(float), cudaMemcpyDeviceToDevice));
             CUDA_CALL(cudaMemcpy(a.look, look0.data, look0.size * sizeof(float), cudaMemcpyDeviceToDevice));
             w._have_fit = true;
             return ret;
@@ -978,7 +978,7 @@ void FitWindow::test()
         const Array<float> scaled = output({.scale = scale, .lookback = true});
         const Array<float> filled = output({.fill_variance = V, .lookback = true});
         const Array<float> filled_scaled = output({.scale = scale, .fill_variance = V, .lookback = true});
-        const Array<float> only_block = output({});
+        const Array<float> only_chunk = output({});
         w._written = false;                          // (this was not part of the launch)
 
         Array<float> squares({B, F, nu}, af_gpu);
@@ -1010,8 +1010,8 @@ void FitWindow::test()
                     }
                     check("write() with a scale", scaled.at({b,f,t}), c*r, fabs(c*r));
                     check("write() with a scale and a fill_variance", filled_scaled.at({b,f,t}), c*z, c * (fabs(z) + dmax));
-                    if (only_block.at({b,f,t}) != ((t < HT) ? x0.at({b,f,t}) : residual.at({b,f,t})))
-                        fail("write() without the lookback", b, f, t, only_block.at({b,f,t}), r);
+                    if (only_chunk.at({b,f,t}) != ((t < HT) ? x0.at({b,f,t}) : residual.at({b,f,t})))
+                        fail("write() without the lookback", b, f, t, only_chunk.at({b,f,t}), r);
                 }
                 for (long s = 0; s < nu; s++) {
                     double y = 0.0, tol = 0.0;

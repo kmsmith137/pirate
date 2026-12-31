@@ -6,7 +6,7 @@ whether the noise level is read at the right time: a mistake there hardly change
 run, so it would be easy to miss.
 
   1. Against plain loops (_test_against_loops), in every iteration. A small random config, and a random N_out that
-     changes with time, with masked parts, blocks without any noise, and sometimes inf or nan. For a few random
+     changes with time, with masked parts, chunks without any noise, and sometimes inf or nan. For a few random
      elements of the weights, the formula is written out with loops. Also: a prelude, the zeros at the start of the
      stream, and N_out in the postpadding, which must not be used.
 
@@ -25,7 +25,7 @@ run, so it would be easy to miss.
 MEASURED, with planted mistakes in CautiousSnrmapWeights, in 10 iterations of tests 1 and 2, and one of test 3. Noise
 levels read one step (512 samples) too early: 7, 6 and 1 of them fail. Half a step: 7, 2 and 1. No interpolation
 between the steps: 7, 2 and 1. The noise from outside the subband read at the time of the output: 5, 2 and 0. The
-channels in the wrong order: 0, 1 and 1. A ring buffer that is one block too short: 5, 0 and 0.
+channels in the wrong order: 0, 1 and 1. A ring buffer that is one chunk too short: 5, 0 and 0.
 """
 
 import numpy as np
@@ -49,7 +49,7 @@ def _random_config(rng):
 
     config = _random_map_config(rng)
     nt = 512 * int(rng.choice([2, 4, 8]))
-    # In samples of the tree. The largest value is often a whole block in the last tree.
+    # In samples of the tree. The largest value is often a whole chunk in the last tree.
     wt = (nt // 8) if (rng.random() < 0.5) else int(2 ** rng.integers(4, np.log2(nt // 8) + 1))
     trees = []
     for t in config.primary_trees:
@@ -91,13 +91,13 @@ class _Stream:
                        cp.zeros((1, nfreq_coarse, nt_padded // 32), dtype=cp.uint32))
         self.nvbin = nt_unpadded // 32
 
-    def launch(self, N_out, iblock, is_prelude=False):
-        """One block, where N_out has shape (nfreq, nvbin), without the postpadding. There, the transform gets nan."""
+    def launch(self, N_out, ichunk, is_prelude=False):
+        """One chunk, where N_out has shape (nfreq, nvbin), without the postpadding. There, the transform gets nan."""
         import cupy as cp
 
         padding = cp.full((N_out.shape[0], self.arrays[1].shape[2] - self.nvbin), cp.nan, dtype=cp.float32)
         self.source.values['N_out'] = cp.concatenate([cp.asarray(N_out, dtype=cp.float32), padding], axis=1)
-        (self.ctx.iblock, self.ctx.is_prelude) = (iblock, is_prelude)
+        (self.ctx.ichunk, self.ctx.is_prelude) = (ichunk, is_prelude)
         self.ctx.poison_for_test()
         self.chain.launch(*self.arrays, self.ctx)
         return [self.ctx.get_global(f'snrmap_weights_{i}')[0].get() for i in range(self.weights.ntrees)]
@@ -112,7 +112,7 @@ def _cell_dms(tree):
 
 
 def _weight_by_loops(t, itree, dc, n, p, step, history):
-    """One weight, for one step of 512 samples counted from the start of block 0.
+    """One weight, for one step of 512 samples counted from the start of chunk 0.
 
     'history' has the noise states of all steps, shape (nq, 256, number of steps). Returns (weight,
     variance, scale), where rounding errors of the variance are relative to 'scale'."""
@@ -138,7 +138,7 @@ def _weight_by_loops(t, itree, dc, n, p, step, history):
             V_outside[c, j] = np.interp(t_out - tau, times, history[0, j])
     (variance, flag, scale) = _variance_by_loops(t.map, itree, dc, n, p, state, V_outside)
 
-    # The longest sweep that ends at the first sample of the step must be after the start of block 0. A sweep is as
+    # The longest sweep that ends at the first sample of the step must be after the start of chunk 0. A sweep is as
     # long as the largest delay in the cell, plus twice the longest kernel, rounded up to a time cell of coarse_snr.
     longest = (first_cell * 64 >> e) + 64 * (dc + 1) - 1 + 4 * int(tree.primary_tree.max_width)
     steady = (512 * step >= -(-longest // int(tree.time_downsampling)) * int(tree.time_downsampling) * 2**gamma)
@@ -159,9 +159,9 @@ def _test_against_loops(rng):
     # The noise jumps between 6 spectra. In addition, it changes from one vbin (32 samples) to the next. Or it is
     # constant.
     longest = max(int(x.max()) for x in t.first_step)
-    nblocks = -(-longest // nsteps) + int(rng.integers(1, 5))                # in the last block, all sweeps are filled
+    nchunks = -(-longest // nsteps) + int(rng.integers(1, 5))                # in the last chunk, all sweeps are filled
     spectra = np.concatenate([_random_noise(rng, nfreq, 5), np.zeros((nfreq, 1))], axis=1)     # the last one: no noise
-    which = np.repeat(rng.choice(6, p=[0.19]*5 + [0.05], size=nblocks), nsteps * 16)
+    which = np.repeat(rng.choice(6, p=[0.19]*5 + [0.05], size=nchunks), nsteps * 16)
     constant = (rng.random() < 0.2)
     if constant:
         which[:] = 0
@@ -169,16 +169,16 @@ def _test_against_loops(rng):
     if (not constant) and (rng.random() < 0.3):
         N_out[rng.integers(nfreq), rng.integers(N_out.shape[1])] = rng.choice([np.nan, np.inf])
 
-    # Prelude blocks do nothing.
+    # Prelude chunks do nothing.
     for _ in range(rng.integers(3)):
         assert all(np.all(np.isnan(w)) for w in stream.launch(spectra[:, which[:16*nsteps]], -1, is_prelude=True))
-        assert (t.nblocks == 0) and not stream.ctx[t.pa_group_sums].any()
+        assert (t.nchunks == 0) and not stream.ctx[t.pa_group_sums].any()
 
     with np.errstate(invalid='ignore'):                                    # inf * 0
-        history = t.map.noise_state(N_out.reshape(nfreq, nblocks * nsteps, 16).mean(axis=2, dtype=np.float64))
+        history = t.map.noise_state(N_out.reshape(nfreq, nchunks * nsteps, 16).mean(axis=2, dtype=np.float64))
 
     (worst, nzero, nchecked) = (0.0, 0, 0)
-    for k in range(nblocks):
+    for k in range(nchunks):
         weights = stream.launch(N_out[:, 16*nsteps*k : 16*nsteps*(k+1)], k)
         got = t.group_sums(stream.ctx).get()
         assert np.allclose(got, history[:, :, nsteps*k : nsteps*(k+1)], rtol=1.0e-5, equal_nan=True)
@@ -213,7 +213,7 @@ def _test_against_loops(rng):
             got = (w**2 * variance[:, None]).transpose(0, 2, 3, 1)[large]
             assert np.allclose(got, good[large][:, None], rtol=0, atol=1.0e-4)
 
-    return (f'{nfreq=}, {len(trees)} trees, {nblocks} blocks of {nsteps} steps{", constant noise" if constant else ""}:'
+    return (f'{nfreq=}, {len(trees)} trees, {nchunks} chunks of {nsteps} steps{", constant noise" if constant else ""}:'
             f' {nchecked} weights to {worst:.2g}, {nzero} of them 0')
 
 
@@ -226,7 +226,7 @@ def _exact_response(t, itree, dc, n, p, t_out, nvbin):
     The squared response is summed over vbins of 32 samples: a cupy array R[F, s] with 0 <= s < nvbin.
 
     If the input is independent noise with variance v[F,s], then the variance of the output is sum(R * v). The output
-    is that of kernel p in the middle of DM cell dc, at the time 't_out', in samples from the start of block 0 (a
+    is that of kernel p in the middle of DM cell dc, at the time 't_out', in samples from the start of chunk 0 (a
     multiple of the tree's downsampling factor). The input goes through the detrender, which fits splines in time and
     in frequency to one window after another, and through the dedisperser. No early triggers.
 
@@ -259,15 +259,15 @@ def _exact_response(t, itree, dc, n, p, t_out, nvbin):
         np.add.at(L, (w.col, t_out // ds - lag[w.row] - i), x * w.data * 2.0**(-r.c[n]/2))
     L = cp.asarray(L)
 
-    # The detrender's output in each block is a symmetric projection of its window.
+    # The detrender's output in each chunk is a symmetric projection of its window.
     psi = cp.asarray(np.linalg.qr(basis_matrix(Nw, Nw // Nh))[0])
     phi = cp.asarray(r.phi_hat)
-    R = cp.zeros((r.nfreq, nvbin * 32 + 2*Nw))                              # starts Nw samples before block 0
+    R = cp.zeros((r.nfreq, nvbin * 32 + 2*Nw))                             # starts Nw samples before chunk 0
     for b in range(nvbin * 32 // Nu):
-        block = L[:, b*Nu//ds : (b+1)*Nu//ds]
-        if block.any():
+        chunk = L[:, b*Nu//ds : (b+1)*Nu//ds]
+        if chunk.any():
             x = cp.zeros((r.nfreq, Nw))
-            x[:, Nh:Nh+Nu] = cp.repeat(block, ds, axis=1) / ds**0.5
+            x[:, Nh:Nh+Nu] = cp.repeat(chunk, ds, axis=1) / ds**0.5
             x -= (x @ psi) @ psi.T
             x -= phi @ (phi.T @ x)
             R[:, Nw + b*Nu - Nh : 2*Nw + b*Nu - Nh] += x
@@ -287,7 +287,7 @@ def _test_exact(rng):
                      channel_correlation=None)
     t = stream.weights
 
-    # The output: a random element of the weights array, in one of the last two blocks. A special case is the noise
+    # The output: a random element of the weights array, in one of the last two chunks. A special case is the noise
     # from outside the subband. In a weak subband at the top of the band, it is a large part of the variance, if the
     # kernel is long. Then the time when the pulse crosses the subband matters, and not the time of the output, which
     # is much later.
@@ -299,8 +299,8 @@ def _test_exact(rng):
         (dc, n, p) = (int(rng.integers(10, 40)), int(np.argmin(fhi)), P-1)
     else:
         (dc, n, p) = (int(rng.integers(4 if (itree == 0) else 0, ncells)), int(rng.integers(N)), int(rng.integers(P)))
-    nblocks = -(-int(t.first_step[itree][dc]) // 8) + 2
-    step = int(rng.integers(8 * (nblocks - 2), 8 * nblocks))
+    nchunks = -(-int(t.first_step[itree][dc]) // 8) + 2
+    step = int(rng.integers(8 * (nchunks - 2), 8 * nchunks))
 
     # When does the pulse cross the subband, and how long does it take? In samples.
     (tau, tau_mid) = t.map.lags(itree)
@@ -311,7 +311,7 @@ def _test_exact(rng):
     # N_out: constant until an event near the crossing, in which all channels, or half of them, are masked for 1 to 4
     # seconds. N_out is the product of two running averages, with a time constant of 8 seconds.
     dt = 0.98304e-3
-    nvbin = nblocks * 128
+    nvbin = nchunks * 128
     t_vbin = 32 * np.arange(nvbin)
     t_event = t_cross + rng.uniform(-0.5, 0.5) * t_sweep + rng.uniform(-6.0, 1.0) / dt
     if outside:
@@ -326,7 +326,7 @@ def _test_exact(rng):
     affected = np.repeat(rng.random(nfreq // 32 + 1) < (1 if outside else rng.choice([0.5, 1])), 32)[:nfreq]
     N_out = np.where(affected[:, None], average**2, 1) * v0[:, None]
 
-    for k in range(nblocks):
+    for k in range(nchunks):
         weights = stream.launch(N_out[:, 128*k : 128*(k+1)], k)
         if k == step // 8:
             weight = weights[itree][dc, step % 8, n, p]
@@ -378,13 +378,13 @@ def _test_dedisperser_times(rng, config_name):
     trees = t.map.response.plan.trees
 
     # The burst: 1/32 of the band, and one step of 512 samples. It comes late enough that all sweeps through it start
-    # after block 0. Position in the band, from 0 (highest frequency) to 1. Early triggers only use the upper part of
+    # after chunk 0. Position in the band, from 0 (highest frequency) to 1. Early triggers only use the upper part of
     # the band.
     x0 = rng.uniform(0, 2.0**-max(tree.early_trigger_level for tree in trees) - 1/32)
     (f0, f1) = (int(x0 * 32768), int((x0 + 1/32) * 32768))
     (F0, F1) = np.round(t.map.response.channel_map[[f0, f1]]).astype(int)
     burst_step = int(512 * (x0 + 1/32)) + 4 + int(rng.integers(8))
-    nblocks = (burst_step + int(512 * (1 - x0)) + 4) // 8 + 1
+    nchunks = (burst_step + int(512 * (1 - x0)) + 4) // 8 + 1
 
     # In each tree: 24 DM cells, and the subbands that contain the burst.
     ncells = 24
@@ -399,7 +399,7 @@ def _test_dedisperser_times(rng, config_name):
     excess = [np.zeros((2, ncells, tree.frequency_subbands.N)) for tree in trees]
     (intensity, rfi_mask) = (cp.zeros((1, nfreq, 5120), dtype=cp.float32), cp.zeros((1, 1024, 160), dtype=cp.uint32))
 
-    for k in range(nblocks):
+    for k in range(nchunks):
         N_out = np.ones((nfreq, 160), dtype=np.float32)
         intensity[...] = 0
         if k == burst_step // 8:
@@ -407,7 +407,7 @@ def _test_dedisperser_times(rng, config_name):
             N_out[F0:F1, 16*i:16*(i+1)] += 30
             intensity[0, F0:F1, 512*i:512*(i+1)] = cp.asarray(rng.normal(size=(F1-F0, 512)))
         source.values['N_out'] = N_out
-        (ctx.iblock, ctx.is_prelude) = (k, False)
+        (ctx.ichunk, ctx.is_prelude) = (k, False)
         chain.launch(intensity, rfi_mask, ctx)
 
         for (i, tree) in enumerate(trees):
@@ -494,18 +494,18 @@ def _test_refusals():
     refused(ValueError, 'guard', guard=1)
     refused(ValueError, 'dm_min', dm_min=-1.0)
     refused(ValueError, 'dm_min', dm_min=float('nan'))
-    refused_later(RuntimeError, 'nt_node', nt_node=768)                          # not a divisor of the block
+    refused_later(RuntimeError, 'nt_node', nt_node=768)                          # not a divisor of the chunk
     refused_later(RuntimeError, 'nt_postpadding', nt_node=2048)                  # nor of the postpadding
     refused(RuntimeError, 'nfreq_intervals', nfreq_intervals=0)
     refused(ValueError, 'correlation', channel_correlation=[0.1] * 8)
     _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
 
-    # No transform before it that creates N_out. A block that is left out.
+    # No transform before it that creates N_out. A chunk that is left out.
     refused_later(RuntimeError, 'N_out')
     stream = _Stream(geometry, config, **kwargs)
-    _expect_raise(RuntimeError, stream.weights.group_sums, stream.ctx, match='no block')
+    _expect_raise(RuntimeError, stream.weights.group_sums, stream.ctx, match='no chunk')
     stream.launch(np.ones((2048, 128)), 0)
-    _expect_raise(RuntimeError, stream.launch, np.ones((2048, 128)), 2, match='expected ctx.iblock=1, got 2')
+    _expect_raise(RuntimeError, stream.launch, np.ones((2048, 128)), 2, match='expected ctx.ichunk=1, got 2')
 
 
 ####################################   entry point   ####################################

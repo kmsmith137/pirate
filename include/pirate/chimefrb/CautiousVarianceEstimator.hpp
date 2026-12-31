@@ -32,7 +32,7 @@ struct CautiousVarianceEstimator : public JointFitTransform
     // Known after initialize().
     double var_weight = 0.0;      // rate of the running mean, per vbin: see BonsaiMaskFiller
 
-    PipelineArray<float> pa_state;          // pstate, (nbeams, 2, nfreq): V and its denominator D at the end of the unpadded block
+    PipelineArray<float> pa_state;          // pstate, (nbeams, 2, nfreq): V and its denominator D at the end of the chunk
     PipelineArray<float> pa_V;              // global, (nbeams, nfreq, nt_padded/32)
     PipelineArray<float> pa_squares;        // scratch, (nbeams, nfreq, nt_unpadded/32): the sums of squares
 

@@ -2,9 +2,9 @@
 
 It has four parts:
 
-  1. Random input: random_geometry(), random_mask(), random_weights(), and random_stream(), which draws a stream of blocks.
+  1. Random input: random_geometry(), random_mask(), random_weights(), and random_stream(), which draws a stream of chunks.
   2. ExactFit: one fit in float64, and how far the kernels' result may be from it.
-  3. check_stream(): a transform against its numpy reference, block after block, and step by step.
+  3. check_stream(): a transform against its numpy reference, chunk after chunk, and step by step.
   4. DenseProjection, exact_tolerance(): for the tests of the numpy code itself, in float64.
 
 "Geometry" always means the tuple (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals). In the code, its members are
@@ -59,9 +59,9 @@ def random_geometry(rng, noise=False, large=False):
     kernels' path for the node spacings in production, which are multiples of 128. ``noise``: for a transform that makes
     simulated noise, nt_unpadded is a multiple of 128.
 
-    Large windows reach the parts of the kernels that small ones don't: the kernels split their work into blocks of 512 samples or 256
-    channels, and have loops over 32 mask words. So these windows have 1536 to 2560 samples, 272 to 1040 channels (the last
-    block is never full), and nt_node >= 256."""
+    Large windows reach the parts of the kernels that small ones don't: the kernels split their work into thread blocks of 512 samples or
+    256 channels, and have loops over 32 mask words. So these windows have 1536 to 2560 samples, 272 to 1040 channels (the last
+    thread block is never full), and nt_node >= 256."""
     if large:
         (rf, F) = [(16, 272), (16, 528), (16, 1040), (1, 272), (1, 528)][rng.integers(5)]
         (h, U, P) = [(256, 1024, 256), (256, 1280, 512), (384, 1152, 384), (384, 1536, 384), (512, 1536, 512)][rng.integers(5)]
@@ -99,7 +99,7 @@ def random_mask(rng, kind, nfreq_coarse, nt):
         t0 = int(rng.integers(0, nt))
         good[:, t0:t0 + int(rng.integers(nt // 4, nt // 2))] = False
     elif kind == 'stair':
-        # A diagonal band is masked, a third of the block wide. The solver converges slowly.
+        # A diagonal band is masked, a third of the array wide. The solver converges slowly.
         for c in range(nfreq_coarse):
             t = int(nt * (c + 0.5) / nfreq_coarse)
             good[c, max(0, t - nt // 6):t + nt // 6] = False
@@ -127,7 +127,7 @@ def random_weights(rng, nbeams, nfreq, nvbin):
     return (w * 10.0**rng.uniform(-6, 6)).astype(np.float32)
 
 
-STREAM_NBLOCKS = 3
+STREAM_NCHUNKS = 3
 
 
 def random_baseline(rng, nbeams, nfreq, nt, nt_node, nfreq_intervals):
@@ -139,42 +139,42 @@ def random_baseline(rng, nbeams, nfreq, nt, nt_node, nfreq_intervals):
 
 
 def random_stream(rng, nfits=1, noise=False, large=False, sigma_range=1.0, max_offset=100.0):
-    """A random stream of STREAM_NBLOCKS blocks for check_stream(), as an object. A test can change its members before it is used.
+    """A random stream of STREAM_NCHUNKS chunks for check_stream(), as an object. A test can change its members before it is used.
 
     - ``geometry``: a random_geometry().
-    - ``data``: float64, shape (nbeams, nfreq, nblocks*nt_unpadded + nt_postpadding), the whole stream. White noise, an offset per
+    - ``data``: float64, shape (nbeams, nfreq, nchunks*nt_unpadded + nt_postpadding), the whole stream. White noise, an offset per
       channel, and often splines. All are multiplied by ``sigma``.
     - ``sigma``: the rms of the noise, shape (nbeams, nfreq). Its square is log-uniform over a factor ``sigma_range``.
-    - ``masks``: for every block, bool, shape (nbeams, nfreq_coarse, nt_padded), True = good. Where two blocks overlap (the postpadding of the
-      first), their masks are different, as in a real chain. ``kinds``: the MASK_KINDS of the beams.
-    - ``fail``: bool, shape (nblocks, nbeams, nfits), the joint fits that are treated as failed. All False in most streams.
+    - ``masks``: for every chunk, bool, shape (nbeams, nfreq_coarse, nt_padded), True = good. Where the arrays of two chunks overlap (the
+      postpadding of the first), their masks are different, as in a real chain. ``kinds``: the MASK_KINDS of the beams.
+    - ``fail``: bool, shape (nchunks, nbeams, nfits), the joint fits that are treated as failed. All False in most streams.
     - ``max_iterations``: the solver's limit, 1 or 2 in some streams (so that fits really fail), else 0 (the default).
     - ``seed``, ``beam_ids``, ``t0``: for simulated noise. If t0 = 0, then the first lookback is before the time origin.
 
-    In half of the streams, some beams have a NaN or an infinity at a good sample. It can be in the postpadding of one block, and so also
-    in the next block, and in the lookback of the next one."""
+    In half of the streams, some beams have a NaN or an infinity at a good sample. It can be in the postpadding of one chunk, and so also
+    in the next chunk, and in the lookback of the next one."""
     g = (B, F, C, U, P, h, nf) = random_geometry(rng, noise, large)
-    T = STREAM_NBLOCKS * U + P
+    T = STREAM_NCHUNKS * U + P
     sigma = np.sqrt(np.exp(rng.uniform(0, np.log(sigma_range), size=(B, F))))
 
     data = rng.normal(size=(B, F, T)) + rng.uniform(-1, 1, size=(B, F, 1)) * max_offset**rng.uniform()
     if rng.uniform() < 0.75:
-        # The nodes of the whole stream are those of every block.
+        # The nodes of the whole stream are those of every chunk.
         data += rng.uniform(0, 3) * sum(random_baseline(rng, B, F, T, h, nf))
     data *= sigma[:, :, None]
 
     kinds = [str(x) for x in rng.choice(MASK_KINDS, size=B, p=(LARGE_MASK_PROBS if large else MASK_PROBS))]
-    masks = [np.stack([random_mask(rng, kind, C, U + P) for kind in kinds]) for _ in range(STREAM_NBLOCKS)]
+    masks = [np.stack([random_mask(rng, kind, C, U + P) for kind in kinds]) for _ in range(STREAM_NCHUNKS)]
 
     if rng.uniform() < 0.5:
         for b in np.flatnonzero(rng.uniform(size=B) < 0.4):
-            k = int(rng.integers(STREAM_NBLOCKS))
+            k = int(rng.integers(STREAM_NCHUNKS))
             good = np.argwhere(masks[k][b])
             if len(good) > 0:
                 (c, t) = rng.choice(good)
                 data[b, c * (F//C) + int(rng.integers(F//C)), k*U + t] = rng.choice([np.nan, np.inf, -np.inf])
 
-    fail = (rng.uniform(size=(STREAM_NBLOCKS, B, nfits)) < 0.2) & (rng.uniform() < 0.3)
+    fail = (rng.uniform(size=(STREAM_NCHUNKS, B, nfits)) < 0.2) & (rng.uniform() < 0.3)
     max_iterations = int(rng.integers(1, 3)) if (rng.uniform() < 0.2) else 0
     (seed, beam_id, t0) = random_seed_beam_time(rng)
     (beam_id, t0) = (min(beam_id, 2**32 - B), 0 if (rng.uniform() < 0.15) else t0)
@@ -346,7 +346,7 @@ class ExactFits:
 # 3. A transform against its numpy reference
 #
 # check_stream() runs a random_stream() through the transform with launch_for_test(), which returns the intermediate results that the C++ code
-# names with FitWindow::keep(). Then the reference processes the same blocks. It has the same names: at each of them, it hands its own
+# names with FitWindow::keep(). Then the reference processes the same chunks. It has the same names: at each of them, it hands its own
 # result to the test. The test compares it with the kernels' result, and THE REFERENCE GOES ON WITH THE KERNELS' RESULT. So errors do
 # not pile up, and every step has a tolerance of its own. The lookback is always the reference's own, never the kernels'.
 #
@@ -359,12 +359,12 @@ class ExactFits:
 ROUNDINGS = 8.0
 
 
-class BlockCheck:
-    """The comparison of one block and beam. check_stream() makes these objects, and calls them for every intermediate result.
+class ChunkCheck:
+    """The comparison of one chunk and beam. check_stream() makes these objects, and calls them for every intermediate result.
 
     A test's function compare(c, name, got, want) can use
 
-    - ``where``: a text for error messages;  ``k``, ``b``: block and beam;
+    - ``where``: a text for error messages;  ``k``, ``b``: chunk and beam;
     - ``got``: {name: the kernels' result}, float64, without the beam axis;
     - ``fits``: the ExactFit objects of the joint fits so far;  ``flags``, ``iterations``: the kernels' counters, per joint fit;
     - require() and roundings()."""
@@ -396,7 +396,7 @@ class BlockCheck:
         return got
 
     def check_output(self, w, name, got):
-        """The data after ReferenceFitWindow.write(), on the whole window or on the block.
+        """The data after ReferenceFitWindow.write(), on the whole window or on the chunk and its postpadding.
 
         All transforms write their data with the same formula: scale * (data - fit) at good samples, scale * noise (or 0) at the others."""
         n = got.shape[1]
@@ -418,8 +418,8 @@ class BlockCheck:
             self.require(name, float(err), fit.float32_tolerance() if w.sequential else fit.tolerance(self.flags[i], self.iterations[i]))
 
 
-def _launch_block(rng, s, k, t, source, ctx, arrays):
-    """Block k of the stream s through the transform t. Returns the input and the results, as numpy arrays:
+def _launch_chunk(rng, s, k, t, source, ctx, arrays):
+    """Chunk k of the stream s through the transform t. Returns the input and the results, as numpy arrays:
 
     ``intensity``, the input, with junk at bad samples; ``x`` and ``mask``, what the transform has made of the intensity and the RFI mask;
     ``kept``, a dict with the intermediate results; and ``counts``, a dict with the increase of every counter."""
@@ -445,7 +445,7 @@ def _launch_block(rng, s, k, t, source, ctx, arrays):
 
 
 def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None, own_tolerance=None, measure=None, plan=None):
-    """Runs a random_stream() through the transform t, and compares every block and beam with the numpy reference.
+    """Runs a random_stream() through the transform t, and compares every chunk and beam with the numpy reference.
 
     See the comment above. Besides the results, it checks the counters, the RFI mask, and that nothing else is changed.
 
@@ -456,17 +456,17 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
     make_reference : callable
         make_reference(joint_fit) returns the reference, for one beam. It is called after ``t`` was initialized.
     compare : callable
-        compare(c, name, got, want) checks the results that are not the output of a fit. c is a BlockCheck.
+        compare(c, name, got, want) checks the results that are not the output of a fit. c is a ChunkCheck.
     arrays : dict
-        The globals that ``t`` reads, {name: one array (nbeams, nfreq, number of vbins) per block}.
+        The globals that ``t`` reads, {name: one array (nbeams, nfreq, number of vbins) per chunk}.
     state : tuple or None
         (attribute, name, array): the persistent state of the transform besides its lookback, i.e. the transform's attribute for it (a
         PipelineArray), its name in the reference's ``pstate``, and random values to start with, shape (nbeams, ..).
     own_tolerance : float or None
-        The tolerance for the second reference, relative to the largest 2-norm of the beam's output in a block so far. (Not to that of the same
-        block: if the mask filler's weights W fall to 0, then in float32 they are 0 up to rounding.) None if the reference has no intermediate results.
+        The tolerance for the second reference, relative to the largest 2-norm of the beam's output in a chunk so far. (Not to that of the same
+        chunk: if the mask filler's weights W fall to 0, then in float32 they are 0 up to rounding.) None if the reference has no intermediate results.
     measure : list or None
-        If given, a record per block and beam is appended, and no tolerance is asserted.
+        If given, a record per chunk and beam is appended, and no tolerance is asserted.
     plan : DedispersionPlan or None
         Initializes ``t``. None means CHIME's sample length and band."""
     import cupy as cp
@@ -488,12 +488,12 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
 
     for (k, good) in enumerate(s.masks):
         ctx.t0 = s.t0 + k*U
-        r = _launch_block(rng, s, k, t, source, ctx, arrays)
+        r = _launch_chunk(rng, s, k, t, source, ctx, arrays)
 
         for b in range(B):
             (flags, iterations, failed, limits) = (r.counts[f'{name}_counts'][b] for name in ('flag', 'iteration', 'failed', 'limit'))
             fail = (failed > 0) | s.fail[k, b]
-            where = (f'{type(t).__name__}: block {k}, beam {b} (mask {s.kinds[b]}), geometry={g}, limit={limit}, flags={flags}, iterations={iterations},'
+            where = (f'{type(t).__name__}: chunk {k}, beam {b} (mask {s.kinds[b]}), geometry={g}, limit={limit}, flags={flags}, iterations={iterations},'
                      f' failed={failed}, made to fail={s.fail[k, b]}')
             record = None if (measure is None) else dict(k=k, kind=s.kinds[b], flags=flags, iterations=iterations, failed=failed, fail=fail, forced=s.fail[k, b])
 
@@ -506,7 +506,7 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
 
             # The reference. It calls c for every intermediate result, and for the output.
             exact.fits.clear()
-            c = BlockCheck(where, k, b, got, exact.fits, flags, iterations, compare, record)
+            c = ChunkCheck(where, k, b, got, exact.fits, flags, iterations, compare, record)
             args = dict(u=(None if (t.seed is None) else ref.uniform(s.seed, s.beam_ids[b], ctx.t0)), fail=fail,
                         **{name: a[k][b].astype(np.float64) for (name, a) in arrays.items()})
             had_lookback = bool(pstate[b]['m'].any())
@@ -550,7 +550,7 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
 
 
 def _check_counters(fits, limit, flags, iterations, failed, limits, where):
-    """The counters of one block and beam (one value per joint fit), against the fits in float64."""
+    """The counters of one chunk and beam (one value per joint fit), against the fits in float64."""
     assert len(fits) == len(flags), f'{len(fits)} joint fits, {where}'
     assert (failed <= flags).all() and (limits <= flags).all() and (iterations <= limit).all() and (iterations[limits > 0] == limit).all(), \
         f'counters: limit_counts={limits}, {where}'

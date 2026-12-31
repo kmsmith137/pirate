@@ -1,6 +1,6 @@
 """BonsaiSnrmapWeights: bonsai's running variance estimator as a chimefrb transform.
 
-It computes the peak-finding weights of each block, and the trigger mask, before the block is
+It computes the peak-finding weights of each chunk, and the trigger mask, before the chunk is
 dedispersed.
 
 The test is test_bonsai_snrmap_weights.py.
@@ -24,34 +24,33 @@ class BonsaiSnrmapWeights(PythonTransform):
     :class:`Pipeline`.
 
     For each tree, it predicts the variance of the peak finder's unweighted output from the variance of the
-    dedisperser's input, and compares the predictions with the variances that were measured in the last blocks.
+    dedisperser's input, and compares the predictions with the variances that were measured in the last chunks.
     The median ratio gives the weights, which bring the output to units of its standard deviation. The
     intensity and the RFI mask are not used.
 
     **Globals** (see :class:`PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
 
-    - Reads ``V`` and ``W``, the mask filler's variance and weight per channel, at the end of the block's
-      unpadded part.
+    - Reads ``V`` and ``W``, the mask filler's variance and weight per channel, at the end of the chunk.
     - Reads ``output_variance_{i}``, shape (1, nrows, P), float64, of the PREVIOUS launch: the mean square of the
-      peak finder's unweighted output over the block. It is created by a later transform
+      peak finder's unweighted output over the chunk. It is created by a later transform
       (:class:`ChimeDedisperser`), or by the code that launches the chain.
-    - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the block's peak-finding weights, which
+    - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the chunk's peak-finding weights, which
       :class:`ChimeDedisperser` reads. They are finite and nonnegative.
-    - Creates ``trigger_mask_{i}``, shape (1, ndm_out), uint8: 1 where the weights of the block are not
+    - Creates ``trigger_mask_{i}``, shape (1, ndm_out), uint8: 1 where the weights of the chunk are not
       reliable, so that the row of ``coarse_snr`` should be ignored.
 
-    **Timing.** The launch for block k first finishes block k-1 (:meth:`finish_block`): the measured variance of its
-    output gives the weights for block k. Then it predicts the variance of block k's output, which gives
-    the trigger mask of block k. A row is masked where the predictions have not been stable for at least 5 blocks.
+    **Timing.** The launch for chunk k first finishes chunk k-1 (:meth:`finish_chunk`): the measured variance of its
+    output gives the weights for chunk k. Then it predicts the variance of chunk k's output, which gives
+    the trigger mask of chunk k. A row is masked where the predictions have not been stable for at least 5 chunks.
     So a run has a startup, in which the weights are zero and everything is masked: a DM bin gets its first
-    prediction in the block in which its outputs become steady (up to 36 s in tree 0, 262 s in tree 3 at CHIME's
-    size). The first launch has no block before it, and its weights are 0.
+    prediction in the chunk in which its outputs become steady (up to 36 s in tree 0, 262 s in tree 3 at CHIME's
+    size). The first launch has no chunk before it, and its weights are 0.
 
-    In a prelude block (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.iblock`` must count the
-    blocks 0, 1, 2, ..., since the estimators assume that the dedisperser starts at block 0.
+    In a prelude chunk (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.ichunk`` must count the
+    chunks 0, 1, 2, ..., since the estimators assume that the dedisperser starts at chunk 0.
 
     **It waits for the GPU**, unlike other transforms: most of the work is done on the CPU, which takes a few
-    milliseconds per block. One beam only.
+    milliseconds per chunk. One beam only.
 
     It is built from a :class:`ChimeTreeAdapter`, a :class:`ChimeTransferMatrix`, the variance record (a
     :class:`ChimeVarianceRingbuf`), and one :class:`ChimeVarianceEstimator` per tree, with bonsai's production
@@ -64,16 +63,16 @@ class BonsaiSnrmapWeights(PythonTransform):
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
     - ``nfreq_bins``, ``nbins`` (int) -- frequency bins of the variance record, DM bins per tree.
-    - ``nblocks`` (int) -- blocks so far, the prelude not included.
+    - ``nchunks`` (int) -- chunks so far, the prelude not included.
 
     The rest is only defined after the initialization:
 
     - ``config`` -- the DedispersionConfig.
     - ``ntrees`` (int) -- the number of trees.
     - ``adapter``, ``transfer_matrix``, ``vrb``, ``estimators`` (list) -- the pieces listed above.
-    - ``record`` -- shape (nfreq_bins,), float64: the last block's entry of the variance record
-      (:func:`variance_record`). None before the first block.
-    - ``m`` -- per tree, shape (nbins, N, P), float64: the measured variance of the last FINISHED block, averaged
+    - ``record`` -- shape (nfreq_bins,), float64: the last chunk's entry of the variance record
+      (:func:`variance_record`). None before the first chunk.
+    - ``m`` -- per tree, shape (nbins, N, P), float64: the measured variance of the last FINISHED chunk, averaged
       over DM bins (:meth:`ChimeTransferMatrix.binned_mean_square`). Zero before that. Its prediction and
       the resulting bin weights are ``estimators[i].vhat`` and ``estimators[i].omega``.
 
@@ -98,7 +97,7 @@ class BonsaiSnrmapWeights(PythonTransform):
             raise ValueError(f'BonsaiSnrmapWeights: expected nfreq_bins and nbins to be positive, got {nfreq_bins} and {nbins}')
 
         (self.nfreq_bins, self.nbins, self._nclip0) = (int(nfreq_bins), int(nbins), nclip0)
-        self.nblocks = 0
+        self.nchunks = 0
 
     def initialize_checked(self, ctx):
         config = get_search_config(self)
@@ -114,7 +113,7 @@ class BonsaiSnrmapWeights(PythonTransform):
         self.estimators = [ChimeVarianceEstimator(ctm.T[i], vrb, **ad.estimator_kwargs(i)) for i in range(ad.ntrees)]
         self.record = None
         self.m = [np.zeros(est.omega.shape) for est in self.estimators]
-        self._unfinished = False        # the last block's launch was not followed by finish_block() yet
+        self._unfinished = False        # the last chunk's launch was not followed by finish_chunk() yet
 
         (self.pa_output_variance, self.pa_weights, self.pa_trigger_mask) = ([], [], [])
 
@@ -144,15 +143,15 @@ class BonsaiSnrmapWeights(PythonTransform):
 
         if ctx.is_prelude:
             return
-        if ctx.iblock != self.nblocks:
-            raise RuntimeError(f'BonsaiSnrmapWeights: expected ctx.iblock={self.nblocks}, got {ctx.iblock}: either the code'
-                               f' that launches the chain does not set ctx.iblock, or it has skipped a block')
+        if ctx.ichunk != self.nchunks:
+            raise RuntimeError(f'BonsaiSnrmapWeights: expected ctx.ichunk={self.nchunks}, got {ctx.ichunk}: either the code'
+                               f' that launches the chain does not set ctx.ichunk, or it has skipped a chunk')
 
-        # Block k-1.
-        if self.nblocks > 0:
-            self.finish_block(ctx)
+        # Chunk k-1.
+        if self.nchunks > 0:
+            self.finish_chunk(ctx)
 
-        # Block k. V and W are copied to the CPU, and averaged there.
+        # Chunk k. V and W are copied to the CPU, and averaged there.
         s = self.nt_unpadded // 32 - 1
         (V, W) = cp.stack([ctx[self.pa_V][0, :, s], ctx[self.pa_W][0, :, s]]).get()
         self.record = variance_record(V, W, self.nfreq_bins)
@@ -161,25 +160,25 @@ class BonsaiSnrmapWeights(PythonTransform):
         for (i, est) in enumerate(self.estimators):
             stable = est.predict()
             ctx[self.pa_trigger_mask[i]][0] = cp.asarray(self.adapter.mask_rows(i, est, stable))
-            # The weights are the same in all time cells of the block. One is sent, and the GPU repeats it.
+            # The weights are the same in all time cells of the chunk. One is sent, and the GPU repeats it.
             w = self.adapter.weights(i, est)[:, :, :1]
             if not np.all(np.isfinite(w) & (w >= 0)):
                 raise RuntimeError(f'BonsaiSnrmapWeights: the weights of tree {i} have values that are negative, inf or nan')
             ctx[self.pa_weights[i]][...] = cp.asarray(w)
 
-        self.nblocks += 1
+        self.nchunks += 1
         self._unfinished = True
 
-    def finish_block(self, ctx):
-        """Compares the measured output variance of the last launched block with its prediction.
+    def finish_chunk(self, ctx):
+        """Compares the measured output variance of the last launched chunk with its prediction.
 
-        This gives the block's ``m``, ``omega`` and ``vhat``, and the weights for the next block.
+        This gives the chunk's ``m``, ``omega`` and ``vhat``, and the weights for the next chunk.
 
-        Every launch calls this for the block before. After the last launch of a stream, a driver that stores
-        these numbers calls it once itself, after the block's ``output_variance_{i}`` was written. It must be called
+        Every launch calls this for the chunk before. After the last launch of a stream, a driver that stores
+        these numbers calls it once itself, after the chunk's ``output_variance_{i}`` was written. It must be called
         with the CUDA stream current on which that was done, and waits for this stream."""
         if not self._unfinished:
-            raise RuntimeError('BonsaiSnrmapWeights.finish_block(): there is no launched block that is not finished yet')
+            raise RuntimeError('BonsaiSnrmapWeights.finish_chunk(): there is no launched chunk that is not finished yet')
 
         m = [self.transfer_matrix.binned_mean_square(i, ctx[pa], 1) for (i, pa) in enumerate(self.pa_output_variance)]
         for (i, x) in enumerate(m):

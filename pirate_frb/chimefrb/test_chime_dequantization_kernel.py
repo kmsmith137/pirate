@@ -14,7 +14,7 @@ order-one fraction of the time. The intensity of a missing sample is its decoded
 bitwise comparison checks too.
 
 Both outputs are windows of larger arrays, at random positions, and nothing outside the windows
-may be written: a file is decoded into a quarter of a pipeline block's time axis.
+may be written: a file is decoded into a quarter of a chunk's time axis.
 
 The one way bit-exactness could fail legitimately is a denormal intensity: the GPU build
 uses --use_fast_math, which flushes denormals to zero, and the CPU does not. It takes

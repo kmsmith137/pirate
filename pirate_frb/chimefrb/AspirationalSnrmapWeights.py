@@ -35,7 +35,7 @@ D. The weight is
        n_eff / (number of channels)  =  Y[1]^2 / (Y[2] Y_flat)  <=  min_neff      where Y_flat is Y[1] for v=1
 
 E. q_beta is the share of the noise that survives the detrender. It is small at low DM, for long kernels. It depends on the weights
-   of the detrender's fit, so in the trees that start at DM 0, it is computed in every block, from the averages of (n_good/32) W_F and v_F over the block
+   of the detrender's fit, so in the trees that start at DM 0, it is computed in every chunk, from the averages of (n_good/32) W_F and v_F over the chunk
    (class DetrenderLossTable). In the other trees, it is q_typ, which is q for the noise of an ordinary beam. A lower limit is q_typ/2.
 
 The arrays that only depend on the config (g, rho, U, Y_flat, c, q_typ) are computed in SweepWeightTables.py. Steps C and D are CUDA kernels, in
@@ -102,17 +102,17 @@ class AspirationalSnrmapWeights(PythonTransform):
     **Globals** (see :class:`PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
 
     - Reads ``V`` and ``W``, shape (1, nfreq, (nt_node + nt_padded)/32), float32: the noise variance of the intensity before the
-      detrender, and the detrender's weights, for every 32 samples. They start ``nt_node`` samples BEFORE the block. ``W = 0``
+      detrender, and the detrender's weights, for every 32 samples. They start ``nt_node`` samples BEFORE the chunk. ``W = 0``
       means that the data are not used. Both must be finite, and in units such that ``W^2 V`` is between 1e-18 and 1e15 where
       it isn't 0 (float32 must be able to hold its square).
-    - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the block's peak-finding weights. They are finite
+    - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the chunk's peak-finding weights. They are finite
       and nonnegative.
 
     The RFI mask is read, but not changed. It must be the one that the detrender has used, or cleared after a failed fit.
 
     **The weight is 0** (and the output is not searched)
 
-    - as long as the dispersion sweep reaches back to before block 0. At CHIME's size, this takes up to 33 seconds in the first
+    - as long as the dispersion sweep reaches back to before chunk 0. At CHIME's size, this takes up to 33 seconds in the first
       tree, and 259 seconds in the last one.
     - if the noise comes from too few channels: if the effective number of channels, (sum v)^2 / (sum v^2), is less than ``min_neff``
       times the number of channels of the subband. Then the output is a few channels with RFI or a gain problem, or most of the band is
@@ -120,14 +120,14 @@ class AspirationalSnrmapWeights(PythonTransform):
 
     **What the weights don't know:** RFI that is neither masked nor in ``V``. Then the weights are too large.
 
-    **If the detrender's fit has failed,** then the block is 0, and the detrender has cleared the RFI mask. So the weights are right: this
-    block adds no noise to the sums that contain it.
+    **If the detrender's fit has failed,** then the chunk is 0, and the detrender has cleared the RFI mask. So the weights are right: this
+    chunk adds no noise to the sums that contain it.
 
     **The dedispersion config** must have weights with a time resolution of 512 input samples in every tree. At low DM, the noise that the
     detrender removes changes quickly with DM, so ``wt_dm_downsampling = 16`` is recommended.
 
-    In a prelude block (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.iblock`` must count the blocks 0, 1, 2,
-    ..., since the dedisperser starts at block 0 too. One beam only. It doesn't wait for the GPU.
+    In a prelude chunk (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.ichunk`` must count the chunks 0, 1, 2,
+    ..., since the dedisperser starts at chunk 0 too. One beam only. It doesn't wait for the GPU.
 
     **Start-up time.** The constructor only reads the data file. Constructing the :class:`PipelineContext` takes about 10 seconds at CHIME's size, since the transform computes tables
     that depend on the dedispersion config and the detrender. They are kept for the next AspirationalSnrmapWeights, if it has the
@@ -152,15 +152,15 @@ class AspirationalSnrmapWeights(PythonTransform):
     - ``nt_node``, ``nfreq_intervals`` (int) -- the splines of the detrender, from ``params``.
     - ``min_neff`` (float), ``channel_correlation`` (array), ``typical_noise`` (str) -- the constructor's
       arguments.
-    - ``nblocks`` (int) -- blocks so far, the prelude not included.
+    - ``nchunks`` (int) -- chunks so far, the prelude not included.
 
     The rest is only defined after the initialization:
 
     - ``config`` -- the DedispersionConfig.
     - ``tables`` -- the ``SweepWeightTables``, with its arrays in host memory.
     - ``ntrees`` (int), ``wt_shapes`` (list of tuple) -- number of trees, shapes of the globals ``snrmap_weights_{i}``.
-    - ``q`` (list) -- the share of the noise that survives the detrender, in the last block: a cupy array of shape (ncells, N, P), where
-      ``ncells`` is a divisor of ``ndm_wt``. None before the first block.
+    - ``q`` (list) -- the share of the noise that survives the detrender, in the last chunk: a cupy array of shape (ncells, N, P), where
+      ``ncells`` is a divisor of ``ndm_wt``. None before the first chunk.
     """
 
     def __init__(self, params, *, min_neff, channel_correlation, typical_noise):
@@ -218,7 +218,7 @@ class AspirationalSnrmapWeights(PythonTransform):
         self._detrender = dict(nt_node=nt_node, nfreq_intervals=nfreq_intervals, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding)
         self._typical_noise = read_typical_noise(self.typical_noise)
 
-        self.nblocks = 0
+        self.nchunks = 0
 
 
     _yaml_keys = ('min_neff', 'channel_correlation', 'typical_noise')
@@ -273,7 +273,7 @@ class AspirationalSnrmapWeights(PythonTransform):
         self.pa_W = self.attach_global(ctx, 'W', shape, 'float32')
         self.pa_weights = [self.create_global(ctx, f'snrmap_weights_{i}', shape, 'float32') for (i, shape) in enumerate(self.wt_shapes)]
 
-        # The ring buffers must reach back to the earliest time that launch_sweep_sums() reads. The present block is stored too.
+        # The ring buffers must reach back to the earliest time that launch_sweep_sums() reads. The present chunk is stored too.
         self.pa_rings = {}
         for ring in sorted(set(x.ring for x in self._output_times)):
             lookback = max(t.delay0 + t.ncells * t.ddelay - x.first for (t, x) in zip(trees, self._output_times) if x.ring == ring)
@@ -293,7 +293,7 @@ class AspirationalSnrmapWeights(PythonTransform):
 
 
     def _find_output_times(self, t):
-        """The times, relative to the start of the block, at which the variance of a tree's outputs is computed. 't' is an element of
+        """The times, relative to the start of the chunk, at which the variance of a tree's outputs is computed. 't' is an element of
         SweepWeightTables.trees. Returns a namespace:
 
           ring      which ring buffer is used, a key of NT_STEP
@@ -316,14 +316,14 @@ class AspirationalSnrmapWeights(PythonTransform):
 
         if ctx.is_prelude:
             return
-        if ctx.iblock != self.nblocks:
-            raise RuntimeError(f'AspirationalSnrmapWeights: expected ctx.iblock={self.nblocks}, got {ctx.iblock}: either the code that'
-                               f' launches the chain does not set ctx.iblock, or it has skipped a block')
+        if ctx.ichunk != self.nchunks:
+            raise RuntimeError(f'AspirationalSnrmapWeights: expected ctx.ichunk={self.nchunks}, got {ctx.ichunk}: either the code that'
+                               f' launches the chain does not set ctx.ichunk, or it has skipped a chunk')
 
         # Step A. 'w' is the average of (mask * W) over the 32 samples.
         nvbins = self.nt_unpadded // 32
-        block = slice(self.nt_node // 32, self.nt_node // 32 + nvbins)
-        (V, W) = (ctx[pa][0, :, block] for pa in (self.pa_V, self.pa_W))
+        chunk = slice(self.nt_node // 32, self.nt_node // 32 + nvbins)
+        (V, W) = (ctx[pa][0, :, chunk] for pa in (self.pa_V, self.pa_W))
         good = cp.bitwise_count(rfi_mask[0, :, None, :nvbins]).astype(cp.float32) / 32
         w = (W.reshape(self.nfreq_coarse, -1, nvbins) * good).reshape(self.nfreq, nvbins)
         v = w * W * V
@@ -335,7 +335,7 @@ class AspirationalSnrmapWeights(PythonTransform):
         ring_pos = {}
         for (ring, pa) in self.pa_rings.items():
             n = self.nt_unpadded // NT_STEP[ring]
-            ring_pos[ring] = (self.nblocks * n) % pa.shape[-1]
+            ring_pos[ring] = (self.nchunks * n) % pa.shape[-1]
             ctx[pa][0, :, :, :, ring_pos[ring]:ring_pos[ring]+n] = C.reshape(C.shape[:3] + (n, -1)).mean(axis=4)
 
         # Step E, the part that is the same for all trees.
@@ -357,7 +357,7 @@ class AspirationalSnrmapWeights(PythonTransform):
                               nring_new=self.nt_unpadded // NT_STEP[x.ring], tout0=x.first, dtout=x.grid, delay0=t.delay0, ddelay=t.ddelay,
                               ngroups=t.ngroups, nsegments=t.nsegments, n_to_flo=t.n_to_flo, n_to_fhi=t.n_to_fhi, stream_ptr=stream_ptr)
             launch_sweep_weights(ctx[self.pa_weights[i]][0], sums, g.U, g.Y_flat, cp.ascontiguousarray(g.c * q), g.first_cell,
-                                 icell=self.nblocks * (self.nt_unpadded // NT_CELL), ntout_step=x.per_cell, min_neff=self.min_neff,
+                                 icell=self.nchunks * (self.nt_unpadded // NT_CELL), ntout_step=x.per_cell, min_neff=self.min_neff,
                                  stream_ptr=stream_ptr)
 
-        self.nblocks += 1
+        self.nchunks += 1

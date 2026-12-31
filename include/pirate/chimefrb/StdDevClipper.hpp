@@ -40,8 +40,8 @@ namespace chimefrb {
 //     clips none, and this class and the old code round differently. Real data cannot
 //     produce it (it needs bit-identical variances); it is documented rather than fixed.
 //
-//   - THE WINDOW: the statistics cover the whole block, all nt_padded samples, as for every
-//     GpuClipperBase; see "THE WINDOW" in ClipperBase.hpp. ReferenceStdDevClipper
+//   - THE WINDOW: the statistics cover all nt_padded samples, the chunk and its postpadding, as for
+//     every GpuClipperBase; see "THE WINDOW" in ClipperBase.hpp. ReferenceStdDevClipper
 //     implements nt_padded = N*nt_window.
 //
 // ClipperAxis::NONE is not supported: the old code does not implement it, and the chain does not

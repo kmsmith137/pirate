@@ -373,21 +373,21 @@ FileSelection.__doc__ = """The files chosen by :func:`select_files`.
 """
 
 
-def select_files(acqdir, max_blocks=None, files_per_chunk=4, nthreads=16):
+def select_files(acqdir, max_chunks=None, files_per_chunk=4, nthreads=16):
     """The files of one beam's acqdir that a search runs on.
 
     Both pipelines that search CHIME's saved data choose their files with this function: the
     old one (``misc/chimefrb/02-run-oldpipe.py``) and pirate's
-    (:class:`ChimeOfflineDedisperser`, ``pirate_frb cfrb run_acq``). So block k of
-    one's run is block k of the other's, by construction. (With a pipeline
-    that has postpadding, pirate does not process the last selected block, which has no data after
-    it, so its run is one block shorter.) The rule:
+    (:class:`ChimeOfflineDedisperser`, ``pirate_frb cfrb run_acq``). So chunk k of
+    one's run is chunk k of the other's, by construction. (With a pipeline
+    that has postpadding, pirate does not process the last selected chunk, which has no data after
+    it, so its run is one chunk shorter.) The rule:
 
     - the largest valid subacquisition (:func:`check_acq`), since an acqdir is not
       necessarily one acquisition;
-    - trimmed at either end to whole blocks of ``files_per_chunk`` files, aligned the way the
+    - trimmed at either end to whole chunks of ``files_per_chunk`` files, aligned the way the
       CHIME L1 server aligned its 4096-sample chunks (``ifile % files_per_chunk == 0``);
-    - then, with ``max_blocks``, only the first ``max_blocks`` blocks.
+    - then, with ``max_chunks``, only the first ``max_chunks`` chunks.
 
     Prints nothing: what was left out, and why, is in the result.
 
@@ -395,10 +395,10 @@ def select_files(acqdir, max_blocks=None, files_per_chunk=4, nthreads=16):
     ----------
     acqdir : str
         A directory of ``chunk_NNNNNNNN.msg`` files.
-    max_blocks : int or None, optional
-        Keep at most this many blocks (None or 0: all).
+    max_chunks : int or None, optional
+        Keep at most this many chunks (None or 0: all).
     files_per_chunk : int, optional
-        Files per block: 4 for CHIME's 1024-sample files and 4096-sample blocks.
+        Files per chunk: 4 for CHIME's 1024-sample files and 4096-sample chunks.
     nthreads : int, optional
         Threads for :func:`check_acq`'s metadata scan.
 
@@ -410,9 +410,9 @@ def select_files(acqdir, max_blocks=None, files_per_chunk=4, nthreads=16):
     Raises
     ------
     ValueError
-        If the acqdir has no readable files, or no complete block.
+        If the acqdir has no readable files, or no complete chunk.
     """
-    from .reproduce_rfimask import trim_to_blocks
+    from .reproduce_rfimask import trim_to_chunks
 
     acqdir = os.path.abspath(acqdir)
     (report, entries, subacqs) = check_acq(acqdir, nthreads=nthreads)
@@ -433,14 +433,14 @@ def select_files(acqdir, max_blocks=None, files_per_chunk=4, nthreads=16):
     drop([e.name for e in entries if e.ifile < sub.first], 'before the largest valid subacquisition')
     drop([e.name for e in entries if e.ifile > sub.last], 'after the largest valid subacquisition')
 
-    kept = trim_to_blocks(pairs, files_per_chunk, quiet=True)
+    kept = trim_to_chunks(pairs, files_per_chunk, quiet=True)
     k0 = pairs.index(kept[0])
-    drop([n for (n, _) in pairs[:k0]], f'at the start, to align the blocks (ifile % {files_per_chunk} == 0)')
-    drop([n for (n, _) in pairs[k0 + len(kept):]], 'at the end, to complete a block')
+    drop([n for (n, _) in pairs[:k0]], f'at the start, to align the chunks (ifile % {files_per_chunk} == 0)')
+    drop([n for (n, _) in pairs[k0 + len(kept):]], 'at the end, to complete a chunk')
 
-    if max_blocks and (len(kept) > files_per_chunk * max_blocks):
-        drop([n for (n, _) in kept[files_per_chunk * max_blocks:]], f'beyond max_blocks={max_blocks}')
-        kept = kept[:files_per_chunk * max_blocks]
+    if max_chunks and (len(kept) > files_per_chunk * max_chunks):
+        drop([n for (n, _) in kept[files_per_chunk * max_chunks:]], f'beyond max_chunks={max_chunks}')
+        kept = kept[:files_per_chunk * max_chunks]
 
     paths = [os.path.join(acqdir, n) for (n, _) in kept]
     return FileSelection(paths, dropped, None if is_valid else report)

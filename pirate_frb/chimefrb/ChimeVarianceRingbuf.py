@@ -36,10 +36,10 @@ def variance_record(V, W, nfreq_bins):
     Parameters
     ----------
     V, W : numpy.ndarray or cupy.ndarray
-        Shape ``(nfreq,)``: the values at the end of the chunk, i.e. of the last vbin (32 samples) of the
-        block's unpadded part (see the globals ``V`` and ``W`` of :class:`BonsaiMaskFiller`). Cupy arrays
-        are reduced on the GPU, and only the result is copied (which synchronizes). numpy and cupy sum in
-        different orders, so they agree only to float64 roundoff.
+        Shape ``(nfreq,)``: the values at the end of the chunk, i.e. of its last vbin (32 samples).
+        See the globals ``V`` and ``W`` of :class:`BonsaiMaskFiller`. Cupy arrays are reduced on the GPU,
+        and only the result is copied (which synchronizes). numpy and cupy sum in different orders, so
+        they agree only to float64 roundoff.
     nfreq_bins : int
         Number of frequency bins, ``1 <= nfreq_bins <= nfreq``.
 
@@ -122,7 +122,7 @@ class ChimeVarianceRingbuf:
             Frequency bins. The default is CHIME's 16.
         nt_chunk : int, optional
             Data samples per entry. The default is the old pipeline's, one entry per
-            4096-sample block.
+            4096-sample chunk.
         max_delay : float, optional
             The longest sweep, in data samples, from which the capacity is computed by
             bonsai's rule (above).

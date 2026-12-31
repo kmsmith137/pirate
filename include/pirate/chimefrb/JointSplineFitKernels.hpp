@@ -54,7 +54,7 @@ __host__ __device__ inline bool jd_fit_has_failed(const JdCgState &s, int flag, 
 //   NIT = time intervals of the window (NTW/HT), NN = NIT+1 time nodes, PT = 2*NN time coefficients,
 //   TPI = HT/16 weight samples per interval, NROW = row-layout stride 'nrs' (a "row" is a group of
 //   16 consecutive channels together with one frequency interval; see JointSplineFitKernels.cu).
-//   Window sample t is block sample t - HT; samples t < HT are the lookback.
+//   Window sample t is sample t - HT of the transform's arrays (nt_padded samples); samples t < HT are the lookback.
 struct JdArgs
 {
     int nbeams, nfreq, nfreq_coarse, nif;
@@ -74,7 +74,7 @@ struct JdArgs
     float *intensity;         // (B, F, nt_padded)
     uint *rfi_mask;           // (B, FR, nt_padded/32)
 
-    // The transform's pstate: the raw lookback, i.e. the input at the HT samples before the next block.
+    // The transform's pstate: the raw lookback, i.e. the input at the HT samples before the next chunk.
     float *saved_look;        // (B, F, HT): intensity
     uint *saved_mask;         // (B, FR, HT/32): mask
 
@@ -130,7 +130,7 @@ struct JdArgs
 // jd_launch_swap_lookback() is the first one in a launch. Then for every fit: prologue, setup, factor, pass1, solve_init,
 // the iterations, solve_final, and the failure test if the fit is iterative. Then the output.
 
-void jd_launch_swap_lookback(const JdArgs &a, cudaStream_t stream);        // the window's mask, then the lookback: pstate -> look, block -> pstate
+void jd_launch_swap_lookback(const JdArgs &a, cudaStream_t stream);        // the window's mask, then the lookback: pstate -> look, chunk -> pstate
 void jd_launch_prologue(const JdArgs &a, cudaStream_t stream);             // zeroes the targets of atomics
 void jd_launch_setup(const JdArgs &a, int rf, cudaStream_t stream);        // alive, rows, packing, Gram matrices
 void jd_launch_factor(const JdArgs &a, cudaStream_t stream);               // both factorizations
@@ -146,8 +146,8 @@ void jd_launch_failure_test(const JdArgs &a, int fit, cudaStream_t stream);
 void jd_launch_write(const JdArgs &a, int rf, const float *scale, const float *fill_variance, bool lookback, cudaStream_t stream);
 void jd_launch_sum_squares(const JdArgs &a, int rf, float *squares, cudaStream_t stream);
 
-// Clears a failed beam's mask in pstate, and with 'block' also in rfi_mask.
-void jd_launch_clear_failed(const JdArgs &a, bool block, cudaStream_t stream);
+// Clears a failed beam's mask in pstate, and with 'with_rfi_mask' also in rfi_mask (the chunk and its postpadding).
+void jd_launch_clear_failed(const JdArgs &a, bool with_rfi_mask, cudaStream_t stream);
 
 
 }}  // namespace pirate::chimefrb

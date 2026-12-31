@@ -31,15 +31,15 @@ static constexpr long sweep_weights_nterms = 3;
 // The band is divided into groups of channels, with equal steps of dispersion delay. ring[m,a,j,:] is the noise of group j
 // (j=0 is the highest frequency) in consecutive time steps of 'nt_step' samples. A tree uses the first 'ngroups' groups. For
 // the i-th delay, D = delay0 + i*ddelay samples from the top to the bottom of the tree's band, and the k-th output
-// time, tout = tout0 + k*dtout (relative to the start of the present block):
+// time, tout = tout0 + k*dtout (relative to the start of the present chunk):
 //
 //   sums[m,a,i,k,n]  =  sum_j  ring[m, a, j, time step that contains  tout - D * (1 - (j+0.5)/ngroups)]
 //
-// where j runs over the groups in subband n. Within a time step, the noise is constant. After the present block, its last time step
+// where j runs over the groups in subband n. Within a time step, the noise is constant. After the present chunk, its last time step
 // is used. The time steps before the start of the stream must be zero in the ring buffer.
 //
-//   ring_pos    position in the ring buffer of the first time step of the present block
-//   nring_new   number of time steps per block. 'nring' and 'ring_pos' are multiples of it
+//   ring_pos    position in the ring buffer of the first time step of the present chunk
+//   nring_new   number of time steps per chunk. 'nring' and 'ring_pos' are multiples of it
 //   n_to_flo, n_to_fhi   shape (N,), on the host: if the tree's band is divided into 'nsegments' equal segments, then subband n has
 //                        the segments n_to_flo[n], ..., n_to_fhi[n]-1
 //

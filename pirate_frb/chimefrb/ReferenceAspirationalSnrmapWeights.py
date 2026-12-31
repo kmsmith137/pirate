@@ -15,8 +15,8 @@ class ReferenceAspirationalSnrmapWeights:
     The formulas, with the same names and the same steps A to E, are at the top of AspirationalSnrmapWeights.py. Usage::
 
         ref = ReferenceAspirationalSnrmapWeights(tables, nt_unpadded, min_neff)
-        ref.apply(good, V, W)                          # one block after another
-        (w, neff) = ref.weight(itree, dc, tc, n, p)    # an element of the last block's weights array [dc, tc, n, p]
+        ref.apply(good, V, W)                          # one chunk after another
+        (w, neff) = ref.weight(itree, dc, tc, n, p)    # an element of the last chunk's weights array [dc, tc, n, p]
 
     ``tables`` is a :class:`~pirate_frb.chimefrb.SweepWeightTables.SweepWeightTables`. The arrays of the config (g, rho, U, ...) are taken
     from there, and tested separately.
@@ -32,7 +32,7 @@ class ReferenceAspirationalSnrmapWeights:
 
 
     def apply(self, good, V, W):
-        """Steps A, B and E for one block.
+        """Steps A, B and E for one chunk.
 
         'good' has the number of good samples (0 to 32) in each channel and 32 samples. All arrays have shape (nfreq, nt_unpadded/32)."""
 
@@ -62,13 +62,13 @@ class ReferenceAspirationalSnrmapWeights:
         groups_per_segment = t.ngroups // t.nsegments
         j = np.arange(t.n_to_flo[n] * groups_per_segment, t.n_to_fhi[n] * groups_per_segment)
         s = np.floor((tout - t.kernel_delay - delay * (1 - (j + 0.5) / t.ngroups)) / step).astype(int)
-        s = np.minimum(s, C.shape[3] - 1)                            # after the block: the last time step
+        s = np.minimum(s, C.shape[3] - 1)                            # after the chunk: the last time step
         good = (s >= 0)                                              # before the stream: no noise
         return np.sum(C[m-1, a, j[good], s[good]])
 
 
     def variance(self, itree, d, tc, n, p, m=1):
-        """Y[m]_beta of step C. 'd' is a DM cell of SweepWeightTables.trees, and 'tc' a time cell of the last block."""
+        """Y[m]_beta of step C. 'd' is a DM cell of SweepWeightTables.trees, and 'tc' a time cell of the last chunk."""
 
         t = self.tables.trees[itree]
         (step, grid) = (32, 32) if (t.gamma == 0) else (128, 64)

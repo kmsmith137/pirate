@@ -9,12 +9,12 @@ older names.
 
 ## How the files fit together
 
-A pipeline is a list of steps ("transforms") that process the data on the GPU, one block of 4 seconds after another. Three
+A pipeline is a list of steps ("transforms") that process the data on the GPU, one chunk of 4 seconds after another. Three
 yaml files describe it:
 
 | kind | what it has | files |
 |---|---|---|
-| **pipeline file** | the list of transforms, the length of a block, the splines of the detrender, the random seed | `pipeline_*.yml` |
+| **pipeline file** | the list of transforms, the length of a chunk, the splines of the detrender, the random seed | `pipeline_*.yml` |
 | **rfi file** | the RFI removal: a long list of clippers, kept in a file of its own | `rfi_*.yml` |
 | **dedispersion file** | the dedisperser's configuration: trees, frequency subbands, sample length | `dedisperser_*.yml` |
 
@@ -29,6 +29,10 @@ pipeline file                          rfi file
   weights                <-----------  dedispersion file (--dedispersion)
   ChimeDedisperser       <-----------
 ```
+
+A **chunk** is the pipeline's unit of time: `nt_unpadded` new samples, which must be the same number as `time_samples_per_chunk` in the
+dedispersion file (4096 samples, or 4 data files). The transforms also see the `nt_postpadding` samples after the chunk, as
+context. This "postpadding" is not a part of the chunk: it comes again at the start of the next one.
 
 To search a directory of data files:
 
@@ -50,7 +54,7 @@ docstring of `Pipeline`.
 **Which one should I use?** There are three kinds of pipelines. They differ in how they find the weights that turn the dedispersed data
 into signal-to-noise ratios:
 
-- **fake-bonsai** measures the variance of the output, in the last few blocks. ("Bonsai" is the CHIME search code of 2018, and this is its
+- **fake-bonsai** measures the variance of the output, in the last few chunks. ("Bonsai" is the CHIME search code of 2018, and this is its
   method.) Use `pipeline_fake_bonsai.yml`, with `dedisperser_nosb.yml` (no frequency subbands) or `dedisperser_sb.yml` (with subbands).
   The two others of this kind are for comparisons.
 - **cautious** predicts it from the noise of the channels, which it brings to values of its own choice. It also works with
@@ -155,7 +159,7 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 
 | entry | parameter | where the value comes from |
 |---|---|---|
-| root | `nt_unpadded: 4096` | the block of the old search: its clippers work on 4096 samples |
+| root | `nt_unpadded: 4096` | the chunk of the old search: its clippers work on 4096 samples |
 | | `nt_postpadding: 1024` | see "What must be changed together" |
 | | `detrender_nt_node: 512`, `detrender_nfreq_intervals: 6` | the splines of the `MaskFillingJointDetrender` and of the `JointDetrender` in the rfi file. See `rfi_21_03_07_nested_box.yml` for the reasons |
 | | `seed: 137` | arbitrary, but not 0. It selects the noise that replaces masked samples |
@@ -166,9 +170,9 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 | | `normalized_mean_square: false` | see below |
 
 `normalized_mean_square` is a check of the peak finder's weights: the measured variance of the output divided by the predicted one,
-which is 1 if the weights are right. It is made for weights that change within a block. Those of `BonsaiSnrmapWeights` don't, and
+which is 1 if the weights are right. It is made for weights that change within a chunk. Those of `BonsaiSnrmapWeights` don't, and
 `run_acq` then computes the same numbers from the output variance (`nmsq_tree<i>.npy` in the run directory). `true` costs time (5 ms per
-block with `dedisperser_sb.yml`), and changes nothing else.
+chunk with `dedisperser_sb.yml`), and changes nothing else.
 
 A trap: `variance_timescale` is not an averaging time of 200 seconds. Bonsai converts it, with the sample length dt, to
 200^(2/3) * dt^(1/3) = 3.4 seconds, and so does pirate.
@@ -239,7 +243,7 @@ following places.
 | | `dm_min: 13.0` | at lower DMs, the prediction is inaccurate, and most of what is found is RFI |
 | | `channel_correlation` | measured in one beam. A property of CHIME's channelizer: neighboring coarse channels overlap |
 | `ChimeDedisperser` | `output_variance: false` | only `BonsaiSnrmapWeights` needs it |
-| | `normalized_mean_square: true` | for the check in the run directory. `false` saves 5 to 11 ms per block |
+| | `normalized_mean_square: true` | for the check in the run directory. `false` saves 5 to 11 ms per chunk |
 
 ### `pipeline_aspirational.yml`
 
@@ -324,8 +328,8 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
   telescope, make a new file with another name.
 - **`nt_postpadding`** must be a multiple of the 1024 samples in a data file, and at most `nt_unpadded`. With a joint detrender, in the
   pipeline file OR in the rfi file, it must also be a multiple of `detrender_nt_node`, and not 0.
-- **`nt_unpadded`** must be `time_samples_per_chunk` of the dedispersion file (this is checked). It is also the block that each clipper works
-  on, so another value changes the RFI removal.
+- **`nt_unpadded`** must be `time_samples_per_chunk` of the dedispersion file (this is checked). Each clipper works on one chunk (and its
+  postpadding), so another value changes the RFI removal.
 - **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
 - **`detrender_nt_node` and `detrender_nfreq_intervals`** are given once, at the root of the pipeline file, and all transforms get them,
   also the detrender in the rfi file. So another value changes the RFI removal too.
@@ -353,7 +357,7 @@ OMP_NUM_THREADS=8 pirate_frb test --cfrb -n 1         # about a minute, needs a 
 ```
 
 This builds every pipeline here with every dedispersion file. Some combinations must be refused: `BonsaiSnrmapWeights` with early triggers,
-`CautiousSnrmapWeights` with `dedisperser_sb2_et_wt16.yml`, and `AspirationalSnrmapWeights` with the two files without early triggers. The test also reads every rfi file, for blocks of 4096 samples and a postpadding of 1024. New
+`CautiousSnrmapWeights` with `dedisperser_sb2_et_wt16.yml`, and `AspirationalSnrmapWeights` with the two files without early triggers. The test also reads every rfi file, for chunks of 4096 samples and a postpadding of 1024. New
 files are included without further changes. The test finds wrong or missing parameters, and what the list above says is checked. It
 doesn't search any data. For that:
 

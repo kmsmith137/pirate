@@ -312,8 +312,8 @@ def read_saved_masks(acqdir, pairs, sub):
         nrfifreq_expected = sub['nfreq_out'] if sub['nfreq_out'] else nfreq // sub['Df']
 
         if arr[MSG_BINNING] != 1:
-            die('%s: binning=%d.  This file was time-downsampled by the L1 ring buffer, so its mask\n'
-                '       was combined from other files rather than computed by the RFI chain.' % (path, arr[MSG_BINNING]))
+            die('%s: binning=%d.  The data in this file were time-downsampled in the L1 ring buffer, so the mask\n'
+                '       was combined from the masks of shorter time ranges, not computed by the RFI chain.' % (path, arr[MSG_BINNING]))
         if h['nrfifreq'] == 0 or not arr[MSG_HAS_RFI_MASK]:
             die('%s: no RFI mask saved (nrfifreq=%d, has_rfi_mask=%s).  The L1 server that wrote this\n'
                 '       acquisition was not saving masks (nrfifreq: 0 in its config).' % (path, h['nrfifreq'], arr[MSG_HAS_RFI_MASK]))
@@ -321,7 +321,7 @@ def read_saved_masks(acqdir, pairs, sub):
             die("%s: the saved mask has %d channels, but the chain's sub-pipeline runs at %d channels"
                 % (path, h['nrfifreq'], nrfifreq_expected))
         if arr[MSG_FPGA_BEGIN] != ifile * NT * h['fpga_counts_per_sample']:
-            die('%s: fpga_begin=%d does not match the ifile in the filename (expected %d)'
+            die('%s: fpga_begin=%d does not match the number in the filename (expected %d)'
                 % (path, arr[MSG_FPGA_BEGIN], ifile * NT * h['fpga_counts_per_sample']))
         if header is None:
             header = h

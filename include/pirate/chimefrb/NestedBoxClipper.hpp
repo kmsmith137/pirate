@@ -34,8 +34,8 @@ namespace chimefrb {
 //   - Only the RFI mask is modified. It must have the same frequency resolution as the intensity
 //     (nfreq_coarse == nfreq, as for the clippers).
 //
-//   - The statistics cover all nt_padded samples of a block. Boxes don't cross into the
-//     previous block.
+//   - The statistics cover all nt_padded samples, the chunk and its postpadding. Boxes don't
+//     cross into the previous chunk.
 
 struct GpuNestedBoxClipper : public PipelineTransform
 {
@@ -47,7 +47,7 @@ struct GpuNestedBoxClipper : public PipelineTransform
     //   lags     {first, last} time lag, in units of inner[1], with 1 <= first <= last <
     //            outer[1]/inner[1]. If empty, then the mean square of the inner boxes is used.
     //   memory   {time constant in seconds, smallest flagged fraction}. If empty, then the flags of a
-    //            block don't depend on earlier blocks.
+    //            chunk don't depend on earlier chunks.
     //
     // The mask must have the resolution of the intensity (nfreq_coarse == nfreq, checked by initialize()).
     //

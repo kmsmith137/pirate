@@ -76,20 +76,20 @@ class ChimeRunReader:
 
     Constructed from the path of the run directory: ``run = ChimeRunReader(rundir)``.
 
-    The run directory, for a run of ``nchunks`` data blocks (chunks) of ``nt_chunk`` samples:
+    The run directory, for a run of ``nchunks`` data chunks of ``nt_chunk`` samples:
 
     - ``manifest.json`` -- ``format_version`` (the version of this layout,
       ``ChimeRunWriter.FORMAT_VERSION``), what was run (the files; under ``inputs``, ``pipeline_yaml`` and ``dd_config_yaml``: the
       :class:`Pipeline`, whose text is a pipeline file without includes, and the dedispersion config; the seed, prescale, the running estimator's parameters (``estimator``), and the
       prelude), the
-      time reference, the per-tree geometry, and per block of the prelude and the data, the
+      time reference, the per-tree geometry, and per chunk of the prelude and the data, the
       number of mask samples where the RFI chain's mask differs from the one saved in the files
       (in the prelude, both reversed), or None where a file has no saved mask or one at another
       resolution; timings, GPU memory and disk; ``trigger_mask_percentage``
       (:meth:`trigger_mask_percentage` with ``tmin=0``); the RFI chain's ``nt_postpadding``, and
       ``inputs.files_without_postpadding`` (attributes of the same names below); and ``fits``, see :meth:`fits`.
-    - ``files.txt`` -- the data files of the processed blocks, in order. With postpadding
-      (``nt_postpadding`` > 0), the last selected block is not processed, since it has no data
+    - ``files.txt`` -- the data files of the processed chunks, in order. With postpadding
+      (``nt_postpadding`` > 0), the last selected chunk is not processed, since it has no data
       after it (:class:`ChimeOfflineDedisperser`): such a run has one chunk fewer than a run of
       the same files without postpadding. ``compare_runs`` compares two such runs over the
       chunks both have.
@@ -118,7 +118,7 @@ class ChimeRunReader:
     With a :class:`CautiousSnrmapWeights` (``has_group_sums``), whose weights change within a chunk, and are not saved:
 
     - ``v_nout.npy`` -- ``(nchunks, 2, nfreq)`` float32: the noise variance V of every channel, and the variance N_out to which
-      the channel was scaled (the globals ``V`` and ``N_out``, at the last vbin of the block's unpadded part), highest
+      the channel was scaled (the globals ``V`` and ``N_out``, at the last vbin (32 samples) of the chunk), highest
       frequency first.
     - ``group_sums.npy`` -- ``(nchunks, nq, 256, nsteps)`` float32: what the weights are computed from. These are nq (2 or 3)
       sums over each of 256 groups of channels, for every step of 512 samples:
@@ -133,7 +133,7 @@ class ChimeRunReader:
       each chunk (the same at every time of the weight grid). Chunk c's come from the Omega of
       chunk c-1.
     - ``filler.npy`` -- ``(nchunks, 2, nfreq)`` float32: the mask filler's W and V after each
-      chunk (the chain's globals ``W`` and ``V``, at the last vbin of the block's unpadded part),
+      chunk (the chain's globals ``W`` and ``V``, at the last vbin of the chunk),
       highest frequency first, laid out like the old pipeline's ``filler.npy``.
     - ``record.npy`` -- ``(nchunks, nfreq_bins)`` float64: the variance record after each chunk
       (:func:`variance_record`), which the running estimator reads.
@@ -182,10 +182,10 @@ class ChimeRunReader:
       with ``input_freq_descending=True``, as ChimeDedisperser's).
     - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees`` (int), ``dt_sample``, ``t0`` (float).
       ``nchunks`` is the run's, or fewer in a reader made by :meth:`first_chunks`.
-    - ``nt_postpadding`` (int) -- the samples after each block that the RFI chain saw (0 if the
+    - ``nt_postpadding`` (int) -- the samples after each chunk that the RFI chain saw (0 if the
       manifest does not say, as in runs made before postpadding existed).
     - ``files_without_postpadding`` (list of str) -- the names of the selected files that were
-      not processed, since their block had no postpadding ([] if the manifest does not say).
+      not processed, since their chunk had no postpadding ([] if the manifest does not say).
 
     """
 
@@ -606,12 +606,12 @@ class ChimeRunReader:
 
         - ``class_name``, and ``nfreq``, the number of channels that it works on. (With 1024 channels, it is the detrender inside the
           RFI removal.) Older runs don't have the key ``nfreq``;
-        - ``failed_blocks`` -- the chunks in which a fit has failed, so that the transform has treated the chunk as masked. (In older
+        - ``failed_chunks`` -- the chunks in which a fit has failed, so that the transform has treated the chunk as masked. (In older
           runs, the classes GpuJointDetrender and WeightedJointDetrender did something else: see ``show_run``);
-        - ``flagged_blocks`` -- the chunks in which the solver has not converged (not every such fit counts as failed);
+        - ``flagged_chunks`` -- the chunks in which the solver has not converged (not every such fit counts as failed);
         - ``floored_channels`` -- per chunk, the number of channels whose variance is below the lower limit that the fit's
           weights have. None if the transform has no such limit;
-        - ``prelude_failed``, ``prelude_flagged`` -- the numbers of such blocks in the prelude."""
+        - ``prelude_failed``, ``prelude_flagged`` -- the numbers of such chunks in the prelude."""
         return self.manifest.get('fits')
 
     def steady_it0(self, itree):

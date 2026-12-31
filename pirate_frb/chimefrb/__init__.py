@@ -2,7 +2,7 @@
 
 They are combined into pipelines that search CHIME's saved data.
 
-A pipeline is a chain of transforms, launched on one block of data after another:
+A pipeline is a chain of transforms, launched on one chunk of data after another:
 
 - *RFI removal*: GPU ports of the transforms of the old search, and new ones, inside an ``RfiMaskPipeline``.
 - *Detrending*, which also estimates the noise variance of every channel. Some pipelines also fill the RFI mask with noise.
@@ -81,7 +81,7 @@ from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper
 
 # The numpy references of the new detrenders and variance estimators. What those with a joint spline fit share (the splines, the exact
-# fits, and one block of a transform) is in ReferenceJointSplineFit.py, and is not re-exported either.
+# fits, and one chunk of a transform) is in ReferenceJointSplineFit.py, and is not re-exported either.
 from .ReferenceJointDetrender import ReferenceJointDetrender
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
@@ -124,9 +124,9 @@ from .ChimeTreeAdapter import ChimeTreeAdapter
 # pirate_frb.chimefrb.ChimeDedisperser.
 from .ChimeDedisperser import ChimeDedisperser
 
-# The running estimator as a transform, before the dedisperser: it computes a block's weights and trigger mask
-# before the block is dedispersed, and reads the variance that the dedisperser measured in the
-# previous block. The reference does the same outside of a chain, for tests.
+# The running estimator as a transform, before the dedisperser: it computes a chunk's weights and trigger mask
+# before the chunk is dedispersed, and reads the variance that the dedisperser measured in the
+# previous chunk. The reference does the same outside of a chain, for tests.
 from .BonsaiSnrmapWeights import BonsaiSnrmapWeights
 from .ReferenceBonsaiSnrmapWeights import ReferenceBonsaiSnrmapWeights
 

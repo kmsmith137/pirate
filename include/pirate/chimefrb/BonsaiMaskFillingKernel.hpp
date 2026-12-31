@@ -58,7 +58,7 @@ namespace chimefrb {
 //
 // PERFORMANCE. The kernel is limited by global memory bandwidth. On an L40S, it takes 0.9 ms
 // to process one beam at (nfreq, nt) = (16384, 4096), and less if many samples are masked in
-// contiguous runs, as in real data, since their intensity is not read: 0.74 ms on a block of
+// contiguous runs, as in real data, since their intensity is not read: 0.74 ms on an array of
 // CHIME data with 47% of its samples masked. See time_selected().
 //
 // See notes/chimefrb.md for the porting rules this class follows.
@@ -104,13 +104,13 @@ struct BonsaiMaskFillingKernel
     //   stream      CUDA stream. NULL is allowed, but is not the default.
     //
     //   V, W        optional outputs (both, or neither: empty arrays): the history of the state's V and W.
-    //               Shape (nfreq, nvbin), fully contiguous, with nvbin >= nt/32. Element [f,s] is the
+    //               Shape (nfreq, nout), fully contiguous, with nout >= nt/32. Element [f,s] is the
     //               value after vbin s, i.e. the one that this vbin's output was computed
     //               with. For s >= nt/32 it is the final value.
     //
     // The time stride of (out, intensity, rfi_mask) must be 1, but the frequency stride is free
     // (at least the row length, and different for each array), so each can be a column window of a
-    // wider block.
+    // wider array.
 
     void launch(ksgpu::Array<float> &out, ksgpu::Array<float> &state,
                 const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,

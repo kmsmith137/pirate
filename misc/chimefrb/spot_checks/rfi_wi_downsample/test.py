@@ -87,8 +87,8 @@ def make_input(rng):
 
     intensity = rng.normal(100.0, 10.0, size=(NFREQ, NT))
 
-    # About 30% of samples masked at random, plus 16 whole channels and 16 whole time
-    # blocks knocked out, which is what guarantees some fully-masked cells at every
+    # About 30% of samples masked at random, plus 16 whole channels and 16 time
+    # samples knocked out, which is what guarantees some fully-masked cells at every
     # (Df, Dt) in CONFIGS.
     weights = (rng.uniform(size=(NFREQ, NT)) < 0.7).astype(np.float64)
     weights *= rng.uniform(0.5, 1.5, size=(NFREQ, NT))

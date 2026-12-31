@@ -63,7 +63,7 @@ void JointFitTransform::initialize_checked(PipelineContext &ctx)
 }
 
 
-// Throws if the context doesn't say which block it is.
+// Throws if the context doesn't say which chunk it is.
 static FitNoise _noise_from_context(const string &class_name, uint64_t seed, long nbeams, const PipelineContext &ctx)
 {
     BonsaiMaskFiller::check_beam_ids_and_t0(class_name, ctx.beam_ids, ctx.t0);

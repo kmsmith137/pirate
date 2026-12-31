@@ -16,7 +16,7 @@ such: the result does not depend on how the time axis is split into launches, on
 ``warps_per_block``, on the frequency strides of the three arrays (each can be a window of a
 larger one, and nothing outside the window is written), on whether the kernel runs in place,
 on what the intensity holds under the mask, or on whether the optional outputs V and W are wanted. These
-have the state after every vbin. They are compared with the reference's, with the same tolerance.
+have the state after every vbin (32 samples). They are compared with the reference's, with the same tolerance.
 
 WHAT THE COMPARISON WITH THE REFERENCE CANNOT ESTABLISH:
 
@@ -26,7 +26,7 @@ WHAT THE COMPARISON WITH THE REFERENCE CANNOT ESTABLISH:
     statistics (_check_fill_statistics()).
 
 TOLERANCES, for a float32 mask filler (the kernel, or the old code) against the float64
-reference, after N vbins (32 samples each), with EPS = 2^-23::
+reference, after N vbins, with EPS = 2^-23::
 
     V, D:   |error| <= TOL_VD * EPS * (1+N) * |value|
     W:      |error| <= TOL_W * EPS * (1+N) * Wmax,   where Wmax is the largest W so far
@@ -659,7 +659,7 @@ def _check_arguments(cp):
     _expect_raise('t0 < 0', launch(t0=-128))
     _expect_raise('t0 is not a multiple of 128', launch(t0=32))
 
-    # The optional outputs: both or neither, of the same shape (F, nvbin >= nt/32), contiguous, on the GPU.
+    # The optional outputs: both or neither, of the same shape (F, nout), nout >= nt/32, contiguous, on the GPU.
     ns = nt // 32
     launch(V=zeros(F, ns), W=zeros(F, ns))()
     launch(V=zeros(F, ns+5), W=zeros(F, ns+5))()

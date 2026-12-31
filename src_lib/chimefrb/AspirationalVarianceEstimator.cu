@@ -29,8 +29,8 @@ namespace chimefrb {
 //
 // Array lengths in the kernels are in vbins:
 //
-//   nvbin_unpadded = nt_unpadded/32, nvbin_padded = nt_padded/32   the block
-//   nsaved                                                         vbins in pstate, before the block
+//   nvbin_unpadded = nt_unpadded/32, nvbin_padded = nt_padded/32   the chunk, without and with its postpadding
+//   nsaved                                                         vbins in pstate, before the chunk
 //   nout                                                           vbins of V and W
 
 
@@ -75,7 +75,7 @@ ave_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, fl
     // Every lane has read the saved values, which are replaced below.
     __syncwarp();
 
-    // Now S and nu start at the block.
+    // Now S and nu start at the chunk.
     S += nsaved;
     nu += nsaved;
 
@@ -108,7 +108,7 @@ ave_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, fl
             nu[i] = lane_nu;
         }
 
-        // The last vbins of the unpadded block are the saved vbins of the next launch.
+        // The last vbins of the chunk are the saved vbins of the next launch.
         const int j = i - (nvbin_unpadded - nsaved);
         if ((j >= 0) && (j < nsaved)) {
             saved_S[j] = lane_S;
@@ -375,8 +375,8 @@ void AspirationalVarianceEstimator::initialize_checked(PipelineContext &ctx)
         throw runtime_error(ss.str());
     }
     if (32 * nvbin_saved > nt_unpadded) {
-        ss << "the unpadded block is too short: the variance at a sample depends on the data within " << (32 * line_halfwidth)
-           << " samples (0.4/max_drift), and V starts nt_lookback samples before the block. So expected nt_lookback + "
+        ss << "the chunk is too short: the variance at a sample depends on the data within " << (32 * line_halfwidth)
+           << " samples (0.4/max_drift), and V starts nt_lookback samples before the chunk. So expected nt_lookback + "
            << (32 * line_halfwidth) << " <= nt_unpadded, got nt_lookback=" << nt_lookback << ", max_drift=" << max_drift
            << ", nt_unpadded=" << nt_unpadded;
         throw runtime_error(ss.str());

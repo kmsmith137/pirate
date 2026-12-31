@@ -27,9 +27,9 @@ struct JdArgs;    // defined in JointSplineFitKernels.hpp
 //   FitWindow                one launch of a transform: fits, and what is made of them
 //   joint_spline_fit()       the fit of any data, without a transform
 //
-// WHAT IS FITTED. A WINDOW of nt_node + nt_padded samples: the nt_node samples before the block (the "lookback", which the
-// previous launch has saved), then the whole block. Two families of cubic splines with a continuous slope are fitted at once: in time, one
-// spline per channel, with a node every nt_node samples; in frequency, one spline per time sample, with nfreq_intervals
+// WHAT IS FITTED. A WINDOW of nt_node + nt_padded samples: the nt_node samples before the chunk (the "lookback", which the
+// previous launch has saved), then the chunk and its postpadding. Two families of cubic splines with a continuous slope are fitted at
+// once: in time, one spline per channel, with a node every nt_node samples; in frequency, one spline per time sample, with nfreq_intervals
 // equal intervals over the band. It is a least-squares fit with weights (RFI mask) x (weights W). Splines that the good
 // samples hardly constrain (dead channels, long gaps) are left out. notes/detrending.tex has the theory.
 //
@@ -105,7 +105,7 @@ public:
                    long default_max_iterations);
 
     // Two of the constructor's checks, for a transform that doesn't know the number of channels yet: the rules for the splines and the
-    // block length, and the settings. The second function returns the settings with max_iterations = 0 replaced by the default.
+    // chunk length, and the settings. The second function returns the settings with max_iterations = 0 replaced by the default.
     static void check_splines(const std::string &class_name, long nt_unpadded, long nt_postpadding, long nt_node, long nfreq_intervals);
     static JointSplineFitSettings checked_settings(const std::string &class_name, JointSplineFitSettings settings, long default_max_iterations);
 
@@ -162,7 +162,7 @@ struct FitGeometry
 {
     int nbeams, nfreq, nfreq_coarse;
     int nt_node;                 // samples of the lookback
-    int nt_unpadded, nt_padded;  // samples of the block
+    int nt_unpadded, nt_padded;  // samples of the chunk, without and with its postpadding
     int nvbin_look, nvbin_unpadded, nvbin_padded;    // the same three in vbins
     int nvbin_window;            // nvbin_look + nvbin_padded
 };
@@ -174,7 +174,7 @@ struct FitNoise
 {
     uint64_t seed;
     long beam_id;                // of the first beam. The others follow
-    long t0;                     // of the block's first sample. A multiple of 128
+    long t0;                     // of the chunk's first sample. A multiple of 128
 };
 
 
@@ -216,8 +216,8 @@ struct FitOutput
 };
 
 
-// FitWindow: one launch of a transform. It holds the window (the lookback, then the padded block), its mask and the last fit. For example,
-// a detrender with weights W:
+// FitWindow: one launch of a transform. It holds the window (the lookback, then the chunk and its postpadding), its mask and the
+// last fit. For example, a detrender with weights W:
 //
 //     FitWindow w(fit, args);       // args: a FitWindowArgs
 //     w.fit(W);
@@ -230,7 +230,7 @@ struct FitOutput
 // a copy. It starts as the RFI mask.
 //
 // FAILED FITS. If a joint fit fails, then the beam has no good samples in this window: its window mask is cleared. So write() gives
-// 0 or noise, sum_squares() gives 0, a later fit has nothing to do, and a kernel of the transform that reads mask() sees a masked block.
+// 0 or noise, sum_squares() gives 0, a later fit has nothing to do, and a kernel of the transform that reads mask() sees only masked samples.
 // At the end, finish() clears the RFI mask, for the transforms that follow, and the saved lookback, for the next launch.
 // JointSplineFitSettings::failed_residual says what a failure is.
 //
@@ -240,7 +240,7 @@ struct FitOutput
 class FitWindow
 {
 public:
-    // Replaces the saved lookback by the one for the next launch, the last samples of the unpadded block. So this must happen exactly
+    // Replaces the saved lookback by the one for the next launch, the last samples of the chunk. So this must happen exactly
     // once per launch, before the intensity is changed.
     FitWindow(const JointSplineFit &fit, const FitWindowArgs &args);
     ~FitWindow();
@@ -266,7 +266,7 @@ public:
     // A later fit works on these data.
     void write(const FitOutput &out = {});
 
-    // The sum of (data - fit)^2 over the good samples, for every channel and vbin of the unpadded block. The data don't change.
+    // The sum of (data - fit)^2 over the good samples, for every channel and vbin of the chunk. The data don't change.
     //   squares   shape (nbeams, nfreq, nt_unpadded/32)
     void sum_squares(ksgpu::Array<float> &squares);
 
@@ -276,7 +276,7 @@ public:
 
     // For the kernels of the transform.
     const uint *mask() const;        // (nbeams, nfreq_coarse, nvbin_window): the window's mask
-    const float *data() const;       // (nbeams, nfreq, nt_padded): the data of the block
+    const float *data() const;       // (nbeams, nfreq, nt_padded): the data of the chunk and its postpadding
 
     // For timing and tests. They do nothing in a normal launch. (The methods above mark their own stages, with names such as
     // "fit1.solve" and "fit1.write".)
@@ -300,7 +300,7 @@ private:
     int _nfits = 0;                      // fits so far
     int _njoint = 0;                     // joint fits so far
     bool _have_fit = false;              // there is a fit of the present data
-    bool _have_lookback = true;          // the lookback belongs to the same data as the block
+    bool _have_lookback = true;          // the lookback belongs to the same data as the rest of the window
     bool _written = false;
     bool _finished = false;
 

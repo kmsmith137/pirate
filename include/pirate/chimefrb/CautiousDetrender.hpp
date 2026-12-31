@@ -44,13 +44,13 @@ struct CautiousDetrender : public JointFitTransform
     double kappa = 0.0;           // rate of the running averages: 1 - exp(-32 dt_sample / n_out_timescale)
 
     // A counter besides those of JointFitTransform, shape (nbeams,), on the GPU: channels with 0 < V < floor * Vbar at the end of
-    // the unpadded block, summed over launches.
+    // the chunk, summed over launches.
     ksgpu::Array<long> floored_counts;
 
     // Pstate.
     PipelineArray<float> pa_averages;       // (nbeams, 2, nfreq): the running averages of g and g/Nhat
     PipelineArray<float> pa_saved_V;        // (nbeams, nfreq, nt_node/32): V on the lookback
-    PipelineArray<float> pa_saved_scale;    // same, for the factor. It is kept, not computed again: Vbar changes from block to block, but a
+    PipelineArray<float> pa_saved_scale;    // same, for the factor. It is kept, not computed again: Vbar changes from chunk to chunk, but a
                                             // sample must get the same factor in both launches that contain it
 
     // Globals.

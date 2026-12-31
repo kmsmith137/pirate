@@ -10,7 +10,7 @@ RfiMaskPipeline, whose transforms work on the caller's mask, at the resolution o
 expected bytes come from numpy's packbits(), not from utils.pack_rfi_mask().
 
 Half of the draws have a postpadding (nt_postpadding > 0, see PipelineTransform): the toys then act on
-all nt_padded samples, and the extractor must copy the unpadded part of the mask only.
+all nt_padded samples, and the extractor must copy the mask of the chunk only.
 """
 
 import numpy as np

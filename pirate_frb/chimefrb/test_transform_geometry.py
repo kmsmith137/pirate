@@ -6,8 +6,8 @@ The geometry is ``nt_unpadded``, ``nt_postpadding``, and
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
 1. (U, P) AGAINST (U+P, 0), every iteration. Every leaf transform except RfiMaskExtractor
-   (which copies the unpadded part, see test_rfi_mask_extractor) treats all nt_padded samples of a
-   block alike, and so do the two containers. So the same transform built at (U, P) and at
+   (which copies only the chunk, see test_rfi_mask_extractor) treats all nt_padded samples
+   alike, and so do the two containers. So the same transform built at (U, P) and at
    (U+P, 0) is the same computation on the same arrays, and the outputs must agree bit for
    bit. This is bitwise BY CONSTRUCTION: one build, one process, the same kernels at the same
    nt_padded. What it catches is code that sizes something by nt_unpadded where nt_padded is
@@ -49,7 +49,7 @@ def random_geometry(rng):
     These are beams, channels of the intensity and of the mask, and a time geometry. nt_padded = U + P is
     a multiple of 64, so that the polynomial detrender's nt_window (a multiple of 64) can divide it, and
     C is a multiple of 32, so that a clipper can run at nfreq = C, inside an RfiMaskPipeline whose
-    intensity has F = r*C channels. U < P is drawn too: the postpadding can be longer than the block."""
+    intensity has F = r*C channels. U < P is drawn too: the postpadding can be longer than the chunk."""
     B = int(rng.integers(1, 3))
     C = int(rng.choice([32, 64]))
     F = C * int(rng.choice([2, 3, 4]))
@@ -196,7 +196,7 @@ def _check_keyword_construction(rng):
     contexts = [PipelineContext(chain=t, plan=plan) for t in made]
     for t in made:
         assert geometry(t) == want, f'{type(t).__name__} built by keyword: geometry {geometry(t)}, want {want}'
-    assert all(ctx.pstate_nbytes == 0 for ctx in contexts), 'every transform here keeps no state between blocks'
+    assert all(ctx.pstate_nbytes == 0 for ctx in contexts), 'every transform here keeps no state between chunks'
     assert made[5].nt_window == 64
 
 
@@ -240,7 +240,7 @@ def _check_constructor_args():
 
     _expect_raise(TypeError, PipelineTransformParams, nt_unpadded=64)                # no default for nt_postpadding
     _expect_raise(TypeError, PipelineTransformParams, 64, 0)                         # keywords only
-    # The polynomial detrender's nt_window must divide the padded block.
+    # The polynomial detrender's nt_window must divide nt_padded.
     _expect_raise(RuntimeError, GpuPolynomialDetrender, make_params(128, 64), 2, 0.01, 128)
 
 

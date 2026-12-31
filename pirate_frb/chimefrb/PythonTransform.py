@@ -16,10 +16,11 @@ from .cpp_transforms import PipelineTransform
 class PythonTransform(PipelineTransform):
     """Base class of a chimefrb transform written in python.
 
-    A transform processes one (nbeams, nfreq, nt_padded) block of intensity and its RFI mask, in
-    place, on the GPU, and is anything a :class:`Pipeline` or :class:`RfiMaskPipeline` can run.
-    The block's time axis is ``nt_unpadded`` samples followed by ``nt_postpadding`` samples of
-    the data after them, which the chain sees as context (see :class:`PipelineTransform`). To write one::
+    A transform processes one chunk of data after another, in place, on the GPU: an intensity array of
+    shape (nbeams, nfreq, nt_padded), and its RFI mask. It is anything a :class:`Pipeline` or
+    :class:`RfiMaskPipeline` can run. The arrays' time axis has the ``nt_unpadded`` samples of the chunk, followed by
+    ``nt_postpadding`` samples of the data after it, which the chain sees as context (see
+    :class:`PipelineTransform`). To write one::
 
         class MyTransform(PythonTransform):
             def __init__(self, params, tau):
@@ -46,7 +47,7 @@ class PythonTransform(PipelineTransform):
     :class:`ExamplePythonTransform` is a complete example, without arrays of its own, in fifty lines.
 
     **Parameters.** The first constructor argument of every transform, ``params``, is a :class:`PipelineTransformParams`. It has
-    what the transforms of a chain have in common: the length of the block, the splines
+    what the transforms of a chain have in common: the length of a chunk, the splines
     of the detrender, and the random seed. It is afterwards available as ``self.params``. The splines and the seed can be missing, so a transform that needs them checks that, for
     example with ``params.get_seed('MyTransform')``. Its other parameters are its own constructor arguments, and
     the keys of its yaml form.
@@ -59,7 +60,7 @@ class PythonTransform(PipelineTransform):
     - ``initialize_checked()`` is called once, when the context is constructed. **Don't keep its argument
       ``ctx``:** it is a temporary object. (In ``launch_checked()``, ``ctx`` is the caller's context.)
 
-    **Slow transforms.** A transform with a running average that takes longer than a block to settle sets ``self.prelude_timescale``
+    **Slow transforms.** A transform with a running average that takes longer than a chunk to settle sets ``self.prelude_timescale``
     (seconds, see :class:`PipelineTransform`), in either stage.
 
     **Search transforms.** A transform that computes the weights of the search sets ``self.uses_dedispersion_weights = True`` in its
@@ -72,7 +73,7 @@ class PythonTransform(PipelineTransform):
     :meth:`~PipelineTransform.create_global` and :meth:`~PipelineTransform.attach_global`. Each returns a
     :class:`PipelineArray`, and ``ctx[...]`` turns it into a cupy array at launch time.
 
-    - A transform that needs an earlier block's values of a global keeps a copy in a pstate array. If the
+    - A transform that needs an earlier chunk's values of a global keeps a copy in a pstate array. If the
       global is created by a later transform of the chain, then attach it with ``previous_launch=True``.
     - cupy's memory pool makes temporary arrays cheap, so scratch arrays are only worth it if they are
       large, or if there are many.
@@ -93,9 +94,9 @@ class PythonTransform(PipelineTransform):
     - The arrays, ``ctx[...]`` included, are VIEWS (new python objects on the same memory), so
       write through them -- ``rfi_mask &= ...``, ``intensity += c`` -- and never rebind them.
     - ``ctx.beam_ids`` is a list with one id per beam, or empty if the caller doesn't know them, and
-      ``ctx.t0`` the absolute index of the block's first time sample, or -1. A transform that needs
+      ``ctx.t0`` the absolute index of the chunk's first time sample, or -1. A transform that needs
       them must refuse unknown ones. See :class:`PipelineContext` for ``ctx.is_prelude`` and
-      ``ctx.iblock``.
+      ``ctx.ichunk``.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
       stream, in order with everything else in the chain. Do not synchronize.
     - The arguments have been checked. A failed check raises ``RuntimeError`` with a message that
@@ -125,8 +126,8 @@ class PythonTransform(PipelineTransform):
     Attributes (read-only):
 
     - ``params`` (:class:`PipelineTransformParams`) -- the constructor's argument.
-    - ``nt_unpadded``, ``nt_postpadding`` -- the block, from ``params``; ``nt_padded`` -- the arrays' time length,
-      ``nt_unpadded + nt_postpadding``.
+    - ``nt_unpadded``, ``nt_postpadding`` -- the time samples of a chunk, and those after it, from ``params``; ``nt_padded`` -- the
+      arrays' time length, ``nt_unpadded + nt_postpadding``.
     - From the second stage on: ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``dt_sample``, ``freq_range``, ``dedispersion_plan`` and
       ``cuda_device_id``, on which ``launch()`` must run (see :class:`PipelineTransform`).
     """

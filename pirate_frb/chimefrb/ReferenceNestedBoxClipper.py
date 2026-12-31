@@ -63,11 +63,11 @@ class ReferenceNestedBoxClipper:
     In float64, with the same parameters. Box sizes are (channels, time samples): ``outer`` =
     (Fo, To) and ``inner`` = (Fi, Ti).
 
-    1. Each channel is divided by its rms over the good samples of the whole block. No mean is
-       subtracted: the data are assumed to be detrended.
+    1. Each channel is divided by its rms over the good samples of the whole array, i.e. of the chunk and
+       its postpadding. No mean is subtracted: the data are assumed to be detrended.
     2. In each inner box, S is the sum of the good samples, and n is their number.
     3. Outer boxes start at every multiple of (Fo/2, To/2), so they overlap by half. A box that does not
-       fit into the block is left out. All boxes see the same input mask.
+       fit into the array is left out. All boxes see the same input mask.
     4. The significance of an outer box, where the sums run over its inner boxes, is
 
        - without lags: ``(w - 1) * sqrt(nu/2)``, with ``w = sum(S^2) / sum(n)`` and
@@ -78,9 +78,9 @@ class ReferenceNestedBoxClipper:
        For independent noise it has mean 0 and variance 1, whatever the mask. The box is flagged if it
        is above ``sigma``. A box without good samples (or without good pairs) is not flagged.
     5. With ``memory`` = (tau, eps): in each half box of Fo/2 channels, let m be the fraction of the first
-       nt_unpadded samples that lie in flagged boxes. The state e is updated once per block,
-       ``e += alpha * (m - e)`` with ``alpha = 1 - exp(-nt_unpadded * dt_sample / tau)``, and the flags of
-       this block are ignored in the half boxes where the new e is not above ``eps``. A stream
+       nt_unpadded samples that lie in flagged boxes. The state e is updated once per chunk,
+       ``e += alpha * (m - e)`` with ``alpha = 1 - exp(-nt_unpadded * dt_sample / tau)``, and the flags in
+       the array are ignored in the half boxes where the new e is not above ``eps``. A stream
        starts with e = 0.
     6. All samples in flagged boxes are masked, in the postpadding too.
     """
@@ -105,7 +105,7 @@ class ReferenceNestedBoxClipper:
         return None if (self.memory is None) else np.zeros((nbeams, nfreq // (self.outer[0] // 2)))
 
     def apply(self, intensity, good, state=None):
-        """Run the clipper on one block.
+        """Run the clipper on one chunk and its postpadding.
 
         'intensity' and the bool mask 'good' have shape (B, F, T), and T can be longer than
         nt_unpadded (the postpadding). Returns the new mask, and the new state. The arguments are

@@ -1,7 +1,7 @@
 #ifndef _PIRATE_CHIMEFRB_MASK_FILL_KERNELS_HPP
 #define _PIRATE_CHIMEFRB_MASK_FILL_KERNELS_HPP
 
-// Kernels for the transforms that detrend a block and fill its RFI mask with noise
+// Kernels for the transforms that detrend a chunk and fill its RFI mask with noise
 // (MaskFillingJointDetrender.cu, CautiousDetrender.cu): what runs before the fit after which the mask is filled.
 // And AspirationalVarianceEstimator.cu, which only uses mf_launch_median(). Internal: nothing else should include this.
 //

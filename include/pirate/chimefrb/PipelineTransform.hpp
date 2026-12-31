@@ -26,13 +26,19 @@ namespace chimefrb {
 
 // PipelineTransform: the base class of every chimefrb transform -- anything that a
 // Pipeline or RfiMaskPipeline (pirate_frb.chimefrb) can run. A transform processes one
-// (nbeams, nfreq, nt_padded) block of intensity and its RFI mask, in place, on the GPU.
+// chunk of data after another: an intensity array of shape (nbeams, nfreq, nt_padded) and
+// its RFI mask, in place, on the GPU.
 //
-// The time axis of a block has two parts: nt_unpadded samples, the block proper, followed by
-// nt_postpadding samples of the data that come after it ("postpadding"), so nt_padded =
-// nt_unpadded + nt_postpadding. A driver that runs a chain on a stream of blocks gives each
-// block its postpadding as context, and keeps only the chain's output on the unpadded part;
-// the postpadding samples come round again at the start of the next block. Most transforms
+// A CHUNK is the pipeline's unit of time, as in the rest of pirate: nt_unpadded new samples,
+// which is time_samples_per_chunk of the dedispersion file (4096 samples in our CHIME
+// pipelines, i.e. 4 seconds, or 4 data files).
+//
+// The arrays are longer than a chunk. Their time axis has two parts: the chunk, followed by
+// nt_postpadding samples of the data that come after it, so nt_padded = nt_unpadded +
+// nt_postpadding. This "postpadding" is not a part of the chunk. A driver that runs a chain
+// on a stream of chunks gives each chunk its postpadding as context, and keeps only the
+// chain's output for the chunk; the postpadding samples come round again at the start of the
+// next chunk. So the arrays of consecutive chunks overlap by the postpadding. Most transforms
 // treat all nt_padded samples alike (the clippers' statistics, for example, cover all of
 // them). With nt_postpadding = 0, the two lengths are the same.
 //
@@ -75,11 +81,11 @@ namespace chimefrb {
 //       // ... launch kernels
 //   }
 //
-// The context also says which block it is: PipelineContext::beam_ids, and PipelineContext::t0, the
-// absolute index of the time sample intensity[:,:,0], the first of the unpadded part. (Postpadding sample
-// j is then t0 + nt_unpadded + j, the index the next block gives it.) Either can be unknown; a transform
-// that needs them throws an exception then. And it says whether the block is part of a prelude
-// (PipelineContext::is_prelude, iblock).
+// The context also says which chunk it is: PipelineContext::beam_ids, and PipelineContext::t0, the
+// absolute index of the time sample intensity[:,:,0], the first of the chunk. (Postpadding sample
+// j is then t0 + nt_unpadded + j, the index the next chunk gives it.) Either can be unknown; a transform
+// that needs them throws an exception then. And it says whether the chunk is part of a prelude
+// (PipelineContext::is_prelude, ichunk).
 //
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, and launch(), which checks its arguments and then calls the virtual
@@ -106,9 +112,9 @@ struct PipelineTransform
     // The python name is pirate_frb.chimefrb.PipelineTransformParams.
     struct Params
     {
-        // The time samples of a block. Both must be set.
-        long nt_unpadded = 0;                  // time samples of the block proper, a positive multiple of 32
-        long nt_postpadding = 0;               // time samples after them, a multiple of 32 (0 is allowed)
+        // The time samples of the arrays. Both must be set.
+        long nt_unpadded = 0;                  // time samples of a chunk, a positive multiple of 32
+        long nt_postpadding = 0;               // time samples after the chunk, a multiple of 32 (0 is allowed)
 
         // The rest is optional. Zero means "not given", and then a transform that needs the parameter throws an exception
         // in its constructor.
@@ -126,7 +132,7 @@ struct PipelineTransform
         uint64_t get_seed(const std::string &class_name) const;
         void require_detrender(const std::string &class_name) const;
 
-        // For the time_selected() functions: this block, and CHIME's values for everything else.
+        // For the time_selected() functions: these lengths, and CHIME's values for everything else.
         static Params make_for_timing(long nt_unpadded, long nt_postpadding);
     };
 
@@ -143,8 +149,8 @@ struct PipelineTransform
     const Params params;
 
     // From 'params'.
-    const long nt_unpadded;      // time samples of the block proper, a positive multiple of 32
-    const long nt_postpadding;   // time samples after them, a multiple of 32 (may be 0)
+    const long nt_unpadded;      // time samples of a chunk, a positive multiple of 32
+    const long nt_postpadding;   // time samples after the chunk, a multiple of 32 (may be 0)
     const long nt_padded;        // nt_unpadded + nt_postpadding: the arrays' time length
 
     // What the transform needs from the dedispersion plan. Set by the constructor of the subclass, so that the caller can look at them
@@ -171,7 +177,7 @@ struct PipelineTransform
     //
     // Rules for the config:
     //
-    //    - beams_per_gpu == beams_per_batch. A chain keeps state from block to block, for the beams of ONE block. If several
+    //    - beams_per_gpu == beams_per_batch. A chain keeps state from chunk to chunk, for the beams of ONE batch. If several
     //      batches went through one chain, then their histories would be mixed. So every batch needs its own chain, and a config with
     //      the beam counts of one batch.
     //    - There is one frequency zone.
@@ -200,7 +206,8 @@ struct PipelineTransform
     double dt_sample = 0.0;          // length of a time sample, in seconds (time_sample_ms)
     std::pair<double,double> freq_range = {0.0, 0.0};      // (lowest, highest), in MHz (zone_freq_edges). Channel 0 has the HIGHEST frequency.
 
-    // For the time_selected() functions: a minimal plan for this block, with CHIME's values for everything else.
+    // For the time_selected() functions: a minimal plan for data with these numbers of beams and channels, and this chunk length,
+    // with CHIME's values for everything else.
     static std::shared_ptr<DedispersionPlan> make_plan_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded);
 
     // For the initialize_checked() of a transform whose mask must have the resolution of the intensity: throws
@@ -208,7 +215,7 @@ struct PipelineTransform
     void require_full_resolution_mask() const;
 
     // How long the transform needs to settle, in seconds, if it starts with all pstate arrays zero. For example, the time constant
-    // of its slowest running average. 0 if it settles within a block. A driver of saved data runs the chain for twice this time
+    // of its slowest running average. 0 if it settles within a chunk. A driver of saved data runs the chain for twice this time
     // before it uses the output, on a "prelude" (PipelineContext::is_prelude). A real-time driver ignores it.
     //
     // Set by the subclass, in the constructor or in initialize_checked(). So it is only valid after initialize(). A container has the
@@ -237,7 +244,7 @@ struct PipelineTransform
     //
     //   ctx         the context that this transform was initialized with, i.e. the one that was
     //               constructed from the chain that contains it. The caller sets ctx.beam_ids, ctx.t0,
-    //               ctx.is_prelude and ctx.iblock before each launch of the chain.
+    //               ctx.is_prelude and ctx.ichunk before each launch of the chain.
     //
     // The intensity and the mask must not overlap, and may both be modified in place, as the subclass sees
     // fit. A failed check throws std::runtime_error with a message that names the transform and says what

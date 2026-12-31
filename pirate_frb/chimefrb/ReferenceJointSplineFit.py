@@ -5,7 +5,7 @@ With the reference classes that are built on it, this file defines what the subc
 - the splines: :func:`hermite`, :func:`basis`, :func:`basis_matrix`. The C++ code fits the same functions;
 - the fits: :func:`joint_detrend` (both families of splines together, with a dense matrix), :func:`joint_detrend_cg` (the same by
   iteration, for large windows), and :func:`one_pass_detrend` (one family after the other);
-- :class:`ReferenceFitWindow`, one block of one beam: fits, and what is made of them. It has the methods of the C++ class ``FitWindow``;
+- :class:`ReferenceFitWindow`, one chunk of one beam: fits, and what is made of them. It has the methods of the C++ class ``FitWindow``;
 - :class:`ReferenceJointFitTransform`, the base class of the numpy references of the transforms with a joint fit.
 
 The theory is in notes/detrending.tex.
@@ -302,11 +302,11 @@ def per_sample(x):
 
 
 class ReferenceFitWindow:
-    """One block of one beam: joint fits, and what is made of them. The numpy version of the C++ class ``FitWindow`` (JointSplineFit.hpp).
+    """One chunk of one beam: joint fits, and what is made of them. The numpy version of the C++ class ``FitWindow`` (JointSplineFit.hpp).
 
     It has the same methods, so a reference class reads like the C++ code of its transform. The fits are exact.
 
-    **The window** is the ``nt_node`` samples before the block (the "lookback"), then the padded block. Attributes:
+    **The window** is the ``nt_node`` samples before the chunk (the "lookback"), then the chunk and its postpadding. Attributes:
 
     - ``data`` -- float64, shape (.., nfreq, nt_window). It starts as the raw data, and :meth:`write` replaces it. It can have
       any number of leading axes, and so can the random numbers ``u``: all steps are linear in the two. So one window can
@@ -319,10 +319,10 @@ class ReferenceFitWindow:
 
     "Vbin array" means shape (nfreq, nt_window/32): one value per channel and vbin (32 samples in time) of the window.
 
-    **Failed fits.** The fits here are exact and can't fail, so the caller says which ones to treat as failed. In a block with a NaN or
-    infinity at a good sample, it must do so. If a fit fails, then the beam has no good samples in this window: ``mask`` is cleared, and
-    ``x`` and ``residual`` are 0. So :meth:`write` gives 0 or noise, and a later joint fit has nothing to do. :meth:`finish` says what
-    follows for the RFI mask and for the next block.
+    **Failed fits.** The fits here are exact and can't fail, so the caller says which ones to treat as failed. If the chunk or its
+    postpadding has a NaN or infinity at a good sample, the caller must do so. If a fit fails, then the beam has no good samples in
+    this window: ``mask`` is cleared, and ``x`` and ``residual`` are 0. So :meth:`write` gives 0 or noise, and a later joint fit
+    has nothing to do. :meth:`finish` says what follows for the RFI mask and for the next chunk.
     """
 
     def __init__(self, pstate, intensity, good, nt_unpadded, nfreq_intervals, u=None, fail=(False, False), joint_fit=joint_detrend, keep=None):
@@ -333,11 +333,11 @@ class ReferenceFitWindow:
         pstate : dict
             The lookback: ``d``, the intensity, shape (.., nfreq, nt_node), and ``m``, its mask, bool, shape (nfreq, nt_node).
         intensity : numpy.ndarray
-            The block, shape (.., nfreq, nt_padded). The values at masked samples are not used (NaN allowed).
+            The chunk and its postpadding, shape (.., nfreq, nt_padded). The values at masked samples are not used (NaN allowed).
         good : numpy.ndarray
             The RFI mask, unpacked: bool, shape (nfreq_coarse, nt_padded), where ``nfreq_coarse`` divides ``nfreq``.
         nt_unpadded, nfreq_intervals : int
-            Samples of the block without the postpadding, and intervals of the splines in frequency.
+            Samples of the chunk, and intervals of the splines in frequency.
         u : numpy.ndarray or None
             Random numbers for simulated noise, uniform in [-1, 1], shape (.., nfreq, nt_window).
         fail : sequence of bool
@@ -356,7 +356,7 @@ class ReferenceFitWindow:
         data = np.concatenate([pstate['d'], np.asarray(intensity, dtype=np.float64)], axis=-1)
         self.data = np.where(self.mask, data, 0.0)            # select, never multiply: 0 * NaN is NaN
 
-        # The next block's lookback is the raw data at the end of the unpadded block, here as samples of the window.
+        # The next chunk's lookback is the raw data at the end of this chunk, here as samples of the window.
         t = slice(nt_unpadded, nt_unpadded + self.nt_node)
         self._next_lookback = dict(d=self.data[..., t], m=self.mask[:, t])
         (self.njoint, self.failed, self.written) = (0, False, False)
@@ -397,7 +397,7 @@ class ReferenceFitWindow:
         (self.scale, self.written) = (scale, True)
 
     def sum_squares(self):
-        """The sum of residual^2 for every channel and vbin of the unpadded block: shape (nfreq, nt_unpadded/32)."""
+        """The sum of residual^2 for every channel and vbin of the chunk: shape (nfreq, nt_unpadded/32)."""
         return self.per_vbin(self.residual**2).sum(axis=-1)
 
     def use_all_samples(self):
@@ -405,11 +405,11 @@ class ReferenceFitWindow:
         self.mask = np.ones_like(self.mask)
 
     def per_vbin(self, x):
-        """The part of an array (nfreq, nt_window) in the unpadded block, as shape (nfreq, nt_unpadded/32, 32)."""
+        """The chunk's part of an array (nfreq, nt_window), as shape (nfreq, nt_unpadded/32, 32)."""
         return x[:, self.nt_node:(self.nt_node + self.nt_unpadded)].reshape(len(x), -1, VBIN)
 
-    def block(self):
-        """The data of the padded block, without the lookback."""
+    def chunk(self):
+        """The data of the chunk and its postpadding, without the lookback."""
         return self.data[..., self.nt_node:]
 
     def keep(self, name, x):
@@ -424,9 +424,9 @@ class ReferenceFitWindow:
         self.data = self.keep(name, self.data)
 
     def finish(self):
-        """The end of the launch. Returns (good, lookback): the RFI mask of the block, and the lookback for the next one.
+        """The end of the launch. Returns (good, lookback): the RFI mask of the chunk and its postpadding, and the lookback for the next chunk.
 
-        After a failed fit, the lookback is masked, and so is the block if :meth:`write` was called."""
+        After a failed fit, the lookback is masked, and so are the chunk and its postpadding if :meth:`write` was called."""
         (good, look) = (self.good, self._next_lookback)
         if self.failed:
             look = dict(look, m=np.zeros_like(look['m']))
@@ -437,11 +437,11 @@ class ReferenceFitWindow:
 class ReferenceJointFitTransform:
     """Base class of the numpy references of the transforms with joint spline fits (the C++ class ``JointFitTransform``).
 
-    A reference processes one beam, block after block, in float64. A subclass has the method :meth:`launch_fits`, as in C++, and methods for
+    A reference processes one beam, chunk after chunk, in float64. A subclass has the method :meth:`launch_fits`, as in C++, and methods for
     the steps of its own.
 
     **Persistent state** (``pstate``): a dict. ``d`` and ``m`` are the lookback, the raw intensity and the RFI mask (bool) at the last
-    ``nt_node`` samples of the unpadded block, shape (nfreq, nt_node). A subclass can add more. A stream starts with :meth:`initial_pstate`.
+    ``nt_node`` samples of the chunk, shape (nfreq, nt_node). A subclass can add more. A stream starts with :meth:`initial_pstate`.
 
     Attributes: the geometry ``nfreq``, ``nt_unpadded``, ``nt_padded``, ``nt_node``, ``nt_window`` (= nt_node + nt_padded), ``nfreq_intervals``;
     the same in vbins (32 samples in time): ``nvbin_look``, ``nvbin_unpadded``, ``nvbin_padded``, ``nvbin_window``; and ``joint_fit``.
@@ -469,9 +469,9 @@ class ReferenceJointFitTransform:
         return dict(d=np.zeros(shape), m=np.zeros(shape, dtype=bool))
 
     def uniform(self, seed, beam_id, t0):
-        """The random numbers u on the window of the block whose first sample is ``t0``: shape (nfreq, nt_window).
+        """The random numbers u on the window of the chunk whose first sample is ``t0``: shape (nfreq, nt_window).
 
-        They are a function of absolute time (:func:`fill_uniform`), so a lookback sample gets the same number as in the block before. Samples
+        They are a function of absolute time (:func:`fill_uniform`), so a lookback sample gets the same number as in the chunk before. Samples
         before the time origin get 0. (They are in the lookback at the start of a stream.)"""
         s0 = t0 - self.nt_node
         skip = max(0, -s0)
@@ -486,7 +486,7 @@ class ReferenceJointFitTransform:
         raise NotImplementedError
 
     def apply(self, intensity, good, pstate, u=None, fail=(False, False), keep=None, **arrays):
-        """One block of one beam.
+        """One chunk of one beam.
 
         Parameters
         ----------
@@ -506,5 +506,5 @@ class ReferenceJointFitTransform:
         w = ReferenceFitWindow(pstate, intensity, good, self.nt_unpadded, self.nfreq_intervals, u, fail, self.joint_fit, keep)
         (created, state) = self.launch_fits(w, pstate, **arrays)
         (good, look) = w.finish()
-        output = dict(x=w.keep('x', w.block())) if w.written else {}
+        output = dict(x=w.keep('x', w.chunk())) if w.written else {}
         return dict(output, good=good, pstate=dict(look, **state), **created)

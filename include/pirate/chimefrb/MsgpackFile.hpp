@@ -25,10 +25,10 @@ namespace chimefrb {
 //   Array<float> intensity({file->nfreq(), file->nt()}, af_uhost);
 //   file->decode_intensity(intensity, /*apply_rfimask=*/false);
 //
-// The file holds uint8 data plus per-(coarse channel, packet) scales and offsets;
-// decode_intensity() is what turns that back into physical units. See notes/chimefrb.md
-// for the porting rules this class follows, and for how to spot-check it against the
-// original ch_frb_io code.
+// The file holds uint8 data plus per-(coarse channel, packet) scales and offsets, where a
+// packet is nt_per_packet = 16 time samples; decode_intensity() is what turns that back into
+// physical units. See notes/chimefrb.md for the porting rules this class follows, and for how
+// to spot-check it against the original ch_frb_io code.
 //
 // METADATA-ONLY READS. read(filename, /*metadata_only=*/true) parses every scalar
 // below, then stops before reading any array body: four small reads (~4 KB) instead of

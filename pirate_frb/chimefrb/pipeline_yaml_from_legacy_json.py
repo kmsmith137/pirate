@@ -37,9 +37,9 @@ def pipeline_yaml_from_legacy_json(j, nfreq, nfreq_coarse, nt_unpadded=None, nt_
     nfreq, nfreq_coarse : int
         The number of channels of the data, and of the RFI mask.
     nt_unpadded : int or None, optional
-        The block length. The old clippers have one (``nt_chunk``, where 0 means "any"), and ours always work on the whole block. So all
-        clippers must have the same one, which is the default, and the only value that is allowed. If all have 0, then
-        ``nt_unpadded`` is required.
+        The chunk length. The old clippers have one (``nt_chunk``, where 0 means "any"), and ours always work on the whole chunk (and
+        its postpadding). So all clippers must have the same one, which is the default, and the only value that is allowed. If all
+        have 0, then ``nt_unpadded`` is required.
     nt_postpadding : int, optional
         The old search had no postpadding.
 
@@ -157,18 +157,18 @@ def _leaves(e):
 
 
 def _get_nt_unpadded(leaves, nt_unpadded):
-    """The block length, see the docstring of pipeline_yaml_from_legacy_json()."""
+    """The chunk length, see the docstring of pipeline_yaml_from_legacy_json()."""
     clippers = [e for e in leaves if e['class_name'] in ('intensity_clipper', 'std_dev_clipper')]
     values = sorted({_int(e, 'nt_chunk') for e in clippers if ('nt_chunk' in e)} - {0})
 
     if len(values) > 1:
-        raise ValueError(f'the clippers disagree on nt_chunk ({values}). In pirate, every clipper works on the whole block, so they must all have the'
+        raise ValueError(f'the clippers disagree on nt_chunk ({values}). In pirate, every clipper works on the whole chunk, so they must all have the'
                          f' same nt_chunk (or 0)')
     if (not values) and (nt_unpadded is None):
-        raise ValueError('no clipper has a nonzero nt_chunk, so the block length must be given (nt_unpadded=..., or --nt-unpadded)')
+        raise ValueError('no clipper has a nonzero nt_chunk, so the chunk length must be given (nt_unpadded=..., or --nt-unpadded)')
     if values and (nt_unpadded not in (None, values[0])):
         raise ValueError(f'the clippers have nt_chunk={values[0]}, but nt_unpadded={nt_unpadded} was given. In pirate, every clipper works on'
-                         f' the whole block, so the two must agree')
+                         f' the whole chunk, so the two must agree')
     return values[0] if values else nt_unpadded
 
 

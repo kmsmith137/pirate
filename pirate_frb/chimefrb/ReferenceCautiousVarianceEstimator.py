@@ -30,9 +30,9 @@ class ReferenceCautiousVarianceEstimator(ReferenceJointFitTransform):
     def running_variance(self, squares, ngood, state):
         """The running mean V, from the sums of squares and the numbers of good samples, both of shape (nfreq, nt_unpadded/32).
 
-        Returns (V, new_state): V has shape (nfreq, nt_padded/32), with the last value of the unpadded part
-        repeated in the postpadding. A vbin whose corrected sum overflows float32 counts as
-        masked."""
+        Returns (V, new_state): V has shape (nfreq, nt_padded/32), with the last value of the chunk
+        repeated in the postpadding. In each channel, a vbin whose corrected sum overflows float32
+        counts as masked."""
         with np.errstate(over='ignore'):
             s = self.variance_correction * squares
             ok = np.isfinite(s.astype(np.float32))

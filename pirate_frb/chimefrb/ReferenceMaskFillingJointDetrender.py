@@ -12,7 +12,7 @@ from .ReferenceJointSplineFit import ReferenceJointFitTransform, joint_detrend
 def noise_model(V, V_end, variance_floor):
     """The noise model of the fit that comes before a mask fill, ``(vbar, w2, amplitude)``.
 
-    ``V`` is the noise variance of every channel and vbin (32 samples in time), and ``V_end`` (nfreq,) its values at the end of the unpadded block. 0
+    ``V`` is the noise variance of every channel and vbin (32 samples in time), and ``V_end`` (nfreq,) its values at the end of the chunk. 0
     means that there is no estimate. ``vbar`` is the lower median of the positive values in ``V_end``. The fit works with the
     variance ``Nhat = max(V, variance_floor * vbar)``, or ``Nhat = vbar`` where V = 0. The other two have the shape of V:
 
@@ -35,8 +35,8 @@ class ReferenceMaskFillingJointDetrender(ReferenceJointFitTransform):
     The docstring of MaskFillingJointDetrender says what the three fits are for, and :meth:`launch_fits` shows them. If V is the true variance,
     then the data after the second fit (``z``) have the covariance of noise that was never masked, and then detrended.
 
-    :meth:`~pirate_frb.chimefrb.ReferenceJointSplineFit.ReferenceJointFitTransform.apply` also returns ``V`` and ``W`` on the padded
-    block, shape (nfreq, nt_padded/32), and ``floored``, the number of channels whose V is below the floor at the end of the unpadded block.
+    :meth:`~pirate_frb.chimefrb.ReferenceJointSplineFit.ReferenceJointFitTransform.apply` also returns ``V`` and ``W`` on the chunk
+    and its postpadding, shape (nfreq, nt_padded/32), and ``floored``, the number of channels whose V is below the floor at the end of the chunk.
 
     **Persistent state**, besides the lookback: ``V`` and ``W``, the estimates on the lookback, shape (nfreq, nt_node/32); and ``state``
     (3, nfreq), rows V, D, W, the estimator's own state.
@@ -45,8 +45,8 @@ class ReferenceMaskFillingJointDetrender(ReferenceJointFitTransform):
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, var_weight, w_clamp, variance_floor, joint_fit=joint_detrend):
         """Create a ReferenceMaskFillingJointDetrender.
 
-        ``var_weight`` and ``w_clamp`` are the estimator's rates per vbin (BonsaiMaskFiller has the formulas from the timescales);
-        ``variance_floor`` is in (0, 1]. The other arguments are those of the base class."""
+        ``var_weight`` and ``w_clamp`` are the estimator's rates per vbin, i.e. per 32 samples (BonsaiMaskFiller has the formulas from the
+        timescales); ``variance_floor`` is in (0, 1]. The other arguments are those of the base class."""
         super().__init__(nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, joint_fit)
         if not (0 < variance_floor <= 1):
             raise ValueError(f'ReferenceMaskFillingJointDetrender: expected 0 < variance_floor <= 1, got {variance_floor}')
@@ -59,11 +59,11 @@ class ReferenceMaskFillingJointDetrender(ReferenceJointFitTransform):
         return dict(super().initial_pstate(), V=look, W=look, state=np.zeros((3, self.nfreq)))
 
     def estimate(self, w, pstate):
-        """Bonsai's estimator over the unpadded block, for the data and the mask of the window ``w``.
+        """Bonsai's estimator over the chunk, for the data and the mask of the window ``w``.
 
         Returns (V, W, new_state), V and W per vbin of the window: the lookback's from pstate, then the
-        running values, then the final ones over the postpadding. A vbin whose mean square
-        overflows float32 counts as masked."""
+        running values, then the final ones over the postpadding. In each channel, a vbin
+        whose mean square overflows float32 counts as masked."""
         (h, U) = (self.nvbin_look, self.nvbin_unpadded)
         (V, W) = (np.empty((self.nfreq, self.nvbin_window)) for _ in range(2))
         (V[:, :h], W[:, :h], state) = (pstate['V'], pstate['W'], pstate['state'])

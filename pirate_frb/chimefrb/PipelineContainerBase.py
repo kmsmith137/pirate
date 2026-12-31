@@ -15,7 +15,7 @@ class PipelineContainerBase(PythonTransform):
     A container is a transform whose work is done by a list of other transforms: it holds
     them in ``self.transforms``, and its ``launch_checked()`` runs them, possibly with
     something of its own around them. :class:`Pipeline` runs them in order on the caller's
-    block; :class:`RfiMaskPipeline` runs them on a copy of the intensity downsampled to the
+    arrays; :class:`RfiMaskPipeline` runs them on a copy of the intensity downsampled to the
     resolution of the mask, and on the caller's mask. A container is itself a transform, so
     containers nest.
 
@@ -72,7 +72,7 @@ class PipelineContainerBase(PythonTransform):
 
     @classmethod
     def check_transforms(cls, transforms):
-        """Validate a sequence of transforms that are to share one block.
+        """Validate a sequence of transforms that are to run on the same arrays.
 
         The rules: each is a :class:`PipelineTransform` (which guarantees the geometry attributes and
         the checked ``launch()``), and all have the same :class:`PipelineTransformParams`. An optional parameter

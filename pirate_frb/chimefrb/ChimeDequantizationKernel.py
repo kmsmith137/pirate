@@ -33,12 +33,12 @@ class ChimeDequantizationKernelInjections:
         intensity : cupy.ndarray
             Shape ``(nfreq, nt)``, float32, on GPU. Fully overwritten. PARTIALLY CONTIGUOUS:
             the time stride must be 1, but the frequency stride is free (``>= nt``), so this
-            may be a column slice of a larger block.
+            may be a column slice of a larger array.
         rfi_mask : cupy.ndarray
             Shape ``(nfreq_coarse, nt//32)``, uint32, on GPU
             (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). Fully overwritten.
             The time stride must be 1, but the frequency stride is free (``>= nt//32``), so this
-            may be a window of the mask of a larger block. Must not overlap ``intensity``.
+            may be a window of the mask of a larger array. Must not overlap ``intensity``.
         scales, offsets : cupy.ndarray
             Shape ``(nfreq_coarse, nt_coarse)``, float32, contiguous, on GPU. Read only.
         data : cupy.ndarray

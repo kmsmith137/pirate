@@ -30,7 +30,7 @@ category here, and in alphabetical order in the toctree at the end of this file.
 
 ## Running a pipeline (GPU)
 
-A pipeline is a chain of transforms: RFI removal, detrending and mask filling, the peak finder's weights, and dedispersion. It is launched on one block of data after another.
+A pipeline is a chain of transforms: RFI removal, detrending and mask filling, the peak finder's weights, and dedispersion. It is launched on one chunk of data after another. A chunk is the pipeline's unit of time, as in the rest of pirate: `nt_unpadded` new samples, which is `time_samples_per_chunk` of the dedispersion config (4096 samples, or 4 data files, in our pipelines).
 
 ```{list-table}
 :widths: 36 64
@@ -38,14 +38,14 @@ A pipeline is a chain of transforms: RFI removal, detrending and mask filling, t
 :class: chimefrb-classes
 
 * - [`ChimePipelineRunner`](ChimePipelineRunner.md)
-  - Runs a chain of transforms on a stream of files: decodes them, assembles them into blocks, and launches the chain on each. The results are the chain's globals, and optionally one RFI mask per file. The chain can be a whole search (`ChimeOfflineDedisperser`), or RFI removal alone (`pirate_frb cfrb reproduce_rfimask`).
+  - Runs a chain of transforms on a stream of files: decodes them, assembles them into chunks, and launches the chain on each. The results are the chain's globals, and optionally one RFI mask per file. The chain can be a whole search (`ChimeOfflineDedisperser`), or RFI removal alone (`pirate_frb cfrb reproduce_rfimask`).
 * - &emsp;&#8627;&nbsp;[`ChimeDequantizationKernel`](ChimeDequantizationKernel.md)
-  - *Helper.* Decodes one block of data files into the intensity (times the prescale) and the RFI mask that the RFI chain runs on. A coarse channel is masked where any of its fine channels is missing.
+  - *Helper.* Decodes a data file into the intensity (times the prescale) and the RFI mask that the RFI chain runs on. A coarse channel is masked where any of its fine channels is missing.
 ```
 
 ## RFI removal and mask filling (GPU transforms)
 
-Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_coarse` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one block to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the block's beam ids and `t0`, the absolute index of its first time sample. After the RFI removal, the data are detrended for the last time, and the result is what is dedispersed. The [README](../../configs/chimefrb/README.md) says which transforms do this in our pipelines. The last two transforms of a search, the peak finder's weights and `ChimeDedisperser`, are in the next two sections. `pirate_frb cfrb json2yaml` converts the RFI removal of an old rf_pipelines json config to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+Each transform works in place on an intensity array of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_coarse` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The arrays' `nt_padded = nt_unpadded + nt_postpadding` samples are the chunk followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). The postpadding is not a part of the chunk: it comes again at the start of the next one. All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one chunk to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the chunk's beam ids and `t0`, the absolute index of its first time sample. After the RFI removal, the data are detrended for the last time, and the result is what is dedispersed. The [README](../../configs/chimefrb/README.md) says which transforms do this in our pipelines. The last two transforms of a search, the peak finder's weights and `ChimeDedisperser`, are in the next two sections. `pirate_frb cfrb json2yaml` converts the RFI removal of an old rf_pipelines json config to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
 
 A class that is a port of old code says so. The others are new. The numpy reference of a transform or kernel, if it has one, is the class `Reference<name>`, which shows exactly what is computed.
 
@@ -55,11 +55,11 @@ A class that is a port of old code says so. The others are new. The numpy refere
 :class: chimefrb-classes
 
 * - [`PipelineContext`](PipelineContext.md)
-  - Owns the GPU arrays that the transforms of a chain declare: workspace, state that is kept from block to block, and named arrays that one transform passes to later ones.
+  - Owns the GPU arrays that the transforms of a chain declare: workspace, state that is kept from chunk to chunk, and named arrays that one transform passes to later ones.
 * - [`PipelineTransform`](PipelineTransform.md)
   - Base class of every transform: the methods that declare arrays, a checked `launch()`, and reading/writing its yaml form.
 * - &emsp;&#8627;&nbsp;[`PipelineTransformParams`](PipelineTransformParams.md)
-  - *Helper.* The parameters that the transforms of a chain have in common: the length of a block, the splines of the detrender, and the random seed. The first constructor argument of every transform.
+  - *Helper.* The parameters that the transforms of a chain have in common: the length of a chunk, the splines of the detrender, and the random seed. The first constructor argument of every transform.
 * - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](GpuBadChannelMask.md)
   - *Subclass.* Masks a fixed list of bad frequency ranges, in whole channels of the mask. Ranges outside the band are ignored. Port of `rf_pipelines::badchannel_mask`.
 * - &emsp;&#8627;&nbsp;[`GpuPolynomialDetrender`](GpuPolynomialDetrender.md)
@@ -67,11 +67,11 @@ A class that is a port of old code says so. The others are new. The numpy refere
 * - &emsp;&#8627;&nbsp;[`GpuSplineDetrender`](GpuSplineDetrender.md)
   - *Subclass.* Fits and subtracts a regularized cubic spline in frequency, per time sample. Port of `rf_kernels::spline_detrender`.
 * - &emsp;&#8627;&nbsp;[`BonsaiMaskFiller`](BonsaiMaskFiller.md)
-  - *Subclass.* Bonsai's mask filler: in place on the block's unpadded part, fills masked samples with noise of the running variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Creates the globals `V` and `W`. Port of `rf_kernels::online_mask_filler`, in the form bonsai uses it.
+  - *Subclass.* Bonsai's mask filler: in place on the chunk (not its postpadding), fills masked samples with noise of the running variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Creates the globals `V` and `W`. Port of `rf_kernels::online_mask_filler`, in the form bonsai uses it.
 * - &emsp;&emsp;&#8627;&nbsp;[`BonsaiMaskFillingKernel`](BonsaiMaskFillingKernel.md)
   - *Helper.* The kernel the filler runs on each beam, with the algorithm in its docstring.
 * - &emsp;&#8627;&nbsp;[`JointFitTransform`](JointFitTransform.md)
-  - *Subclass.* Base class of the transforms listed under it, which all fit cubic splines in time and in frequency together. It has what they share: the splines, the data before the block, what happens after a failed fit, and the counters.
+  - *Subclass.* Base class of the transforms listed under it, which all fit cubic splines in time and in frequency together. It has what they share: the splines, the data before the chunk, what happens after a failed fit, and the counters.
 * - &emsp;&emsp;&#8627;&nbsp;[`JointDetrender`](JointDetrender.md)
   - *Subclass.* Subtracts the fit. Masked samples become 0. It can use weights, for example the global `W` of `AspirationalVarianceEstimator`: then every good sample counts with weight `W` in the fit, and the result is multiplied by `W`.
 * - &emsp;&emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](MaskFillingJointDetrender.md)
@@ -121,7 +121,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
   - A transform (subclass of `PythonTransform`), the last one of a chain. One beam through pirate's GPU kernels: *x*<sub>*ft*</sub> -> dedispersed trees -> peak finding with the weights &omega;<sub>*dsp*</sub> that an earlier transform has created. Also the variance of the output before weighting, which the normalization reads.
 ```
 
-## Normalization (once per block)
+## Normalization (once per chunk)
 
 The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-to-noise ratio. There are three ways to compute them. Bonsai's running variance estimator, ported to python on the host, measures the variance of the output. `CautiousSnrmapWeights` and `AspirationalSnrmapWeights` predict it from the noise of the input, each for its own detrender.
 
@@ -131,7 +131,7 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 :class: chimefrb-classes
 
 * - [`BonsaiSnrmapWeights`](BonsaiSnrmapWeights.md)
-  - A transform (subclass of `PythonTransform`), between the mask filler and the dedisperser. From the mask filler's `V` and `W`, and the variance that was measured in the dedisperser's output of the previous block: the weights &omega;<sub>*dsp*</sub> and the trigger mask of the block. Holds the pieces below.
+  - A transform (subclass of `PythonTransform`), between the mask filler and the dedisperser. From the mask filler's `V` and `W`, and the variance that was measured in the dedisperser's output of the previous chunk: the weights &omega;<sub>*dsp*</sub> and the trigger mask of the chunk. Holds the pieces below.
 * - [`ReferenceBonsaiSnrmapWeights`](ReferenceBonsaiSnrmapWeights.md)
   - The same outside of a chain, in bonsai's order: once per chunk, after it is dedispersed. Used only by tests.
 * - &emsp;&#8627;&nbsp;[`ChimeTreeAdapter`](ChimeTreeAdapter.md)
@@ -180,12 +180,12 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 ## Writing your own transform
 
 Every transform is a subclass of `PipelineTransform` (the module docstring of
-`pirate_frb.chimefrb.utils` states the whole interface): it processes one
-`(nbeams, nfreq, nt_padded)` block of intensity, and its RFI mask at `nfreq_coarse` channels, through
+`pirate_frb.chimefrb.utils` states the whole interface): it processes one chunk of data after another (an intensity array of shape
+`(nbeams, nfreq, nt_padded)`, and its RFI mask at `nfreq_coarse` channels), through
 `launch(intensity, rfi_mask, ctx, stream=None)`, which the base class supplies and which
 checks its arguments before running the transform's `launch_checked()`, and it reads and
-writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The block is `nt_unpadded`
-samples followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
+writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The arrays have the `nt_unpadded`
+samples of the chunk, followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
 transform normally treats them all alike. Most of the transforms above
 are C++. To write one in python, subclass `PythonTransform`: a constructor that calls
 `super().__init__(params)`, a
@@ -210,16 +210,16 @@ class ChannelNormalizer(PythonTransform):
 
     def initialize_checked(self, ctx):
         # Unlike the constructor, this method knows the data: self.nbeams, self.nfreq, self.dt_sample, ...
-        block_seconds = self.nt_unpadded * self.dt_sample
-        self.decay = float(np.exp(-block_seconds / self.tau))                # from one block to the next
+        chunk_seconds = self.nt_unpadded * self.dt_sample
+        self.decay = float(np.exp(-chunk_seconds / self.tau))                # from one chunk to the next
 
         shape = (self.nbeams, self.nfreq)
-        self.pa_sum_x2 = self.add_pstate(ctx, 'sum_x2', shape, 'float32')    # zero before the first block
+        self.pa_sum_x2 = self.add_pstate(ctx, 'sum_x2', shape, 'float32')    # zero before the first chunk
         self.pa_sum_n = self.add_pstate(ctx, 'sum_n', shape, 'float32')
         self.pa_var = self.create_global(ctx, 'channel_var', shape, 'float32')
 
     def launch_checked(self, intensity, rfi_mask, ctx):
-        # Without the postpadding, which comes again in the next block.
+        # Without the postpadding, which comes again in the next chunk.
         T = self.nt_unpadded
         good = unpack_rfi_mask(rfi_mask, self.nfreq)[:, :, :T]
         x = cp.where(good, intensity[:, :, :T], 0)                           # masked samples can be NaN
@@ -274,13 +274,13 @@ pirate_frb cfrb run_acq my_pipeline.yml ACQDIR --module my_transforms.py --outdi
     --dedispersion $PIRATE/configs/chimefrb/dedisperser_nosb.yml
 ```
 
-`--max-blocks 20 --no-prelude` makes a first test short. The other parts of the search can be replaced in the same way. For example,
+`--max-chunks 20 --no-prelude` makes a first test short. The other parts of the search can be replaced in the same way. For example,
 a transform that computes the peak finder's weights in a new way takes the place of `BonsaiSnrmapWeights`, and creates the globals
 `snrmap_weights_{i}`, which `ChimeDedisperser` reads. The run directory then has no diagnostics of `BonsaiSnrmapWeights` (see
 `ChimeRunReader`). The table of globals in [notes/chimefrb](../../notes/chimefrb.md) says who creates and who reads what.
 
 The three kinds of arrays are described in the `PipelineContext` docstring. A transform declares scratch arrays
-with `add_scratch()`; arrays that keep their contents from block to block with `add_pstate()`; an array for
+with `add_scratch()`; arrays that keep their contents from chunk to chunk with `add_pstate()`; an array for
 later transforms with `create_global()`; and an array that an earlier transform has created with
 `attach_global()`. Two flags are for special cases:
 
@@ -298,7 +298,8 @@ chain = Pipeline.read_yaml_file('my_pipeline.yml', classes=[ChannelNormalizer])
 config = DedispersionConfig.from_yaml('dedisperser_nosb.yml')
 ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True))
 ctx.allocate()
-for (intensity, rfi_mask, t0) in blocks:       # in time order
+# In time order. The arrays have nt_padded samples: a chunk and its postpadding.
+for (intensity, rfi_mask, t0) in chunks:
     (ctx.beam_ids, ctx.t0) = ([beam_id], t0)
     chain.launch(intensity, rfi_mask, ctx)
     var = ctx.get_global('channel_var')        # valid until the next launch
@@ -322,7 +323,7 @@ Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 `pirate_frb.chimefrb` is handed to the yaml readers as `classes=[ChannelNormalizer]`.
 
 The first constructor argument of every transform, `params`, is a `PipelineTransformParams`: what the transforms of a chain have in
-common. The reader makes it from the keys at the root of the pipeline file. It has the length of a block, the splines of the detrenders and the random seed.
+common. The reader makes it from the keys at the root of the pipeline file. It has the length of a chunk, the splines of the detrenders and the random seed.
 The last two are optional, so a transform that needs them must check: `params.require_detrender('ChannelNormalizer')`
 and `params.get_seed('ChannelNormalizer')` raise an exception with a clear message.
 

@@ -66,8 +66,8 @@ def make_file(nupfreq, rng):
     scales = rng.uniform(0.1, 900.0, size=(nfreq_coarse, nt_coarse)).astype(np.float32)
     offsets = rng.uniform(-7300.0, 7300.0, size=(nfreq_coarse, nt_coarse)).astype(np.float32)
 
-    # Zero an order-one fraction of blocks: real files have ~38% (blocks where no packet
-    # arrived), and the encoder writes scale=offset=0 with all-zero data for those.
+    # Zero an order-one fraction of packets: real files have ~38% (packets that did not
+    # arrive), and the encoder writes scale=offset=0 with all-zero data for those.
     zero = rng.uniform(size=scales.shape) < 0.35
     scales[zero] = 0.0
     offsets[zero] = 0.0

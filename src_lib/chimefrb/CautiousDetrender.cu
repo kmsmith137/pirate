@@ -23,9 +23,9 @@ namespace chimefrb {
 // A "vbin" is 32 samples in time: V, N_out and the factor have one value per channel and vbin.
 
 
-// Warp = one channel of one beam. Runs the two averages over the unpadded block, and writes N_out, and on the padded block
-// the factor sqrt(N_out/Nhat). Also counts the channels at the variance floor at the end of the block. After a failed fit, the
-// window's mask is 0, so that g is 0 in the whole block.
+// Warp = one channel of one beam. Runs the two averages over the chunk, and writes N_out, and on the chunk and its
+// postpadding the factor sqrt(N_out/Nhat). Also counts the channels at the variance floor at the end of the chunk. After a
+// failed fit, the window's mask is 0, so that g is 0 in the whole chunk.
 //
 //   mask              (nbeams, nfreq_coarse, nvbin_window): the window's mask
 //   V, w2, scale      (nbeams, nfreq, nvbin_window): V, the weights of the first fit, and the factor
@@ -51,7 +51,7 @@ __global__ void __launch_bounds__(128) cd_output_variance(const FitGeometry g, c
     const float inv_vbar = (vbar > 0.0f) ? (1.0f / vbar) : 0.0f;       // (w2 is 0 if vbar is)
     const float spectral_factor = spectral_factor_[f];
 
-    // Per-warp offsets: one row of each array, from the first vbin of the block.
+    // Per-warp offsets: one row of each array, from the first vbin of the chunk.
     const long row = (long)ib * g.nfreq + f;
     mask += ((long)ib * g.nfreq_coarse + f/rf) * g.nvbin_window + nl;
     V += row * g.nvbin_window + nl;
@@ -191,7 +191,7 @@ void CautiousDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) const
     // V on the window, and the noise model of the fit.
     mf_launch_copy_rows(g, window_V.data, nw, saved_V.data, nl, nl, w.stream);
     mf_launch_copy_rows(g, window_V.data + nl, nw, V.data, np, np, w.stream);
-    mf_launch_median(V.data + nu - 1, nfreq * np, np, nbeams, nfreq, vbar.data, w.stream);        // V at the end of the unpadded block
+    mf_launch_median(V.data + nu - 1, nfreq * np, np, nbeams, nfreq, vbar.data, w.stream);        // V at the end of the chunk
     mf_launch_noise_model(g, window_V.data, vbar.data, floor, w2.data, amp.data, w.stream);
     w.mark("noise_model");
     w.fit(w2, amp);

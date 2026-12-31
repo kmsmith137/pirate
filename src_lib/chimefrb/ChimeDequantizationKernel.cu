@@ -250,10 +250,10 @@ void ChimeDequantizationKernel::time_selected()
 {
     // The production CHIME geometry: MsgpackFiles with 16384 fine channels from 1024 coarse
     // ones, and 1024 time samples. Four files are decoded into consecutive windows of one
-    // (nfreq, 4096) pipeline block. (One file's output would fit in an L40S's 96 MB L2 cache,
-    // and the block's does not, so the numbers are DRAM bandwidth.)
-    const long nfreq = 16384, nt = 1024, nfreq_coarse = 1024, nt_coarse = 64, block_nt = 4096;
-    const long nfiles = block_nt / nt;
+    // (nfreq, 4096) pipeline chunk. (One file's output would fit in an L40S's 96 MB L2 cache,
+    // and the chunk's does not, so the numbers are DRAM bandwidth.)
+    const long nfreq = 16384, nt = 1024, nfreq_coarse = 1024, nt_coarse = 64, chunk_nt = 4096;
+    const long nfiles = chunk_nt / nt;
 
     const vector<long> warp_counts = { 4, 8, 16, 32 };
     const int niter_timing = 20;
@@ -261,18 +261,18 @@ void ChimeDequantizationKernel::time_selected()
     Array<uint8_t> data({nfreq, nt}, af_gpu | af_zero);
     Array<float> scales({nfreq_coarse, nt_coarse}, af_gpu | af_zero);
     Array<float> offsets({nfreq_coarse, nt_coarse}, af_gpu | af_zero);
-    Array<float> block_i({nfreq, block_nt}, af_gpu | af_zero);
-    Array<uint> block_m({nfreq_coarse, block_nt/32}, af_gpu | af_zero);
+    Array<float> chunk_i({nfreq, chunk_nt}, af_gpu | af_zero);
+    Array<uint> chunk_m({nfreq_coarse, chunk_nt/32}, af_gpu | af_zero);
 
-    // The whole traffic of the kernel, per block: the data and the coarse arrays in, the
+    // The whole traffic of the kernel, per chunk: the data and the coarse arrays in, the
     // intensity and the mask out.
     {
         const double coarse_bytes = 8.0 * nfreq_coarse * nt_coarse;
-        const double nbytes = nfiles * (5.0*nfreq*nt + coarse_bytes) + 4.0*block_m.size;
+        const double nbytes = nfiles * (5.0*nfreq*nt + coarse_bytes) + 4.0*chunk_m.size;
 
         cout << "\nChimeDequantizationKernel::time_selected()\n"
              << "    " << nfiles << " files of shape (nfreq, nt) = (" << nfreq << ", " << nt << ") into a ("
-             << nfreq << ", " << block_nt << ") block, traffic = " << (nbytes / 1.0e9) << " GB per block" << endl;
+             << nfreq << ", " << chunk_nt << ") chunk, traffic = " << (nbytes / 1.0e9) << " GB per chunk" << endl;
 
         for (long W: warp_counts) {
             ChimeDequantizationKernel k(nfreq, nt, nfreq_coarse, nt_coarse, W);
@@ -281,8 +281,8 @@ void ChimeDequantizationKernel::time_selected()
 
             while (kt.next()) {
                 for (long i = 0; i < nfiles; i++) {
-                    Array<float> slice_i = block_i.slice(1, i*nt, (i+1)*nt);
-                    Array<uint> slice_m = block_m.slice(1, i*nt/32, (i+1)*nt/32);
+                    Array<float> slice_i = chunk_i.slice(1, i*nt, (i+1)*nt);
+                    Array<uint> slice_m = chunk_m.slice(1, i*nt/32, (i+1)*nt/32);
                     k.launch(slice_i, slice_m, scales, offsets, data, 1.0f, kt.stream);
                 }
                 if (kt.warmed_up)
@@ -290,7 +290,7 @@ void ChimeDequantizationKernel::time_selected()
             }
 
             cout << "    warps_per_block = " << W
-                 << ":  dt = " << (dt * 1.0e3) << " ms per block"
+                 << ":  dt = " << (dt * 1.0e3) << " ms per chunk"
                  << ",  bandwidth = " << (nbytes / dt / 1.0e9) << " GB/s" << endl;
         }
     }
@@ -298,12 +298,12 @@ void ChimeDequantizationKernel::time_selected()
     // For comparison: most of the traffic is the stores of the intensity, so nothing can be faster
     // than a memset of that array.
     {
-        const size_t nbytes = 4 * block_i.size;
+        const size_t nbytes = 4 * chunk_i.size;
         KernelTimer kt(niter_timing, 1);
         double dt = 0.0;
 
         while (kt.next()) {
-            CUDA_CALL(cudaMemsetAsync(block_i.data, 0, nbytes, kt.stream));
+            CUDA_CALL(cudaMemsetAsync(chunk_i.data, 0, nbytes, kt.stream));
             if (kt.warmed_up)
                 dt = kt.dt;
         }

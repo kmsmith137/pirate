@@ -29,9 +29,9 @@ fail. (Approximate: the draws have shifted since these were measured, so the sam
 may now fail in other iterations, and the counts may differ a little.)
 
   - Skipping the lagged downsampler: 8 (it needs two or more primary trees).
-  - iblock+1, or max(iblock-1, 0), passed to the stage-1 kernels: 16. (iblock-1 itself fails a
-    C++ assert at block 0.)
-  - The weights applied one block late, after block 0: 17 (it needs a weight change).
+  - ichunk+1, or max(ichunk-1, 0), passed to the stage-1 kernels: 16. (ichunk-1 itself fails a
+    C++ assert at chunk 0.)
+  - The weights applied one chunk late, after chunk 0: 17 (it needs a weight change).
   - The plan built without input_freq_descending: 20 (the assert in _run()).
   - Two profiles swapped in expand_pf_weights(): 20, also with _test_weight_expansion() off.
   - sb_out flattened as (M, Dpf) for GpuPfSquare: 15 (it needs subbands).
@@ -47,11 +47,11 @@ rows per cell left out of the mean, or w not squared: 19 each; the
 subbands in reverse order: 11.
 
 test_normalized_mean_square_global() checks the globals ``normalized_mean_square_{i}`` of a ChimeDedisperser on a few
-blocks of noise against their definition, in plain numpy: the kernels h_p applied to ``sb_out``, a weight for every sample, and a
-loop over the rows. The weights change within the block, and some are 0, for a part of the block or for all of it. If their
+chunks of noise against their definition, in plain numpy: the kernels h_p applied to ``sb_out``, a weight for every sample, and a
+loop over the rows. The weights change within the chunk, and some are 0, for a part of the chunk or for all of it. If their
 time grid is finer than 512 input samples, some elements change too fast, and must be NaN. Elements with constant weights must
 also agree with normalized_mean_square(). MEASURED, by mutating ChimeDedisperser (20 cases, this test alone): the pieces in reverse
-order, the history lost at the start of a block, w not squared, or accumulate=True: 20 each; the weights of the next piece: 17; pieces
+order, the history lost at the start of a chunk, w not squared, or accumulate=True: 20 each; the weights of the next piece: 17; pieces
 with weight 0 counted in the mean: 16; no NaN: 14; the subbands in reverse order: 10; coarse time cells in the wrong order: 2.
 """
 
@@ -76,7 +76,7 @@ from .testutils import ToyGlobalSource, default_rng as _default_rng, make_contex
 # largest difference is 3.6e-7 of max |out_sb|, over 100 random draws and the two CHIME configs.
 SB_EPS = 1.0e-5
 
-# Tolerance of the sum of squares over a block, i.e. of the output variance times nt_ds: that of
+# Tolerance of the sum of squares over a chunk, i.e. of the output variance times nt_ds: that of
 # 'pirate_frb test --pfsq' (GpuPfSquare.test_random()). Both sides sum the same non-negative
 # squares in float32, in different orders, from sb_out arrays that agree to SB_EPS, so the error
 # is float32 roundoff, well below 1e-4 relative. MEASURED: at most 2.4e-7 of the largest value,
@@ -132,7 +132,7 @@ def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, ve
       (one chunk's sum) on ``out_sb``.
     - In half the draws (per run), the outputs must equal, bit for bit, those of a second
       ChimeDedisperser (module docstring). At CHIME's size, it doubles ChimeDedisperser's memory.
-    - Sometimes, a launch with a wrong ``ctx.iblock`` comes first, which must be refused.
+    - Sometimes, a launch with a wrong ``ctx.ichunk`` comes first, which must be refused.
 
     Everything runs on a new non-blocking cupy stream, so that work left on the legacy default
     stream by mistake would race. GpuDedisperser is driven serially, one chunk in and one out,
@@ -189,13 +189,13 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
         assert source.arrays == {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)}
         return (source, cd, chain, ctx)
 
-    def launch(chain, ctx, x, iblock, is_prelude=False):
+    def launch(chain, ctx, x, ctx_ichunk, is_prelude=False):
         """Launches the chain on 'x' (NaN if None), with NaNs in the postpadding, scratch and globals."""
         intensity = cp.full((1, nfreq, chain.nt_padded), np.nan, dtype=cp.float32)
         if x is not None:
             intensity[:, :, :nt_in] = x
         ctx.poison_for_test()
-        (ctx.iblock, ctx.is_prelude) = (iblock, is_prelude)
+        (ctx.ichunk, ctx.is_prelude) = (ctx_ichunk, is_prelude)
         chain.launch(intensity, cp.zeros((1, 1, chain.nt_padded // 32), dtype=cp.uint32), ctx)
 
     (source, cd, chain, ctx) = new_chain(random_nt_postpadding(rng))
@@ -216,7 +216,7 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
     source.values = {name: np.ones(1) for name in source.arrays}
     for _ in range(nprelude):
         launch(chain, ctx, None, -1, is_prelude=True)
-        assert (cd.nblocks == 0) and bool(cp.isnan(ctx.get_global('coarse_snr_0')).all())
+        assert (cd.nchunks == 0) and bool(cp.isnan(ctx.get_global('coarse_snr_0')).all())
 
     # nbatches_out = nbatches_wt = 1: one chunk in flight, one weight slot.
     gdd = GpuDedisperser(plan, CudaStreamPool(1), cuda_device_id=cp.cuda.Device().id,
@@ -266,9 +266,9 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
         x_gpu = cp.asarray(x)
 
         if rng.uniform() < 0.1:
-            _expect_raise(RuntimeError, launch, chain, ctx, x_gpu, ichunk + int(rng.choice([-1, 1])), match='iblock')
+            _expect_raise(RuntimeError, launch, chain, ctx, x_gpu, ichunk + int(rng.choice([-1, 1])), match='ichunk')
         launch(chain, ctx, x_gpu, ichunk)
-        assert cd.nblocks == ichunk + 1
+        assert cd.nchunks == ichunk + 1
         if second:
             source2.values = source.values
             launch(chain2, ctx2, x_gpu, ichunk)
@@ -597,11 +597,11 @@ def test_normalized_mean_square(iteration=0, rng=None):
             _expect_raise(ValueError, normalized_mean_square, tree, g_var, g_wt, match='time axis')
 
 
-def _random_block_weights(rng, tree, npieces):
-    """Random weights for one block, some of them 0.
+def _random_chunk_weights(rng, tree, npieces):
+    """Random weights for one chunk, some of them 0.
 
-    The block has 'npieces' pieces of 512 input samples. The weights have shape (ndm_wt, nt_wt, N, P),
-    float32. In a third of the calls, they are constant in the block. In half of the others, if
+    The chunk has 'npieces' pieces of 512 input samples. The weights have shape (ndm_wt, nt_wt, N, P),
+    float32. In a third of the calls, they are constant in the chunk. In half of the others, if
     there is more than one time cell per piece, some elements change within a piece."""
 
     (ndm_wt, nt_wt, N, P) = (int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N), int(tree.nprofiles))
@@ -619,8 +619,8 @@ def _random_block_weights(rng, tree, npieces):
 def _nmsq_from_definition(tree, sb, w, npieces, dcell):
     """The global normalized_mean_square_{i} of a ChimeDedisperser from its definition, for one DM cell of the weights: shape (N, P).
 
-    'sb' is a list with the dedispersed subband arrays of the blocks so far, this one last, each of shape (Dpf, M, nt_ds). 'w' are
-    the weights of this block in the DM cell 'dcell', shape (nt_wt, N, P)."""
+    'sb' is a list with the dedispersed subband arrays of the chunks so far, this one last, each of shape (Dpf, M, nt_ds). 'w' are
+    the weights of this chunk in the DM cell 'dcell', shape (nt_wt, N, P)."""
 
     from ..varmap import PfVarianceConvolver
 
@@ -628,14 +628,14 @@ def _nmsq_from_definition(tree, sb, w, npieces, dcell):
     (nt_ds, P, Wmax) = (int(tree.nt_ds), int(tree.nprofiles), int(tree.primary_tree.max_width))
     rows = [(c, m) for c in range(Dpf) for m in range(M) if (cells[c][m][0] == dcell)]
     x = [np.concatenate([np.zeros(2*Wmax)] + [a[c, m] for a in sb[-3:]]) for (c, m) in rows]
-    t0 = len(x[0]) - nt_ds                                          # where this block starts
+    t0 = len(x[0]) - nt_ds                                          # where this chunk starts
 
     w = np.repeat(w.astype(np.float64), nt_ds // len(w), axis=0)    # one for every sample: (nt_ds, N, P)
     (sums, count) = (np.zeros(w.shape[1:]), np.zeros(w.shape[1:]))
     for (p, h) in enumerate(PfVarianceConvolver().kernels[:P]):
         for ((c, m), x1) in zip(rows, x):
             n = cells[c][m][1]
-            y = np.convolve(x1[(t0-len(h)+1):], h, mode='valid')    # the output of the peak finder in this block
+            y = np.convolve(x1[(t0-len(h)+1):], h, mode='valid')    # the output of the peak finder in this chunk
             sums[n, p] += np.sum((w[:, n, p] * y)**2)
             count[n, p] += np.count_nonzero(w[:, n, p] > 0)
     ret = np.divide(sums, count, out=np.zeros_like(sums), where=(count > 0))
@@ -661,8 +661,8 @@ def test_normalized_mean_square_global(iteration=0, rng=None):
     from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
 
     rng = _default_rng(rng)
-    (config, nblocks) = _draw_config(rng, tspc_multiple=512)
-    nblocks = min(nblocks, 4)
+    (config, nchunks) = _draw_config(rng, tspc_multiple=512)
+    nchunks = min(nchunks, 4)
     nt = int(config.time_samples_per_chunk)
     npieces = nt // 512
 
@@ -675,17 +675,17 @@ def test_normalized_mean_square_global(iteration=0, rng=None):
 
     sb = [[] for _ in cd.trees]
     (nnan, npart, nelts, maxdiff, maxdiff_const) = (0, 0, 0, 0.0, 0.0)
-    for k in range(nblocks):
-        weights = [_random_block_weights(rng, tree, npieces) for tree in cd.trees]
+    for k in range(nchunks):
+        weights = [_random_chunk_weights(rng, tree, npieces) for tree in cd.trees]
         source.values = {f'snrmap_weights_{i}': w[None] for (i, w) in enumerate(weights)}
         ctx.poison_for_test()
-        (ctx.iblock, ctx.is_prelude) = (k, False)
+        (ctx.ichunk, ctx.is_prelude) = (k, False)
         chain.launch(cp.asarray(rng.normal(size=(1, G[1], nt)), dtype=cp.float32), cp.zeros((1, 1, nt // 32), dtype=cp.uint32), ctx)
 
         for (i, (tree, w)) in enumerate(zip(cd.trees, weights)):
             sb[i].append(cp.asnumpy(ctx[cd.pa_sb_out[i]])[0].astype(np.float64))
             got = cp.asnumpy(ctx.get_global(f'normalized_mean_square_{i}'))
-            where = f'block {k}, tree {i}: normalized_mean_square_{i}'
+            where = f'chunk {k}, tree {i}: normalized_mean_square_{i}'
             assert (got.shape == (1,) + w[:, 0].shape) and (got.dtype == np.float32), (where, got.shape, got.dtype)
             got = got[0]
 
@@ -705,8 +705,8 @@ def test_normalized_mean_square_global(iteration=0, rng=None):
             npart += int(((w == 0).any(axis=1) & (w != 0).any(axis=1)).sum())
             nelts += good.size
 
-    atomic_print(f'test_normalized_mean_square_global: {len(cd.trees)} tree(s), nt_in={nt}, nt_wt={[int(t.nt_wt) for t in cd.trees]}, {nblocks} blocks,'
-                 f' {nelts} elements, {nnan} of them NaN, {npart} with weight 0 in a part of the block: max rel diff {maxdiff:.2g}, constant weights'
+    atomic_print(f'test_normalized_mean_square_global: {len(cd.trees)} tree(s), nt_in={nt}, nt_wt={[int(t.nt_wt) for t in cd.trees]}, {nchunks} chunks,'
+                 f' {nelts} elements, {nnan} of them NaN, {npart} with weight 0 in a part of the chunk: max rel diff {maxdiff:.2g}, constant weights'
                  f' {maxdiff_const:.2g}')
     assert maxdiff <= NMSQ_EPS, f'normalized_mean_square_i: relative difference {maxdiff:.2g} from the definition'
     assert maxdiff_const <= NMSQ_EPS, f'normalized_mean_square_i: relative difference {maxdiff_const:.2g} from normalized_mean_square()'

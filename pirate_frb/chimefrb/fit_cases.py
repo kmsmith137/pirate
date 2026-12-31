@@ -7,7 +7,7 @@ with the ``settings`` of :func:`run_case`.
 
 The data are simulated: Gaussian noise plus an offset in every channel, as in real data. The errors are measured with a second
 input, a baseline that is made of the fit's own splines, without noise: an exact fit would remove it completely. The masks are synthetic, except for the cases ``few_good_samples_1`` to ``_6``. These are final
-RFI masks of real blocks, with the noise variance of every channel (``data/fit_cases_masks.npz``).
+RFI masks of real chunks, with the noise variance of every channel (``data/fit_cases_masks.npz``).
 """
 
 import os
@@ -20,8 +20,8 @@ from .ReferenceJointSplineFit import basis_matrix, joint_detrend_cg
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
-# The fit of CHIME's pipelines. The synthetic masks have the length of a padded block. (The stored ones are 512 samples
-# longer: they start with the samples before the block, as the window of the detrenders does.)
+# The fit of CHIME's pipelines. The synthetic masks have the length of a chunk and its postpadding. (The stored ones are 512
+# samples longer: they start with the samples before the chunk, as the window of the detrenders does.)
 NFREQ, NFREQ_COARSE, NT = 16384, 1024, 5120
 NT_NODE, NFREQ_INTERVALS = 512, 6
 
@@ -67,7 +67,7 @@ def _diagonal_band(C, rng):
 
 
 def _linked_blocks(C, rng):
-    # Half of the channels are good in the first half of the block, the others in the second half. Two mask channels have 20
+    # Half of the channels are good in the first half of the array, the others in the second half. Two mask channels have 20
     # good samples in the other half, which are the only connection.
     good = np.zeros((C, NT), dtype=bool)
     good[:C//2, :NT//2] = True

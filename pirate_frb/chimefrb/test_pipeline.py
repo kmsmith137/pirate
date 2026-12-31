@@ -290,8 +290,8 @@ def random_time_geometry(rng):
     """A random (nt_unpadded, nt_postpadding), with and without postpadding.
 
     nt_unpadded is 32, 64 or 96, and nt_postpadding 0 half of the time, else 32 or 64
-    (testutils.random_nt_postpadding()) -- so that both the plain block and a postpadded one are drawn
-    often, and a postpadding longer than the block sometimes. The toys treat all nt_padded samples
+    (testutils.random_nt_postpadding()) -- so that chunks with and without postpadding are drawn
+    often, and a postpadding longer than the chunk sometimes. The toys treat all nt_padded samples
     alike, so what this exercises is the containers' plumbing of the two numbers (e.g.
     RfiMaskPipeline's downsampled scratch, which covers nt_padded)."""
     nt_unpadded = 32 * int(rng.integers(1, 4))
@@ -400,7 +400,7 @@ def _check_arguments():
     _expect_raise(TypeError, Pipeline, [add, _DuckTransform(make_params(*G[3:]))])                          # not a PipelineTransform
 
     # A container refuses elements that see the same arrays (nt_padded) but split them
-    # differently into the block and its postpadding: the full time geometry must agree.
+    # differently into the chunk and its postpadding: the full time geometry must agree.
     for cls in (Pipeline, RfiMaskPipeline):
         _expect_raise(ValueError, cls, [_ToyAdd(make_params(T, 32), 1), _ToyAdd(make_params(T + 32, 0), 1)], match='nt_unpadded')
         _expect_raise(ValueError, cls, [_ToyAdd(make_params(T, 32), 1), _ToyAdd(make_params(T, 0), 1)], match='nt_postpadding')
@@ -427,7 +427,7 @@ def _check_arguments():
     del old['Df']
     _expect_raise(ValueError, RfiMaskPipeline.from_yaml_dict, old, make_params(*G[3:]), match="['Dt', 'w_cutoff']")
 
-    # A clipper has no nt_chunk: check_yaml_keys() refuses it, like any key that it doesn't know.
+    # A clipper's yaml form has no nt_chunk (a key of the old json): check_yaml_keys() refuses it, like any key that it doesn't know.
     clip = {'class_name': 'GpuStdDevClipper', 'axis': 'time', 'sigma': 3.0, 'Df': 1, 'Dt': 1, 'two_pass': True}
     assert transform_from_yaml_dict(clip, make_params(64, 0)).to_yaml_dict() == clip
     for name in ('GpuStdDevClipper', 'GpuIntensityClipper'):
@@ -505,9 +505,9 @@ def _check_base_class(cp):
         (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
         _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, ctx, match=match)
     (ctx.beam_ids, ctx.t0) = ([(1 << 32) - 1, 0], 1 << 62)
-    ctx.iblock = -2
-    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, ctx, match='iblock')
-    ctx.iblock = -1
+    ctx.ichunk = -2
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, ctx, match='ichunk')
+    ctx.ichunk = -1
     spy.launch(intensity, rfi_mask, ctx)
     assert (spy.seen['beam_ids'], spy.seen['t0']) == ([(1 << 32) - 1, 0], 1 << 62), spy.seen
 
@@ -545,10 +545,10 @@ def _check_base_class(cp):
 
 
 def _check_launch_arguments(cp, rng):
-    """What every element of a nested chain is told about the block, over several blocks.
+    """What every element of a nested chain is told about the chunk, over several chunks.
 
     The chain is a Pipeline holding spies, a nested Pipeline of spies, and an RfiMaskPipeline holding
-    spies and a Pipeline of one more, in a random order. Every spy gets the block's beam_ids and t0
+    spies and a Pipeline of one more, in a random order. Every spy gets the chunk's beam_ids and t0
     (sometimes unknown), and runs on the launch stream."""
 
     (B, C, r) = (int(rng.integers(1, 4)), 32, 2)
@@ -565,8 +565,8 @@ def _check_launch_arguments(cp, rng):
 
     intensity = cp.zeros((B, F, T), dtype=cp.float32)
     rfi_mask = cp.full((B, C, T // 32), 0xffffffff, dtype=cp.uint32)
-    nblocks = int(rng.integers(2, 4))
-    for k in range(nblocks):
+    nchunks = int(rng.integers(2, 4))
+    for k in range(nchunks):
         known = bool(rng.uniform() < 0.75)
         ctx.beam_ids = [int(x) for x in rng.integers(0, 1 << 32, size=B)] if known else []
         ctx.t0 = (int(rng.integers(0, 1 << 40)) * U) if known else -1
@@ -574,11 +574,11 @@ def _check_launch_arguments(cp, rng):
         for t in a + b + c + d:
             got = (t.seen['beam_ids'], t.seen['t0'], t.seen['stream_ptr'])
             want = (ctx.beam_ids, ctx.t0, stream.ptr)
-            assert got == want, f'_check_launch_arguments: block {k}: (beam_ids, t0, stream) = {got}, want {want}'
+            assert got == want, f'_check_launch_arguments: chunk {k}: (beam_ids, t0, stream) = {got}, want {want}'
 
     stream.synchronize()
     for t in a + b + c + d:
-        assert (ctx[t.pa_count] == nblocks).all(), '_check_launch_arguments: a spy\'s pstate was overwritten'
+        assert (ctx[t.pa_count] == nchunks).all(), '_check_launch_arguments: a spy\'s pstate was overwritten'
 
 
 def _check_globals(cp):
@@ -629,10 +629,10 @@ def _check_globals(cp):
 
 
 def _check_stateful_toys(cp, rng):
-    """Containers carry each stateful element's own state from block to block.
+    """Containers carry each stateful element's own state from chunk to chunk.
 
     A Pipeline holding two ToyStatefulTransforms and an RfiMaskPipeline holding two more (with different
-    periods, so that their states differ), in a random order, is launched on a few random blocks,
+    periods, so that their states differ), in a random order, is launched on a few random chunks,
     against a copy of each toy launched alone, by hand, with a context of its own (the
     RfiMaskPipeline's downsampling done by hand too). Bitwise: the same cupy code runs on the same
     arrays in the same order. A container whose elements share state, or that gives an element fresh
@@ -680,12 +680,12 @@ def _check_stateful_toys(cp, rng):
             else:
                 launch_alone[id(t)](hi, hm)
 
-        _assert_equal(cp.asnumpy(gi), cp.asnumpy(hi), f'{tag}: block {k} intensity')
-        assert np.array_equal(cp.asnumpy(gm), cp.asnumpy(hm)), f'{tag}: block {k} mask'
+        _assert_equal(cp.asnumpy(gi), cp.asnumpy(hi), f'{tag}: chunk {k} intensity')
+        assert np.array_equal(cp.asnumpy(gm), cp.asnumpy(hm)), f'{tag}: chunk {k} mask'
         changed |= not np.array_equal(cp.asnumpy(gm), pack_rfi_mask(good))
 
     # Not vacuous: the toys masked something (every row has a masked sample per period, at
-    # most 11), unless every block was drawn fully masked already (a few percent of draws each).
+    # most 11), unless every chunk was drawn fully masked already (a few percent of draws each).
     assert changed or not any_good, f'{tag}: the toys masked nothing'
 
 
@@ -1151,7 +1151,7 @@ def _check_config_files(verbose=False):
         exceptions, and the check is that these are refused: BonsaiSnrmapWeights needs a dedispersion file without early triggers,
         CautiousSnrmapWeights one whose weights have one value per 64 trial DMs, and AspirationalSnrmapWeights one whose weights have one
         value per 512 samples.
-      - An rfi file (class_name RfiMaskPipeline) is read, for blocks of 4096 samples with a postpadding of 1024, and its
+      - An rfi file (class_name RfiMaskPipeline) is read, for chunks of 4096 samples with a postpadding of 1024, and its
         yaml form is the dict in the file.
       - Any other file is a dedispersion config, which ChimeDedisperser accepts.
 
@@ -1288,7 +1288,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     _assert_equal(gg, want_g, f'mask after yaml round trip {tag}')
     _expect_raise(ValueError, Pipeline.from_yaml_dict, d2)
 
-    # Several blocks: stateful transforms, and what the elements of a nested chain are told about the block.
+    # Several chunks: stateful transforms, and what the elements of a nested chain are told about the chunk.
     _check_stateful_toys(cp, rng)
     _check_launch_arguments(cp, rng)
 

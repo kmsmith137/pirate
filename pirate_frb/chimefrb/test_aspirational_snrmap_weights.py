@@ -4,8 +4,8 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. The factor q,
 a test of its own ('test --varmap', test_detrender_loss_table.py).
 
   1. Against plain loops (_test_against_loops), in every iteration. A small random config, and random V, W and RFI mask that change with
-     time: gaps, dead channels, blocks without data, and sometimes nan or inf. A few random elements of the weights are compared with
-     ReferenceAspirationalSnrmapWeights. Also: a prelude, and V, W outside of the block, which must not be used.
+     time: gaps, dead channels, chunks without data, and sometimes nan or inf. A few random elements of the weights are compared with
+     ReferenceAspirationalSnrmapWeights. Also: a prelude, and V, W outside of the chunk, which must not be used.
 
   2. The tables (_test_tables), in every iteration. For noise that is constant in time, the variance without the detrender, from the factors U and
      rho, against the exact variance. And the factor c against the exact effect of correlated channels.
@@ -20,7 +20,7 @@ a test of its own ('test --varmap', test_detrender_loss_table.py).
   5. The yaml form, the refusals, and the tables that are kept from one instance to the next (_test_yaml, _test_refusals).
 
   6. A failed fit of the detrender (_test_failed_fits), in every iteration. The three transforms of the aspirational pipeline, on noise. If the
-     fit of the detrender fails, then the weights are those for a block that is completely masked.
+     fit of the detrender fails, then the weights are those for a chunk that is completely masked.
 """
 
 import os
@@ -48,7 +48,7 @@ CHIME_CORRELATION = [0.187, 0.115, 0.048, 0.015, 0.003, 0.001, 0, 0, 0, 0, 0.001
 
 
 def _set_weights_grid(config, wt_dm, nt):
-    """Changes the resolution of the weights array to 'wt_dm' trial DMs and 512 input samples, and the block to 'nt' samples."""
+    """Changes the resolution of the weights array to 'wt_dm' trial DMs and 512 input samples, and the chunk to 'nt' samples."""
 
     config.primary_trees = [PrimaryTree(t.num_early_triggers, t.max_width, wt_dm, 512 >> i) for (i, t) in enumerate(config.primary_trees)]
     config.time_samples_per_chunk = nt
@@ -99,9 +99,9 @@ class _Stream:
         self.ctx = make_context(self.chain, plan)
         self.intensity = cp.full((1, nfreq, nt_unpadded + nt_postpadding), cp.nan, dtype=cp.float32)
 
-    def launch(self, good, V, W, iblock, is_prelude=False):
-        """One block. 'good' is a bool array of shape (nfreq_coarse, nt_unpadded). V and W have shape (nfreq, nt_unpadded/32), and the
-        transform gets nan for the times before and after the block. Returns the weights as numpy arrays [dc, tc, n, p]."""
+    def launch(self, good, V, W, ichunk, is_prelude=False):
+        """One chunk. 'good' is a bool array of shape (nfreq_coarse, nt_unpadded). V and W have shape (nfreq, nt_unpadded/32), and the
+        transform gets nan for the times before and after the chunk. Returns the weights as numpy arrays [dc, tc, n, p]."""
         import cupy as cp
 
         lo = self.weights.nt_node // 32
@@ -115,7 +115,7 @@ class _Stream:
         mask = cp.asarray(pack_rfi_mask(mask))
         saved = mask.copy()
 
-        (self.ctx.iblock, self.ctx.is_prelude) = (iblock, is_prelude)
+        (self.ctx.ichunk, self.ctx.is_prelude) = (ichunk, is_prelude)
         self.ctx.poison_for_test()
         self.chain.launch(self.intensity, mask, self.ctx)
         assert bool(cp.all(mask == saved))
@@ -146,13 +146,13 @@ def _random_stream(rng, config):
 ####################################   1. against plain loops   ####################################
 
 
-def _random_blocks(rng, geometry, nblocks):
+def _random_chunks(rng, geometry, nchunks):
     """Random (good, V, W) for a whole stream, see _Stream.launch()."""
 
     (_, nfreq, nfreq_coarse, nt, _) = geometry
-    nvbins = nblocks * nt // 32
+    nvbins = nchunks * nt // 32
 
-    # The noise jumps between a few spectra, and fluctuates in every vbin. The last spectrum has no noise.
+    # The noise jumps between a few spectra, and fluctuates in every vbin (32 samples). The last spectrum has no noise.
     spectra = _random_noise(rng, nfreq, 4) * 10**rng.uniform(-2, 2, size=4) * 10**rng.uniform(-10, 10)       # any units
     spectra = np.concatenate([spectra, np.zeros((nfreq, 1))], axis=1)
     length = int(rng.integers(1, nvbins + 1))
@@ -179,29 +179,29 @@ def _test_against_loops(rng):
     t = stream.weights
     (nfreq, nt) = (geometry[1], geometry[3])
     longest = max(int(x.first_cell.max()) for x in t.tables.trees) * 512
-    nblocks = min(-(-longest // nt), 24) + int(rng.integers(1, 4))   # often long enough for the last tree
-    (good, V, W) = _random_blocks(rng, geometry, nblocks)
+    nchunks = min(-(-longest // nt), 24) + int(rng.integers(1, 4))   # often long enough for the last tree
+    (good, V, W) = _random_chunks(rng, geometry, nchunks)
 
     for _ in range(rng.integers(3)):
         assert all(np.all(np.isnan(w)) for w in stream.launch(good[:, :nt], V[:, :nt//32], W[:, :nt//32], -1, is_prelude=True))
-        assert (t.nblocks == 0) and not any(stream.ctx[pa].any() for pa in t.pa_rings.values())
+        assert (t.nchunks == 0) and not any(stream.ctx[pa].any() for pa in t.pa_rings.values())
 
     ref = ReferenceAspirationalSnrmapWeights(t.tables, nt, t.min_neff)
     (worst, worst_q, nzero, nchecked) = (0.0, 0.0, 0, 0)
-    for k in range(nblocks):
-        block = [good[:, k*nt:(k+1)*nt]] + [x[:, k*nt//32:(k+1)*nt//32] for x in (V, W)]
-        weights = stream.launch(*block, k)
-        ref.apply(np.repeat(block[0].reshape(geometry[2], -1, 32).sum(axis=2), nfreq // geometry[2], axis=0), *block[1:])
+    for k in range(nchunks):
+        chunk = [good[:, k*nt:(k+1)*nt]] + [x[:, k*nt//32:(k+1)*nt//32] for x in (V, W)]
+        weights = stream.launch(*chunk, k)
+        ref.apply(np.repeat(chunk[0].reshape(geometry[2], -1, 32).sum(axis=2), nfreq // geometry[2], axis=0), *chunk[1:])
 
         # The factor q is compared separately, for all outputs. With few channels, it is a sum with large cancellations, and less accurate. And if
         # V or W is not finite, then one channel seems to have all the noise, and q is meaningless in the others.
         for (i, x) in enumerate(t.tables.trees):
             q = t.q[i].get().astype(np.float64)
-            if all(np.all(np.isfinite(x)) for x in block[1:]):
+            if all(np.all(np.isfinite(x)) for x in chunk[1:]):
                 worst_q = max(worst_q, np.max(np.abs(q - ref.q[i])))
             ref.q[i] = q
 
-        for _ in range(4 if ((rng.random() < 0.2) or (k == nblocks-1)) else 0):
+        for _ in range(4 if ((rng.random() < 0.2) or (k == nchunks-1)) else 0):
             i = int(rng.integers(t.ntrees))
             (dc, tc, n, p) = (int(rng.integers(x)) for x in weights[i].shape)
             dc = int(weights[i].shape[0] * rng.random()**2)          # more often at low DM, where c and q are different from 1
@@ -214,7 +214,7 @@ def _test_against_loops(rng):
             if want > 0:
                 worst = max(worst, abs(got / want - 1))
     assert (worst < 1.0e-5) and (worst_q < 1.0e-3), (worst, worst_q)
-    return (f'{nfreq=}, {t.ntrees} trees, {nblocks} blocks of {nt} samples:'
+    return (f'{nfreq=}, {t.ntrees} trees, {nchunks} chunks of {nt} samples:'
             f' {nchecked} weights to {worst:.2g}, {nzero} of them 0; q to {worst_q:.2g}')
 
 
@@ -339,22 +339,22 @@ def _test_burst(rng, stream):
     F0 = int(rng.choice(channels))
     F1 = min(F0 + int(rng.integers(1, len(channels) + 1)), nfreq)
     start = int(t.first_cell[d, n]) * 16 + int(rng.integers(0, 128))
-    nblocks = (start * 32 + t.delay0 + (d+1) * t.ddelay) // 4096 + 2
-    v = np.ones((nfreq, nblocks * 128), dtype=np.float32)
+    nchunks = (start * 32 + t.delay0 + (d+1) * t.ddelay) // 4096 + 2
+    v = np.ones((nfreq, nchunks * 128), dtype=np.float32)
     v[F0:F1, start:start+int(rng.integers(1, 41))] = 30
 
     ones = np.ones((1, 4096), dtype=bool)
     Y = []
-    for k in range(nblocks):
-        block = v[:, 128*k:128*(k+1)]
-        w = stream.launch(ones, 1/block, block, k)[i][d * repeat, :, n, p].astype(np.float64)      # so that W^2 V = v
+    for k in range(nchunks):
+        chunk = v[:, 128*k:128*(k+1)]
+        w = stream.launch(ones, 1/chunk, chunk, k)[i][d * repeat, :, n, p].astype(np.float64)      # so that W^2 V = v
         cq = float(t.c[d, n, p]) * float(stream.weights.q[i][d, n, p])
         Y.append(np.where(w > 0, 1 / (np.where(w > 0, w, 1)**2 * cq), 0))
     Y = np.concatenate(Y)                                            # one variance per time cell, without the factors c and q
 
     # The exact variance at every 16th sample, for three delays in the DM cell. Its largest value in each time cell, and in a wider range.
     h = PfVarianceConvolver.peak_finding_kernels(32)[p]
-    times = np.arange(0, 4096 * nblocks, 16)
+    times = np.arange(0, 4096 * nchunks, 16)
     y = np.zeros(len(times))
     for x in (0.02, 0.5, 0.98):
         (burst, others) = _squared_response(tables, i, d + x, n, h, F0, F1)
@@ -411,10 +411,10 @@ def _test_chime(rng):
 
     # The noise of the file, constant in time, for as long as it takes to fill the last sweep.
     (W, V) = (t._typical_noise[k] for k in ('W', 'V'))
-    nblocks = -(-max(int(x.first_cell.max()) for x in t.tables.trees) // 8) + 1
+    nchunks = -(-max(int(x.first_cell.max()) for x in t.tables.trees) // 8) + 1
     noise = [np.repeat(x[:, None], 128, axis=1).astype(np.float32) for x in (V, W)]
     good = np.ones((1024, 4096), dtype=bool)
-    for k in range(nblocks):
+    for k in range(nchunks):
         weights = stream.launch(good, *noise, k)
 
     # Then q is q_typ, and the variance of each output is that for constant noise.
@@ -432,7 +432,7 @@ def _test_chime(rng):
         assert np.all((w > 0) == (want > 0))
         worst = max(worst, np.max(np.abs(w / np.where(want > 0, want, 1) - 1) * (want > 0)))
         searched.append(np.mean(w > 0))
-    ret = (f'CHIME: weights after {nblocks} blocks of constant noise, against those that follow from the tables: largest difference {worst:.2g}.'
+    ret = (f'CHIME: weights after {nchunks} chunks of constant noise, against those that follow from the tables: largest difference {worst:.2g}.'
            f' At least {100*min(searched):.0f}% of the outputs of a tree are searched')
     assert worst < 1.0e-4, ret
     return ret
@@ -506,17 +506,17 @@ def _test_refusals(rng):
     other.zone_freq_edges = [400.0, 700.0]
     refused_later('another band', config=other)
 
-    # V and W that start at another time. No transform that creates them. A block that is left out.
-    source = ToyGlobalSource(make_params(*geometry[3:]), {k: ((1, 512, 44), 'float32') for k in 'VW'})       # 128 samples before the block
+    # V and W that start at another time. No transform that creates them. A chunk that is left out.
+    source = ToyGlobalSource(make_params(*geometry[3:]), {k: ((1, 512, 44), 'float32') for k in 'VW'})       # 128 samples before the chunk
     (t, plan) = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
     d = t.to_yaml_dict()
     _expect_raise(RuntimeError, make_context, Pipeline([source, t]), plan, match='V')
     refused_later('V')
     _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
-    block = (np.ones((32, 1024), dtype=bool), np.ones((512, 32)), np.ones((512, 32)))
+    chunk = (np.ones((32, 1024), dtype=bool), np.ones((512, 32)), np.ones((512, 32)))
     stream = _Stream(geometry, config, **kwargs)
-    stream.launch(*block, 0)
-    _expect_raise(RuntimeError, stream.launch, *block, 2, match='expected ctx.iblock=1, got 2')
+    stream.launch(*chunk, 0)
+    _expect_raise(RuntimeError, stream.launch, *chunk, 2, match='expected ctx.ichunk=1, got 2')
 
 
 ####################################   6. a failed fit of the detrender   ####################################
@@ -525,8 +525,8 @@ def _test_refusals(rng):
 def _test_failed_fits(rng):
     """Test 6 (module docstring), one random run. Returns a summary string.
 
-    The fits of random blocks are treated as failed. A second pipeline gets the same data, but instead, the test clears the RFI mask of these
-    blocks before the detrender."""
+    The fits of random chunks are treated as failed. A second pipeline gets the same data, but instead, the test clears the RFI mask of these
+    chunks before the detrender."""
     import cupy as cp
 
     nfreq = 64 * int(rng.integers(2, 9))
@@ -545,29 +545,29 @@ def _test_failed_fits(rng):
 
     runs = [make(), make()]
     longest = max(int(x.first_cell.max()) for x in runs[0][0][2].tables.trees) * 512
-    nblocks = min(-(-longest // nt), 24) + int(rng.integers(1, 4))
-    fail = rng.random(nblocks) < 0.3
+    nchunks = min(-(-longest // nt), 24) + int(rng.integers(1, 4))
+    fail = rng.random(nchunks) < 0.3
     rms = 10**rng.uniform(-1, 1, size=(1, nfreq, 1)) * (rng.random((1, nfreq, 1)) > 0.1)       # some channels are dead
     npositive = 0
-    for k in range(nblocks):
+    for k in range(nchunks):
         intensity = cp.asarray(rms * rng.normal(size=(1, nfreq, nt + geometry[4])), dtype=cp.float32)
         good = cp.asarray(pack_rfi_mask(rng.random((1, geometry[2], nt + geometry[4])) < 0.8))
         weights = []
         for (((estimator, detrender, snrmap_weights), ctx), forced) in zip(runs, (True, False)):
             (x, m) = (intensity.copy(), good.copy())
-            (ctx.iblock, ctx.is_prelude) = (k, False)
+            (ctx.ichunk, ctx.is_prelude) = (k, False)
             estimator.launch(x, m, ctx)
             if fail[k] and not forced:
                 m[:] = 0
             detrender.launch_for_test(x, m, ctx, force_fail=[[int(fail[k] and forced)]])
-            assert bool((x == 0).all()) == bool(fail[k]), f'{geometry}: the output of block {k}, {fail=}'
+            assert bool((x == 0).all()) == bool(fail[k]), f'{geometry}: the output of chunk {k}, {fail=}'
             snrmap_weights.launch(x, m, ctx)
             weights.append([ctx.get_global(f'snrmap_weights_{i}').get() for i in range(snrmap_weights.ntrees)])
         for (a, b) in zip(*weights):
-            assert np.all(np.isfinite(a)) and np.all(a >= 0), f'{geometry}: weights after a failed fit, block {k}, {fail=}'
-            assert np.allclose(a, b, rtol=1.0e-5, atol=0), f'{geometry}: a failed fit is not the same as a masked block, block {k}, {fail=}'
+            assert np.all(np.isfinite(a)) and np.all(a >= 0), f'{geometry}: weights after a failed fit, chunk {k}, {fail=}'
+            assert np.allclose(a, b, rtol=1.0e-5, atol=0), f'{geometry}: a failed fit is not the same as a masked chunk, chunk {k}, {fail=}'
             npositive += np.sum(a > 0)
-    return f'{nfreq=}, {nblocks} blocks of {nt} samples, {fail.sum()} failed fits: {npositive} positive weights'
+    return f'{nfreq=}, {nchunks} chunks of {nt} samples, {fail.sum()} failed fits: {npositive} positive weights'
 
 
 ####################################   entry point   ####################################

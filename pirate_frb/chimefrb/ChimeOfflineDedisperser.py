@@ -37,7 +37,7 @@ NANOSECONDS_PER_FPGA_COUNT = 2560
 
 
 def _count_mask_differences(new, saved):
-    """The number of mask samples (bits) where the masks of one block differ.
+    """The number of mask samples (bits) where the masks of one chunk differ.
 
     'new' and 'saved' are lists of bit-packed masks, one per file. None if a file has no saved mask,
     or one at a resolution other than the chain's extractor's."""
@@ -48,18 +48,18 @@ def _count_mask_differences(new, saved):
 
 
 class _FitCounters:
-    """What the counters of a chain's spline fits say about each block, for the manifest.
+    """What the counters of a chain's spline fits say about each chunk, for the manifest.
 
     A transform with a joint spline fit (a subclass of :class:`JointFitTransform`) counts the launches in which the fit
-    was flagged, since the solver has not converged, and those in which it has failed, so that the block counts as masked.
+    was flagged, since the solver has not converged, and those in which it has failed, so that the chunk counts as masked.
     Some also count the channels whose variance is below a floor. The counts are cumulative. This class reads them after every
-    block. It waits for the GPU."""
+    chunk. It waits for the GPU."""
 
     def __init__(self, chain):
         self._transforms = list(self._find(chain))
         self._last = self._read()
         # The value of the manifest's key 'fits': see ChimeRunReader.
-        self.result = [dict(class_name=type(t).__name__, nfreq=int(t.nfreq), prelude_failed=0, prelude_flagged=0, failed_blocks=[], flagged_blocks=[],
+        self.result = [dict(class_name=type(t).__name__, nfreq=int(t.nfreq), prelude_failed=0, prelude_flagged=0, failed_chunks=[], flagged_chunks=[],
                             floored_channels=([] if hasattr(t, 'floored_counts') else None)) for t in self._transforms]
 
     @classmethod
@@ -77,8 +77,8 @@ class _FitCounters:
         return [tuple(int(getattr(t, name).sum()) if hasattr(t, name) else 0 for name in ('failed_counts', 'flag_counts', 'floored_counts'))
                 for t in self._transforms]
 
-    def block_done(self, k):
-        """To be called after the launch of data block 'k', or with k < 0 after the launch of a prelude block."""
+    def chunk_done(self, k):
+        """To be called after the launch of data chunk 'k', or with k < 0 after the launch of a prelude chunk."""
         now = self._read()
         for (r, new, old) in zip(self.result, now, self._last):
             (failed, flagged, floored) = (n - o for (n, o) in zip(new, old))
@@ -86,8 +86,8 @@ class _FitCounters:
                 r['prelude_failed'] += int(failed > 0)
                 r['prelude_flagged'] += int(flagged > 0)
                 continue
-            r['failed_blocks'] += [k] if failed else []
-            r['flagged_blocks'] += [k] if flagged else []
+            r['failed_chunks'] += [k] if failed else []
+            r['flagged_chunks'] += [k] if flagged else []
             if r['floored_channels'] is not None:
                 r['floored_channels'].append(floored)
         self._last = now
@@ -113,14 +113,14 @@ class ChimeOfflineDedisperser:
     THE CHAIN of transforms is whatever the pipeline has. It must create the globals ``coarse_snr_{i}`` and ``argmax_token_{i}``
     for every tree of the dedispersion config, as :class:`ChimeDedisperser` does. If it has a :class:`BonsaiSnrmapWeights`,
     or a ChimeDedisperser with ``normalized_mean_square: true``, then the run directory also gets data that show whether the
-    weights are right (see :class:`ChimeRunReader`). :meth:`run` makes a new copy of the pipeline for each beam's data, since the transforms keep state from block to block.
+    weights are right (see :class:`ChimeRunReader`). :meth:`run` makes a new copy of the pipeline for each beam's data, since the transforms keep state from chunk to chunk.
 
-    POSTPADDING. With a pipeline whose ``nt_postpadding`` is not 0, every block is processed with
-    the data after it as context (see :class:`ChimePipelineRunner`), so the run's last block,
-    which has none, is not processed: of N selected blocks, N-1 are searched. The run directory
+    POSTPADDING. With a pipeline whose ``nt_postpadding`` is not 0, every chunk is processed with
+    the data after it as context (see :class:`ChimePipelineRunner`), so the run's last chunk,
+    which has none, is not processed: of N selected chunks, N-1 are searched. The run directory
     covers those: ``files.txt``, ``rfimask.npy`` and the manifest's ``nchunks`` describe the
-    processed blocks only, while ``inputs.nfiles``, ``first_file`` and ``last_file`` keep
-    describing the selected files. The manifest records ``nt_postpadding``, and the last block's
+    processed chunks only, while ``inputs.nfiles``, ``first_file`` and ``last_file`` keep
+    describing the selected files. The manifest records ``nt_postpadding``, and the last chunk's
     files as ``inputs.files_without_postpadding`` (distinct from ``inputs.files_dropped``, the
     files that :func:`select_files` left out).
 
@@ -136,19 +136,19 @@ class ChimeOfflineDedisperser:
     beginning and then the data, so the filler reaches its steady state by the time the data
     start. The filler's rules work the same way in either direction of time, and so does the
     production RFI removal (configs/chimefrb/rfi_21_03_07_original.yml), which has no state between
-    blocks, no postpadding, and works on aligned windows (up to a few decisions near a
+    chunks, no postpadding, and works on aligned windows (up to a few decisions near a
     clipper's threshold, which roundoff can flip).
-    A chain with postpadding or persistent state sees its context on the other side of a block
+    A chain with postpadding or persistent state sees its context on the other side of a chunk
     in the prelude, so its decisions there are not those it makes on the same data played
     forwards; the prelude only has to settle the filler. The prelude flows
-    straight into the data, as one stream of files: with postpadding, the last prelude block's
+    straight into the data, as one stream of files: with postpadding, the last prelude chunk's
     postpadding is the data's first files. The prelude is not dedispersed (``ctx.is_prelude``, see
-    :class:`PipelineContext`): the dedisperser starts at the first data block with an empty memory
+    :class:`PipelineContext`): the dedisperser starts at the first data chunk with an empty memory
     (outputs whose sweeps reach back before the data are not steady:
     :meth:`ChimeRunReader.steady`).
 
-    - Length: the first ``min(T, 2 tau)`` of the data, in whole blocks (at least one), where T is the length of
-      the selected data (all N blocks, also with postpadding) and tau the chain's
+    - Length: the first ``min(T, 2 tau)`` of the data, in whole chunks (at least one), where T is the length of
+      the selected data (all N chunks, also with postpadding) and tau the chain's
       ``prelude_timescale`` (no prelude if it is 0). Data shorter than tau raise ValueError,
       since W_f could not settle. Longer than 2 tau would only cost time: W_f forgets its start
       within the reweighting timescale, except in a channel that is fully masked in a large
@@ -158,10 +158,10 @@ class ChimeOfflineDedisperser:
       after FPGA count 0 (true of any real acquisition).
 
     THE WEIGHTS of a :class:`BonsaiSnrmapWeights` start at zero, so each DM bin has a startup: its sweeps must
-    lie inside the data, and the prediction must then be stable for 5 blocks. The record and the
-    estimators start at the first data block, as the dedisperser does. With ``prelude=True`` (the
+    lie inside the data, and the prediction must then be stable for 5 chunks. The record and the
+    estimators start at the first data chunk, as the dedisperser does. With ``prelude=True`` (the
     default) the filler is settled by then; with ``prelude=False``, the whole search starts from
-    zero at the first data block, as bonsai did, the filler's ramp lengthens the startup, and there
+    zero at the first data chunk, as bonsai did, the filler's ramp lengthens the startup, and there
     is no minimum length. The run directory keeps ``coarse_snr`` unmasked, and saves the trigger
     mask beside it (:meth:`ChimeRunReader.trigger_mask`).
 
@@ -232,20 +232,20 @@ class ChimeOfflineDedisperser:
         self.cuda_device_id = int(cp.cuda.Device().id) if (cuda_device_id is None) else int(cuda_device_id)
         self.verbose = bool(verbose)
 
-    def _prelude_blocks(self, nblocks, tau):
-        """The number of prelude blocks for data of 'nblocks' blocks.
+    def _prelude_chunks(self, nchunks_tot, tau):
+        """The number of prelude chunks for data of 'nchunks_tot' chunks.
 
-        This is ``min(T, 2 tau)`` in whole blocks, but at least 1, tau the chain's ``prelude_timescale`` in seconds. 0 if
+        This is ``min(T, 2 tau)`` in whole chunks, but at least 1, tau the chain's ``prelude_timescale`` in seconds. 0 if
         tau is 0, or without a prelude. Raises ValueError if the data are shorter than tau."""
         if (tau == 0) or not self.prelude:
             return 0
-        t_block = self.pipeline.nt_unpadded * (1.0e-3 * self.dedispersion_config.time_sample_ms)
-        if nblocks * t_block < tau:
-            raise ValueError(f'ChimeOfflineDedisperser: the data are {nblocks} blocks ({nblocks * t_block:.1f} s),'
+        t_chunk = self.pipeline.nt_unpadded * (1.0e-3 * self.dedispersion_config.time_sample_ms)
+        if nchunks_tot * t_chunk < tau:
+            raise ValueError(f'ChimeOfflineDedisperser: the data are {nchunks_tot} chunks ({nchunks_tot * t_chunk:.1f} s),'
                              f' shorter than the chain\'s prelude timescale ({tau:g} s), so its running averages'
                              f' could not settle')
-        # The small margin keeps an exact multiple of a block from rounding down.
-        return min(int(nblocks), max(1, int(np.floor(2 * tau / t_block * (1 + 1e-12)))))
+        # The small margin keeps an exact multiple of a chunk from rounding down.
+        return min(int(nchunks_tot), max(1, int(np.floor(2 * tau / t_chunk * (1 + 1e-12)))))
 
     def run(self, files, rundir):
         """Search one beam's files, and write the run directory.
@@ -257,10 +257,10 @@ class ChimeOfflineDedisperser:
         files : FileSelection or list of str
             The files, consecutive and in time order, from one beam: a :class:`FileSelection`
             from :func:`select_files` (whose dropped files and report go in the manifest), or
-            a list of paths. Blocks start at the first file, so the first file must be aligned
+            a list of paths. Chunks start at the first file, so the first file must be aligned
             (``ifile % files_per_chunk == 0``, which ChimePipelineRunner checks, and its
-            ``fpga_begin`` a multiple of a block's FPGA counts, which this checks), and the
-            count must be a whole number of blocks: two at least with postpadding, since the last
+            ``fpga_begin`` a multiple of a chunk's FPGA counts, which this checks), and the
+            count must be a whole number of chunks: two at least with postpadding, since the last
             one is not processed then.
         rundir : str
             The run directory to write. It must not exist, or be empty.
@@ -292,30 +292,30 @@ class ChimeOfflineDedisperser:
         (ntime, nt_postpadding) = (self.pipeline.nt_unpadded, self.pipeline.nt_postpadding)
         first = MsgpackFile.read(paths[0], metadata_only=True)
         if ntime % first.nt:
-            raise ValueError(f'ChimeOfflineDedisperser.run(): a block of {ntime} samples is not a whole'
+            raise ValueError(f'ChimeOfflineDedisperser.run(): a chunk of {ntime} samples is not a whole'
                              f' number of files of {first.nt}')
         fpch = ntime // first.nt
         if len(paths) % fpch:
             raise ValueError(f'ChimeOfflineDedisperser.run(): {len(paths)} files are not a whole number of'
-                             f' blocks of {fpch} files')
+                             f' chunks of {fpch} files')
         if nt_postpadding % first.nt:
             raise ValueError(f'ChimeOfflineDedisperser.run(): the pipeline\'s nt_postpadding ({nt_postpadding}) is'
                              f' not a whole number of files of {first.nt}')
-        nblocks = len(paths) // fpch
-        # The blocks processed (searched): all but the last if there is postpadding, since the
-        # last block's postpadding would be the data after the last file.
-        nproc = nblocks - (1 if (nt_postpadding > 0) else 0)
+        nchunks_tot = len(paths) // fpch
+        # The chunks processed (searched): all but the last if there is postpadding, since the
+        # last chunk's postpadding would be the data after the last file.
+        nproc = nchunks_tot - (1 if (nt_postpadding > 0) else 0)
         if nproc < 1:
-            raise ValueError(f'ChimeOfflineDedisperser.run(): {len(paths)} files are {nblocks} block(s); with'
-                             f' nt_postpadding={nt_postpadding}, the last block is not processed, so at'
+            raise ValueError(f'ChimeOfflineDedisperser.run(): {len(paths)} files are {nchunks_tot} chunk(s); with'
+                             f' nt_postpadding={nt_postpadding}, the last chunk is not processed, so at'
                              f' least 2 are needed')
         # snrmap.asdf numbers the run's chunks on the absolute grid of chunks since FPGA count 0
-        # (its ichunk_first), so the first block must start on that grid.
+        # (its ichunk_first), so the first chunk must start on that grid.
         b0 = int(first.fpga_begin)
         fpc = int(first.fpga_counts_per_sample)
         if b0 % (fpc * ntime):
             raise ValueError(f'ChimeOfflineDedisperser.run(): the data start at fpga_begin={b0}, which is not a'
-                             f' multiple of {fpc * ntime} FPGA counts (one block): the data do not start'
+                             f' multiple of {fpc * ntime} FPGA counts (one chunk): the data do not start'
                              f' on a chunk boundary of the FPGA count grid')
 
         rundir = os.path.abspath(rundir)
@@ -327,7 +327,7 @@ class ChimeOfflineDedisperser:
             # made or called inside this block.
             with cp.cuda.Stream(non_blocking=True):
                 try:
-                    m = self._run(paths, rundir, fpch, nblocks, nproc, first)
+                    m = self._run(paths, rundir, fpch, nchunks_tot, nproc, first)
                 finally:
                     cp.get_default_memory_pool().free_all_blocks()
 
@@ -366,19 +366,19 @@ class ChimeOfflineDedisperser:
             f.write('\n')
         return m
 
-    def _run(self, paths, rundir, fpch, nblocks, nproc, first):
+    def _run(self, paths, rundir, fpch, nchunks_tot, nproc, first):
         """The GPU part of run(), on the current device and stream. Returns the manifest so far.
 
         The chain and its context (several GB) are freed when this returns, so that the next run() finds the memory: nothing
         that is stored elsewhere may refer to them, or to an array of the context.
 
         The chain sees ONE stream of files: the prelude's, then the data's. Each
-        put_file() that launches a block is followed by that block's handling, in the stream's
-        order: block g < nprelude is a prelude block (its masks are compared with the saved
-        ones), and block g >= nprelude is data block k = g - nprelude (whose results are
-        written). With postpadding, a block is launched by the first files of the next one, so
-        the last prelude block is handled during the data's first files, and the last data
-        block is never launched (pipe.finish() drops it): nproc data blocks are handled."""
+        put_file() that launches a chunk is followed by that chunk's handling, in the stream's
+        order: chunk g < nprelude is a prelude chunk (its masks are compared with the saved
+        ones), and chunk g >= nprelude is data chunk k = g - nprelude (whose results are
+        written). With postpadding, a chunk is launched by the first files of the next one, so
+        the last prelude chunk is handled during the data's first files, and the last data
+        chunk is never launched (pipe.finish() drops it): nproc data chunks are handled."""
         import cupy as cp
         from . import MsgpackReader, ChimePipelineRunner
 
@@ -393,13 +393,13 @@ class ChimeOfflineDedisperser:
         ctx = pipe.ctx
         ChimeRunWriter.check_globals(chain, ctx)
 
-        # The prelude's length is computed from the selected blocks, not the processed ones, so
+        # The prelude's length is computed from the selected chunks, not the processed ones, so
         # that runs of the same files with and without postpadding have the same prelude.
-        nprelude = self._prelude_blocks(nblocks, chain.prelude_timescale)
+        nprelude = self._prelude_chunks(nchunks_tot, chain.prelude_timescale)
 
         # The prelude's files are the data's first n, played backwards, and its timestamps end
-        # at b0, where the data start. n is a whole number of blocks and b0 is aligned, so the
-        # prelude's blocks are aligned too.
+        # at b0, where the data start. n is a whole number of chunks and b0 is aligned, so the
+        # prelude's chunks are aligned too.
         n = nprelude * fpch
         b0 = int(first.fpga_begin)
         span = int(first.fpga_end) - b0
@@ -413,7 +413,7 @@ class ChimeOfflineDedisperser:
         mask_out = None      # pipe.get_rfimask()'s 'out' arrays, made after the first file
 
         def take_masks(saved):
-            """Takes the block's extracted masks (into mask_out), and compares them with the saved ones.
+            """Takes the chunk's extracted masks (into mask_out), and compares them with the saved ones.
 
             Returns the number of samples where they differ from the files' masks 'saved'. None if the chain has
             no extractor."""
@@ -426,40 +426,40 @@ class ChimeOfflineDedisperser:
             return _count_mask_differences(new, saved)
 
         fits = _FitCounters(chain)
-        saved = []               # the saved masks of the files put whose block is not handled yet, in order
-        nhandled = 0             # blocks handled so far, prelude first
+        saved = []               # the saved masks of the files put whose chunk is not handled yet, in order
+        nhandled = 0             # chunks handled so far, prelude first
         prelude_mask_diff = []
         data_mask_diff = []
-        rfimask = None           # rfimask.npy, made after the first data block (the masks' shape is known then)
+        rfimask = None           # rfimask.npy, made after the first data chunk (the masks' shape is known then)
 
         def put(file, saved_mask, prelude):
-            """put_file(), then the handling of the block it launched, if any (see above).
+            """put_file(), then the handling of the chunk it launched, if any (see above).
 
-            The data blocks need 'writer' and the rest, which exist before the first data file."""
+            The data chunks need 'writer' and the rest, which exist before the first data file."""
             nonlocal nhandled, rfimask
 
             saved.append(saved_mask)
             if not pipe.put_file(file, prelude=prelude):
                 return
-            (g, block_saved) = (nhandled, saved[:fpch])
+            (g, chunk_saved) = (nhandled, saved[:fpch])
             del saved[:fpch]
             nhandled += 1
-            fits.block_done(g - nprelude)
+            fits.chunk_done(g - nprelude)
 
             if g < nprelude:
-                prelude_mask_diff.append(take_masks(block_saved))
+                prelude_mask_diff.append(take_masks(chunk_saved))
                 if self.verbose and ((g + 1) % 50 == 0):
-                    atomic_print(f'    prelude: {g+1} / {nprelude} blocks, {time.time() - t_start:.1f} s')
+                    atomic_print(f'    prelude: {g+1} / {nprelude} chunks, {time.time() - t_start:.1f} s')
                 return
 
             k = g - nprelude
-            if pipe.block_t0 != b0 // fpc + k * ntime:
-                raise RuntimeError(f'ChimeOfflineDedisperser: block {k} has block_t0={pipe.block_t0},'
+            if pipe.chunk_t0 != b0 // fpc + k * ntime:
+                raise RuntimeError(f'ChimeOfflineDedisperser: chunk {k} has chunk_t0={pipe.chunk_t0},'
                                    f' expected {b0 // fpc + k * ntime}')
             writer.write_chunk(k, ctx)
             if (writer.bonsai is not None) and (k > 0):
-                writer.write_estimator(k - 1)               # the launch for block k has finished block k-1
-            data_mask_diff.append(take_masks(block_saved))
+                writer.write_estimator(k - 1)               # the launch for chunk k has finished chunk k-1
+            data_mask_diff.append(take_masks(chunk_saved))
             if self.save_rfimask and pipe.has_rfimask:
                 if rfimask is None:
                     from numpy.lib.format import open_memmap
@@ -467,21 +467,21 @@ class ChimeOfflineDedisperser:
                                           shape=(nproc * fpch,) + mask_out[0].shape)
                 rfimask[k*fpch:(k+1)*fpch] = mask_out       # take_masks() just filled mask_out
             if self.verbose and ((k + 1) % 50 == 0):
-                atomic_print(f'    data: {k+1} / {nproc} blocks, {time.time() - t_start:.1f} s')
+                atomic_print(f'    data: {k+1} / {nproc} chunks, {time.time() - t_start:.1f} s')
 
         # The prelude: files n-1, ..., 0, each reversed, the i-th starting at b0 - (n-i)*span.
-        # After each block, the masks are compared with the files' saved masks, reversed with
+        # After each chunk, the masks are compared with the files' saved masks, reversed with
         # them.
         t0 = t_start = time.time()
         if nprelude > 0:
             with MsgpackReader(paths[:n][::-1], self.nthreads) as reader:
                 for (i, file) in enumerate(reader):
-                    rc = file.time_reversed(b0 - (n - i) * span)
+                    rf = file.time_reversed(b0 - (n - i) * span)
                     del file
-                    put(rc, rc.rfi_mask, True)
+                    put(rf, rf.rfi_mask, True)
         t_prelude = time.time() - t0
 
-        # The data, forwards: the chain and the writer, block by block.
+        # The data, forwards: the chain and the writer, chunk by chunk.
         t0 = t_start = time.time()
         # The run's chunk 0 is absolute chunk b0 / (fpc * ntime) (run() checks that b0 is a
         # multiple), and the dedisperser starts there: the prelude is never dedispersed.
@@ -497,12 +497,12 @@ class ChimeOfflineDedisperser:
                     put(file, file.rfi_mask, False)
                     del file
             pipe.finish()
-            if (nhandled, pipe.nfiles_dropped) != (nprelude + nproc, (nblocks - nproc) * fpch):
-                raise RuntimeError(f'ChimeOfflineDedisperser: {nhandled} blocks handled and {pipe.nfiles_dropped}'
-                                   f' files dropped, expected {nprelude + nproc} and {(nblocks - nproc) * fpch}')
+            if (nhandled, pipe.nfiles_dropped) != (nprelude + nproc, (nchunks_tot - nproc) * fpch):
+                raise RuntimeError(f'ChimeOfflineDedisperser: {nhandled} chunks handled and {pipe.nfiles_dropped}'
+                                   f' files dropped, expected {nprelude + nproc} and {(nchunks_tot - nproc) * fpch}')
             if writer.bonsai is not None:
-                # No launch follows the last block, to finish it.
-                writer.bonsai.finish_block(ctx)
+                # No launch follows the last chunk, to finish it.
+                writer.bonsai.finish_chunk(ctx)
                 writer.write_estimator(nproc - 1)
         except BaseException:
             writer.abort()
@@ -544,12 +544,12 @@ class ChimeOfflineDedisperser:
             'time_reference': {'beam_id': int(first.beam_id), 'fpga0': b0, 'fpga_counts_per_sample': fpc,
                                'seconds_per_fpga_count': SECONDS_PER_FPGA_COUNT,
                                'frame0_nano': int(first.frame0_nano), 'dt_sample': chain.dt_sample},
-            'prelude': ({'nblocks': nprelude, 'nfiles': n, 'fpga_begin': b0 - n * span,
+            'prelude': ({'nchunks': nprelude, 'nfiles': n, 'fpga_begin': b0 - n * span,
                          'mask_mismatch_samples': prelude_mask_diff,
-                         'wall_time': t_prelude, 'seconds_per_block': t_prelude / nprelude}
+                         'wall_time': t_prelude, 'seconds_per_chunk': t_prelude / nprelude}
                         if (nprelude > 0) else None),
             'data': {'mask_mismatch_samples': data_mask_diff,
-                     'wall_time': t_data, 'seconds_per_block': t_data / nproc},
+                     'wall_time': t_data, 'seconds_per_chunk': t_data / nproc},
             'estimator': estimator,
             'has_nmsq': writer.has_nmsq,
             'has_group_sums': (writer.cautious is not None),

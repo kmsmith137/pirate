@@ -20,7 +20,7 @@ def lower_median(x):
 class ReferenceAspirationalVarianceEstimator:
     """Numpy reference for AspirationalVarianceEstimator: one beam, float64.
 
-    :meth:`apply` processes one block, in four steps. A *vbin* is 32 samples in time. Below, i and j are vbins of the
+    :meth:`apply` processes one chunk, in four steps. A *vbin* is 32 samples in time. Below, i and j are vbins of the
     same channel.
 
     1. :meth:`powers`. From the n good samples of each channel and vbin, ``S = sum (I - mean)^2`` and ``nu = n - 1``. If n is 0 or
@@ -41,7 +41,7 @@ class ReferenceAspirationalVarianceEstimator:
        what V predicts. For short pulses the prediction is right without a factor, for long ones with ``1 + 2 sigma^2``. This is
        halfway. V is 0 (not usable) if vbin i has nu = 0, if sigma >= ``max_sigma``, and if ``det <= 1e-5 G0 G2`` (then i is
        the only vbin with data).
-    3. :meth:`medians`. For each vbin in time, the :func:`lower_median` of V over the band, and over ``nfreq_local`` channels around
+    3. :meth:`medians`. For each vbin, the :func:`lower_median` of V over the band, and over ``nfreq_local`` channels around
        the center of each group of 64 channels (fewer at the edges of the band).
     4. :meth:`weights`. ``W = (f/f_mid)^alpha / V``. But W = 0 if V = 0, or V < ``min_V_local`` * (local median), or
        V < ``min_V_band`` * (median of the band). ``f_mid`` is the geometric mean of the band's edges.
@@ -49,7 +49,7 @@ class ReferenceAspirationalVarianceEstimator:
     ``line_halfwidth`` is ``0.4/max_drift`` seconds, rounded to vbins, and ``nfreq_local`` is 25 MHz, but at least 64 channels.
 
     **Persistent state.** ``pstate`` is an array of shape (2, nfreq, nvbin_saved): S and nu of the last vbins before the
-    block. All zeros at the start of a stream.
+    chunk. All zeros at the start of a stream.
     """
 
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, dt_sample, nt_lookback, max_drift, max_sigma, min_V_local,
@@ -60,7 +60,7 @@ class ReferenceAspirationalVarianceEstimator:
                              f' nt_postpadding={nt_postpadding}, nt_lookback={nt_lookback}')
         (lo, hi) = freq_range
         self.nfreq = nfreq
-        self.nvbin_unpadded = nt_unpadded // VBIN                  # lengths in vbins
+        self.nvbin_unpadded = nt_unpadded // VBIN                   # lengths in vbins
         self.nvbin_padded = (nt_unpadded + nt_postpadding) // VBIN
         self.nlook = nt_lookback // VBIN
         self.dz = max_drift * VBIN * dt_sample
@@ -78,8 +78,8 @@ class ReferenceAspirationalVarianceEstimator:
     def powers(self, intensity, good):
         """Step 1: returns S and nu, shape (nfreq, nt/32).
 
-        ``intensity`` has shape (nfreq, nt), and ``good`` (bool) has shape (nfreq_coarse, nt). A vbin with a NaN or
-        infinity at a good sample counts as masked."""
+        ``intensity`` has shape (nfreq, nt), and ``good`` (bool) has shape (nfreq_coarse, nt). In each
+        channel, a vbin with a NaN or infinity at a good sample counts as masked."""
         good = np.repeat(good, self.nfreq // len(good), axis=0).reshape(self.nfreq, -1, VBIN)
         x = np.where(good, intensity.reshape(good.shape), 0.0).astype(np.float64)
         n = good.sum(axis=2)
@@ -142,7 +142,7 @@ class ReferenceAspirationalVarianceEstimator:
         return np.where(ok, self.spectral_factor[:, None] / np.where(ok, V, 1.0), 0.0)
 
     def apply(self, intensity, good, pstate):
-        """One block of one beam.
+        """One chunk of one beam.
 
         Parameters
         ----------
@@ -156,10 +156,10 @@ class ReferenceAspirationalVarianceEstimator:
         Returns
         -------
         (V, W, new_pstate) : tuple
-            The globals of the class, shape (nfreq, (nt_lookback + nt_padded)/32), and the state for the next block.
+            The globals of the class, shape (nfreq, (nt_lookback + nt_padded)/32), and the state for the next chunk.
         """
-        block = np.stack(self.powers(intensity, good))
-        (S, nu) = np.concatenate([pstate, block], axis=2)
+        chunk = np.stack(self.powers(intensity, good))
+        (S, nu) = np.concatenate([pstate, chunk], axis=2)
         V = self.line(S, nu)[0]
         W = self.weights(V, *self.medians(V))
-        return (V, W, block[:, :, (self.nvbin_unpadded - self.nvbin_saved):self.nvbin_unpadded].copy())
+        return (V, W, chunk[:, :, (self.nvbin_unpadded - self.nvbin_saved):self.nvbin_unpadded].copy())

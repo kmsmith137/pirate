@@ -16,7 +16,7 @@ namespace chimefrb {
 //
 // An array called 'rfi_mask' has one bit per (beam, mask channel, time sample). In a PipelineTransform,
 // it is a uint32 array of shape (nbeams, nfreq_coarse, nt/32), C-contiguous, where nt is the
-// block's time length (PipelineTransform::nt_padded, a multiple of 32). Some kernels take a 2-d piece
+// array's time length (PipelineTransform::nt_padded, a multiple of 32). Some kernels take a 2-d piece
 // of one (one beam, or the rows of a statistic), with the same layout along time.
 //
 //   - Time sample t is bit (t & 31) of word (t >> 5), where bit 0 is the least significant.

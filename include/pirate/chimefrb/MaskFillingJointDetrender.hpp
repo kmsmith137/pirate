@@ -12,7 +12,7 @@ namespace chimefrb {
 #endif
 
 
-// MaskFillingJointDetrender: detrends a block and fills its RFI mask with noise, so that the statistics of the output do not depend on
+// MaskFillingJointDetrender: detrends a chunk and fills its RFI mask with noise, so that the statistics of the output do not depend on
 // the mask. It takes the place of a detrender and a BonsaiMaskFiller, before the dedisperser.
 //
 // The python docstring (in src_pybind11/pirate_pybind11_chimefrb.cpp) describes the class, with its three fits. JointFitTransform has
@@ -41,16 +41,16 @@ struct MaskFillingJointDetrender : public JointFitTransform
     double w_clamp = 0.0;
 
     // A counter besides those of JointFitTransform, shape (nbeams,), on the GPU: channels with 0 < V < floor * Vbar at the end of
-    // the unpadded block, summed over launches.
+    // the chunk, summed over launches.
     ksgpu::Array<long> floored_counts;
 
     // Pstate.
-    PipelineArray<float> pa_state;           // (nbeams, 3, nfreq): V, its denominator D, and W, at the end of the unpadded block
+    PipelineArray<float> pa_state;           // (nbeams, 3, nfreq): V, its denominator D, and W, at the end of the chunk
     PipelineArray<float> pa_saved_V;         // (nbeams, nfreq, nt_node/32): V on the lookback's vbins
     PipelineArray<float> pa_saved_W;         // same, for W
 
     // Globals 'V' and 'W'.
-    PipelineArray<float> pa_block_V, pa_block_W;   // (nbeams, nfreq, nt_padded/32)
+    PipelineArray<float> pa_chunk_V, pa_chunk_W;   // (nbeams, nfreq, nt_padded/32)
 
     // Scratch. The arrays on the window have one value per vbin, lookback included.
     PipelineArray<float> pa_V, pa_W;         // (nbeams, nfreq, nt_window/32)

@@ -20,7 +20,7 @@ namespace chimefrb {
 
 // BonsaiMaskFiller: bonsai's mask filler as a chimefrb transform, normally the last element of a
 // chain. It runs BonsaiMaskFillingKernel (BonsaiMaskFillingKernel.hpp, which describes the
-// algorithm) on each beam of the block, IN PLACE: masked samples of the intensity are replaced by
+// algorithm) on each beam of the chunk, IN PLACE: masked samples of the intensity are replaced by
 // noise of the channel's running variance, and every sample is multiplied by the channel's running
 // weight.
 //
@@ -30,11 +30,11 @@ namespace chimefrb {
 //
 // The transform creates two globals, 'V' and 'W', of shape (nbeams, nfreq, nt_padded/32): the running variance
 // and weight, updated once per "vbin" of 32 samples in time. Element [b,f,s] is the value after vbin s (samples
-// 32*s ... 32*s+31 of the block), which is the one that these samples were filled and multiplied with. In the
-// postpadding, the last value of the unpadded part is repeated. W^2 V is the predicted variance of the output.
+// 32*s ... 32*s+31 of the array), which is the one that these samples were filled and multiplied with. In the
+// postpadding, the last value of the chunk is repeated. W^2 V is the predicted variance of the output.
 //
-// ONLY THE UNPADDED PART of the block is filled: the running estimates must see every sample once,
-// in time order, and the postpadding is the start of the next block, which fills it then. The
+// ONLY THE CHUNK is filled, not its postpadding: the running estimates must see every sample once,
+// in time order, and the postpadding is the start of the next chunk, and is filled then. The
 // postpadding samples of the intensity and the whole RFI mask are left untouched. BonsaiMaskFiller
 // should be the last transform that changes the intensity or the mask (this is not enforced): a
 // sample that a later transform masks is not filled, and after a later change to the intensity,

@@ -1,14 +1,14 @@
 """class DetrenderLossTable: how much noise a weighted detrender removes from each output of the dedisperser.
 
 DetrendedVarianceMap.py answers this question for a detrender with equal weights in all channels, which is a fixed
-operator. Here the weights W_F of the detrender's fit can be different in each channel, and can change from block to
-block. The answer depends on the weights, so it can't be computed in advance. This file splits it into a table that
+operator. Here the weights W_F of the detrender's fit can be different in each channel, and can change from chunk to
+chunk. The answer depends on the weights, so it can't be computed in advance. This file splits it into a table that
 depends on the config only, and a small amount of work for each set of weights.
 
 THE FORMULA. The detrender computes x = W * (z - baseline). The baseline is a sum of smooth splines in time and in
 frequency (the same as in DetrendedResponse.py), fitted to z with the weights W_F. If z is independent noise, let v_F be
 the variance of W_F z_F, i.e. the variance of x if nothing were subtracted. Then an output of the dedisperser has the
-variance (averaged over the position of the output in the detrender's block)
+variance (averaged over the position of the output in the detrender's chunk)
 
   y  =  sum_F Xi_FF v_F  -  sum_FF' Xi_FF' [ 2 (v phi)_F G^-1 (W phi)_F'  -  (W phi)_F G^-1 B G^-1 (W phi)_F' ]
 
@@ -110,7 +110,7 @@ class DetrenderLossTable:
     same outputs as the tree without them (in fewer subbands), so there is one table per gamma.
 
     ``W`` and ``v`` are constant in time, and there is no mask. If the weight or the mask changes within the detrender's
-    block, use the mean of (mask * weight), and the mean of the variance.
+    chunk, use the mean of (mask * weight), and the mean of the variance.
 
     The arrays of the class are numpy arrays in host memory, and the arguments must be too. To work on the GPU, use
     :meth:`to_cupy`.

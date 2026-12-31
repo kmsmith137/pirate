@@ -20,13 +20,13 @@ namespace chimefrb {
 // (JointSplineFit.hpp). The only kernel here is the running mean.
 
 
-// Warp = one channel of one beam. The running variance over the unpadded block, one vbin (32 samples in time) after
+// Warp = one channel of one beam. The running variance over the chunk, one vbin (32 samples in time) after
 // another, from their sums of squares. Writes the value after each vbin, and the final value in the postpadding. After a failed
 // fit, the window's mask is 0, so that V stays the same.
 //
 //   mask       (nbeams, nfreq_coarse, nvbin_window): the window's mask
 //   squares    (nbeams, nfreq, nvbin_unpadded)
-//   state      (nbeams, 2, nfreq): V and D at the block end, updated
+//   state      (nbeams, 2, nfreq): V and D at the end of the chunk, updated
 //   Vout       (nbeams, nfreq, nvbin_padded)
 //
 // The loop over vbins is sequential, and all lanes do it. But memory is read and written 32 vbins at a time: lane i

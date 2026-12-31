@@ -281,7 +281,7 @@ from pirate_frb.chimefrb import PythonTransform
 class RunningVariance(PythonTransform):
     def __init__(self, params, tau):
         super().__init__(params)
-        self.tau = float(tau)           # in blocks
+        self.tau = float(tau)           # in chunks
 
     @classmethod
     def from_yaml_dict(cls, d, params):
@@ -322,11 +322,11 @@ def _check_module(rng, tmp):
     """A pipeline with two transforms from a file (see the module docstring)."""
     from .test_msgpack_reader import TempMsgpackFiles
     from .test_chime_offline_dedisperser import random_search_config
-    from .test_chime_pipeline_runner import decode_block, make_file_sequence
+    from .test_chime_pipeline_runner import decode_chunk, make_file_sequence
 
     (dd, nfreq_coarse, nupfreq, nt_coarse, fpch) = random_search_config(rng)
     (nfreq, nt) = (nfreq_coarse * nupfreq, 16 * nt_coarse)
-    (tau, nblocks, npre, ifile0) = (float(rng.uniform(1.0, 5.0)), 4, 1, 8 * fpch)
+    (tau, nchunks, npre, ifile0) = (float(rng.uniform(1.0, 5.0)), 4, 1, 8 * fpch)
     transforms = [{'class_name': 'RunningVariance', 'tau': tau}, {'class_name': 'DumpGlobal', 'array_name': 'running_variance', 'outdir': tmp}]
     d = {'class_name': 'Pipeline', 'nt_unpadded': fpch * nt, 'nt_postpadding': 0, 'transforms': transforms}
     _expect_raise(ValueError, Pipeline.from_yaml_dict, d, match="unknown transform class_name 'RunningVariance'")
@@ -344,19 +344,19 @@ def _check_module(rng, tmp):
 
     pipeline = Pipeline.from_yaml_dict(d, classes=classes)
     pipe = ChimePipelineRunner(pipeline, pipeline.make_plan(dd, input_freq_descending=True), 1.0)
-    files = make_file_sequence(rng, fpch * nblocks, nfreq_coarse, nupfreq, nt_coarse, ifile0)
+    files = make_file_sequence(rng, fpch * nchunks, nfreq_coarse, nupfreq, nt_coarse, ifile0)
     avg = np.zeros((1, nfreq))
     with TempMsgpackFiles(files, rng) as filenames:
         files = [MsgpackFile.read(f) for f in filenames]
         for (i, c) in enumerate(files):
             pipe.put_file(c, prelude=(i < npre * fpch))
-        for k in range(nblocks):
-            (intensity, _) = decode_block(files[fpch*k : fpch*(k+1)], 1.0)
+        for k in range(nchunks):
+            (intensity, _) = decode_chunk(files[fpch*k : fpch*(k+1)], 1.0)
             avg += (np.var(intensity, axis=2, dtype=np.float64) - avg) / tau
             f = os.path.join(tmp, f'running_variance_{(ifile0 + fpch*k) * nt}.npy')
             assert os.path.exists(f) == (k >= npre), (k, f)
             if k >= npre:
-                assert np.allclose(np.load(f), avg, rtol=1e-4, atol=0), f'test_pipeline_files: block {k}: the global on disk is wrong'
+                assert np.allclose(np.load(f), avg, rtol=1e-4, atol=0), f'test_pipeline_files: chunk {k}: the global on disk is wrong'
 
 
 def test_pipeline_files(iteration=0, rng=None):

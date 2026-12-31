@@ -75,12 +75,12 @@ struct ChimeDequantizationKernel
     //
     //   intensity   shape (nfreq, nt), float32. Fully overwritten. PARTIALLY CONTIGUOUS: the
     //               time stride must be 1, but the frequency stride is free (>= nt), so a
-    //               caller can write into a column slice of a larger block -- which is the
-    //               point, since one file is a fraction of a pipeline block's time axis.
+    //               caller can write into a column slice of a larger array -- which is the
+    //               point, since one file is a fraction of a pipeline's chunk.
     //
     //   rfi_mask    shape (nfreq_coarse, nt/32), uint32. Fully overwritten. The time stride must
     //               be 1, but the frequency stride is free (>= nt/32), so this can be a window of
-    //               the mask of a larger block.
+    //               the mask of a larger array.
     //
     //   scales      shape (nfreq_coarse, nt_coarse), float32, fully contiguous. Read only.
     //   offsets     shape (nfreq_coarse, nt_coarse), float32, fully contiguous. Read only.

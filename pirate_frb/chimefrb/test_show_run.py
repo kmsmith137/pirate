@@ -247,8 +247,8 @@ def test_show_run_pirate(iteration=0, rng=None):
     from .testutils import ToyCautiousWeights, ToySnrmapWeights
 
     rng = _default_rng(rng)
-    (config, chain, files, nblocks, prescale, seed) = _draw_case(rng)
-    # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
+    (config, chain, files, nchunks_tot, prescale, seed) = _draw_case(rng)
+    # A reweighting timescale of at most 2 chunks: the weights become nonzero within the run.
     tau = chain.nt_unpadded * config.time_sample_ms * 1e-3 * rng.uniform(0.5, 2.0)
     chain = with_filler(chain, tau, seed)
     prelude = (rng.uniform() < 0.5)
@@ -267,7 +267,7 @@ def test_show_run_pirate(iteration=0, rng=None):
         run = ChimeRunReader(rundir)
         dm = run.tree_geometry(0)
         pulsar = (float(rng.uniform(dm.dm_min, dm.dm_max)), float(rng.uniform(0.01, 1.0))) if (rng.uniform() < 0.5) else None
-        tag = f'prelude={prelude} nblocks={nblocks} ntrees={config.num_primary_trees} toy={toy_class}'
+        tag = f'prelude={prelude} nchunks_tot={nchunks_tot} ntrees={config.num_primary_trees} toy={toy_class}'
         text = _check_report(rundir if (rng.uniform() < 0.5) else os.path.dirname(rundir), [run], rng, tag, pulsar=pulsar)
         # What is there, and what is not.
         for (s, there) in (('Normalization: nmsq', run.has_nmsq), ('Normalization: not recorded', not run.has_nmsq),
@@ -282,7 +282,7 @@ def test_show_run_pirate(iteration=0, rng=None):
 def test_report_fits(iteration=0, rng=None):
     """What the report says about the spline fits, for a run with random records.
 
-    Older runs don't say how many channels a transform has. In runs with the classes GpuJointDetrender and WeightedJointDetrender, a block
+    Older runs don't say how many channels a transform has. In runs with the classes GpuJointDetrender and WeightedJointDetrender, a chunk
     with a failed fit was not always masked. And the oldest runs have no records."""
     from .show_run import _report_fits
 
@@ -295,14 +295,14 @@ def test_report_fits(iteration=0, rng=None):
         for _ in range(0 if (fits is None) else int(rng.integers(0, 4))):
             (new, failed) = (rng.uniform() < 0.5, sorted(rng.choice(np.arange(0, 100, 2), size=int(rng.integers(0, 3)), replace=False).tolist()))
             name = str(rng.choice(['JointDetrender', 'CautiousDetrender'] if new else list(old_classes)))
-            fit = dict(class_name=name, prelude_failed=1, prelude_flagged=2, failed_blocks=failed, flagged_blocks=[], floored_channels=None)
+            fit = dict(class_name=name, prelude_failed=1, prelude_flagged=2, failed_chunks=failed, flagged_chunks=[], floored_channels=None)
             if new:
                 fit['nfreq'] = int(rng.choice([1024, 16384]))
             fits.append(fit)
             note = None if new else old_classes[name]
             details = '; '.join([', '.join(map(str, failed))] + ([note] if note else []))
             want.append(f'beam {b}: {name}' + (f' ({fit["nfreq"]} channels)' if new else '') + f': failed in {len(failed)}' + (f' ({details})' if failed else '')
-                        + ', not converged in 0 of 100 blocks (prelude: 1, 2)')
+                        + ', not converged in 0 of 100 chunks (prelude: 1, 2)')
         if not fits:
             want.append(f'beam {b}: ' + ('not recorded' if (fits is None) else 'none'))
         res.append(dict(beam=f'beam {b}', nchunks=100, frontend=dict(fits=fits)))

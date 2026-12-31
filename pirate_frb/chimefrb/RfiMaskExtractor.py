@@ -21,10 +21,10 @@ class RfiMaskExtractor(PythonTransform):
     monitoring statistics.
 
     WHERE THE MASK GOES. The transform creates the global ``array_name`` (see
-    :class:`PipelineContext`), of shape ``(nbeams, nfreq_coarse, nt_unpadded//32)``, uint32: the UNPADDED part
-    of the mask, in the mask's own format (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask`). The
+    :class:`PipelineContext`), of shape ``(nbeams, nfreq_coarse, nt_unpadded//32)``, uint32: the mask
+    of the CHUNK, in the mask's own format (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask`). The
     postpadding (the last ``nt_postpadding`` samples, see :class:`PipelineTransform`) is not copied:
-    it is the next block's data, whose mask comes from that block.
+    it is the next chunk's data, whose mask comes from that chunk.
 
     The global is exported: an extractor inside an :class:`RfiMaskPipeline`, where most chains have it,
     creates it in the outermost pipeline. So the code that launches the chain gets the mask with

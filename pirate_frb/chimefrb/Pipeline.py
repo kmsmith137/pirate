@@ -1,6 +1,6 @@
 """Pipeline: a list of transforms and the parameters that they have in common, usually read from a yaml file.
 
-A transform that runs other transforms is a container (PipelineContainerBase). A Pipeline runs them on its own block of data. The other
+A transform that runs other transforms is a container (PipelineContainerBase). A Pipeline runs them on its own arrays. The other
 container in this package is RfiMaskPipeline, which is normally an element of a Pipeline.
 
 The pipeline files that we use are in configs/chimefrb/, and the README.md there says how they fit together. The tests are
@@ -14,7 +14,7 @@ from .utils import _checked_int, _checked_seed, read_transform_yaml, write_yaml
 
 
 class Pipeline(PipelineContainerBase):
-    """An ordered list of transforms, run one after another on the same block of data.
+    """An ordered list of transforms, run one after another on the same chunk of data.
 
     Each transform sees the output of the one before it. The pipeline can be anything from RFI removal to a whole search. Usage::
 
@@ -23,7 +23,7 @@ class Pipeline(PipelineContainerBase):
         plan = pipeline.make_plan(config, input_freq_descending=True)
         ctx = PipelineContext(pipeline, plan)
         ctx.allocate()
-        pipeline.launch(intensity, rfi_mask, ctx)              # for each block
+        pipeline.launch(intensity, rfi_mask, ctx)              # for each chunk
 
     The first line needs neither the GPU nor the dedispersion config, and finds nearly all mistakes in the file. The rest is only
     known when the pipeline is initialized, by :class:`PipelineContext` (see "two stages" in :class:`PipelineTransform`).
@@ -32,8 +32,8 @@ class Pipeline(PipelineContainerBase):
 
         class_name: Pipeline
 
-        nt_unpadded: 4096              # samples per block: the time_samples_per_chunk of the dedispersion config
-        nt_postpadding: 1024           # samples after the block that the transforms also see
+        nt_unpadded: 4096              # samples per chunk: the time_samples_per_chunk of the dedispersion config
+        nt_postpadding: 1024           # samples after the chunk that the transforms also see
         detrender_nt_node: 512         # needed if there is a joint detrender: samples between the nodes of its splines in time
         detrender_nfreq_intervals: 6   # intervals of its splines in frequency
         seed: 137                      # needed if a transform draws random numbers. Not 0
@@ -50,9 +50,10 @@ class Pipeline(PipelineContainerBase):
     A pipeline can only be used for one stream of data, and by one PipelineContext. Use :meth:`clone` to get another one. In a yaml file, a
     Pipeline is always at the root, never in a list of transforms.
 
-    One ``launch()`` processes exactly one (nbeams, nfreq, nt_padded) block. Assembling the blocks from a stream of data is the caller's
-    job. For CHIME's data files, :class:`ChimePipelineRunner` does it. All transforms use the same scratch memory (see
-    :class:`PipelineContext`), and each sees the globals that those before it have created.
+    One ``launch()`` processes exactly one chunk, in an array of shape (nbeams, nfreq, nt_padded) that also has the samples after the
+    chunk (see :class:`PipelineTransform`). Assembling these arrays from a stream of data is the caller's job. For CHIME's data files,
+    :class:`ChimePipelineRunner` does it. All transforms use the same scratch memory (see :class:`PipelineContext`), and each sees the
+    globals that those before it have created.
 
     Attributes (read-only):
 

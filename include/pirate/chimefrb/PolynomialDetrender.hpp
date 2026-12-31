@@ -48,7 +48,7 @@ namespace chimefrb {
 // which also implements the old code's AXIS_FREQ variant; misc/chimefrb/spot_checks/rfi_polynomial_detrender/
 // is the spot check against the old code itself.
 //
-// STATELESS: nothing is kept from one block to the next.
+// STATELESS: nothing is kept from one chunk to the next.
 //
 // IMPLEMENTATION: two kernels, the gate and then the fit; see the .cu file.
 //

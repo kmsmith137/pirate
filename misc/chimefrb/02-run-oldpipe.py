@@ -157,7 +157,7 @@ def files_run(acqdir, args):
     acqdir = os.path.abspath(acqdir.rstrip('/'))
     name = os.path.basename(acqdir)
     try:
-        (paths, dropped, report) = select_files(acqdir, max_blocks=args.max_chunks, files_per_chunk=FILES_PER_CHUNK)
+        (paths, dropped, report) = select_files(acqdir, max_chunks=args.max_chunks, files_per_chunk=FILES_PER_CHUNK)
     except ValueError as e:
         die(str(e))
     if report is not None:
@@ -171,7 +171,7 @@ def files_run(acqdir, args):
     md = [MsgpackFile.read(p, metadata_only=True) for p in paths]
     bad = [m for m in md if m.binning != 1]
     if bad:
-        die(f'{bad[0].filename}: binning={bad[0].binning}. A downsampled file from the L1 ring buffer'
+        die(f'{bad[0].filename}: binning={bad[0].binning}. A file with data that were downsampled in the L1 ring buffer'
             f' cannot be searched like the others ({len(bad)} such files)')
 
     rundir = make_rundir(args.outdir, name)

@@ -13,14 +13,14 @@ transform has::
 
     params                   PipelineTransformParams: the parameters that the transforms of a
                              chain have in common, the first argument of the constructor
-    nt_unpadded,             ints: the block's time samples, then the samples after them
+    nt_unpadded,             ints: the time samples of a chunk, then the samples after it
       nt_postpadding         that the chain also sees ("postpadding"; may be 0) (from params)
     nt_padded                int: nt_unpadded + nt_postpadding, the arrays' time length
     uses_dedispersion_weights,  bools: whether the transform needs the dedispersion config
       uses_dedispersion_kernels  of the search, and a complete dedispersion plan; False for most
     prelude_timescale        float: seconds until the transform has settled, if its pstate arrays
                              start from zero; 0.0 for most
-    nbeams, nfreq            ints: the beams and channels of the block it processes
+    nbeams, nfreq            ints: the beams and channels of the data it processes
     nfreq_coarse             int: the channels of its RFI mask, a divisor of nfreq
     dt_sample, freq_range    floats: seconds per time sample; (lowest, highest) frequency in MHz
 
@@ -34,7 +34,8 @@ TWO STAGES. The constructor (or ``from_yaml_dict()``) only knows what is in the 
 :class:`PipelineContext`, with a dedispersion plan, and ``prelude_timescale`` and the attributes below it are only known after that. The
 docstring of :class:`PipelineTransform` has more.
 
-Most transforms treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the unpadded part only.
+Most transforms treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the mask of the chunk only,
+without the postpadding.
 
 A clipper's mask has the resolution of the intensity, so its initialization raises an exception unless
 ``nfreq == nfreq_coarse``.
@@ -43,7 +44,7 @@ ARRAYS. The intensity and the RFI mask are arguments of ``launch()``. All other 
 :class:`PipelineContext`, whose docstring describes the three kinds: scratch, pstate and globals. A
 transform declares its arrays in ``initialize_checked()``, which the context's constructor calls, with
 the methods ``add_scratch()``, ``add_pstate()``, ``create_global()`` and ``attach_global()`` of
-:class:`PipelineTransform`. So a transform belongs to one context, and a context to one stream of blocks. A new
+:class:`PipelineTransform`. So a transform belongs to one context, and a context to one stream of chunks. A new
 stream (another beam, or data after a gap) needs a new chain and a new context.
 
 THE launch() CONTRACT. ``launch()`` is PipelineTransform's; it checks everything below and

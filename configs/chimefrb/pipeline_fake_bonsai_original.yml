@@ -10,7 +10,7 @@
 
 class_name: Pipeline
 
-# Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. No samples after the block, since
+# Samples per chunk (4.03 seconds), the time_samples_per_chunk of the dedispersion file. No samples after the chunk, since
 # the old search had none. (So an rfi file with a JointDetrender can't be used without changing this.)
 nt_unpadded: 4096
 nt_postpadding: 0
@@ -40,7 +40,7 @@ transforms:
   variance_timescale: 200.0             # bonsai's timescales, in seconds. (The variance is averaged over 3.4 s, see README.md)
   reweighting_timescale: 400.0
 
-# The peak finder's weights and the trigger mask, from the variance of the last blocks' output.
+# The peak finder's weights and the trigger mask, from the variance of the last chunks' output.
 - class_name: BonsaiSnrmapWeights
   nfreq_bins: 16                        # frequency bins in which the variance is recorded
   nbins: 8                              # DM bins per tree

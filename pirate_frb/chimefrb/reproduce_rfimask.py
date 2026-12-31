@@ -5,9 +5,9 @@ compares the mask with the one the CHIME L1 server saved in real time.
 
 The GPU counterpart of misc/chimefrb/01-reproduce-rfimask.py, which does the same with the
 old code, and whose file rules and report format this follows so that the two read side by
-side: the files must be consecutive, they are trimmed at either end to whole blocks aligned
+side: the files must be consecutive, they are trimmed at either end to whole chunks aligned
 the way the L1 server aligned them, and the result is the fraction of mask samples in each
-of the four (saved, new) x (masked, unmasked) combinations. With postpadding, the last block
+of the four (saved, new) x (masked, unmasked) combinations. With postpadding, the last chunk
 is not processed, since it has none (see ChimePipelineRunner): its
 files are listed, and not compared.
 """
@@ -31,10 +31,10 @@ _FILENAME_RE = re.compile(r'^chunk_(\d{8})\.msg$')
 
 
 def list_msgpack_files(acqdir):
-    """Sorted (name, ifile) pairs for the chunk_NNNNNNNN.msg files in 'acqdir'.
+    """Sorted (name, ifile) pairs for the chunk_NNNNNNNN.msg files in 'acqdir'. ifile is the number in the filename.
 
     Raises ValueError if there are none, or if any ifile is skipped: a gap would silently shift
-    every later block boundary, so it is refused rather than papered over."""
+    every later chunk boundary, so it is refused rather than papered over."""
 
     if not os.path.isdir(acqdir):
         raise ValueError(f'{acqdir} is not a directory')
@@ -54,10 +54,10 @@ def list_msgpack_files(acqdir):
     return pairs
 
 
-def trim_to_blocks(pairs, files_per_chunk, nfiles=0, quiet=False):
-    """Drop the files at either end that do not belong to a complete, aligned block.
+def trim_to_chunks(pairs, files_per_chunk, nfiles=0, quiet=False):
+    """Drop the files at either end that do not belong to a complete, aligned chunk.
 
-    A block is 'files_per_chunk' files, aligned to ifile % files_per_chunk == 0 (the L1
+    A chunk is 'files_per_chunk' files, aligned to ifile % files_per_chunk == 0 (the L1
     server's alignment). Prints what was dropped (unless 'quiet'). 'nfiles', if nonzero, then keeps
     only the first that many (a multiple of files_per_chunk)."""
 
@@ -65,13 +65,13 @@ def trim_to_blocks(pairs, files_per_chunk, nfiles=0, quiet=False):
     starts = [k for (k, (_, i)) in enumerate(pairs) if i % n == 0]
     ends = [k for (k, (_, i)) in enumerate(pairs) if i % n == n - 1]
     if (not starts) or (not ends) or (ends[-1] < starts[0]):
-        raise ValueError(f'no complete block: need {n} consecutive files, the first with ifile % {n} == 0')
+        raise ValueError(f'no complete chunk: need {n} consecutive files, the first with ifile % {n} == 0 (ifile is the number in the filename)')
 
     (k0, k1) = (starts[0], ends[-1] + 1)
     for (where, dropped) in (('start', pairs[:k0]), ('end', pairs[k1:])):
         if dropped and not quiet:
             atomic_print(f'Trimmed {len(dropped)} file(s) at the {where}, to align with the'
-                         f' blocks of {n} files: ' + ' '.join(name for (name, _) in dropped))
+                         f' chunks of {n} files: ' + ' '.join(name for (name, _) in dropped))
 
     kept = pairs[k0:k1]
     if nfiles:
@@ -106,7 +106,7 @@ def _rfi_removal(filename):
 def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4, gpu=0, pinned=False, verbose=False):
     """Run the comparison; returns the exit status (0 identical, 2 different).
 
-    Only the transforms up to the one with the RfiMaskExtractor are run. The files of the last block are not compared if the pipeline has
+    Only the transforms up to the one with the RfiMaskExtractor are run. The files of the last chunk are not compared if the pipeline has
     postpadding."""
 
     from . import MsgpackFile, MsgpackReader, ChimePipelineRunner
@@ -126,19 +126,19 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
     (nt_unpadded, nt_postpadding) = (chain.nt_unpadded, chain.nt_postpadding)
     plan = make_placeholder_plan(1, md.nfreq, md.nfreq_coarse, nt_unpadded, time_sample_ms=1.0e3*md.fpga_counts_per_sample*SECONDS_PER_FPGA_COUNT)
     if nt_unpadded % md.nt:
-        raise ValueError(f'the block length {nt_unpadded} is not a multiple of the length of a file, {md.nt}')
+        raise ValueError(f'the chunk length {nt_unpadded} is not a multiple of the length of a file, {md.nt}')
     files_per_chunk = nt_unpadded // md.nt
 
-    pairs = trim_to_blocks(pairs, files_per_chunk, nfiles)
+    pairs = trim_to_chunks(pairs, files_per_chunk, nfiles)
     names = [name for (name, _) in pairs]
     paths = [os.path.join(acqdir, name) for name in names]
-    atomic_print(f'Using {len(names)} files ({len(names) // files_per_chunk} blocks of {nt_unpadded}'
+    atomic_print(f'Using {len(names)} files ({len(names) // files_per_chunk} chunks of {nt_unpadded}'
                  f' samples): {names[0]} .. {names[-1]}')
     atomic_print(f'Chain: the first {len(chain.transforms)} transform(s) of {pipeline_file} at (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = (1,'
                  f' {md.nfreq}, {md.nfreq_coarse}, {nt_unpadded}, {nt_postpadding}), {files_per_chunk}'
-                 f' files of {md.nt} samples per block')
+                 f' files per chunk, of {md.nt} samples each')
     if nt_postpadding > 0:
-        atomic_print(f'Each block is processed with the {nt_postpadding} samples after it, so the last block'
+        atomic_print(f'Each chunk is processed with the {nt_postpadding} samples after it, so the last chunk'
                      f' ({files_per_chunk} files) is not processed')
 
     # A non-blocking stream of its own, so that the driver's work is not ordered with
@@ -215,17 +215,17 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
 
     if producer_error:
         raise producer_error[0]
-    # The files whose block was not processed (the last block, with postpadding) have no mask.
+    # The files whose chunk was not processed (the last chunk, with postpadding) have no mask.
     ndropped = pipe.nfiles_dropped
     if nfiles_done + ndropped != len(names):
         raise RuntimeError(f'got {nfiles_done} masks for {len(names)} files, of which {ndropped} were dropped')
     ncompared = len(names) - ndropped
 
     total = float(counts.sum())
-    lines = [f'Compared {ncompared} files ({ncompared // files_per_chunk} blocks), {int(total)} mask'
+    lines = [f'Compared {ncompared} files ({ncompared // files_per_chunk} chunks), {int(total)} mask'
              f' samples, run time {run_time:.0f} s']
     if ndropped:
-        lines.append(f'  Not compared: the last {ndropped} file(s), whose block has no postpadding: '
+        lines.append(f'  Not compared: the last {ndropped} file(s), whose chunk has no postpadding: '
                      + ' '.join(names[ncompared:]))
     for (label, c) in (('Unmasked in both saved files and new run  ', counts[1, 1]),
                        ('Masked in both saved files and new run    ', counts[0, 0]),

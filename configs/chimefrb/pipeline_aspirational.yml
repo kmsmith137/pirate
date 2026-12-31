@@ -11,7 +11,7 @@
 
 class_name: Pipeline
 
-# Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the block that
+# Samples per chunk (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the chunk that
 # the chain also sees: at least detrender_nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
 nt_unpadded: 4096
 nt_postpadding: 1024

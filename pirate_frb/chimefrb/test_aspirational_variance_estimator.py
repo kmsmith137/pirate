@@ -2,8 +2,8 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
-``test_aspirational_variance_estimator()`` runs a random stream of blocks through the CUDA kernels, and compares every
-block with ReferenceAspirationalVarianceEstimator: see the comment above check_estimator_stream().
+``test_aspirational_variance_estimator()`` runs a random stream of chunks through the CUDA kernels, and compares every
+chunk with ReferenceAspirationalVarianceEstimator: see the comment above check_estimator_stream().
 
 ``test_aspirational_variance_estimator_yaml()`` checks the yaml form, the order of the channels, and the refusals.
 """
@@ -34,7 +34,7 @@ TOL_V = 10
 def random_mask(rng, nfreq_coarse, nt):
     """A random RFI mask (True = good), shape (nfreq_coarse, nt), for one beam.
 
-    It has what the estimator treats in a special way: vbins with 0, 1 or 2 good samples, short runs of good
+    It has what the estimator treats in a special way: vbins (32 samples) with 0, 1 or 2 good samples, short runs of good
     vbins in a gap, and channels that are masked all the time. In a few percent of the draws, everything is masked."""
     nvbin = nt // 32
     p = np.clip(rng.uniform(-0.05, 1.5), 0.0, 1.0)
@@ -57,13 +57,13 @@ def random_mask(rng, nfreq_coarse, nt):
 
 
 def random_estimator_stream(rng):
-    """A random transform and a random stream of blocks, for check_estimator_stream(), as a dict.
+    """A random transform and a random stream of chunks, for check_estimator_stream(), as a dict.
 
     - ``geometry``: (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding).
     - ``args``: the other constructor arguments.
-    - ``intensity``: float32, shape (nbeams, nfreq, nblocks*nt_unpadded + nt_postpadding), the whole stream.
-    - ``masks``: one array (nbeams, nfreq_coarse, nt_padded) per block, bool (True = good). Where two blocks overlap (the postpadding
-      of the first), their masks are different, as in a real chain.
+    - ``intensity``: float32, shape (nbeams, nfreq, nchunks*nt_unpadded + nt_postpadding), the whole stream.
+    - ``masks``: one array (nbeams, nfreq_coarse, nt_padded) per chunk, bool (True = good). Where the arrays of two chunks overlap (the
+      postpadding of the first), their masks are different, as in a real chain.
 
     The noise of each channel has a random rms, which drifts and can jump. Some channels are dead: their noise is much lower, or
     exactly zero. In some streams, a few good samples are NaN or infinite."""
@@ -87,8 +87,8 @@ def random_estimator_stream(rng):
                 min_V_band=float(10**rng.uniform(-4, -0.3)) * int(rng.uniform() < 0.8),
                 alpha=float(rng.uniform(-3, 2)), freq_range=(lo, lo + nfreq * channel_MHz))
 
-    nblocks = 3
-    T = nblocks * U + P
+    nchunks = 3
+    T = nchunks * U + P
     rms = 10.0**rng.uniform(-1, 1, size=(nbeams, nfreq, 1)) * np.exp(rng.uniform(-1, 1) * np.linspace(-1, 1, T))
     rms = np.where(np.arange(T) < rng.integers(0, T), rms, rms * rng.choice([1.0, 0.3, 3.0], size=(nbeams, nfreq, 1)))
     dead = rng.uniform(size=(nbeams, nfreq, 1)) < rng.choice([0.0, 0.2, 0.7, 1.0], p=[0.3, 0.3, 0.3, 0.1])
@@ -99,7 +99,7 @@ def random_estimator_stream(rng):
     # The final mask of the whole stream, and other masks for the postpadding.
     final = np.stack([random_mask(rng, nfreq_coarse, T) for _ in range(nbeams)])
     masks = []
-    for k in range(nblocks):
+    for k in range(nchunks):
         m = final[:, :, (k*U):((k+1)*U + P)].copy()
         m[:, :, U:] &= (rng.uniform(size=m[:, :, U:].shape) < 0.9)
         masks.append(m)
@@ -113,10 +113,10 @@ def random_estimator_stream(rng):
 
 # ------------------------------------------------------------------------------------------------
 #
-# check_estimator_stream(): the kernels on a stream of blocks, against the reference on one long array.
+# check_estimator_stream(): the kernels on a stream of chunks, against the reference on one long array.
 #
-# The reference's S and nu of block k are computed from all of the data from the start of the stream to the end of the
-# block's postpadding, with the mask that each block had at the end. So a transform that keeps the wrong state fails.
+# The reference's S and nu of chunk k are computed from all of the data from the start of the stream to the end of the
+# chunk's postpadding, with the mask that each chunk had at the end. So a transform that keeps the wrong state fails.
 #
 #   - V agrees within the rounding errors of float32. (The reference says how much they are amplified.)
 #   - The medians are EXACTLY those that sorting gives for the kernels' V.
@@ -129,7 +129,7 @@ def random_estimator_stream(rng):
 def check_estimator_stream(prob, measure=None):
     """Run one random_estimator_stream() through AspirationalVarianceEstimator, and check it.
 
-    See the section comment. With ``measure`` (a list), append a record per (block, beam) instead of asserting the
+    See the section comment. With ``measure`` (a list), append a record per (chunk, beam) instead of asserting the
     tolerance of V."""
     import cupy as cp
 
@@ -154,7 +154,7 @@ def check_estimator_stream(prob, measure=None):
         ctx.poison_for_test()
 
         for b in range(B):
-            where = f'block {k}, beam {b}, geometry={g}, args={args}'
+            where = f'chunk {k}, beam {b}, geometry={g}, args={args}'
 
             # The reference, on the whole stream so far. Before the stream, S = nu = 0.
             long_good = np.concatenate([q[b, :, :U] for q in prob['masks'][:k]] + [good[b]], axis=1)
@@ -162,7 +162,7 @@ def check_estimator_stream(prob, measure=None):
             Snu = np.concatenate([ref.initial_pstate(), Snu], axis=2)[:, :, (k * ref.nvbin_unpadded):]
             (Vr, sigma, limited, amplification) = ref.line(*Snu)
             Wr = ref.weights(Vr, *ref.medians(Vr))
-            if b == 0:      # ReferenceAspirationalVarianceEstimator.apply() is the same, block by block
+            if b == 0:      # ReferenceAspirationalVarianceEstimator.apply() is the same, chunk by chunk
                 (V1, W1, pstate) = ref.apply(intensity[b], good[b], pstate)
                 assert np.array_equal(V1, Vr) and np.array_equal(W1, Wr), f'aspirational estimator: the reference disagrees with itself, {where}'
 
@@ -202,7 +202,7 @@ def check_estimator_stream(prob, measure=None):
 
 
 def test_aspirational_variance_estimator(iteration=0, rng=None):
-    """One random stream of blocks through the kernels, against the reference."""
+    """One random stream of chunks through the kernels, against the reference."""
     check_estimator_stream(random_estimator_stream(_default_rng(rng)))
 
 
@@ -285,7 +285,7 @@ def _check_refusals():
                      ('nt_node', -32)):
         what = 'nt_' if (k == 'nt_node') else k
         _expect_raise(RuntimeError, make(**{k: bad}), match=what)
-    for (args, match) in ((make(max_drift=30.0), 'max_drift'), (make(nt_node=544), 'too short'),       # one vbin more than the block has
+    for (args, match) in ((make(max_drift=30.0), 'max_drift'), (make(nt_node=544), 'too short'),       # one vbin more than the chunk has
                           (make(max_drift=0.1), 'too short'), (make((2, 96, 6, 32*41, 32)), 'nfreq'),
                           (make((2, 1088, 68, 32*41, 32), freq_range=(400.0, 426.0)), 'too narrow')):
         _expect_raise(RuntimeError, PipelineContext, *args(), match=match)

@@ -332,11 +332,11 @@ def check_split_into_dirs(rng, verbose):
 def check_select_files(rng, verbose):
     """Checks select_files() on a random directory.
 
-    It gives the largest valid subacquisition, trimmed to whole blocks aligned to ifile %
-    files_per_chunk == 0, then cut to max_blocks; and what was dropped. Beside the main run of beam
+    It gives the largest valid subacquisition, trimmed to whole chunks aligned to ifile %
+    files_per_chunk == 0, then cut to max_chunks; and what was dropped. Beside the main run of beam
     11 there is a shorter run of beam 22, before or after it, with or without a gap, so that the
     choice of subacquisition is exercised; a directory whose largest subacquisition has no complete
-    block raises."""
+    chunk raises."""
 
     c = make_random_file()
     c.beam_id = 11
@@ -346,20 +346,20 @@ def check_select_files(rng, verbose):
 
     fpch = int(rng.integers(1, 5))
     i0 = int(rng.integers(100, 120))
-    n = int(rng.integers(max(2, 2 * fpch - 1), 6 * fpch + 4))   # at least one complete block, and 2 files
+    n = int(rng.integers(max(2, 2 * fpch - 1), 6 * fpch + 4))   # at least one complete chunk, and 2 files
     m = int(rng.integers(1, n))                           # the other beam's run, shorter
     gap = int(rng.integers(0, 3))
     other = list(range(i0 + n + gap, i0 + n + gap + m)) if (rng.uniform() < 0.5) else \
             list(range(i0 - gap - m, i0 - gap))
-    max_blocks = int(rng.choice([0, 1, 2]))
+    max_chunks = int(rng.choice([0, 1, 2]))
 
     # The expected selection, by brute force over the main run.
     main = list(range(i0, i0 + n))
     first = next(i for i in main if i % fpch == 0)
     last = max(i for i in main if (i % fpch == fpch - 1) and (i >= first))
     want = list(range(first, last + 1))
-    if max_blocks:
-        want = want[:fpch * max_blocks]
+    if max_chunks:
+        want = want[:fpch * max_chunks]
 
     with _TempAcqDir('select') as acq:
         for i in main:
@@ -367,9 +367,9 @@ def check_select_files(rng, verbose):
         for i in other:
             acq.write(i, payload_b)
 
-        sel = select_files(acq.dirname, max_blocks=max_blocks, files_per_chunk=fpch, nthreads=2)
+        sel = select_files(acq.dirname, max_chunks=max_chunks, files_per_chunk=fpch, nthreads=2)
         got = [int(os.path.basename(p)[6:-4]) for p in sel.paths]
-        tag = f'fpch={fpch} main={i0}..{i0+n-1} other={other[0]}..{other[-1]} max_blocks={max_blocks}'
+        tag = f'fpch={fpch} main={i0}..{i0+n-1} other={other[0]}..{other[-1]} max_chunks={max_chunks}'
         assert got == want, f'{tag}: selected {got}, expected {want}'
         assert all(os.path.isabs(p) and os.path.dirname(p) == acq.dirname for p in sel.paths), tag
         assert sel.report is not None, f'{tag}: two subacquisitions, but no report'
@@ -383,16 +383,16 @@ def check_select_files(rng, verbose):
         # The main run alone is one valid subacquisition: no report.
         for i in other:
             os.unlink(os.path.join(acq.dirname, f'chunk_{i:08d}.msg'))
-        sel = select_files(acq.dirname, max_blocks=max_blocks, files_per_chunk=fpch, nthreads=2)
+        sel = select_files(acq.dirname, max_chunks=max_chunks, files_per_chunk=fpch, nthreads=2)
         assert sel.report is None, tag
         assert [int(os.path.basename(p)[6:-4]) for p in sel.paths] == want, tag
 
-    # No complete block. One file is never a block of 2 or more; for fpch = 1 an unreadable
+    # No complete chunk. One file is never a chunk of 2 or more; for fpch = 1 an unreadable
     # directory stands in.
-    with _TempAcqDir('noblock') as acq:
+    with _TempAcqDir('nochunk') as acq:
         acq.write(4 * int(rng.integers(10, 20)) + 1, payload_a)
         if fpch > 1:
-            _expect_raise_value('select_files() with no complete block',
+            _expect_raise_value('select_files() with no complete chunk',
                                 lambda: select_files(acq.dirname, files_per_chunk=fpch, nthreads=1))
 
     if verbose:

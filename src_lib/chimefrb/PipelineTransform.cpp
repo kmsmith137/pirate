@@ -294,8 +294,8 @@ void PipelineTransform::check_launch_args(const Array<float> &intensity, const A
             fail("expected PipelineContext.beam_ids to be in [0, 2^32), got " + to_string(id));
     if (ctx.t0 < -1)
         fail("expected PipelineContext.t0 to be -1 (unknown) or >= 0, got " + to_string(ctx.t0));
-    if (ctx.iblock < -1)
-        fail("expected PipelineContext.iblock to be -1 (prelude, or unknown) or >= 0, got " + to_string(ctx.iblock));
+    if (ctx.ichunk < -1)
+        fail("expected PipelineContext.ichunk to be -1 (prelude, or unknown) or >= 0, got " + to_string(ctx.ichunk));
 }
 
 

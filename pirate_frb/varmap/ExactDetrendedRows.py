@@ -15,7 +15,7 @@ class ExactDetrendedRows:
     """Single rows A_F of the variance map with a detrender (or without one), without approximation.
 
     If the detrender's input is independent noise with variance v_F in channel F, then the variance
-    of an output is sum_F A_F v_F, averaged over the position of the output in the detrender's block.
+    of an output is sum_F A_F v_F, averaged over the position of the output in the detrender's chunk.
     See DetrendedResponse for the operator, and for how an output is specified: ``(gamma, n, delta, p)``.
     Each method returns all kernels p at once, as an array of shape (nprofiles[gamma], nfreq).
 

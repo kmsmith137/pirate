@@ -9,7 +9,7 @@
 
 class_name: Pipeline
 
-# Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the block that
+# Samples per chunk (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the chunk that
 # the chain also sees: at least detrender_nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
 nt_unpadded: 4096
 nt_postpadding: 1024
@@ -27,13 +27,13 @@ transforms:
 
 # Subtracts smooth splines in time and in frequency, replaces masked samples by noise, and multiplies each channel by a
 # slowly varying weight. The statistics of the output don't depend on the mask. Creates V and W (variance and weight).
-# (If a fit fails, the whole block is masked.)
+# (If a fit fails, the chunk and its postpadding count as masked.)
 - class_name: MaskFillingJointDetrender
   variance_timescale: 200.0             # bonsai's timescales, in seconds. (The variance is averaged over 3.4 s, see README.md)
   reweighting_timescale: 400.0
   mask_fill_variance_floor: 0.02        # smallest variance that a fit believes, relative to the median over channels
 
-# The peak finder's weights and the trigger mask, from the variance of the last blocks' output.
+# The peak finder's weights and the trigger mask, from the variance of the last chunks' output.
 - class_name: BonsaiSnrmapWeights
   nfreq_bins: 16                        # frequency bins in which the variance is recorded
   nbins: 8                              # DM bins per tree

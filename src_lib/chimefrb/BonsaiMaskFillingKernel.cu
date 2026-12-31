@@ -330,7 +330,7 @@ static void _time_one(const string &what, long warps_per_block, Array<float> &ou
 
 void BonsaiMaskFillingKernel::time_selected()
 {
-    // The production geometry: one beam, and one 4096-sample block of the RFI chain. The arrays
+    // The production geometry: one beam, and one 4096-sample chunk of the RFI chain. The arrays
     // are much larger than the L40S's 96 MB L2, so the bandwidths are for DRAM.
     const long nfreq = 16384;
     const long nfreq_coarse = 1024;
@@ -359,17 +359,17 @@ void BonsaiMaskFillingKernel::time_selected()
 
     _time_one("in place, warps_per_block = 32", 32, intensity, state, intensity, rfi_mask);
 
-    // A column window of a wider block, at an offset where the rows are aligned to cache lines,
+    // A column window of a wider array, at an offset where the rows are aligned to cache lines,
     // and at an offset where they are not.
     {
-        const long block_nt = nt + 128;
-        Array<float> i2({nfreq, block_nt}, af_gpu | af_zero);
-        Array<float> o2({nfreq, block_nt}, af_gpu | af_zero);
+        const long wide_nt = nt + 128;
+        Array<float> i2({nfreq, wide_nt}, af_gpu | af_zero);
+        Array<float> o2({nfreq, wide_nt}, af_gpu | af_zero);
 
         for (long off: { 0L, 1L }) {
             Array<float> o2_slice = o2.slice(1, off, off + nt);
             stringstream ss;
-            ss << "column window of a (" << nfreq << ", " << block_nt << ") block, offset " << off
+            ss << "column window of a (" << nfreq << ", " << wide_nt << ") array, offset " << off
                << (off ? " (accesses straddle cache lines)" : " (aligned)");
             _time_one(ss.str(), 32, o2_slice, state, i2.slice(1, off, off + nt), rfi_mask);
         }

@@ -15,16 +15,16 @@ class ReferenceCautiousDetrender(ReferenceJointFitTransform):
 
     :meth:`~pirate_frb.chimefrb.ReferenceJointSplineFit.ReferenceJointFitTransform.apply` takes ``V``, the noise variances, shape (nfreq,
     nt_padded/32), finite and >= 0, where 0 means no estimate yet. It also returns ``N_out``, shape (nfreq, nt_padded/32), and ``floored``, the
-    number of channels whose V is below the floor at the end of the unpadded block.
+    number of channels whose V is below the floor at the end of the chunk.
 
     **Below the floor,** where V < Nhat, the variance of the scaled data is not ``N_out``. It is ``N_out V/Nhat`` at a masked
     sample, and ``N_out (V/Nhat + 2 P (1 - V/Nhat))`` at a good one. P is the leverage of the sample in the fit, between 0
     and 1: about (number of modes) / (number of samples) in ordinary data, and nearly 1 if only a few samples of the
     channel are good. See notes/detrending.tex, "A regularized noise model", Proposition R.
 
-    **Persistent state**, besides the lookback. On the last ``nt_node`` samples of the unpadded block: ``V``; and ``scale``, the factor a of
-    :meth:`output_variance`. The factor itself is kept, since Vbar, and so Nhat, changes from block to block, but a sample must be
-    scaled by the same factor in both blocks whose window contains it. Per channel: ``averages``, shape (2, nfreq), the running averages
+    **Persistent state**, besides the lookback. On the last ``nt_node`` samples of the chunk: ``V``; and ``scale``, the factor a of
+    :meth:`output_variance`. The factor itself is kept, since Vbar, and so Nhat, changes from chunk to chunk, but a sample must be
+    scaled by the same factor in both chunks whose window contains it. Per channel: ``averages``, shape (2, nfreq), the running averages
     ``fbar`` and ``hbar``.
     """
 
@@ -49,8 +49,8 @@ class ReferenceCautiousDetrender(ReferenceJointFitTransform):
     def output_variance(self, mask, V, vbar, w2, pstate):
         """``N_out``, and the factor ``a = sqrt(N_out/Nhat)``, from the mask (nfreq, nt_window), V per vbin (32 samples) of the window, and the noise model.
 
-        Returns ``(N_out, a, averages)``: ``N_out`` on the padded block; the factor a on the window; and the running averages at the
-        end of the unpadded block. In the postpadding, ``N_out`` keeps its last value."""
+        Returns ``(N_out, a, averages)``: ``N_out`` on the chunk and its postpadding; the factor a on the window; and the running averages
+        at the end of the chunk. In the postpadding, ``N_out`` keeps its last value."""
         (h, U) = (self.nvbin_look, self.nvbin_unpadded)
         g = mask.reshape(self.nfreq, -1, VBIN).mean(axis=2) * (V > 0)
         inv_nhat = w2 / vbar if (vbar > 0) else np.zeros(V.shape)
@@ -70,7 +70,7 @@ class ReferenceCautiousDetrender(ReferenceJointFitTransform):
         V = np.asarray(V, dtype=np.float64)
         if (V.shape != (self.nfreq, self.nvbin_padded)) or not (np.isfinite(V).all() and (V >= 0).all()):
             raise ValueError(f'ReferenceCautiousDetrender: expected finite V >= 0 of shape {(self.nfreq, self.nvbin_padded)}, got shape {V.shape}')
-        V_end = V[:, self.nvbin_unpadded - 1]                       # at the end of the unpadded block
+        V_end = V[:, self.nvbin_unpadded - 1]                      # at the end of the chunk
         V = np.concatenate([pstate['V'], V], axis=1)               # now on the window
 
         # The fit to the raw data (plus noise).

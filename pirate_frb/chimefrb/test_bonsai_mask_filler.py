@@ -4,14 +4,14 @@ BonsaiMaskFiller is the mask filler as a transform. It needs an optional member 
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
-The filler against its kernel (_check_against_kernel()): a stream of blocks, with a random
-geometry (beams, channels, mask channels, a block of a multiple of 128 samples, postpadding or
+The filler against its kernel (_check_against_kernel()): a stream of chunks, with a random
+geometry (beams, channels, mask channels, a chunk of a multiple of 128 samples, postpadding or
 none), launched through the transform (alone, or as the element of a Pipeline), must equal
-BonsaiMaskFillingKernel run by hand on each beam's unpadded window, BIT FOR BIT: the same kernel
+BonsaiMaskFillingKernel run by hand on each beam's chunk, BIT FOR BIT: the same kernel
 on the same inputs, in one process. That covers the filled samples, the filler's state (beam b's
 kernel state is ``state[b]``), the globals ``V`` and ``W`` (the kernel's optional outputs), the beam ids and
-the time samples (``t0`` of each block). The postpadding and the RFI mask must be left exactly as they were;
-the postpadding holds junk (NaN, infinities) at its masked samples, so a filler that ran on the padded window
+the time samples (``t0`` of each chunk). The postpadding and the RFI mask must be left exactly as they were;
+the postpadding holds junk (NaN, infinities) at its masked samples, so a filler that ran on the padded array
 would change it.
 
 The rates (_check_rates()): the filler's var_weight and w_clamp against
@@ -69,14 +69,14 @@ def random_filler_case(rng):
 
     The dict has nbeams B, nfreq F, nfreq_coarse C (F/C is 1, 16 or a random 2..15, a third of the time
     each), nt_unpadded U (a multiple of 128), nt_postpadding P (0 half the time, and otherwise a
-    multiple of 32, which is a multiple of 128 a quarter of the time), the number of blocks, whether
+    multiple of 32, which is a multiple of 128 a quarter of the time), the number of chunks, whether
     the filler is launched inside a Pipeline, and whether its state starts at zero (a new stream) or
     random."""
     C = int(rng.integers(1, 9))
     r = int(rng.choice([1, 16, int(rng.integers(2, 16))]))
     P = random_nt_postpadding(rng, max_words=16)
     return dict(B=int(rng.integers(1, 4)), F=C*r, C=C, U=128 * int(rng.integers(1, 4)), P=P,
-                nblocks=int(rng.integers(1, 4)), in_pipeline=bool(rng.uniform() < 0.5),
+                nchunks=int(rng.integers(1, 4)), in_pipeline=bool(rng.uniform() < 0.5),
                 zero_state=bool(rng.uniform() < 0.5))
 
 
@@ -94,7 +94,7 @@ def _check_against_kernel(cp, rng):
     assert ctx.scratch_nbytes == 0
 
     # The oracle: the kernel, built from the filler's OWN rates (so both sides share every number),
-    # run by hand on each beam's unpadded window, with a state of its own.
+    # run by hand on each beam's chunk, with a state of its own.
     kernel = BonsaiMaskFillingKernel(F, C, U, filler.var_weight, filler.w_clamp, seed)
     scale = 10.0 ** rng.uniform(-3.0, 3.0, size=F)
     zeros = np.zeros((3, F), dtype=np.float32)
@@ -102,9 +102,9 @@ def _check_against_kernel(cp, rng):
     ctx[filler.pa_state][...] = cp.asarray(np.stack(states))
     ctx.beam_ids = [beam_id + b for b in range(B)]
 
-    for iblock in range(case['nblocks']):
-        tag = f'test_bonsai_mask_filler: (B,F,C,U,P)=({B},{F},{C},{U},{P}), block {iblock}'
-        tb = t0 + iblock * U
+    for ichunk in range(case['nchunks']):
+        tag = f'test_bonsai_mask_filler: (B,F,C,U,P)=({B},{F},{C},{U},{P}), chunk {ichunk}'
+        tb = t0 + ichunk * U
         good = random_good_samples(rng, B, C, T)
         intensity = np.stack([random_intensity(rng, F, T)[0] for _ in range(B)])
         intensity = fill_masked_samples(rng, intensity, np.repeat(good, F // C, axis=1))
@@ -125,7 +125,7 @@ def _check_against_kernel(cp, rng):
             (want[b], states[b]) = (cp.asnumpy(go), cp.asnumpy(gs))
 
         got = cp.asnumpy(gi)
-        assert_same_bits(got[:, :, :U], want, f'{tag}: the filled unpadded part')
+        assert_same_bits(got[:, :, :U], want, f'{tag}: the filled chunk')
         assert_same_bits(cp.asnumpy(ctx[filler.pa_state]), np.stack(states), f'{tag}: the state')
         assert_same_bits(cp.asnumpy(ctx.get_global('V')), cp.asnumpy(gV), f'{tag}: V')
         assert_same_bits(cp.asnumpy(ctx.get_global('W')), cp.asnumpy(gW), f'{tag}: W')
@@ -173,7 +173,7 @@ class _Plain(PythonTransform):
 SPY_CLASSES = (_Plain, _ToyContainer)
 
 # The geometry of these chains: an RfiMaskPipeline needs nfreq_coarse a multiple of
-# 32 and nfreq a larger multiple of it, and BonsaiMaskFiller a block of a multiple of 128.
+# 32 and nfreq a larger multiple of it, and BonsaiMaskFiller a chunk of a multiple of 128.
 (_B, _F, _C, _U) = (1, 64, 32, 128)
 
 

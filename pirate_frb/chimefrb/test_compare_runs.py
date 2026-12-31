@@ -38,8 +38,8 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Each test draws its own ra
     never win), and compared with the original: the two grids, built through the two readers,
     must be equal, the old format's winners must map back to their cells and spectral trials,
     and every event must match. A run with random weights that are not saved (a ToyCautiousWeights) is compared with the
-    first run, and with a rerun with other weights: the report must say what it can't compare. And the first run against a run of the first k blocks of its
-    files (runs of different lengths; with postpadding, both drop their last block): the report
+    first run, and with a rerun with other weights: the report must say what it can't compare. And the first run against a run of the first k chunks of its
+    files (runs of different lengths; with postpadding, both drop their last chunk): the report
     says how many chunks were left out, compare_beam() compares the common chunks, and when the
     two runs start from the same state (no prelude, or one of the same length), the short run
     is the long run's first chunks, bit for bit, through the readers, with no mask difference
@@ -685,16 +685,16 @@ def test_end_to_end(iteration=0, rng=None):
     from .testutils import ToyCautiousWeights
 
     rng = _default_rng(rng)
-    (config, chain, files, nblocks, prescale, seed) = _draw_case(rng)
+    (config, chain, files, nchunks_tot, prescale, seed) = _draw_case(rng)
     ntime = chain.nt_unpadded
-    fpch = ntime // files[0].nt                              # files per block
-    p = int(chain.nt_postpadding > 0)                        # with postpadding, the last block is not processed
-    # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
+    fpch = ntime // files[0].nt                              # files per chunk
+    p = int(chain.nt_postpadding > 0)                        # with postpadding, the last chunk is not processed
+    # A reweighting timescale of at most 2 chunks: the weights become nonzero within the run.
     tau = ntime * config.time_sample_ms * 1e-3 * rng.uniform(0.5, 2.0)
     prelude = (rng.uniform() < 0.5)
     nfreq_bins = int(rng.integers(1, min(16, config.zone_nfreq[0]) + 1))
-    # Run 'c' searches the first k blocks only (at least 2, which tau and postpadding need).
-    k = int(rng.integers(2, nblocks))
+    # Run 'c' searches the first k chunks only (at least 2, which tau and postpadding need).
+    k = int(rng.integers(2, nchunks_tot))
     tmp = _scratch_dir('compare_runs')
     try:
         dirs = {}
@@ -702,9 +702,9 @@ def test_end_to_end(iteration=0, rng=None):
             # One ChimeOfflineDedisperser for all runs, except for run 'b', which has another seed.
             (s, s_b) = (ChimeOfflineDedisperser(search_pipeline(with_filler(chain, tau, x), nfreq_bins), config, prelude=prelude, prescale=prescale, nthreads=1)
                         for x in (seed, seed + 1))
-            for (name, nb) in (('a', nblocks), ('a2', nblocks), ('b', nblocks), ('c', k)):
+            for (name, nch) in (('a', nchunks_tot), ('a2', nchunks_tot), ('b', nchunks_tot), ('c', k)):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
-                (s_b if (name == 'b') else s).run(filenames[:nb * fpch], dirs[name])
+                (s_b if (name == 'b') else s).run(filenames[:nch * fpch], dirs[name])
             # Two runs without files of the weights.
             for name in ('toy1', 'toy2'):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
@@ -713,10 +713,10 @@ def test_end_to_end(iteration=0, rng=None):
                 pipeline = search_pipeline(with_filler(chain, tau, seed), nfreq_bins, toy)
                 ChimeOfflineDedisperser(pipeline, config, prelude=prelude, prescale=prescale, nthreads=1).run(filenames, dirs[name])
         # Run 'c' is the first chunks of run 'a', bit for bit, if both start from the same state: the
-        # same prelude (the first blocks of the data, played backwards), or none. Everything after
+        # same prelude (the first chunks of the data, played backwards), or none. Everything after
         # it is causal.
-        c_is_prefix = (not prelude) or (s._prelude_blocks(k, tau) == s._prelude_blocks(nblocks, tau))
-        tag = f'prelude={prelude} nblocks={nblocks} k={k} p={p} ntrees={config.num_primary_trees}'
+        c_is_prefix = (not prelude) or (s._prelude_chunks(k, tau) == s._prelude_chunks(nchunks_tot, tau))
+        tag = f'prelude={prelude} nchunks_tot={nchunks_tot} k={k} p={p} ntrees={config.num_primary_trees}'
 
         # A run against itself, and against a rerun with the same seed: identical.
         for other in ('a', 'a2'):
@@ -749,7 +749,7 @@ def test_end_to_end(iteration=0, rng=None):
             with open(path) as fp:
                 manifest = json.load(fp)
             manifest['fits'] = [dict(class_name='JointDetrender', nfreq=config.zone_nfreq[0], prelude_failed=0, prelude_flagged=0,
-                                     failed_blocks=[], flagged_blocks=[], floored_channels=None)]
+                                     failed_chunks=[], flagged_chunks=[], floored_channels=None)]
             with open(path, 'w') as fp:
                 json.dump(manifest, fp)
         buf = io.StringIO()
@@ -798,10 +798,10 @@ def test_end_to_end(iteration=0, rng=None):
         assert compare_runs(dirs['a'], dirs['b'], floors=[(dirs['toy1'], dirs['toy2'])], thresholds=th, nproc=1, out=buf) == 0
         assert ('"normalization" is not assigned' in buf.getvalue()) and ('rms(q-1)' in buf.getvalue()), (tag, buf.getvalue())
 
-        # Runs of different lengths, 'a' and 'c' (the first k blocks of the same files): compared
+        # Runs of different lengths, 'a' and 'c' (the first k chunks of the same files): compared
         # over the chunks both have, the report says how many of A's were left out. With the
         # same start, they are the same run there: every array, mask and event.
-        (na, nc) = (nblocks - p, k - p)
+        (na, nc) = (nchunks_tot - p, k - p)
         buf = io.StringIO()
         assert compare_runs(dirs['a'], dirs['c'], thresholds=th, nproc=1, out=buf) == 0
         text = buf.getvalue()

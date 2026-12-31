@@ -2,7 +2,7 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
-- check_reference(): ReferenceJointDetrender on a stream of blocks, against exact fits to windows that the test cuts out of the whole stream.
+- check_reference(): ReferenceJointDetrender on a stream of chunks, against exact fits to windows that the test cuts out of the whole stream.
   So the lookback, and what follows from a failed fit, are tested here for all references, since they have the same base class.
 - check_kernels(): the CUDA kernels against the reference, on a random stream (check_stream() in joint_fit_testutils.py).
 - check_iteration_limit(): with weights, the solver goes on after 16 iterations.
@@ -16,7 +16,7 @@ The fit is tested in test_joint_spline_fit.py, and the yaml form and the argumen
 import numpy as np
 
 from . import AspirationalVarianceEstimator, JointDetrender, JointSplineFitSettings, Pipeline, PipelineContext, ReferenceJointDetrender, RfiMaskPipeline
-from .joint_fit_testutils import (LARGE_EVERY, NUM_STREAMS, STREAM_NBLOCKS, ExactFit, check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask,
+from .joint_fit_testutils import (LARGE_EVERY, NUM_STREAMS, STREAM_NCHUNKS, ExactFit, check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask,
                                   random_stream, random_weights, variance_bound)
 from .ReferenceJointSplineFit import RCOND, joint_detrend, per_sample
 from .test_pipeline import _expect_raise
@@ -27,34 +27,35 @@ from .utils import pack_rfi_mask
 def check_reference(rng):
     """ReferenceJointDetrender on a random stream, with and without weights, and with failed fits.
 
-    The window of block k consists of samples k*U - h to (k+1)*U + P of the stream (U = nt_unpadded, P = nt_postpadding, h = nt_node). In its first
-    h samples, the mask is that of block k-1, or 0 if the fit has failed there."""
+    The window of chunk k consists of samples k*U - h to (k+1)*U + P of the stream (U = nt_unpadded, P = nt_postpadding, h = nt_node). In its first
+    h samples, the mask is that of chunk k-1, or 0 if the fit has failed there."""
     (h, F, nf) = (32, int(rng.integers(1, 13)), int(rng.integers(1, 3)))
-    (U, P, nblocks) = (h * int(rng.integers(1, 3)), h * int(rng.integers(0, 3)), 3)
+    (U, P, nchunks) = (h * int(rng.integers(1, 3)), h * int(rng.integers(0, 3)), 3)
     C = F // int(rng.choice([r for r in (1, 2, 3) if F % r == 0]))
-    T = nblocks * U + P
+    T = nchunks * U + P
     d = rng.normal(size=(F, h + T)) + rng.uniform(-10, 10, size=(F, 1))                                   # starts h samples before the stream
-    masks = [random_mask(rng, str(rng.choice(['well', 'random'])), C, U + P) for _ in range(nblocks)]
-    weights = random_weights(rng, nblocks, F, (h + U + P) // 32).astype(np.float64) if (rng.uniform() < 0.7) else [None] * nblocks
-    failed = rng.uniform(size=nblocks) < 0.2
+    masks = [random_mask(rng, str(rng.choice(['well', 'random'])), C, U + P) for _ in range(nchunks)]
+    weights = random_weights(rng, nchunks, F, (h + U + P) // 32).astype(np.float64) if (rng.uniform() < 0.7) else [None] * nchunks
+    failed = rng.uniform(size=nchunks) < 0.2
 
     ref = ReferenceJointDetrender(F, U, P, h, nf)
     pstate = ref.initial_pstate()
-    m = np.zeros((F, h + T), dtype=bool)                  # the mask of the stream, as far as the blocks are processed
-    for k in range(nblocks):
-        where = f'ReferenceJointDetrender: block {k}, (nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nfreq_intervals) = {(F, C, U, P, nf)}, failed={failed}'
+    m = np.zeros((F, h + T), dtype=bool)                  # the mask of the stream, as far as the chunks are processed
+    for k in range(nchunks):
+        where = f'ReferenceJointDetrender: chunk {k}, (nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nfreq_intervals) = {(F, C, U, P, nf)}, failed={failed}'
         (good, W) = (np.repeat(masks[k], F // C, axis=0), weights[k])
-        (window, block) = (slice(k*U, k*U + h + U + P), slice(k*U + h, k*U + h + U + P))
-        m[:, block] = good
+        # In the stream d: the window, and the chunk with its postpadding.
+        (window, chunk) = (slice(k*U, k*U + h + U + P), slice(k*U + h, k*U + h + U + P))
+        m[:, chunk] = good
         x = m[:, window] * (1.0 if (W is None) else per_sample(W))
         (want, lam) = joint_detrend(d[:, window], x, h, nf)
         want = (want * x if (W is not None) else want)[:, h:] * (not failed[k])
 
-        intensity = fill_masked_samples(rng, d[:, block].astype(np.float32), good).astype(np.float64)     # junk at the bad samples
-        out = ref.apply(np.where(good, d[:, block], intensity), masks[k], pstate, W=W, fail=[failed[k]])
+        intensity = fill_masked_samples(rng, d[:, chunk].astype(np.float32), good).astype(np.float64)     # junk at the bad samples
+        out = ref.apply(np.where(good, d[:, chunk], intensity), masks[k], pstate, W=W, fail=[failed[k]])
         pstate = out['pstate']
         if failed[k]:
-            m[:, block] = False
+            m[:, chunk] = False
         assert np.array_equal(out['good'], masks[k] & (not failed[k])), f'{where}: RFI mask'
         assert (out['x'][x[:, h:] == 0] == 0).all(), f'{where}: not 0 at a bad sample'
         tol = exact_tolerance(lam)
@@ -66,16 +67,16 @@ def check_reference(rng):
 def check_kernels(rng, large=False, measure=None):
     """A random stream, in half of the cases with weights. Its data have an arbitrary unit.
 
-    Where two blocks overlap, their weights are different, but 0 at the same places. Before the start of the stream, W isn't 0."""
+    Where the arrays of two chunks overlap, their weights are different, but 0 at the same places. Before the start of the stream, W isn't 0."""
     s = random_stream(rng, large=large)
     (B, F, C, U, P, h, nf) = s.geometry
     s.data *= 10.0**rng.uniform(-3, 3)
 
     arrays = {}
     if rng.uniform() < 0.5:
-        W = random_weights(rng, B, F, (h + STREAM_NBLOCKS*U + P) // 32)
+        W = random_weights(rng, B, F, (h + STREAM_NCHUNKS*U + P) // 32)
         arrays['W'] = []
-        for k in range(STREAM_NBLOCKS):
+        for k in range(STREAM_NCHUNKS):
             w = W[:, :, (k*U // 32):((h + (k+1)*U + P) // 32)]
             arrays['W'].append((w * np.where(rng.uniform(size=w.shape) < 0.1, rng.uniform(0.5, 2.0), 1.0)).astype(np.float32))
 
@@ -134,8 +135,8 @@ def check_noise(rng, measure=None):
         (number of free parameters) degrees of freedom;
       - the variance of x is at most W^2 V, at every sample.
 
-    The number of free parameters is from the spectrum of the exact fit, whose cost limits the size of the window. One block at the start of a stream,
-    so the window is just the block."""
+    The number of free parameters is from the spectrum of the exact fit, whose cost limits the size of the window. One chunk at the start of a stream,
+    so the window is just the chunk and its postpadding."""
     (h, nf, B) = (32, int(rng.integers(1, 3)), NOISE_NBEAMS)
     (F, U, P) = (16 * int(rng.integers(nf, 4)), h * int(rng.integers(1, 4)), h)
     (T, C) = (U + P, F // int(rng.choice([1, 16])))
@@ -190,7 +191,7 @@ def check_in_rfi_removal(rng):
 
 
 def check_with_variance_estimator(rng):
-    """The chain of AspirationalVarianceEstimator and JointDetrender, on two blocks of noise.
+    """The chain of AspirationalVarianceEstimator and JointDetrender, on two chunks of noise.
 
     It is refused if the weights are missing, or if the two transforms have different splines: the weights must start with the detrender's window. The noise has a different rms and offset in every
     channel. Some channels are dead, and there is a NaN: there, the estimator gives W = 0."""
@@ -204,7 +205,7 @@ def check_with_variance_estimator(rng):
     detrender = lambda: JointDetrender(params, weights='W')
     _expect_raise(RuntimeError, PipelineContext, detrender(), plan, match="global 'W'")
     _expect_raise(ValueError, Pipeline, [estimator(params.replace(detrender_nt_node=h + 32)), detrender()], match='detrender_nt_node')
-    # Without splines, the estimator makes weights that start with the block.
+    # Without splines, the estimator makes weights that start with the chunk.
     no_splines = params.replace(detrender_nt_node=0, detrender_nfreq_intervals=0)
     _expect_raise(RuntimeError, PipelineContext, Pipeline([estimator(no_splines), detrender()]), plan, match="global 'W'")
 
@@ -220,14 +221,14 @@ def check_with_variance_estimator(rng):
         good = rng.uniform(size=(B, C, U + P)) < 0.8
         (x, flagged) = (cp.asarray(x), t.flag_counts.copy())
         chain.launch(x, cp.asarray(pack_rfi_mask(good)), ctx)
-        flagged = cp.asnumpy(t.flag_counts > flagged)                       # (nbeams, 1): fits that have not converged in this block
+        flagged = cp.asnumpy(t.flag_counts > flagged)                       # (nbeams, 1): fits that have not converged in this chunk
         (x, V, W) = (cp.asnumpy(a).astype(np.float64) for a in (x, ctx.get_global('V'), ctx.get_global('W')))
         (V, W) = (per_sample(a[:, :, h//32:]) for a in (V, W))
         X = W * np.repeat(good, F // C, axis=1)
         assert (x[X == 0] == 0).all() and (np.mean(x[X > 0] != 0) > 0.999), where          # (a residual can be exactly 0 by chance)
         assert (t.failed_counts == 0).all(), f'{where}: a fit has failed'
         n = np.sqrt((X**2 * V).sum(axis=1))                  # the noise of the sum over channels, if there were no fit
-        # MEASURED (9000 blocks): at most 8e-4 sigma, and 0.04 in the 0.3% of the blocks where the fit has not converged.
+        # MEASURED (9000 chunks): at most 8e-4 sigma, and 0.04 in the 0.3% of the chunks where the fit has not converged.
         assert (np.abs(x.sum(axis=1)) <= 3.0e-3 * n)[~flagged[:, 0]].all(), f'{where}: sum over channels {np.abs(x.sum(axis=1)).max(axis=1)} (per beam)'
         r = (x**2).sum() / (X**2 * V).sum()                  # less than 1: with few channels, the fit removes a good part of the noise
         assert 0.1 < r < 1.1, f'{where}: the variance of the output is {r:.3g} times W^2 V'

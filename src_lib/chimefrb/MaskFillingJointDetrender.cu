@@ -32,15 +32,14 @@ namespace chimefrb {
 // Kernels
 
 
-// Warp = one channel of one beam. Bonsai's running estimates over the residual of fit 1
-// on the unpadded block, one vbin after another: lane = sample. Updates
-// 'state', and writes V and W for the whole window: on the lookback from saved_V and saved_W, on the block as
-// they run, on the postpadding the final values. The arithmetic is BonsaiMaskFillingKernel's.
+// Warp = one channel of one beam. Bonsai's running estimates over the residual of fit 1 on the chunk, one vbin after
+// another: lane = sample. Updates 'state', and writes V and W for the whole window: on the lookback from saved_V and
+// saved_W, on the chunk as they run, on the postpadding the final values. The arithmetic is BonsaiMaskFillingKernel's.
 //
 //   mask               (nbeams, nfreq_coarse, nvbin_window): the window's mask
 //   r                  (nbeams, nfreq, nt_padded): the residual
 //   saved_V, saved_W   (nbeams, nfreq, nvbin_look)
-//   state              (nbeams, 3, nfreq): V, D, W at the block end
+//   state              (nbeams, 3, nfreq): V, D, W at the end of the chunk
 //   Vout, Wout         (nbeams, nfreq, nvbin_window)
 __global__ void __launch_bounds__(1024) mf_estimator(const FitGeometry g, const uint *mask, const float *r, const float *saved_V,
                                                      const float *saved_W, float *state, float *Vout, float *Wout,
@@ -98,7 +97,7 @@ __global__ void __launch_bounds__(1024) mf_estimator(const FitGeometry g, const 
 
 
 // Warp = one channel of one beam. V and W of the next lookback into saved_V and saved_W, and the count of
-// channels at the variance floor at the block end. The arrays are those of mf_estimator(), and vbar, floored_counts have
+// channels at the variance floor at the end of the chunk. The arrays are those of mf_estimator(), and vbar, floored_counts have
 // shape (nbeams,).
 __global__ void __launch_bounds__(128) mf_epilogue(const FitGeometry g, const float *V, const float *W, const float *state,
                                                    const float *vbar, const float variance_floor, float *saved_V, float *saved_W,
@@ -108,7 +107,7 @@ __global__ void __launch_bounds__(128) mf_epilogue(const FitGeometry g, const fl
     if (f >= g.nfreq)
         return;
 
-    // Per-warp offsets: one row of each array. The next lookback ends with the unpadded block.
+    // Per-warp offsets: one row of each array. The next lookback ends with the chunk.
     const int nl = g.nvbin_look;
     V += ((long)ib * g.nfreq + f) * g.nvbin_window + g.nvbin_unpadded;
     W += ((long)ib * g.nfreq + f) * g.nvbin_window + g.nvbin_unpadded;
@@ -171,8 +170,8 @@ void MaskFillingJointDetrender::initialize_checked(PipelineContext &ctx)
     pa_saved_V = add_pstate<float> (ctx, "saved_V", {nbeams, nfreq, nt_node/32});
     pa_saved_W = add_pstate<float> (ctx, "saved_W", {nbeams, nfreq, nt_node/32});
 
-    pa_block_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
-    pa_block_W = create_global<float> (ctx, "W", {nbeams, nfreq, nt_padded/32});
+    pa_chunk_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
+    pa_chunk_W = create_global<float> (ctx, "W", {nbeams, nfreq, nt_padded/32});
 
     pa_V = add_scratch<float> (ctx, "V", {nbeams, nfreq, nt_window/32});
     pa_W = add_scratch<float> (ctx, "W", {nbeams, nfreq, nt_window/32});
@@ -215,12 +214,12 @@ void MaskFillingJointDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) 
     w.fit_sequential(W);
     w.write({.scale = W});
 
-    // For the next launch, and the globals: the padded block's part of V and W.
+    // For the next launch, and the globals: V and W on the chunk and its postpadding.
     mf_epilogue<<< dim3(cdiv(nfreq, 4), nbeams), 128, 0, w.stream >>>
         (g, V.data, W.data, state.data, vbar.data, float(mask_fill_variance_floor), saved_V.data, saved_W.data, floored_counts.data);
     CUDA_PEEK("mf_epilogue");
-    mf_launch_copy_rows(g, ctx[pa_block_V].data, g.nvbin_padded, V.data + g.nvbin_look, g.nvbin_window, g.nvbin_padded, w.stream);
-    mf_launch_copy_rows(g, ctx[pa_block_W].data, g.nvbin_padded, W.data + g.nvbin_look, g.nvbin_window, g.nvbin_padded, w.stream);
+    mf_launch_copy_rows(g, ctx[pa_chunk_V].data, g.nvbin_padded, V.data + g.nvbin_look, g.nvbin_window, g.nvbin_padded, w.stream);
+    mf_launch_copy_rows(g, ctx[pa_chunk_W].data, g.nvbin_padded, W.data + g.nvbin_look, g.nvbin_window, g.nvbin_padded, w.stream);
     w.mark("epilogue");
 
     w.keep("V", V);

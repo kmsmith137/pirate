@@ -2,27 +2,27 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
-The chain has a random postpadding of p files (0 half of the time, up to the block's
-files_per_chunk = fpch), so block k is the files fpch*k ... fpch*k + fpch + p - 1, and the stream
-has a random number of files: whole blocks, or a partial block at the end, or too few for any
-block. The oracle is the same chain run WITHOUT the driver: the files of each processed block,
+The chain has a random postpadding of p files (0 half of the time, up to files_per_chunk = fpch),
+so chunk k and its postpadding are the files fpch*k ... fpch*k + fpch + p - 1, and the stream
+has a random number of files: whole chunks, or a partial chunk at the end, or too few for any
+chunk. The oracle is the same chain run WITHOUT the driver: the files of each processed chunk,
 its postpadding included, decoded on the CPU (with the same prescale, and the RFI mask from the
 CPU's weights, a coarse channel masked wherever any of its fine channels has weight 0),
 concatenated along time, run through a second copy of the pipeline, built once for the whole
-sequence and launched block by block with a context of its own (the chain sometimes holds a
-ToyStatefulTransform, which keeps state between blocks and changes the intensity and the mask on
-every sample, the postpadding included), with the beam id and the block's absolute time taken
+sequence and launched chunk by chunk with a context of its own (the chain sometimes holds a
+ToyStatefulTransform, which keeps state between chunks and changes the intensity and the mask on
+every sample, the postpadding included), with the beam id and the chunk's absolute time taken
 from the test's own draw (the chain sometimes holds a ToyClockTransform, whose output depends on
-both), and its extracted mask sliced per file of the unpadded part. Half of the chains end with a mask filler (a BonsaiMaskFiller, random parameters and
+both), and its extracted mask sliced per file of the chunk. Half of the chains end with a mask filler (a BonsaiMaskFiller, random parameters and
 seed), which the oracle's copy runs too. What the driver adds on top of that -- the staged copies, the decode
 into a column window of the intensity and of the mask, the decode of the postpadding a second
-time into the next block, the block-by-block handshake, the per-file copy out, the chain's
-context, the blocks dropped at the end -- must change nothing, so every comparison is
-BITWISE: the masks, and the chain's output (filled, with a filler) and the filler's globals V and W after every block.
+time into the next chunk, the chunk-by-chunk handshake, the per-file copy out, the chain's
+context, the files dropped at the end -- must change nothing, so every comparison is
+BITWISE: the masks, and the chain's output (filled, with a filler) and the filler's globals V and W after every chunk.
 A fifth of the chains have no extractor. Then nobody takes masks, and the rest is compared.
-Those GPU arrays are copied right after the put_file() that launched the block (the one that
+Those GPU arrays are copied right after the put_file() that launched the chunk (the one that
 returned True), on the CURRENT stream, with no 'with pipe.stream:', and compared at the end; the
-next put_file(), which assembles the next block in the same arrays, must not have touched them
+next put_file(), which assembles the next chunk in the same arrays, must not have touched them
 by then. That is how the class's stream
 rule says a consumer should use it, in one of three ways drawn at random: a stream passed to
 the constructor and made current around the loop; no stream passed, the class built inside
@@ -31,8 +31,8 @@ cannot be caught reliably at these sizes, so this checks the plumbing (which str
 runs on), not the ordering. The files come from test_msgpack_file.py's writer, in sequences
 with contiguous fpga_begin.
 
-A random number of blocks at the start of the stream are put as prelude blocks (none, half of the time), and a
-spy at the end of the driver's chain records what ctx.is_prelude and ctx.iblock are at each launch.
+A random number of chunks at the start of the stream are put as prelude chunks (none, half of the time), and a
+spy at the end of the driver's chain records what ctx.is_prelude and ctx.ichunk are at each launch.
 
 Also a wiring test of reproduce_rfimask(), the driver behind 'pirate_frb cfrb reproduce_rfimask':
 it must return, or raise, rather than hang (test_reproduce_rfimask()).
@@ -55,15 +55,15 @@ from .testutils import default_rng as _default_rng
 from .utils import pack_rfi_mask
 
 
-class ToyBlockSpy(PythonTransform):
-    """Appends (ctx.is_prelude, ctx.iblock) to the list 'seen' in every launch, and does nothing else."""
+class ToyChunkSpy(PythonTransform):
+    """Appends (ctx.is_prelude, ctx.ichunk) to the list 'seen' in every launch, and does nothing else."""
 
     def __init__(self, params):
         super().__init__(params)
         self.seen = []
 
     def launch_checked(self, intensity, rfi_mask, ctx):
-        self.seen.append((ctx.is_prelude, ctx.iblock))
+        self.seen.append((ctx.is_prelude, ctx.ichunk))
 
 
 def _expect_raise(exc, f, *args, **kwds):
@@ -118,9 +118,8 @@ def make_file_sequence(rng, nfiles, nfreq_coarse, nupfreq, nt_coarse, ifile0, be
 def random_postpadding_files(rng, fpch):
     """A random postpadding for a ChimePipelineRunner test, in files.
 
-    It is 0 half of the time, the plain block that every chain in configs/ runs at, and otherwise
-    uniform in 1..fpch, so that a postpadding as long as the block (the most the driver allows) is
-    drawn too."""
+    It is 0 half of the time, and otherwise uniform in 1..fpch, so that a postpadding as long as the
+    chunk (the most the driver allows) is drawn too."""
     if rng.uniform() < 0.5:
         return 0
     return int(rng.integers(1, fpch + 1))
@@ -129,10 +128,10 @@ def random_postpadding_files(rng, fpch):
 def random_run_geometry(rng):
     """A random stream for check_run(), returned as (nt_coarse, fpch, p, nfiles).
 
-    It has files of nt = 16*nt_coarse = 1024 or 2048 samples, fpch files per block (1..4), p files
-    of postpadding (random_postpadding_files()), and nfiles files in all: 1 to 3 whole blocks,
-    plus, half of the time, a partial block of 1 to fpch+p-1 files (which may complete a
-    postpadding, or not). The blocks processed are the first (nfiles - p) // fpch, which is 0 in
+    It has files of nt = 16*nt_coarse = 1024 or 2048 samples, fpch files per chunk (1..4), p files
+    of postpadding (random_postpadding_files()), and nfiles files in all: 1 to 3 whole chunks,
+    plus, half of the time, a partial chunk of 1 to fpch+p-1 files (which may complete a
+    postpadding, or not). The chunks processed are the first (nfiles - p) // fpch, which is 0 in
     some draws."""
     nt_coarse = 64 * int(rng.integers(1, 3))
     fpch = int(rng.integers(1, 5))
@@ -176,7 +175,7 @@ def random_chain(rng, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding):
     Pipeline of an ExamplePythonTransform and the extractor. Otherwise a Pipeline wrapping an
     RfiMaskPipeline (which needs nfreq_coarse to be a multiple of 32) of an ExamplePythonTransform,
     with the extractor inside it or after it. In two thirds of the draws a ToyStatefulTransform
-    (testutils), which keeps state between blocks and changes the intensity and the mask on every
+    (testutils), which keeps state between chunks and changes the intensity and the mask on every
     sample, sits at a random position in the Pipeline (before or after the extractor) or in the
     RfiMaskPipeline (random_chain_layout()). Its period is random, 2 to 11. In half of the draws a
     ToyClockTransform (testutils), whose output depends on the launch's beam_id and t0, sits at a
@@ -218,11 +217,11 @@ def random_chain(rng, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding):
 
 
 def random_filler(rng, chain):
-    """(filler, dt_sample): a BonsaiMaskFiller for the block length of 'chain', with random parameters.
+    """(filler, dt_sample): a BonsaiMaskFiller for the chunk length of 'chain', with random parameters.
 
     It is meant for a random sample length dt_sample (about 1 ms), and has random timescales, log-uniform in samples -- the
     variance timescale from 4200 samples (var_weight = 0.12, see below) to 10^6, the reweighting
-    timescale from 10 to 10^6 (w_clamp from 3.2 down to 3.2e-5) -- so that a few blocks move the
+    timescale from 10 to 10^6 (w_clamp from 3.2 down to 3.2e-5) -- so that a few chunks move the
     state, and a random seed of up to 64 bits."""
     dt_sample = float(rng.uniform(0.5e-3, 2.0e-3))
     # The filler needs var_weight = 32 * (dt_sample / tvar)^(2/3) < 0.2, i.e. tvar > 2024 * dt_sample. This must also hold
@@ -241,7 +240,7 @@ def append_filler(chain, filler):
     return Pipeline(list(chain.clone().transforms) + [filler])
 
 
-def decode_block(files, prescale, reverse=False):
+def decode_chunk(files, prescale, reverse=False):
     """A sequence of files decoded on the CPU, concatenated along time.
 
     Each file is reversed in time first if 'reverse' (a bool, or one bool per file). Returns
@@ -266,8 +265,8 @@ def decode_block(files, prescale, reverse=False):
 class OracleChain:
     """The oracle's side of a run: a second copy of the chain, with its own state.
 
-    It has its own context, with the DedispersionPlan 'plan'. 'fpch' is the number of files in the
-    unpadded part of a block."""
+    It has its own context, with the DedispersionPlan 'plan'. 'fpch' is the number of files per
+    chunk."""
 
     def __init__(self, cp, pipeline, plan, fpch):
         self.cp = cp
@@ -276,12 +275,12 @@ class OracleChain:
         self.ctx = make_context(self.chain, plan)
 
     def launch(self, intensity, good, beam_id, t0):
-        """Launches the chain on one padded block, and returns its output.
+        """Launches the chain on one chunk and its postpadding, and returns its output.
 
-        The block is numpy (intensity, good) from decode_block(), and the chain is launched with the given
-        beam_id and t0 (the absolute index of the block's first sample). Returns (masks, intensity,
-        rfi_mask): the per-file masks of the unpadded part (numpy; an empty list if the chain has
-        no extractor), and the chain's output on the whole padded block, cupy arrays of shapes (1,
+        The arrays are numpy (intensity, good) from decode_chunk(), and the chain is launched with the given
+        beam_id and t0 (the absolute index of the chunk's first sample). Returns (masks, intensity,
+        rfi_mask): the per-file masks of the chunk (numpy; an empty list if the chain has
+        no extractor), and the chain's output with the postpadding, cupy arrays of shapes (1,
         nfreq, nt_padded) and (1, nfreq_coarse, nt_padded//32). The chain's globals are then in
         'ctx'."""
         cp = self.cp
@@ -316,20 +315,20 @@ def _compare_gpu(cp, got, want, tag):
 
 
 def snapshot(cp, pipe):
-    """What a consumer sees after the put_file() that launched a block.
+    """What a consumer sees after the put_file() that launched a chunk.
 
-    Returns (block_t0, beam_id, intensity, rfi_mask, V, W), the arrays copied on the current stream and
+    Returns (chunk_t0, beam_id, intensity, rfi_mask, V, W), the arrays copied on the current stream and
     not synchronized (the globals V and W are None without a filler). The current stream must be the
     driver's, which is the caller's job (see the module docstring)."""
     assert cp.cuda.get_current_stream().ptr == pipe.stream.ptr, 'snapshot() off the driver\'s stream'
     (V, W) = (pipe.ctx.get_global(name).copy() if pipe.ctx.has_global(name) else None for name in ('V', 'W'))
-    return (pipe.block_t0, pipe.beam_id, pipe.intensity.copy(), pipe.rfi_mask.copy(), V, W)
+    return (pipe.chunk_t0, pipe.beam_id, pipe.intensity.copy(), pipe.rfi_mask.copy(), V, W)
 
 
 def run_single_threaded(cp, pipe, filenames, nprelude, verbose, tag):
     """Runs the driver single-threaded, following the protocol of its class docstring.
 
-    That is, put files until put_file() returns True (it launched a block), snapshot the block, get
+    That is, put files until put_file() returns True (it launched a chunk), snapshot the chunk, get
     its masks (if the chain has an extractor), repeat; then finish() and the two trailing Nones. The
     first 'nprelude' files are put as prelude. Returns (masks, snapshots, launches), 'launches' the
     indices of the files whose put_file() returned True."""
@@ -355,7 +354,7 @@ def run_two_threads(cp, pipe, filenames, nprelude, nthreads, allocator, stream_c
     """Runs the driver with a producer thread, and the caller's thread as the consumer.
 
     The producer feeds from a MsgpackReader, and takes a snapshot after each put_file() that
-    launched a block (the producer thread is where the class's stream rule puts that), inside
+    launched a chunk (the producer thread is where the class's stream rule puts that), inside
     'stream_context' (cupy's current stream is per thread); the caller's thread consumes the masks,
     alternating between a caller-supplied 'out' and the pinned default, until get_rfimask() returns
     None (without an extractor, it does nothing). 'nprelude' and the return value (masks, snapshots,
@@ -413,13 +412,13 @@ def check_run(cp, rng, verbose):
     (nt_coarse, fpch, p, nfiles) = random_run_geometry(rng)
     nt = 16 * nt_coarse
     (U, P) = (fpch * nt, p * nt)
-    nproc = max(0, (nfiles - p) // fpch)                # the blocks with their whole postpadding
+    nproc = max(0, (nfiles - p) // fpch)                # the chunks with their whole postpadding
     ifile0 = fpch * int(rng.integers(0, 1000))
     prescale = float(rng.choice([1.0, 1.0e-4, rng.uniform(0.01, 100.0)]))
     two_threads = bool(rng.uniform() < 0.5)
     pinned = bool(rng.uniform() < 0.5)
     beam_id = int(rng.integers(0, 1 << 31))
-    npre = int(rng.integers(1, nproc + 2)) if (rng.uniform() < 0.5) else 0      # prelude blocks
+    npre = int(rng.integers(1, nproc + 2)) if (rng.uniform() < 0.5) else 0      # prelude chunks
 
     # How the class gets its stream (see the module docstring), and the context in which the
     # loop runs: the stream's own, or none for the default stream.
@@ -438,7 +437,7 @@ def check_run(cp, rng, verbose):
            f' filler={filler is not None} chain={pipeline!r}')
 
     # The driver's chain has a spy at the end, which the oracle's copy of 'pipeline' doesn't have.
-    spy = ToyBlockSpy(pipeline.params)
+    spy = ToyChunkSpy(pipeline.params)
     chain = Pipeline([pipeline, spy])
 
     with TempMsgpackFiles(files, rng) as filenames:
@@ -453,7 +452,7 @@ def check_run(cp, rng, verbose):
         assert pipe.cuda_device_id == cp.cuda.Device().id, tag
         assert (pipe.nfreq, pipe.nfreq_coarse, pipe.nt_unpadded, pipe.nt_postpadding, pipe.nt_per_file, pipe.files_per_chunk) == \
             (nfreq, nfreq_coarse, U, P, None, None), tag
-        assert (pipe.beam_id, pipe.block_t0) == (None, None)
+        assert (pipe.beam_id, pipe.chunk_t0) == (None, None)
         assert pipe.ctx.has_global('V') == pipe.ctx.has_global('W') == (filler is not None), tag
 
         if two_threads:
@@ -464,17 +463,17 @@ def check_run(cp, rng, verbose):
             with stream_context():
                 (got, snaps, launches) = run_single_threaded(cp, pipe, filenames, npre * fpch, verbose, tag)
 
-        # Block k is launched by its last postpadding file; the files after the last
-        # processed block are dropped.
+        # Chunk k is launched by its last postpadding file; the files after the last
+        # processed chunk are dropped.
         assert (pipe.nt_per_file, pipe.files_per_chunk, pipe.files_postpadding) == (nt, fpch, p), tag
-        assert launches == [fpch * k + fpch + p - 1 for k in range(nproc)], f'{tag}: blocks launched at files {launches}'
-        assert (pipe.nfiles_put, pipe.nfiles_got, pipe.nblocks_launched, pipe.nfiles_dropped) == \
+        assert launches == [fpch * k + fpch + p - 1 for k in range(nproc)], f'{tag}: chunks launched at files {launches}'
+        assert (pipe.nfiles_put, pipe.nfiles_got, pipe.nchunks_launched, pipe.nfiles_dropped) == \
             (nfiles, nmasks, nproc, nfiles - nproc * fpch), \
-            f'{tag}: (put, got, launched, dropped) = {(pipe.nfiles_put, pipe.nfiles_got, pipe.nblocks_launched, pipe.nfiles_dropped)}'
+            f'{tag}: (put, got, launched, dropped) = {(pipe.nfiles_put, pipe.nfiles_got, pipe.nchunks_launched, pipe.nfiles_dropped)}'
         assert len(got) == nmasks, f'{tag}: got {len(got)} masks'
-        # The flag is that of the block launched, also if (with postpadding) a later file launched it.
+        # The flag is that of the chunk launched, also if (with postpadding) a later file launched it.
         want = [(True, -1) if (k < npre) else (False, k - npre) for k in range(nproc)]
-        assert spy.seen == want, f'{tag}: (is_prelude, iblock) = {spy.seen}, expected {want}'
+        assert spy.seen == want, f'{tag}: (is_prelude, ichunk) = {spy.seen}, expected {want}'
         pipe.stream.synchronize()
 
         # The oracle's copy of the chain (filler included) has its own context, one
@@ -482,18 +481,18 @@ def check_run(cp, rng, verbose):
         oracle = OracleChain(cp, pipeline, plan, fpch)
         for k in range(nproc):
             t0 = ifile0 * nt + k * fpch * nt
-            block = [MsgpackFile.read(fn) for fn in filenames[fpch*k : fpch*k + fpch + p]]
-            (masks, intensity, rfi_mask) = oracle.launch(*decode_block(block, prescale), beam_id, t0)
+            chunk = [MsgpackFile.read(fn) for fn in filenames[fpch*k : fpch*k + fpch + p]]      # with the postpadding
+            (masks, intensity, rfi_mask) = oracle.launch(*decode_chunk(chunk, prescale), beam_id, t0)
             for (j, want) in enumerate(masks):
-                _compare(got[k*fpch + j], want, f'{tag} block {k} file {j}')
+                _compare(got[k*fpch + j], want, f'{tag} chunk {k} file {j}')
 
             (s_t0, s_beam, s_intensity, s_mask, s_V, s_W) = snaps[k]
-            assert (s_t0, s_beam) == (t0, beam_id), f'{tag} block {k}: (block_t0, beam_id) = {(s_t0, s_beam)}, expected {(t0, beam_id)}'
-            _compare_gpu(cp, s_intensity, intensity, f'{tag} block {k} intensity')
-            _compare_gpu(cp, s_mask, rfi_mask, f'{tag} block {k} rfi_mask')
+            assert (s_t0, s_beam) == (t0, beam_id), f'{tag} chunk {k}: (chunk_t0, beam_id) = {(s_t0, s_beam)}, expected {(t0, beam_id)}'
+            _compare_gpu(cp, s_intensity, intensity, f'{tag} chunk {k} intensity')
+            _compare_gpu(cp, s_mask, rfi_mask, f'{tag} chunk {k} rfi_mask')
             if filler is not None:
-                _compare_gpu(cp, s_V, oracle.ctx.get_global('V'), f'{tag} block {k} V')
-                _compare_gpu(cp, s_W, oracle.ctx.get_global('W'), f'{tag} block {k} W')
+                _compare_gpu(cp, s_V, oracle.ctx.get_global('V'), f'{tag} chunk {k} V')
+                _compare_gpu(cp, s_W, oracle.ctx.get_global('W'), f'{tag} chunk {k} W')
 
     if verbose:
         atomic_print(f'    test_chime_pipeline_runner: {tag}: ok')
@@ -502,7 +501,7 @@ def check_run(cp, rng, verbose):
 def check_errors(cp, rng):
     """Checks the errors that a ChimePipelineRunner raises, and its shutdown.
 
-    Covers construction errors, the file checks, the partial block (dropped by finish()), the
+    Covers construction errors, the file checks, the partial chunk (dropped by finish()), the
     latch, and stop()."""
 
     (nfreq_coarse, nupfreq, nt_coarse, fpch) = (2, 2, 64, 2)
@@ -515,7 +514,7 @@ def check_errors(cp, rng):
 
     # Construction.
     _expect_raise(ValueError, ChimePipelineRunner, chain(), make_plan(2, nfreq, nfreq_coarse, fpch * nt), 1.0)           # nbeams
-    _expect_raise(RuntimeError, ChimePipelineRunner, chain(), make_plan(1, nfreq, nfreq_coarse, 2 * fpch * nt), 1.0)     # another block length
+    _expect_raise(RuntimeError, ChimePipelineRunner, chain(), make_plan(1, nfreq, nfreq_coarse, 2 * fpch * nt), 1.0)     # another chunk length
     _expect_raise(ValueError, new, Pipeline([RfiMaskExtractor(make_params(fpch * nt, fpch * nt + nt))]))            # P > U
     _expect_raise(ValueError, new, chain(), 0.0)                                              # prescale
     _expect_raise(TypeError, new, 'not a chain')
@@ -535,7 +534,7 @@ def check_errors(cp, rng):
     _expect_raise(TypeError, ChimePipelineRunner, chain(), plan, 1.0, None)
 
     # Without an extractor of the default name, there are no masks to take.
-    for c in (Pipeline([ToyBlockSpy(make_params(fpch * nt, 0))]),
+    for c in (Pipeline([ToyChunkSpy(make_params(fpch * nt, 0))]),
               Pipeline([RfiMaskExtractor(make_params(fpch * nt, 0), 'other_name')])):
         pipe = new(c)
         assert not pipe.has_rfimask
@@ -553,7 +552,7 @@ def check_errors(cp, rng):
     with TempMsgpackFiles(files + [other, wide, odd], rng) as names:
         read = lambda i: MsgpackFile.read(names[i])
 
-        # A block must start at a whole sample, since the chain gets its absolute time t0: with
+        # A chunk must start at a whole sample, since the chain gets its absolute time t0: with
         # a filler or without one.
         G = (1, nfreq, nfreq_coarse, fpch * nt, 0)
         for c in (chain(), Pipeline([RfiMaskExtractor(make_params(*G[3:])), BonsaiMaskFiller(make_params(*G[3:], seed=137), 10.0, 1.0)])):
@@ -570,7 +569,7 @@ def check_errors(cp, rng):
         _expect_raise(RuntimeError, pipe.get_rfimask)
         _expect_raise(RuntimeError, pipe.finish)
 
-        # The prelude flag: it must be the same in all files of a block, and can't come back after data.
+        # The prelude flag: it must be the same in all files of a chunk, and can't come back after data.
         for flags in ((True, False), (False, True), (False, False, True), (True, True, False, False, True)):
             pipe = new(chain())
             for (i, flag) in enumerate(flags[:-1]):
@@ -592,14 +591,14 @@ def check_errors(cp, rng):
         pipe = new(Pipeline([RfiMaskExtractor(make_params(fpch * nt, 32))]))
         _expect_raise(ValueError, pipe.put_file, read(0))
 
-        # Another beam; other parameters; the wrong channel count; metadata only; a partial block.
+        # Another beam; other parameters; the wrong channel count; metadata only; a partial chunk.
         _expect_raise(ValueError, new(chain()).put_file, read(len(files) + 1))
         pipe = new(chain())
         pipe.put_file(read(0))
         _expect_raise(ValueError, pipe.put_file, read(len(files)))          # beam 8 where 7 is expected
         pipe = new(chain())
         _expect_raise(ValueError, pipe.put_file, MsgpackFile.read(names[0], metadata_only=True))
-        # A partial block is dropped by finish(), not an error; put_file() after finish() is.
+        # A partial chunk is dropped by finish(), not an error; put_file() after finish() is.
         pipe = new(chain())
         assert pipe.put_file(read(0)) is False
         assert pipe.nfiles_dropped == 0
@@ -698,17 +697,17 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
     (nt, fpch) = (1024, int(rng.integers(1, 4)))
     nt_coarse = nt // 16
     p = random_postpadding_files(rng, fpch)
-    # Enough blocks that the producer blocks in the case that raises. There the consumer takes
-    # one mask of block 0 and raises, and the put_file() that launches block k waits until
-    # every mask of block k-1 is taken: it waits forever at block 1 if a block has two files or
-    # more, and at block 2 if it has one. With postpadding, block k is launched by block k+1's
-    # files, and the last block not at all: one block more.
+    # Enough chunks that the producer blocks in the case that raises. There the consumer takes
+    # one mask of chunk 0 and raises, and the put_file() that launches chunk k waits until
+    # every mask of chunk k-1 is taken: it waits forever at chunk 1 if a chunk has two files or
+    # more, and at chunk 2 if it has one. With postpadding, chunk k is launched by chunk k+1's
+    # files, and the last chunk not at all: one chunk more.
     nlo = (2 if (fpch > 1) else 3) + (1 if (p > 0) else 0)
-    nblocks = int(rng.integers(nlo, nlo + 2))
+    nchunks = int(rng.integers(nlo, nlo + 2))
     (nt_unpadded, nt_postpadding) = (fpch * nt, p * nt)
     ifile0 = fpch * int(rng.integers(0, 1000))
 
-    files = make_file_sequence(rng, fpch * nblocks, nfreq_coarse, nupfreq, nt_coarse, ifile0)
+    files = make_file_sequence(rng, fpch * nchunks, nfreq_coarse, nupfreq, nt_coarse, ifile0)
     g = (1, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding)
     params = make_params(*g[3:])
     chain = RfiMaskPipeline([ExamplePythonTransform(params, sigma=3.0), RfiMaskExtractor(params)])
@@ -762,4 +761,4 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
         shutil.rmtree(d, ignore_errors=True)
 
     if verbose:
-        atomic_print(f'    test_reproduce_rfimask: nfreq={nfreq} nt={nt} fpch={fpch} p={p} nblocks={nblocks}: ok')
+        atomic_print(f'    test_reproduce_rfimask: nfreq={nfreq} nt={nt} fpch={fpch} p={p} nchunks={nchunks}: ok')

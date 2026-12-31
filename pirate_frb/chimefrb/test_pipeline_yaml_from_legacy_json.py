@@ -120,7 +120,7 @@ def _random_chain(rng):
         (l, i) = counters[-1]
         l.insert(i, {'class_name': 'RfiMaskExtractor'})
 
-    # The block length can be omitted if a clipper has it.
+    # The chunk length can be omitted if a clipper has it.
     args = {'nfreq': Df * nfreq_coarse, 'nfreq_coarse': nfreq_coarse, 'nt_unpadded': nt_unpadded}
     if any(j['nt_chunk'] for j in clippers) and rng.integers(2):
         del args['nt_unpadded']
@@ -211,7 +211,7 @@ def _check_json2yaml():
 
     for (elements, match) in [((sub, sub), 'exactly one RfiMaskPipeline'),
                               ((clipper, detrender), 'Put it inside an RfiMaskPipeline'),      # a clipper at full resolution
-                              ((sub, _polynomial_detrender(nt_chunk=768)), 'nt_window')]:      # not a divisor of the block length
+                              ((sub, _polynomial_detrender(nt_chunk=768)), 'nt_window')]:      # not a divisor of the chunk length
         _expect_raise(SystemExit, convert, *elements, match=match)
 
 
