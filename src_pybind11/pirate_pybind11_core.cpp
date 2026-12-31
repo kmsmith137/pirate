@@ -900,12 +900,10 @@ void register_core_bindings(pybind11::module &m)
         )
         .def_readonly("pool_id", &CudaStreamPool::pool_id)
         .def_readonly("num_compute_streams", &CudaStreamPool::num_compute_streams)
-        .def_property_readonly("low_priority_g2h_stream",
-            [](const CudaStreamPool &self) { return self.low_priority_g2h_stream; })
+        .def_property_readonly("g2h_stream",
+            [](const CudaStreamPool &self) { return self.g2h_stream; })
         .def_property_readonly("low_priority_h2g_stream",
             [](const CudaStreamPool &self) { return self.low_priority_h2g_stream; })
-        .def_property_readonly("high_priority_g2h_stream",
-            [](const CudaStreamPool &self) { return self.high_priority_g2h_stream; })
         .def_property_readonly("high_priority_h2g_stream",
             [](const CudaStreamPool &self) { return self.high_priority_h2g_stream; })
         .def_property_readonly("compute_streams",

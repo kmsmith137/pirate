@@ -22,12 +22,9 @@ CudaStreamPool::CudaStreamPool(int num_compute_streams_, int compute_stream_prio
     // Assign unique pool ID.
     pool_id = next_pool_id.fetch_add(1);
     
-    // Create low-priority transfer streams (default priority = 0).
-    low_priority_g2h_stream = ksgpu::CudaStreamWrapper::create(0);
+    // Create transfer streams (the argument is the cuda priority).
+    g2h_stream = ksgpu::CudaStreamWrapper::create(0);
     low_priority_h2g_stream = ksgpu::CudaStreamWrapper::create(0);
-    
-    // Create high-priority transfer streams (priority = -1).
-    high_priority_g2h_stream = ksgpu::CudaStreamWrapper::create(-1);
     high_priority_h2g_stream = ksgpu::CudaStreamWrapper::create(-1);
     
     // Create compute streams.

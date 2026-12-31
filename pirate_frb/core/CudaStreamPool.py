@@ -8,8 +8,8 @@ from ..pirate_pybind11 import CudaStreamPool
 class CudaStreamPoolInjections:
     """Pool of CUDA streams used by the dedispersion pipeline.
 
-    Holds a set of compute streams plus dedicated high/low-priority GPU-to-host
-    and host-to-GPU transfer streams.
+    Holds a set of compute streams, one GPU-to-host transfer stream, and two
+    host-to-GPU transfer streams ("high-priority" and "low-priority").
 
     Constructor syntax::
 
@@ -17,7 +17,7 @@ class CudaStreamPoolInjections:
         stream_pool = CudaStreamPool(num_compute_streams = plan.num_active_batches,
                                      compute_stream_priority = 0)    # the default
 
-    The stream accessors (``low_priority_g2h_stream``, ``high_priority_h2g_stream``,
+    The stream accessors (``g2h_stream``, ``high_priority_h2g_stream``,
     ``compute_streams``, ...) return ``ksgpu.CudaStreamWrapper`` objects, which can be
     used as cupy stream context managers.
     """
@@ -26,15 +26,14 @@ class CudaStreamPoolInjections:
     # class (option 2 in notes/docstrings.md).
 
     # Save references to C++ properties
-    _cpp_low_priority_g2h_stream = CudaStreamPool.low_priority_g2h_stream
+    _cpp_g2h_stream = CudaStreamPool.g2h_stream
     _cpp_low_priority_h2g_stream = CudaStreamPool.low_priority_h2g_stream
-    _cpp_high_priority_g2h_stream = CudaStreamPool.high_priority_g2h_stream
     _cpp_high_priority_h2g_stream = CudaStreamPool.high_priority_h2g_stream
     _cpp_compute_streams = CudaStreamPool.compute_streams
 
     @property
-    def low_priority_g2h_stream(self):
-        """Low-priority GPU-to-host transfer stream.
+    def g2h_stream(self):
+        """GPU-to-host transfer stream.
 
         Returns
         -------
@@ -44,15 +43,18 @@ class CudaStreamPoolInjections:
         Examples
         --------
         >>> pool = CudaStreamPool(num_compute_streams=4)
-        >>> with pool.low_priority_g2h_stream:
+        >>> with pool.g2h_stream:
         ...     # cupy operations will use this stream
         ...     arr = cp.arange(1000)
         """
-        return ksgpu.CudaStreamWrapper(self._cpp_low_priority_g2h_stream)
+        return ksgpu.CudaStreamWrapper(self._cpp_g2h_stream)
 
     @property
     def low_priority_h2g_stream(self):
         """Low-priority host-to-GPU transfer stream.
+
+        Only for the GpuDedisperser's internal copies. For anything else, use
+        :attr:`high_priority_h2g_stream`, otherwise your copies may wait for the dedisperser's kernels.
 
         Returns
         -------
@@ -60,17 +62,6 @@ class CudaStreamPoolInjections:
             Stream wrapper that can be used with cupy context managers.
         """
         return ksgpu.CudaStreamWrapper(self._cpp_low_priority_h2g_stream)
-
-    @property
-    def high_priority_g2h_stream(self):
-        """High-priority GPU-to-host transfer stream.
-
-        Returns
-        -------
-        ksgpu.CudaStreamWrapper
-            Stream wrapper that can be used with cupy context managers.
-        """
-        return ksgpu.CudaStreamWrapper(self._cpp_high_priority_g2h_stream)
 
     @property
     def high_priority_h2g_stream(self):

@@ -13,7 +13,7 @@ namespace pirate {
 
 // CudaStreamPool: A collection of CUDA streams for GPU computation.
 //
-// Contains low-priority and high-priority streams for GPU<->Host transfers,
+// Contains one stream for GPU->host copies, two streams for host->GPU copies,
 // plus a configurable number of compute streams.
 //
 // CudaStreamPool is noncopyable and should always be accessed via shared_ptr.
@@ -26,13 +26,30 @@ struct CudaStreamPool
     int pool_id = 0;
     int num_compute_streams = 0;
     
-    // "Low-priority" is cuda priority 0, and "high-priority" is cuda priority (-1).
-    // Suggest using low priority for dedispersion ringbufs, and high-priority for
-    // everything else. I think this simple heuristic will help with throughput.
-    
-    ksgpu::CudaStreamWrapper low_priority_g2h_stream;   // GPU to host
+    // Streams for GPU<->host copies. In the names of the h2g streams, "low-priority" is cuda
+    // priority 0, and "high-priority" is cuda priority (-1), but this doesn't seem to matter:
+    // as far as we can tell, cuda ignores the stream priority for copies.
+    //
+    // However, having two h2g streams does help. Copies on the same stream run in order, so
+    // if a copy waits for a kernel, then all copies behind it on the stream also wait.
+    //
+    //   - low_priority_h2g_stream: only for the GpuDedisperser's large ring buffer copies.
+    //     Each of these waits for a kernel that has only just been launched.
+    //
+    //   - high_priority_h2g_stream: for all other copies, i.e. the raw data, and the
+    //     GpuDedisperser's early trigger copies.
+    //
+    // It's important that the early trigger copies are on the high-priority stream. On the
+    // low-priority stream, the early trigger copy for each beam batch would be queued behind
+    // the large copy for the next batch, and the h2g link would be idle for 15-20% of the time.
+    // (Even if there are no early triggers, since an empty copy is still queued.)
+    //
+    // The g2h stream is only used for the GpuDedisperser's ring buffer copies. These also wait
+    // for kernels that have only just been launched, so if we ever need other g2h copies, they
+    // should probably get their own stream.
+
+    ksgpu::CudaStreamWrapper g2h_stream;                // GPU to host
     ksgpu::CudaStreamWrapper low_priority_h2g_stream;   // Host to GPU
-    ksgpu::CudaStreamWrapper high_priority_g2h_stream;  // GPU to host
     ksgpu::CudaStreamWrapper high_priority_h2g_stream;  // Host to GPU
     
     // Compute streams (default priority = 0).

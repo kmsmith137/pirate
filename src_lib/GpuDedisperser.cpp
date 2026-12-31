@@ -557,9 +557,8 @@ GpuDedisperser::~GpuDedisperser()
     // interrupted by stop(); if the GPU itself hangs, this destructor
     // hangs rather than exiting with the error text.
     if (stream_pool) {
-        cudaStreamSynchronize(stream_pool->low_priority_g2h_stream);
+        cudaStreamSynchronize(stream_pool->g2h_stream);
         cudaStreamSynchronize(stream_pool->low_priority_h2g_stream);
-        cudaStreamSynchronize(stream_pool->high_priority_g2h_stream);
         cudaStreamSynchronize(stream_pool->high_priority_h2g_stream);
         for (auto &s : stream_pool->compute_streams)
             cudaStreamSynchronize(s);
@@ -1056,7 +1055,7 @@ void GpuDedisperser::_launch_dedispersion_kernels(long seq_id, cudaStream_t stre
     // Translate seq_id -> (ichunk, ibatch) for the per-kernel _launch_* helpers below.
     long ichunk = seq_id / nbatches;
     long ibatch = seq_id % nbatches;
-    cudaStream_t g2h_stream = stream_pool->low_priority_g2h_stream;
+    cudaStream_t g2h_stream = stream_pool->g2h_stream;
     cudaStream_t h2g_stream = stream_pool->low_priority_h2g_stream;
     cudaStream_t compute_stream = stream_pool->compute_streams.at(seq_id % nstreams);
 
@@ -1203,7 +1202,9 @@ void GpuDedisperser::_worker_main()
     // is_allocated is set, so the thread-creation edge orders this read.
     xassert(is_allocated);
 
-    cudaStream_t h2g_stream = stream_pool->low_priority_h2g_stream;
+    // For good throughput, this must not be the stream that the main thread uses for its h2g
+    // copies (low_priority_h2g_stream). See CudaStreamPool.hpp for an explanation.
+    cudaStream_t h2g_stream = stream_pool->high_priority_h2g_stream;
     long seq_id = 0;
 
     // Note that the worker doesn't explicitly check GpuDedisperser::is_stopped.
