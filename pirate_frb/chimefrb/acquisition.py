@@ -1,28 +1,28 @@
 """Surveying a directory of chimefrb data files: is it one acquisition, or several?
 
 An "acqdir" is a directory of ``chunk_NNNNNNNN.msg`` files written by the old CHIME L1
-server. The number in the name is the chunk index, and the files are supposed to form a
+server. The number in the name is the index of the file, and the files are supposed to form a
 single acquisition: consecutive indices, all with the same
 (beam_id, nupfreq, nt_per_packet, fpga_counts_per_sample, nrfifreq).
 
 SOME OF OUR ACQUISITIONS DO NOT. There are gaps, and there are directories where the
-beam_id changes partway through. Anything reading a whole acqdir as one stream -- an
-AssembledChunkReader over the sorted file list, a SlabAllocator sized from the first file --
+beam_id changes partway through. Anything reading a whole acqdir as one stream -- a
+MsgpackReader over the sorted file list, a SlabAllocator sized from the first file --
 is wrong on those. So this module splits an acqdir into its LARGEST VALID
-SUBACQUISITIONS: maximal runs of consecutive chunks that agree on all five fields.
+SUBACQUISITIONS: maximal runs of consecutive files that agree on all five fields.
 
 The command-line front end is 'pirate_frb cfrb check_acq <acqdir>', and its -s/--split flag
 turns the survey into a repair: each subacquisition is moved into a directory of its own.
 
-The scan reads metadata only (``AssembledChunk.from_msgpack(..., metadata_only=True)``), so
+The scan reads metadata only (``MsgpackFile.read(..., metadata_only=True)``), so
 it costs four small reads per file rather than a 17 MB body, and the reads go through a
 thread pool: the pybind11 binding releases the GIL, so python threads really do overlap.
 Measured on local NVMe, one file costs 0.32 ms cold and 0.04 ms warm single-threaded, and 16
 threads bring the cold case to 0.035 ms -- a 9x speedup, hence the default. A 13770-file
 acquisition is then about half a second of work, less than the interpreter takes to start.
 
-This is the use case ``AssembledChunk``'s metadata_only flag exists for, and the reason a
-scan does NOT want ``AssembledChunkReader`` (see the note in its header: what that class
+This is the use case ``MsgpackFile``'s metadata_only flag exists for, and the reason a
+scan does NOT want ``MsgpackReader`` (see the note in its header: what that class
 parallelizes is the body read, which a scan never does).
 """
 
@@ -31,18 +31,18 @@ import re
 import collections
 import concurrent.futures
 
-from . import AssembledChunk
+from . import MsgpackFile
 
 
 # The filename form the L1 server wrote. The digit count is not pinned to 8: a directory
 # whose indices outgrew 8 digits should still be readable, and the report widens its columns
 # to whatever it finds.
-CHUNK_FILENAME_RE = re.compile(r'chunk_(\d+)\.msg\Z')
+MSGPACK_FILENAME_RE = re.compile(r'chunk_(\d+)\.msg\Z')
 
 # The metadata that must be constant across an acquisition, in the order the report prints
-# them. These five and no others: they are what an AssembledChunkReader's caller assumes is
+# them. These five and no others: they are what a MsgpackReader's caller assumes is
 # uniform, and (unlike fpga_begin, or the array contents) they have no business changing
-# from one chunk of one stream to the next.
+# from one file of one stream to the next.
 ACQ_FIELDS = ('beam_id', 'nupfreq', 'nt_per_packet', 'fpga_counts_per_sample', 'nrfifreq')
 
 # How much of a read error to quote in the report. The C++ messages can be a paragraph.
@@ -50,22 +50,22 @@ ERROR_CHARS = 120
 
 
 class Entry:
-    """One file: its chunk index, its name, and either its metadata or the error reading it.
+    """One file: its index, its name, and either its metadata or the error reading it.
 
     'meta' is a tuple in ACQ_FIELDS order, or None if the file could not be read; 'error' is
     the other way round. An unreadable file is not dropped, because it is not the same thing
     as a missing one -- the report distinguishes them.
     """
 
-    def __init__(self, ichunk, name, meta=None, error=None):
-        self.ichunk = ichunk
+    def __init__(self, ifile, name, meta=None, error=None):
+        self.ifile = ifile
         self.name = name
         self.meta = meta
         self.error = error
 
 
 class Subacquisition:
-    """A maximal run of consecutive chunks agreeing on all of ACQ_FIELDS."""
+    """A maximal run of consecutive files agreeing on all of ACQ_FIELDS."""
 
     def __init__(self, first, last, meta):
         self.first = first
@@ -73,14 +73,14 @@ class Subacquisition:
         self.meta = meta
 
     @property
-    def nchunks(self):
+    def nfiles(self):
         return self.last - self.first + 1
 
 
-def list_chunk_files(acqdir):
-    """Sorted (ichunk, name) pairs for the chunk_NNNNNNNN.msg files in 'acqdir'.
+def list_msgpack_files(acqdir):
+    """Sorted (ifile, name) pairs for the chunk_NNNNNNNN.msg files in 'acqdir'.
 
-    Sorted by chunk INDEX, not by filename, so that a directory with mixed digit widths
+    Sorted by file INDEX, not by filename, so that a directory with mixed digit widths
     still comes out in stream order. Raises ValueError if there are none, since every caller
     wants to say so in its own words.
     """
@@ -90,7 +90,7 @@ def list_chunk_files(acqdir):
 
     pairs = []
     for name in os.listdir(acqdir):
-        m = CHUNK_FILENAME_RE.fullmatch(name)
+        m = MSGPACK_FILENAME_RE.fullmatch(name)
         if m:
             pairs.append((int(m.group(1)), name))
 
@@ -102,7 +102,7 @@ def list_chunk_files(acqdir):
 
 
 def read_metadata(acqdir, pairs, nthreads=16):
-    """Read every file's metadata, in parallel; return a list of Entry in chunk-index order.
+    """Read every file's metadata, in parallel; return a list of Entry in file-index order.
 
     A file that fails to parse becomes an Entry with an 'error' rather than raising: the
     whole point of the scan is to report what a directory contains, and one bad file should
@@ -110,12 +110,12 @@ def read_metadata(acqdir, pairs, nthreads=16):
     """
 
     def read_one(pair):
-        (ichunk, name) = pair
+        (ifile, name) = pair
         try:
-            c = AssembledChunk.from_msgpack(os.path.join(acqdir, name), metadata_only=True)
+            c = MsgpackFile.read(os.path.join(acqdir, name), metadata_only=True)
         except Exception as e:
-            return Entry(ichunk, name, error=str(e))
-        return Entry(ichunk, name, meta=tuple(getattr(c, f) for f in ACQ_FIELDS))
+            return Entry(ifile, name, error=str(e))
+        return Entry(ifile, name, meta=tuple(getattr(c, f) for f in ACQ_FIELDS))
 
     nthreads = max(1, min(int(nthreads), len(pairs)))
     with concurrent.futures.ThreadPoolExecutor(nthreads) as pool:
@@ -151,12 +151,12 @@ def _unreadable_reason(entries, width):
 
     if len(entries) == 1:
         return f'{entries[0].name} could not be read: {err}'
-    return (f'{len(entries)} files could not be read ({entries[0].ichunk:0{width}d}'
-            f'..{entries[-1].ichunk:0{width}d}), first error: {err}')
+    return (f'{len(entries)} files could not be read ({entries[0].ifile:0{width}d}'
+            f'..{entries[-1].ifile:0{width}d}), first error: {err}')
 
 
 def split_acquisition(entries, width=8):
-    """Split 'entries' (in chunk-index order) into subacquisitions.
+    """Split 'entries' (in file-index order) into subacquisitions.
 
     Returns (subacqs, gaps), where 'gaps' has ONE MORE element than 'subacqs': gaps[k] is the
     list of reasons separating subacqs[k-1] from subacqs[k], with gaps[0] whatever precedes
@@ -164,7 +164,7 @@ def split_acquisition(entries, width=8):
     ever non-empty when a directory begins or ends with unreadable files.) A reason list is
     a list because one break can have several causes at once -- a gap AND a beam_id change.
 
-    'width' is the zero-padding used for chunk indices inside the reason strings.
+    'width' is the zero-padding used for file indices inside the reason strings.
     """
 
     subacqs = []
@@ -176,8 +176,8 @@ def split_acquisition(entries, width=8):
     for e in entries:
         # The common case: this file continues the open subacquisition.
         if (e.error is None) and (cur is not None) \
-                and (e.ichunk == cur[1] + 1) and (e.meta == cur[2]):
-            cur[1] = e.ichunk
+                and (e.ifile == cur[1] + 1) and (e.meta == cur[2]):
+            cur[1] = e.ifile
             prev = e
             continue
 
@@ -194,21 +194,21 @@ def split_acquisition(entries, width=8):
         # A readable file that did not continue a subacquisition starts a new one, and
         # everything since 'prev' is why.
         if prev is not None:
-            # A missing chunk index is not the same as a file that is there but unreadable,
+            # A missing file index is not the same as a file that is there but unreadable,
             # so the unreadable ones are subtracted out and reported on their own terms.
-            nmissing = (e.ichunk - prev.ichunk - 1) - len(unreadable)
+            nmissing = (e.ifile - prev.ifile - 1) - len(unreadable)
             if nmissing > 0 and not unreadable:
-                # Nothing else lies between the two readable chunks, so the whole span is
+                # Nothing else lies between the two readable files, so the whole span is
                 # missing and can be named exactly.
-                gaps[-1].append(f'gap of {_plural(nmissing, "chunk")}'
-                                f' ({prev.ichunk+1:0{width}d}..{e.ichunk-1:0{width}d}'
+                gaps[-1].append(f'gap of {_plural(nmissing, "file")}'
+                                f' ({prev.ifile+1:0{width}d}..{e.ifile-1:0{width}d}'
                                 f' {"is" if nmissing == 1 else "are"} missing)')
             elif nmissing > 0:
                 # Unreadable files are interleaved, so the missing indices need not be
-                # contiguous. Name the chunks that bracket the gap instead of a range that
+                # contiguous. Name the files that bracket the gap instead of a range that
                 # would wrongly include the files that ARE there.
-                gaps[-1].append(f'gap of {_plural(nmissing, "chunk")} between'
-                                f' {prev.ichunk:0{width}d} and {e.ichunk:0{width}d}')
+                gaps[-1].append(f'gap of {_plural(nmissing, "file")} between'
+                                f' {prev.ifile:0{width}d} and {e.ifile:0{width}d}')
 
         if unreadable:
             gaps[-1].append(_unreadable_reason(unreadable, width))
@@ -219,7 +219,7 @@ def split_acquisition(entries, width=8):
                     gaps[-1].append(f'{f} changed from {prev.meta[i]} to {e.meta[i]}')
 
         unreadable = []
-        cur = [e.ichunk, e.ichunk, e.meta]
+        cur = [e.ifile, e.ifile, e.meta]
         prev = e
 
     if cur is not None:
@@ -242,8 +242,8 @@ def format_report(acqdir, entries, subacqs, gaps, width=8):
 
     lines = []
     nfiles = len(entries)
-    span = (f'chunks {entries[0].ichunk:0{width}d}..{entries[-1].ichunk:0{width}d}'
-            if entries else 'no chunks')
+    span = (f'indices {entries[0].ifile:0{width}d}..{entries[-1].ifile:0{width}d}'
+            if entries else 'no indices')
     lines.append(f'{acqdir}: {_plural(nfiles, "file")}, {span}')
 
     if len(subacqs) == 1 and not any(gaps):
@@ -253,8 +253,8 @@ def format_report(acqdir, entries, subacqs, gaps, width=8):
     lines.append('')
 
     # Column widths, header included, so that a wide value cannot break the alignment.
-    header = ('first', 'last', 'nchunks') + ACQ_FIELDS
-    rows = [(f'{s.first:0{width}d}', f'{s.last:0{width}d}', str(s.nchunks))
+    header = ('first', 'last', 'nfiles') + ACQ_FIELDS
+    rows = [(f'{s.first:0{width}d}', f'{s.last:0{width}d}', str(s.nfiles))
             + tuple(str(v) for v in s.meta) for s in subacqs]
     widths = [max(len(h), *(len(r[i]) for r in rows)) if rows else len(h)
               for (i, h) in enumerate(header)]
@@ -280,7 +280,7 @@ def check_acq(acqdir, nthreads=16):
     act on the result (split_into_dirs()) does not have to scan the directory twice.
     """
 
-    pairs = list_chunk_files(acqdir)
+    pairs = list_msgpack_files(acqdir)
     width = max(8, len(str(pairs[-1][0])))
     entries = read_metadata(acqdir, pairs, nthreads=nthreads)
     (subacqs, gaps) = split_acquisition(entries, width=width)
@@ -337,7 +337,7 @@ def split_into_dirs(acqdir, entries, subacqs):
     for e in entries:
         if e.error is not None:
             continue
-        k = [j for (j, s) in enumerate(subacqs) if s.first <= e.ichunk <= s.last]
+        k = [j for (j, s) in enumerate(subacqs) if s.first <= e.ifile <= s.last]
         assert len(k) == 1, f'{e.name}: expected exactly one subacquisition, got {k}'
         targets.append((e.name, dirs[k[0]]))
 
@@ -373,7 +373,7 @@ FileSelection.__doc__ = """The files chosen by :func:`select_files`.
 """
 
 
-def select_files(acqdir, max_blocks=None, files_per_block=4, nthreads=16):
+def select_files(acqdir, max_blocks=None, files_per_chunk=4, nthreads=16):
     """The files of one beam's acqdir that a search runs on.
 
     Both pipelines that search CHIME's saved data choose their files with this function: the
@@ -385,8 +385,8 @@ def select_files(acqdir, max_blocks=None, files_per_block=4, nthreads=16):
 
     - the largest valid subacquisition (:func:`check_acq`), since an acqdir is not
       necessarily one acquisition;
-    - trimmed at either end to whole blocks of ``files_per_block`` files, aligned the way the
-      CHIME L1 server aligned its 4096-sample chunks (``ichunk % files_per_block == 0``);
+    - trimmed at either end to whole blocks of ``files_per_chunk`` files, aligned the way the
+      CHIME L1 server aligned its 4096-sample chunks (``ifile % files_per_chunk == 0``);
     - then, with ``max_blocks``, only the first ``max_blocks`` blocks.
 
     Prints nothing: what was left out, and why, is in the result.
@@ -397,7 +397,7 @@ def select_files(acqdir, max_blocks=None, files_per_block=4, nthreads=16):
         A directory of ``chunk_NNNNNNNN.msg`` files.
     max_blocks : int or None, optional
         Keep at most this many blocks (None or 0: all).
-    files_per_block : int, optional
+    files_per_chunk : int, optional
         Files per block: 4 for CHIME's 1024-sample files and 4096-sample blocks.
     nthreads : int, optional
         Threads for :func:`check_acq`'s metadata scan.
@@ -410,7 +410,7 @@ def select_files(acqdir, max_blocks=None, files_per_block=4, nthreads=16):
     Raises
     ------
     ValueError
-        If the acqdir has no readable chunk files, or no complete block.
+        If the acqdir has no readable files, or no complete block.
     """
     from .reproduce_rfimask import trim_to_blocks
 
@@ -426,21 +426,21 @@ def select_files(acqdir, max_blocks=None, files_per_block=4, nthreads=16):
             dropped.append({'first': names[0], 'last': names[-1], 'count': len(names), 'why': why})
 
     # The largest subacquisition. Everything else is dropped, with check_acq()'s report saying why.
-    sub = max(subacqs, key=lambda s: s.nchunks)
-    is_valid = (len(subacqs) == 1) and (len(entries) == sub.nchunks)
+    sub = max(subacqs, key=lambda s: s.nfiles)
+    is_valid = (len(subacqs) == 1) and (len(entries) == sub.nfiles)
 
-    pairs = [(e.name, e.ichunk) for e in entries if sub.first <= e.ichunk <= sub.last]
-    drop([e.name for e in entries if e.ichunk < sub.first], 'before the largest valid subacquisition')
-    drop([e.name for e in entries if e.ichunk > sub.last], 'after the largest valid subacquisition')
+    pairs = [(e.name, e.ifile) for e in entries if sub.first <= e.ifile <= sub.last]
+    drop([e.name for e in entries if e.ifile < sub.first], 'before the largest valid subacquisition')
+    drop([e.name for e in entries if e.ifile > sub.last], 'after the largest valid subacquisition')
 
-    kept = trim_to_blocks(pairs, files_per_block, quiet=True)
+    kept = trim_to_blocks(pairs, files_per_chunk, quiet=True)
     k0 = pairs.index(kept[0])
-    drop([n for (n, _) in pairs[:k0]], f'at the start, to align the blocks (ichunk % {files_per_block} == 0)')
+    drop([n for (n, _) in pairs[:k0]], f'at the start, to align the blocks (ifile % {files_per_chunk} == 0)')
     drop([n for (n, _) in pairs[k0 + len(kept):]], 'at the end, to complete a block')
 
-    if max_blocks and (len(kept) > files_per_block * max_blocks):
-        drop([n for (n, _) in kept[files_per_block * max_blocks:]], f'beyond max_blocks={max_blocks}')
-        kept = kept[:files_per_block * max_blocks]
+    if max_blocks and (len(kept) > files_per_chunk * max_blocks):
+        drop([n for (n, _) in kept[files_per_chunk * max_blocks:]], f'beyond max_blocks={max_blocks}')
+        kept = kept[:files_per_chunk * max_blocks]
 
     paths = [os.path.join(acqdir, n) for (n, _) in kept]
     return FileSelection(paths, dropped, None if is_valid else report)

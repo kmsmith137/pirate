@@ -7,7 +7,7 @@ Two halves, because the module has two separable jobs:
 - split_acquisition() is a pure function on a list of Entry, so it is tested on synthetic
   entries with no files at all. That is where the fiddly cases live: a break can have SEVERAL
   reasons at once, and a file that is present but unreadable is not the same thing as a
-  missing chunk index -- the second must not be reported as a gap.
+  missing file index -- the second must not be reported as a gap.
 - the rest (finding the files, reading their metadata, the widths in the report) is tested
   end to end on a directory of real .msg files, one of them deliberately truncated. So is
   select_files(), which picks the files a search runs on.
@@ -23,10 +23,10 @@ import shutil
 import numpy as np
 
 from ..utils import atomic_print
-from .acquisition import (ACQ_FIELDS, Entry, check_acq, format_report, list_chunk_files,
+from .acquisition import (ACQ_FIELDS, Entry, check_acq, format_report, list_msgpack_files,
                           read_metadata, select_files, split_acquisition, split_into_dirs,
                           subacquisition_dirs)
-from .test_assembled_chunk import _SCRATCH_DIR, make_random_chunk
+from .test_msgpack_file import _SCRATCH_DIR, make_random_file
 from .testutils import default_rng as _default_rng
 
 
@@ -36,14 +36,14 @@ def _meta(beam_id=0, nupfreq=16, nt_per_packet=16, fpga_counts_per_sample=384, n
 
 
 def _entries(*spec):
-    """Build an Entry list from (ichunk, meta_or_error) pairs; a str means unreadable."""
+    """Build an Entry list from (ifile, meta_or_error) pairs; a str means unreadable."""
 
     out = []
-    for (ichunk, m) in spec:
+    for (ifile, m) in spec:
         if isinstance(m, str):
-            out.append(Entry(ichunk, f'chunk_{ichunk:08d}.msg', error=m))
+            out.append(Entry(ifile, f'chunk_{ifile:08d}.msg', error=m))
         else:
-            out.append(Entry(ichunk, f'chunk_{ichunk:08d}.msg', meta=m))
+            out.append(Entry(ifile, f'chunk_{ifile:08d}.msg', meta=m))
     return out
 
 
@@ -66,12 +66,12 @@ def check_split():
     # A pure gap.
     got = _summary(_entries((10, _meta()), (14, _meta())))
     assert got == ([(10, 10), (14, 14)],
-                   [[], ['gap of 3 chunks (00000011..00000013 are missing)'], []]), got
+                   [[], ['gap of 3 files (00000011..00000013 are missing)'], []]), got
 
-    # A one-chunk gap: the wording is singular on both halves.
+    # A one-file gap: the wording is singular on both halves.
     got = _summary(_entries((10, _meta()), (12, _meta())))
     assert got == ([(10, 10), (12, 12)],
-                   [[], ['gap of 1 chunk (00000011..00000011 is missing)'], []]), got
+                   [[], ['gap of 1 file (00000011..00000011 is missing)'], []]), got
 
     # A pure field change.
     got = _summary(_entries((10, _meta()), (11, _meta(beam_id=1000))))
@@ -87,11 +87,11 @@ def check_split():
     # A gap AND a field change: one break, two reasons, gap first.
     got = _summary(_entries((10, _meta()), (20, _meta(beam_id=1000))))
     assert got == ([(10, 10), (20, 20)],
-                   [[], ['gap of 9 chunks (00000011..00000019 are missing)',
+                   [[], ['gap of 9 files (00000011..00000019 are missing)',
                          'beam_id changed from 0 to 1000'], []]), got
 
     # An UNREADABLE file in the middle. It breaks the acquisition, and -- the point of this
-    # case -- it is NOT also reported as a gap, because the chunk index is not missing.
+    # case -- it is NOT also reported as a gap, because the file index is not missing.
     got = _summary(_entries((10, _meta()), (11, 'boom'), (12, _meta())))
     assert got == ([(10, 10), (12, 12)],
                    [[], ['chunk_00000011.msg could not be read: boom'], []]), got
@@ -104,10 +104,10 @@ def check_split():
 
     # ... and a real gap alongside them counts only the indices that have no file at all
     # (11 is present, just unreadable). The missing indices are then not contiguous, so the
-    # reason names the chunks that bracket the gap rather than a range that would be a lie.
+    # reason names the files that bracket the gap rather than a range that would be a lie.
     got = _summary(_entries((10, _meta()), (11, 'boom'), (20, _meta())))
     assert got == ([(10, 10), (20, 20)],
-                   [[], ['gap of 8 chunks between 00000010 and 00000020',
+                   [[], ['gap of 8 files between 00000010 and 00000020',
                          'chunk_00000011.msg could not be read: boom'], []]), got
 
     # Unreadable files at the two ends land in the leading and trailing slots, which is the
@@ -138,7 +138,7 @@ def check_report_shape():
     ent = _entries((10, _meta()), (11, _meta()))
     (subacqs, gaps) = split_acquisition(ent)
     r = format_report('/acq', ent, subacqs, gaps)
-    assert r.startswith('/acq: 2 files, chunks 00000010..00000011\nVALID: 1 subacquisition\n'), r
+    assert r.startswith('/acq: 2 files, indices 00000010..00000011\nVALID: 1 subacquisition\n'), r
     assert r.endswith('\n')
 
     ent = _entries((10, _meta()), (11, _meta(beam_id=3)))
@@ -156,9 +156,9 @@ def check_report_shape():
 
 
 def _expect_raise_value(what, f):
-    """Like test_assembled_chunk._expect_raise, but for a ValueError.
+    """Like test_msgpack_file._expect_raise, but for a ValueError.
 
-    This is the ValueError that list_chunk_files() raises: an unusable acqdir is a python-side
+    This is the ValueError that list_msgpack_files() raises: an unusable acqdir is a python-side
     error, not a C++ one."""
 
     try:
@@ -171,7 +171,7 @@ def _expect_raise_value(what, f):
 class _TempAcqDir:
     """Context manager: a directory of chunk_NNNNNNNN.msg files, removed on exit.
 
-    Alongside test_assembled_chunk.py's files, in tmpfs and pid-tagged, since other agents
+    Alongside test_msgpack_file.py's files, in tmpfs and pid-tagged, since other agents
     run 'pirate_frb test' on this machine at the same time.
     """
 
@@ -188,27 +188,27 @@ class _TempAcqDir:
         shutil.rmtree(self.dirname, ignore_errors=True)
         return False
 
-    def write(self, ichunk, payload):
-        with open(os.path.join(self.dirname, f'chunk_{ichunk:08d}.msg'), 'wb') as f:
+    def write(self, ifile, payload):
+        with open(os.path.join(self.dirname, f'chunk_{ifile:08d}.msg'), 'wb') as f:
             f.write(payload)
 
 
 def check_end_to_end(rng, verbose):
     """The whole path on real files: two beam_ids, a gap, and a truncated file.
 
-    Uses ONE random chunk serialized twice, differing only in beam_id, so that the only
+    Uses ONE random file serialized twice, differing only in beam_id, so that the only
     metadata difference in the directory is the one the report is supposed to name. (beam_id
-    is a plain attribute of the reference Chunk, not used to size any array, so it can be set
+    is a plain attribute of the reference FileContents, not used to size any array, so it can be set
     after the draw.)
     """
 
-    c = make_random_chunk()
+    c = make_random_file()
     c.beam_id = 11
     payload_a = c.to_msgpack(rng=rng)
     c.beam_id = 22
     payload_b = c.to_msgpack(rng=rng)
 
-    #  chunk  100 101 102     105 106      107        110
+    #  file   100 101 102     105 106      107        110
     #  what    A   A   A   |   A   A   |  truncated |  B
     #                     gap        unreadable    gap+beam change
     with _TempAcqDir('e2e') as acq:
@@ -218,56 +218,56 @@ def check_end_to_end(rng, verbose):
         acq.write(107, payload_a[:len(payload_a)//2])      # truncated: parses, then runs out
         acq.write(110, payload_b)
 
-        pairs = list_chunk_files(d)
+        pairs = list_msgpack_files(d)
         assert [i for (i, _) in pairs] == [100, 101, 102, 105, 106, 107, 110], pairs
 
         entries = read_metadata(d, pairs, nthreads=3)
-        assert [e.ichunk for e in entries] == [i for (i, _) in pairs]
+        assert [e.ifile for e in entries] == [i for (i, _) in pairs]
         assert [e.error is None for e in entries] == [True]*5 + [False, True], \
-            [(e.ichunk, e.error) for e in entries]
+            [(e.ifile, e.error) for e in entries]
 
         (subacqs, gaps) = split_acquisition(entries)
-        assert [(s.first, s.last, s.nchunks) for s in subacqs] \
+        assert [(s.first, s.last, s.nfiles) for s in subacqs] \
             == [(100, 102, 3), (105, 106, 2), (110, 110, 1)], \
             [(s.first, s.last) for s in subacqs]
         assert [s.meta[0] for s in subacqs] == [11, 11, 22]
 
         assert gaps[0] == [] and gaps[3] == [], gaps
-        assert gaps[1] == ['gap of 2 chunks (00000103..00000104 are missing)'], gaps[1]
+        assert gaps[1] == ['gap of 2 files (00000103..00000104 are missing)'], gaps[1]
         # The truncated file and the two missing indices (108, 109) are separate reasons,
         # and the beam_id change rides along with them on the same break.
         assert len(gaps[2]) == 3, gaps[2]
-        assert gaps[2][0] == 'gap of 2 chunks between 00000106 and 00000110', gaps[2]
+        assert gaps[2][0] == 'gap of 2 files between 00000106 and 00000110', gaps[2]
         assert gaps[2][1].startswith('chunk_00000107.msg could not be read: '), gaps[2]
         assert gaps[2][2] == 'beam_id changed from 11 to 22', gaps[2]
 
         # And the whole thing through the front door.
         (report, entries2, subacqs2) = check_acq(d, nthreads=3)
         assert [(s.first, s.last) for s in subacqs2] == [(100, 102), (105, 106), (110, 110)]
-        assert f'{d}: 7 files, chunks 00000100..00000110' in report, report
+        assert f'{d}: 7 files, indices 00000100..00000110' in report, report
         assert 'INVALID: 3 subacquisitions' in report, report
 
         if verbose:
             atomic_print('    test_acquisition: end-to-end report:\n'
                          + ''.join(f'      {s}\n' for s in report.splitlines()))
 
-    # A directory with no chunk files, and a path that is not a directory.
+    # A directory with no data files, and a path that is not a directory.
     with _TempAcqDir('empty') as acq:
-        _expect_raise_value('an empty acqdir', lambda: list_chunk_files(acq.dirname))
+        _expect_raise_value('an empty acqdir', lambda: list_msgpack_files(acq.dirname))
         _expect_raise_value('a nonexistent acqdir',
-                            lambda: list_chunk_files(os.path.join(acq.dirname, 'nope')))
+                            lambda: list_msgpack_files(os.path.join(acq.dirname, 'nope')))
 
 
 def check_split_into_dirs(rng, verbose):
     """The -s/--split path: files really move, and a refusal really moves nothing."""
 
-    c = make_random_chunk()
+    c = make_random_file()
     c.beam_id = 11
     payload_a = c.to_msgpack(rng=rng)
     c.beam_id = 22
     payload_b = c.to_msgpack(rng=rng)
 
-    #  100 101 | 104        | 107 108      + a junk file that is not a chunk at all
+    #  100 101 | 104        | 107 108      + a junk file that is not a data file at all
     #   A   A  |  A(gap)    |  B(beam)
     with _TempAcqDir('split') as acq:
         d = acq.dirname
@@ -278,7 +278,7 @@ def check_split_into_dirs(rng, verbose):
             acq.write(i, payload_b)
         acq.write(102, payload_a[:len(payload_a)//2])          # unreadable
         with open(os.path.join(d, 'README.txt'), 'w') as f:
-            f.write('not a chunk\n')
+            f.write('not a data file\n')
 
         (_, entries, subacqs) = check_acq(d, nthreads=3)
         assert [(s.first, s.last) for s in subacqs] == [(100, 101), (104, 104), (107, 108)], \
@@ -304,7 +304,7 @@ def check_split_into_dirs(rng, verbose):
         assert sorted(os.listdir(dirs[1])) == ['chunk_00000104.msg']
         assert sorted(os.listdir(dirs[2])) == ['chunk_00000107.msg', 'chunk_00000108.msg']
 
-        # What belongs to no subacquisition stays put: the unreadable chunk and the junk.
+        # What belongs to no subacquisition stays put: the unreadable file and the junk.
         assert sorted(os.listdir(d)) == ['README.txt', 'chunk_00000102.msg'], os.listdir(d)
 
         # Each piece is now a valid acquisition in its own right -- which is the whole point.
@@ -332,21 +332,21 @@ def check_split_into_dirs(rng, verbose):
 def check_select_files(rng, verbose):
     """Checks select_files() on a random directory.
 
-    It gives the largest valid subacquisition, trimmed to whole blocks aligned to ichunk %
-    files_per_block == 0, then cut to max_blocks; and what was dropped. Beside the main run of beam
+    It gives the largest valid subacquisition, trimmed to whole blocks aligned to ifile %
+    files_per_chunk == 0, then cut to max_blocks; and what was dropped. Beside the main run of beam
     11 there is a shorter run of beam 22, before or after it, with or without a gap, so that the
     choice of subacquisition is exercised; a directory whose largest subacquisition has no complete
     block raises."""
 
-    c = make_random_chunk()
+    c = make_random_file()
     c.beam_id = 11
     payload_a = c.to_msgpack(rng=rng)
     c.beam_id = 22
     payload_b = c.to_msgpack(rng=rng)
 
-    fpb = int(rng.integers(1, 5))
+    fpch = int(rng.integers(1, 5))
     i0 = int(rng.integers(100, 120))
-    n = int(rng.integers(max(2, 2 * fpb - 1), 6 * fpb + 4))   # at least one complete block, and 2 files
+    n = int(rng.integers(max(2, 2 * fpch - 1), 6 * fpch + 4))   # at least one complete block, and 2 files
     m = int(rng.integers(1, n))                           # the other beam's run, shorter
     gap = int(rng.integers(0, 3))
     other = list(range(i0 + n + gap, i0 + n + gap + m)) if (rng.uniform() < 0.5) else \
@@ -355,11 +355,11 @@ def check_select_files(rng, verbose):
 
     # The expected selection, by brute force over the main run.
     main = list(range(i0, i0 + n))
-    first = next(i for i in main if i % fpb == 0)
-    last = max(i for i in main if (i % fpb == fpb - 1) and (i >= first))
+    first = next(i for i in main if i % fpch == 0)
+    last = max(i for i in main if (i % fpch == fpch - 1) and (i >= first))
     want = list(range(first, last + 1))
     if max_blocks:
-        want = want[:fpb * max_blocks]
+        want = want[:fpch * max_blocks]
 
     with _TempAcqDir('select') as acq:
         for i in main:
@@ -367,9 +367,9 @@ def check_select_files(rng, verbose):
         for i in other:
             acq.write(i, payload_b)
 
-        sel = select_files(acq.dirname, max_blocks=max_blocks, files_per_block=fpb, nthreads=2)
+        sel = select_files(acq.dirname, max_blocks=max_blocks, files_per_chunk=fpch, nthreads=2)
         got = [int(os.path.basename(p)[6:-4]) for p in sel.paths]
-        tag = f'fpb={fpb} main={i0}..{i0+n-1} other={other[0]}..{other[-1]} max_blocks={max_blocks}'
+        tag = f'fpch={fpch} main={i0}..{i0+n-1} other={other[0]}..{other[-1]} max_blocks={max_blocks}'
         assert got == want, f'{tag}: selected {got}, expected {want}'
         assert all(os.path.isabs(p) and os.path.dirname(p) == acq.dirname for p in sel.paths), tag
         assert sel.report is not None, f'{tag}: two subacquisitions, but no report'
@@ -383,17 +383,17 @@ def check_select_files(rng, verbose):
         # The main run alone is one valid subacquisition: no report.
         for i in other:
             os.unlink(os.path.join(acq.dirname, f'chunk_{i:08d}.msg'))
-        sel = select_files(acq.dirname, max_blocks=max_blocks, files_per_block=fpb, nthreads=2)
+        sel = select_files(acq.dirname, max_blocks=max_blocks, files_per_chunk=fpch, nthreads=2)
         assert sel.report is None, tag
         assert [int(os.path.basename(p)[6:-4]) for p in sel.paths] == want, tag
 
-    # No complete block. One file is never a block of 2 or more; for fpb = 1 an unreadable
+    # No complete block. One file is never a block of 2 or more; for fpch = 1 an unreadable
     # directory stands in.
     with _TempAcqDir('noblock') as acq:
         acq.write(4 * int(rng.integers(10, 20)) + 1, payload_a)
-        if fpb > 1:
+        if fpch > 1:
             _expect_raise_value('select_files() with no complete block',
-                                lambda: select_files(acq.dirname, files_per_block=fpb, nthreads=1))
+                                lambda: select_files(acq.dirname, files_per_chunk=fpch, nthreads=1))
 
     if verbose:
         atomic_print(f'    test_acquisition: select_files: {tag}: ok')

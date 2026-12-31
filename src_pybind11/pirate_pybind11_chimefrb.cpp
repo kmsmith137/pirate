@@ -5,10 +5,10 @@
 // Most classes get a few more methods in python ("injections", see notes/pybind11.md): launch() with a default stream, the yaml
 // methods of the transforms, conversions of arguments. For the transforms, and most kernels, they are in
 // pirate_frb/chimefrb/cpp_transforms.py. Three classes that are not transforms have a file of their own in pirate_frb/chimefrb/:
-// AssembledChunkReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel. The function joint_spline_fit() has a python wrapper, in
+// MsgpackReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel. The function joint_spline_fit() has a python wrapper, in
 // JointSplineFit.py.
 //
-// Class docstrings are here (option 1 in notes/docstrings.md), except for those of PipelineTransform and AssembledChunkReader, which
+// Class docstrings are here (option 1 in notes/docstrings.md), except for those of PipelineTransform and MsgpackReader, which
 // are in python (option 2).
 //
 // The numpy reference of a transform or kernel is in pirate_frb/chimefrb/Reference<ClassName>.py.
@@ -24,8 +24,6 @@
 #include <ksgpu/pybind11.hpp>
 
 #include "../include/pirate/chimefrb/AspirationalVarianceEstimator.hpp"
-#include "../include/pirate/chimefrb/AssembledChunk.hpp"
-#include "../include/pirate/chimefrb/AssembledChunkReader.hpp"
 #include "../include/pirate/chimefrb/BadChannelMask.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
@@ -39,6 +37,8 @@
 #include "../include/pirate/chimefrb/JointFitTransform.hpp"
 #include "../include/pirate/chimefrb/JointSplineFit.hpp"
 #include "../include/pirate/chimefrb/MaskFillingJointDetrender.hpp"
+#include "../include/pirate/chimefrb/MsgpackFile.hpp"
+#include "../include/pirate/chimefrb/MsgpackReader.hpp"
 #include "../include/pirate/chimefrb/NestedBoxClipper.hpp"
 #include "../include/pirate/chimefrb/PipelineContext.hpp"
 #include "../include/pirate/chimefrb/PolynomialDetrender.hpp"
@@ -100,14 +100,14 @@ struct type_caster<pirate::chimefrb::ClipperAxis>
 namespace pirate {
 
 
-// Guard for the four array attributes, which are empty on a metadata-only chunk. Left as
+// Guard for the four array attributes, which are empty after a metadata-only read. Left as
 // plain def_readonly, such an attribute would fail inside the ksgpu caster, whose message
 // ("Converting zero-dimensional C++ arrays to python is currently not allowed") names
 // neither the attribute nor the flag that explains it.
-static void _check_arrays_read(const AssembledChunk &self, const char *name)
+static void _check_arrays_read(const MsgpackFile &self, const char *name)
 {
     if (self.metadata_only)
-        throw std::runtime_error("AssembledChunk." + std::string(name) + ": this chunk was read"
+        throw std::runtime_error("MsgpackFile." + std::string(name) + ": this file was read"
                                  " with metadata_only=True, so it has the scalar metadata but"
                                  " none of the arrays. Re-read the file with metadata_only=False"
                                  " (the default) if you need them.");
@@ -116,7 +116,7 @@ static void _check_arrays_read(const AssembledChunk &self, const char *name)
 
 // Helper for the two decode bindings: use the caller's 'out' array if there is one,
 // otherwise allocate a fresh (nfreq, nt) float32 array.
-static Array<float> _decode_dst(const AssembledChunk &self, optional<Array<float>> &out)
+static Array<float> _decode_dst(const MsgpackFile &self, optional<Array<float>> &out)
 {
     if (out)
         return *out;
@@ -192,30 +192,30 @@ struct PyPipelineTransform : public PipelineTransform
 
 void register_chimefrb_bindings(pybind11::module &m)
 {
-    py::class_<AssembledChunk, std::shared_ptr<AssembledChunk>>(m, "AssembledChunk",
+    py::class_<MsgpackFile, std::shared_ptr<MsgpackFile>>(m, "MsgpackFile",
         "One data file written by the old CHIME FRB search, in the format ch_frb_io calls\n"
         "\"assembled_chunk in msgpack format\".\n"
         "\n"
-        "Read one with :meth:`from_msgpack`, then call :meth:`decode_intensity` to get\n"
+        "Read one with :meth:`read`, then call :meth:`decode_intensity` to get\n"
         "physical units::\n"
         "\n"
-        "    chunk = chimefrb.AssembledChunk.from_msgpack('chunk_01060317.msg')\n"
-        "    intensity = chunk.decode_intensity(apply_rfimask=False)   # (nfreq, nt) float32\n"
+        "    file = chimefrb.MsgpackFile.read('chunk_01060317.msg')\n"
+        "    intensity = file.decode_intensity(apply_rfimask=False)   # (nfreq, nt) float32\n"
         "\n"
         "Only uncompressed, format-version-2 files are supported; anything else raises.\n"
         "\n"
         "The ``data``, ``scales``, ``offsets`` and ``rfi_mask`` attributes are zero-copy\n"
-        "numpy views into one buffer owned by the chunk. They stay valid for as long as the\n"
+        "numpy views into one buffer owned by the MsgpackFile. They stay valid for as long as the\n"
         "arrays themselves are alive -- no context manager is needed.\n"
         "\n"
-        "A chunk read with ``metadata_only=True`` has every scalar attribute but none of the\n"
+        "A file read with ``metadata_only=True`` has every scalar attribute but none of the\n"
         "arrays: those four attributes raise, as do :meth:`decode_intensity` and\n"
         ":meth:`decode_weights`. Such a read is ~30x cheaper (four small reads instead of\n"
         "17 MB) and validates the file just as thoroughly, which makes it the cheap way to\n"
-        "survey an acquisition. :meth:`from_msgpack` releases the GIL, so a\n"
+        "survey an acquisition. :meth:`read` releases the GIL, so a\n"
         "``concurrent.futures.ThreadPoolExecutor`` parallelizes such a scan.")
 
-        .def_static("from_msgpack", &AssembledChunk::from_msgpack,
+        .def_static("read", &MsgpackFile::read,
             py::arg("filename"), py::arg("metadata_only") = false,
             py::arg("allocator") = std::shared_ptr<SlabAllocator>(),
             py::call_guard<py::gil_scoped_release>(),
@@ -226,7 +226,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "docstring), and 'allocator' goes unused -- in particular such a read does not fix\n"
             "a fresh SlabAllocator's slab size, so it can be used to choose that size.\n"
             "\n"
-            "If 'allocator' is given, the chunk's buffer comes from it. Note a SlabAllocator\n"
+            "If 'allocator' is given, the MsgpackFile's buffer comes from it. Note a SlabAllocator\n"
             "serves a single slab size, so all files sharing one allocator must have identical\n"
             "parameters. Without one, the buffer is UNPINNED host memory, so a copy of the\n"
             "arrays to the GPU is staged by the CUDA runtime; the simplest way to get pinned\n"
@@ -235,62 +235,62 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         // A docstring even though the meaning is obvious: sphinx autoclass uses ':members:'
         // without ':undoc-members:', so an undocumented property does not appear in the docs.
-        .def_readonly("filename", &AssembledChunk::filename,
-            "The file this chunk was read from, as passed to from_msgpack().")
-        .def_readonly("metadata_only", &AssembledChunk::metadata_only,
-            "True if this chunk was read with from_msgpack(metadata_only=True), so it has the\n"
+        .def_readonly("filename", &MsgpackFile::filename,
+            "The name of the file, as passed to read().")
+        .def_readonly("metadata_only", &MsgpackFile::metadata_only,
+            "True if this file was read with read(metadata_only=True), so it has the\n"
             "scalar metadata but none of the arrays.")
 
-        .def_readonly("version", &AssembledChunk::version, "msgpack format version (always 2).")
-        .def_readonly("compression", &AssembledChunk::compression,
+        .def_readonly("version", &MsgpackFile::version, "msgpack format version (always 2).")
+        .def_readonly("compression", &MsgpackFile::compression,
             "Compression flag from the file header (always 0; compressed files are rejected).")
-        .def_readonly("beam_id", &AssembledChunk::beam_id)
-        .def_readonly("binning", &AssembledChunk::binning,
+        .def_readonly("beam_id", &MsgpackFile::beam_id)
+        .def_readonly("binning", &MsgpackFile::binning,
             "Downsampling level in the telescoping ring buffer: 1, 2, 4, ...")
-        .def_readonly("nupfreq", &AssembledChunk::nupfreq,
+        .def_readonly("nupfreq", &MsgpackFile::nupfreq,
             "Upchannelization factor: fine frequency channels per coarse channel.")
-        .def_readonly("nt_per_packet", &AssembledChunk::nt_per_packet,
+        .def_readonly("nt_per_packet", &MsgpackFile::nt_per_packet,
             "Time samples sharing one (scale, offset) pair.")
-        .def_readonly("fpga_counts_per_sample", &AssembledChunk::fpga_counts_per_sample)
-        .def_readonly("nt_coarse", &AssembledChunk::nt_coarse)
-        .def_readonly("nscales", &AssembledChunk::nscales)
-        .def_readonly("ndata", &AssembledChunk::ndata)
-        .def_readonly("nrfifreq", &AssembledChunk::nrfifreq,
+        .def_readonly("fpga_counts_per_sample", &MsgpackFile::fpga_counts_per_sample)
+        .def_readonly("nt_coarse", &MsgpackFile::nt_coarse)
+        .def_readonly("nscales", &MsgpackFile::nscales)
+        .def_readonly("ndata", &MsgpackFile::ndata)
+        .def_readonly("nrfifreq", &MsgpackFile::nrfifreq,
             "Frequency resolution of the RFI chain, which is coarser than nfreq. Zero if the\n"
             "file carries no RFI mask.")
-        .def_readonly("fpga_begin", &AssembledChunk::fpga_begin)
-        .def_readonly("fpga_end", &AssembledChunk::fpga_end)
-        .def_readonly("frame0_nano", &AssembledChunk::frame0_nano,
+        .def_readonly("fpga_begin", &MsgpackFile::fpga_begin)
+        .def_readonly("fpga_end", &MsgpackFile::fpga_end)
+        .def_readonly("frame0_nano", &MsgpackFile::frame0_nano,
             "ctime in nanoseconds of FPGA count zero.")
-        .def_readonly("has_rfi_mask", &AssembledChunk::has_rfi_mask)
-        .def_readonly("nfreq_coarse", &AssembledChunk::nfreq_coarse,
+        .def_readonly("has_rfi_mask", &MsgpackFile::has_rfi_mask)
+        .def_readonly("nfreq_coarse", &MsgpackFile::nfreq_coarse,
             "Coarse frequency channels. Not stored in the file: derived as nscales/nt_coarse.")
-        .def_readonly("nt_per_chunk", &AssembledChunk::nt_per_chunk,
-            "Time samples in the chunk. Not stored in the file: derived as\n"
+        .def_readonly("nt_per_file", &MsgpackFile::nt_per_file,
+            "Time samples per file. This number is not stored in the file: derived as\n"
             "nt_coarse*nt_per_packet.")
 
-        .def_property_readonly("nfreq", &AssembledChunk::nfreq,
+        .def_property_readonly("nfreq", &MsgpackFile::nfreq,
             "Fine frequency channels, nfreq_coarse*nupfreq. Channel 0 is the HIGHEST radio\n"
             "frequency (800 MHz), decreasing to 400 MHz. This is the opposite of pirate's\n"
             "convention outside pirate_frb.chimefrb (e.g. in AssembledFrame).")
-        .def_property_readonly("nt", &AssembledChunk::nt, "Time samples; same as nt_per_chunk.")
+        .def_property_readonly("nt", &MsgpackFile::nt, "Time samples; same as nt_per_file.")
 
         // The four arrays go through _check_arrays_read() (see its comment), so that a
-        // metadata-only chunk raises a message that says so.
+        // metadata-only MsgpackFile raises a message that says so.
         .def_property_readonly("data",
-            [](const AssembledChunk &self) {
+            [](const MsgpackFile &self) {
                 _check_arrays_read(self, "data");
                 return self.data;
             },
             "Raw uint8 data, shape (nfreq, nt). Most callers want decode_intensity() instead.")
         .def_property_readonly("scales",
-            [](const AssembledChunk &self) {
+            [](const MsgpackFile &self) {
                 _check_arrays_read(self, "scales");
                 return self.scales;
             },
             "float32 array of shape (nfreq_coarse, nt_coarse).")
         .def_property_readonly("offsets",
-            [](const AssembledChunk &self) {
+            [](const MsgpackFile &self) {
                 _check_arrays_read(self, "offsets");
                 return self.offsets;
             },
@@ -298,7 +298,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         // Returns None rather than an empty array when the file carried no mask: ksgpu's
         // type_caster has no numpy representation for a null-pointer Array.
         .def_property_readonly("rfi_mask",
-            [](const AssembledChunk &self) -> py::object {
+            [](const MsgpackFile &self) -> py::object {
                 _check_arrays_read(self, "rfi_mask");
                 if (!self.has_rfi_mask || (self.rfi_mask.size == 0))
                     return py::none();
@@ -312,7 +312,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "fine channels. None if has_rfi_mask is False.")
 
         .def("decode_intensity",
-            [](const AssembledChunk &self, bool apply_rfimask, optional<Array<float>> out, float scale) {
+            [](const MsgpackFile &self, bool apply_rfimask, optional<Array<float>> out, float scale) {
                 Array<float> dst = _decode_dst(self, out);
                 self.decode_intensity(dst, apply_rfimask, scale);
                 return dst;
@@ -337,7 +337,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "allocated. Requires nt_per_packet == 16.")
 
         .def("decode_weights",
-            [](const AssembledChunk &self, bool apply_rfimask, optional<Array<float>> out) {
+            [](const MsgpackFile &self, bool apply_rfimask, optional<Array<float>> out) {
                 Array<float> dst = _decode_dst(self, out);
                 self.decode_weights(dst, apply_rfimask);
                 return dst;
@@ -351,72 +351,72 @@ void register_chimefrb_bindings(pybind11::module &m)
             "exactly, which is what a comparison against the old pipeline needs. See\n"
             "decode_intensity() for the apply_rfimask semantics.")
 
-        .def("time_reversed", &AssembledChunk::time_reversed, py::arg("fpga_begin"),
+        .def("time_reversed", &MsgpackFile::time_reversed, py::arg("fpga_begin"),
             py::call_guard<py::gil_scoped_release>(),
-            "A new chunk: this one with time reversed, starting at 'fpga_begin'. A way to play\n"
+            "A new MsgpackFile: this one with time reversed, starting at 'fpga_begin'. A way to play\n"
             "data backwards through code that only goes forwards (ChimeOfflineDedisperser's\n"
             "prelude).\n"
             "\n"
             "data and the bit-packed rfi_mask are reversed along time, and so are scales and\n"
             "offsets along theirs (a packet's samples share one scale and offset), so decoding\n"
-            "the new chunk gives this one's decoding reversed in time, bit for bit. fpga_begin\n"
+            "the new object gives this one's decoding reversed in time, bit for bit. fpga_begin\n"
             "is the argument, which must be a multiple of fpga_counts_per_sample, and\n"
             "fpga_end - fpga_begin is unchanged. is_time_reversed is flipped, so that reversing\n"
             "twice, with the original fpga_begin, gives back the original. Everything else is\n"
             "copied, including filename, so that an error message names the real file.\n"
             "\n"
-            "The new chunk has its own buffer, in unpinned host memory. Raises for a chunk read\n"
-            "with metadata_only=True.")
-        .def_readonly("is_time_reversed", &AssembledChunk::is_time_reversed,
-            "True for a chunk made by time_reversed() (from a chunk that was not itself\n"
+            "The new object has its own buffer, in unpinned host memory. Raises if this one was\n"
+            "read with metadata_only=True.")
+        .def_readonly("is_time_reversed", &MsgpackFile::is_time_reversed,
+            "True for an object made by time_reversed() (from one that was not itself\n"
             "reversed): its arrays run backwards in time relative to the file.")
 
-        // Names the file and whether its arrays were read -- the chunk's other attributes
+        // Names the file and whether its arrays were read -- the other attributes
         // say nothing about either -- and whether it was reversed, which would otherwise
         // look like the file itself.
         .def("__repr__",
-            [](const AssembledChunk &self) {
-                return "AssembledChunk('" + self.filename + "', metadata_only="
+            [](const MsgpackFile &self) {
+                return "MsgpackFile('" + self.filename + "', metadata_only="
                        + (self.metadata_only ? "True" : "False")
                        + (self.is_time_reversed ? ", time_reversed=True" : "") + ")";
             })
         ;
 
-    // AssembledChunkReader: no class docstring here -- it lives in the injector,
-    // pirate_frb/chimefrb/AssembledChunkReader.py (option 2 in notes/docstrings.md), next
+    // MsgpackReader: no class docstring here -- it lives in the injector,
+    // pirate_frb/chimefrb/MsgpackReader.py (option 2 in notes/docstrings.md), next
     // to the __iter__ and context-manager methods that are how python callers use this.
     // shared_ptr holder: it is a stoppable class (notes/stoppable_class.md).
-    py::class_<AssembledChunkReader, std::shared_ptr<AssembledChunkReader>>(m, "AssembledChunkReader")
+    py::class_<MsgpackReader, std::shared_ptr<MsgpackReader>>(m, "MsgpackReader")
         .def(py::init<const std::vector<std::string> &, long, const std::shared_ptr<SlabAllocator> &>(),
             py::arg("filename_list"), py::arg("nthreads") = 4,
             py::arg("allocator") = std::shared_ptr<SlabAllocator>(),
             py::call_guard<py::gil_scoped_release>())
 
-        .def_readonly("filenames", &AssembledChunkReader::filenames)
-        .def_readonly("nfiles", &AssembledChunkReader::nfiles)
-        .def_readonly("nthreads", &AssembledChunkReader::nthreads)
-        .def_readonly("allocator", &AssembledChunkReader::allocator)
+        .def_readonly("filenames", &MsgpackReader::filenames)
+        .def_readonly("nfiles", &MsgpackReader::nfiles)
+        .def_readonly("nthreads", &MsgpackReader::nthreads)
+        .def_readonly("allocator", &MsgpackReader::allocator)
 
         // is_stopped is lock-protected, so it goes through the lock-taking getter rather
         // than def_readonly (notes/stoppable_class.md, "pybind11 bindings").
-        .def_property_readonly("is_stopped", &AssembledChunkReader::get_is_stopped)
+        .def_property_readonly("is_stopped", &MsgpackReader::get_is_stopped)
 
         // Releases the GIL: this blocks on the worker threads for as long as a file read
         // takes, and must not stall the caller's other python threads meanwhile.
-        .def("get_chunk", &AssembledChunkReader::get_chunk,
+        .def("get_file", &MsgpackReader::get_file,
             py::call_guard<py::gil_scoped_release>(),
-            "The next file in ``filenames``, as an :class:`AssembledChunk`. Blocks until it\n"
+            "The next file in ``filenames``, as a :class:`MsgpackFile`. Blocks until it\n"
             "has been read. Returns None at the end of the list, and after a clean stop().\n"
             "\n"
-            "Raises whatever from_msgpack() raised on that file, if it failed -- so the files\n"
+            "Raises whatever MsgpackFile.read() raised on that file, if it failed -- so the files\n"
             "before it are still delivered first, exactly as a serial loop would. The reader\n"
             "is stopped once that happens, and every later call raises the same error.")
 
         // A no-argument lambda, as everywhere else in the codebase: python has no way to
         // make a std::exception_ptr, so the only stop it can ask for is a clean one.
-        .def("stop", [](const AssembledChunkReader &self) { self.stop(); },
+        .def("stop", [](const MsgpackReader &self) { self.stop(); },
             py::call_guard<py::gil_scoped_release>(),
-            "Stop the reader, cleanly: get_chunk() returns None from now on, even if chunks\n"
+            "Stop the reader, cleanly: get_file() returns None from now on, even if files\n"
             "have already been read, and the worker threads exit. Also stops 'allocator', if\n"
             "one was given. Idempotent, and safe to call from any thread.")
         ;
@@ -1656,7 +1656,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "    polydeg: degree of the fit, 0..8 (the production chain uses 4).\n"
             "    epsilon: gate threshold, > 0 (the production chain uses 0.01).\n"
             "    nt_window: samples per independent fit; a positive multiple of 64 (the\n"
-            "        production chain uses 1024, one assembled chunk).\n"
+            "        production chain uses 1024, one data file).\n"
             "    warps_per_block: 4, 8 or 16. A performance knob; does not change the result.\n"
             "\n"
             "Raises:\n"
@@ -2003,7 +2003,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     // ChimeDequantizationKernel: Python injections in ChimeDequantizationKernel.py:
     //   - launch: converts stream=None to the current cupy stream
     py::class_<ChimeDequantizationKernel>(m, "ChimeDequantizationKernel",
-        "Turns one AssembledChunk's raw arrays into the (intensity, rfi_mask) pair the ported\n"
+        "Turns one MsgpackFile's raw arrays into the (intensity, rfi_mask) pair the ported\n"
         "RFI chain runs on, on the GPU::\n"
         "\n"
         "    intensity[f,t] = (scales[ifc,itc] * scale) * data[f,t] + (offsets[ifc,itc] * scale)\n"
@@ -2018,7 +2018,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "255 (the values that mean \"missing\") in ANY fine channel of the coarse channel. The\n"
         "intensity does not depend on this: every sample gets its decoded value.\n"
         "\n"
-        "This is the GPU version of :meth:`AssembledChunk.decode_intensity` with\n"
+        "This is the GPU version of :meth:`MsgpackFile.decode_intensity` with\n"
         "``apply_rfimask=False``, and agrees with it BIT FOR BIT. The RFI mask that a data file\n"
         "carries is not used; a caller who wants it can AND it with the output mask, since the\n"
         "two have the same layout when the file's ``nrfifreq`` equals ``nfreq_coarse`` (as in\n"
@@ -2031,7 +2031,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    ChimeDequantizationKernel(nfreq, nt, nfreq_coarse, nt_coarse, warps_per_block=32)\n"
         "\n"
         "The kernel does NOT copy anything to the GPU -- its inputs are cupy arrays, and\n"
-        "getting a chunk there is the caller's job.")
+        "getting a file's arrays there is the caller's job.")
 
         .def(py::init<long, long, long, long, long>(),
             py::arg("nfreq"), py::arg("nt"), py::arg("nfreq_coarse"), py::arg("nt_coarse"),
@@ -2048,7 +2048,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "        See time_selected().\n"
             "\n"
             "The nt == 16*nt_coarse rule is nt_per_packet == 16, which this kernel requires\n"
-            "and every file we have satisfies (AssembledChunk's parser accepts any value;\n"
+            "and every file we have satisfies (MsgpackFile's parser accepts any value;\n"
             "only the kernels are specialized).\n"
             "\n"
             "Raises:\n"

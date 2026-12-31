@@ -70,7 +70,7 @@ chime_dequantize_kernel(float *intensity, uint *rfi_mask,
         good[j] = true;
 
         // The products with 'scale' are each rounded once (__fmul_rn() is never fused with the
-        // addition below), as in AssembledChunk::decode_intensity().
+        // addition below), as in MsgpackFile::decode_intensity().
         if (j < nw) {
             const int itc = (32*j + lane) >> 4;      // since nt_per_packet = 16
             s[j] = __fmul_rn(scales[itc], scale);
@@ -130,7 +130,7 @@ static long _checked_geometry(long nfreq, long nt, long nfreq_coarse, long nt_co
     else if (nt != 16 * nt_coarse)
         ss << "expected nt == 16*nt_coarse, got nt=" << nt << " and nt_coarse=" << nt_coarse
            << " (nt_per_packet = " << (double(nt) / double(nt_coarse)) << "). This kernel"
-           << " requires nt_per_packet == 16, as AssembledChunk's decode methods do: the"
+           << " requires nt_per_packet == 16, as MsgpackFile's decode methods do: the"
            << " parser accepts any value, only the kernels are specialized";
 
     else if ((nt % 32) != 0)
@@ -248,12 +248,12 @@ void ChimeDequantizationKernel::launch(Array<float> &intensity, Array<uint> &rfi
 
 void ChimeDequantizationKernel::time_selected()
 {
-    // The production CHIME geometry: AssembledChunks with 16384 fine channels from 1024 coarse
-    // ones, and 1024 time samples. Four chunks are decoded into consecutive windows of one
-    // (nfreq, 4096) pipeline block. (One chunk's output would fit in an L40S's 96 MB L2 cache,
+    // The production CHIME geometry: MsgpackFiles with 16384 fine channels from 1024 coarse
+    // ones, and 1024 time samples. Four files are decoded into consecutive windows of one
+    // (nfreq, 4096) pipeline block. (One file's output would fit in an L40S's 96 MB L2 cache,
     // and the block's does not, so the numbers are DRAM bandwidth.)
     const long nfreq = 16384, nt = 1024, nfreq_coarse = 1024, nt_coarse = 64, block_nt = 4096;
-    const long nchunks = block_nt / nt;
+    const long nfiles = block_nt / nt;
 
     const vector<long> warp_counts = { 4, 8, 16, 32 };
     const int niter_timing = 20;
@@ -268,10 +268,10 @@ void ChimeDequantizationKernel::time_selected()
     // intensity and the mask out.
     {
         const double coarse_bytes = 8.0 * nfreq_coarse * nt_coarse;
-        const double nbytes = nchunks * (5.0*nfreq*nt + coarse_bytes) + 4.0*block_m.size;
+        const double nbytes = nfiles * (5.0*nfreq*nt + coarse_bytes) + 4.0*block_m.size;
 
         cout << "\nChimeDequantizationKernel::time_selected()\n"
-             << "    " << nchunks << " chunks of shape (nfreq, nt) = (" << nfreq << ", " << nt << ") into a ("
+             << "    " << nfiles << " files of shape (nfreq, nt) = (" << nfreq << ", " << nt << ") into a ("
              << nfreq << ", " << block_nt << ") block, traffic = " << (nbytes / 1.0e9) << " GB per block" << endl;
 
         for (long W: warp_counts) {
@@ -280,7 +280,7 @@ void ChimeDequantizationKernel::time_selected()
             double dt = 0.0;
 
             while (kt.next()) {
-                for (long i = 0; i < nchunks; i++) {
+                for (long i = 0; i < nfiles; i++) {
                     Array<float> slice_i = block_i.slice(1, i*nt, (i+1)*nt);
                     Array<uint> slice_m = block_m.slice(1, i*nt/32, (i+1)*nt/32);
                     k.launch(slice_i, slice_m, scales, offsets, data, 1.0f, kt.stream);

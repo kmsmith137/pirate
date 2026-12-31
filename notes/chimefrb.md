@@ -23,7 +23,7 @@ be available here (paths are relative to `pirate`):
 ## CHIMEFRB "porting" tasks
 
 Some tasks will be "chimefrb-porting" tasks: "porting" some of the old code's functionality into pirate.
-As a concrete example, our first chimefrb-porting task was writing a `pirate::AssembledChunk` class which
+As a concrete example, our first chimefrb-porting task was writing a `pirate::MsgpackFile` class which
 can read data files (in "msgpack" format) that were created using the old chimefrb code, so that we can
 process old data files with pirate.
 
@@ -260,18 +260,18 @@ several times more events are left; the boxes also work right after the chain's 
 they mask more there; and before any detrender, an earlier version of the boxes masked 38% of
 the data.
 
-Feeding a chain from real data means reading a lot of `.msg` files, so `AssembledChunkReader`
-(`include/pirate/chimefrb/AssembledChunkReader.hpp`) does it with a thread pool while keeping
-serial semantics: chunks come back in filename order, and a file that fails to read raises at
+Feeding a chain from real data means reading a lot of `.msg` files, so `MsgpackReader`
+(`include/pirate/chimefrb/MsgpackReader.hpp`) does it with a thread pool while keeping
+serial semantics: files come back in filename order, and a file that fails to read raises at
 the point in the sequence where a serial loop would have raised, not before. It is a
 thread-backed class, so [notes/thread_backed_class.md](thread_backed_class.md) applies -- with one documented departure,
 that a worker's read error waits in its file's slot instead of stopping the reader on the spot.
 
-Getting a chunk from there into the chain is `ChimeDequantizationKernel`
+Getting a file from there into the chain is `ChimeDequantizationKernel`
 (`include/pirate/chimefrb/ChimeDequantizationKernel.hpp`), the GPU version of
-`AssembledChunk`'s two decode methods: it turns the raw (scales, offsets, data) into the
+`MsgpackFile`'s two decode methods: it turns the raw (scales, offsets, data) into the
 intensity and the RFI mask a transform runs on, writing into a column window of a
-pipeline block so that several chunks can fill one block's time axis. The mask has one channel
+pipeline block so that several files can fill one block's time axis. The mask has one channel
 per coarse channel, and a coarse channel is masked at a time sample if ANY of its fine channels
 is missing there (raw value 0 or 255), while every intensity keeps its decoded value. The
 intensity agrees with the CPU decode bit for bit, and the mask with the CPU decode's weights
@@ -315,7 +315,7 @@ to the intensity changes its variance. Its random numbers are a function of (see
 id, channel, absolute sample index), and nothing else, so that they do not depend on where a run
 starts, or on how it is split into launches; so it refuses a launch whose beam ids or `t0` are
 unknown, or whose `t0` is not a multiple of 128. A driver gets the beam id from
-`AssembledChunk.beam_id`, and the time from `fpga_begin / fpga_counts_per_sample`.
+`MsgpackFile.beam_id`, and the time from `fpga_begin / fpga_counts_per_sample`.
 
 In a pipeline file, the filler's element holds bonsai's two timescales, `variance_timescale` and
 `reweighting_timescale` (200 and 400 s in CHIME's production config). The second one is also its `prelude_timescale`,
@@ -558,26 +558,26 @@ extractor is normally inside the `RfiMaskPipeline`. A chain can have several ext
 its mask-saving role -- the CHIME L1 server saved the mask at the LAST mask_counter of its
 chain and used the others for statistics, so `cfrb json2yaml` turns that one into an extractor and skips the rest.
 
-`ChimePipelineRunner` (`pirate_frb/chimefrb/ChimePipelineRunner.py`, python) runs a chain on a stream of chunks: it decodes them, assembles
+`ChimePipelineRunner` (`pirate_frb/chimefrb/ChimePipelineRunner.py`, python) runs a chain on a stream of files: it decodes them, assembles
 them into blocks, and launches the chain on each block, on one CUDA stream. The results are the chain's globals, which a driver
 reads with `pipe.ctx.get_global()`. The class doesn't know what the chain computes. The chain can be RFI removal alone, or
-a whole search. The chain's `nfreq_coarse` must be that of the chunks, which is checked. Points that matter
+a whole search. The chain's `nfreq_coarse` must be that of the files, which is checked. Points that matter
 to a driver (the class docstring has the details):
 
-  - *Blocks.* With postpadding, the blocks overlap: block k is the chunks of its unpadded part
-    followed by the chunks after them. So the chain runs on block k only when block k+1's first
-    chunks have arrived, and the last block of a stream, which never gets its postpadding, is
+  - *Blocks.* With postpadding, the blocks overlap: block k is the files of its unpadded part
+    followed by the files after them. So the chain runs on block k only when block k+1's first
+    files have arrived, and the last block of a stream, which never gets its postpadding, is
     dropped (`finish()`; N whole blocks give the results of N-1). The postpadding must be a whole
-    number of chunks, and at most one block.
-  - *Context.* The class constructs the chain's context, so a second stream of chunks needs a new chain and a new
-    `ChimePipelineRunner`. It tells the chain the chunks' beam id, the block's `t0` (from its first chunk, which must therefore start at a
-    whole sample), and whether the block is a prelude block (`put_chunk(chunk, prelude=True)`).
-  - *Validity.* `put_chunk()` returns True when it has launched a block. The block's results are then valid on the class's stream until
-    the next `put_chunk()`. The stream is the constructor's argument, by default the cupy stream that is current when the class is
+    number of files, and at most one block.
+  - *Context.* The class constructs the chain's context, so a second stream of files needs a new chain and a new
+    `ChimePipelineRunner`. It tells the chain the files' beam id, the block's `t0` (from its first file, which must therefore start at a
+    whole sample), and whether the block is a prelude block (`put_file(file, prelude=True)`).
+  - *Validity.* `put_file()` returns True when it has launched a block. The block's results are then valid on the class's stream until
+    the next `put_file()`. The stream is the constructor's argument, by default the cupy stream that is current when the class is
     built. So a driver that does everything inside one `with stream:` (or all on the default stream) is correct
     without further thought.
-  - *RFI masks.* `get_rfimask()` returns the extracted mask of one chunk: a range of columns of the block's mask, which, seen as
-    bytes, is what a data file stores as its `rfi_mask`. A driver with one thread puts chunks until `put_chunk()` returns True, then
+  - *RFI masks.* `get_rfimask()` returns the extracted mask of one file: a range of columns of the block's mask, which, seen as
+    bytes, is what a data file stores as its `rfi_mask`. A driver with one thread puts files until `put_file()` returns True, then
     takes all masks of that block. Without an extractor in the chain there are none.
 
 `pirate_frb cfrb reproduce_rfimask` runs the transforms of a pipeline file up to the one with the `RfiMaskExtractor` over an acquisition, and compares
@@ -611,9 +611,9 @@ grows and the estimator's stability test fails. So before the data, the chain is
 PRELUDE: the data's first min(T, 2 tau), in whole blocks, where tau is the chain's
 `prelude_timescale` (400 s with a mask filler; in the cautious and the aspirational pipeline 60 s, which is the memory of
 two of the clippers; 0 means no prelude; data shorter than tau are refused), played backwards (the files in reverse
-order, each reversed by `AssembledChunk.time_reversed()`), with timestamps that end where the
+order, each reversed by `MsgpackFile.time_reversed()`), with timestamps that end where the
 data begin, flowing straight into the data (with postpadding, the last prelude block's
-postpadding is the data's first chunks). The filler's rules work the same in either direction,
+postpadding is the data's first files). The filler's rules work the same in either direction,
 and so does the production RFI removal, `rfi_21_03_07_original.yml` (no state between blocks, no
 postpadding, aligned windows). So the data start with the filler in its steady state. (A chain
 with postpadding or pstate sees its context on the other side of a block in the prelude, so its
@@ -653,7 +653,7 @@ the predicted variance by more than the 20% stability threshold. (These numbers 
 docstrings have the details; `pirate_frb cfrb show_run` reports on a run, and `compare_runs`
 compares two (below).
 
-Surveying files is a different job from reading them, and `AssembledChunk.from_msgpack(filename,
+Surveying files is a different job from reading them, and `MsgpackFile.read(filename,
 metadata_only=True)` is the cheap way to do it: it parses every scalar and stops before the
 array bodies, ~30x faster than a full read and validating the file just as thoroughly. The
 arrays raise if touched. Use it to ask what a directory contains (beams, FPGA ranges) or
@@ -662,12 +662,12 @@ whether its files have the uniform parameters that sharing one `SlabAllocator` r
 That is what `pirate_frb cfrb check_acq <acqdir>` does
 (`pirate_frb/chimefrb/acquisition.py`), and it is worth running before pointing anything at a
 directory of `chunk_NNNNNNNN.msg` files. AN ACQDIR IS NOT NECESSARILY ONE ACQUISITION: some of
-ours have gaps in the chunk indices, and some change `beam_id` partway through
-(`/scratch/tweiss_rfi/incoherent_2026-05-22` is 3018 chunks of beam 1000 followed by 10752 of
-beam 0). Anything that treats a whole acqdir as one stream -- an `AssembledChunkReader` over
+ours have gaps in the file indices, and some change `beam_id` partway through
+(`/scratch/tweiss_rfi/incoherent_2026-05-22` is 3018 files of beam 1000 followed by 10752 of
+beam 0). Anything that treats a whole acqdir as one stream -- a `MsgpackReader` over
 the sorted file list, a `SlabAllocator` sized from the first file -- is wrong on those.
 check_acq splits the directory into its largest valid subacquisitions, where valid means
-consecutive chunk indices and one value each of (beam_id, nupfreq, nt_per_packet,
+consecutive file indices and one value each of (beam_id, nupfreq, nt_per_packet,
 fpga_counts_per_sample, nrfifreq), and names the reason for every break. Its `-s/--split`
 flag then MOVES the files, putting each subacquisition in a sibling directory
 `<acqdir>_sub1`, `_sub2`, ...; files belonging to no subacquisition (unreadable ones, and

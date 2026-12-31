@@ -214,9 +214,9 @@ identical.  `-p/--prescale` applies the L1 server's `intensity_prescale` (1e-4 i
 production; the default here is 1, and the report reminds you).  `--help` has the rest.
 
 The files at either end that do not complete a 4096-sample RFI chunk are dropped, because
-the L1 server aligned those chunks to ichunk % 4 == 0, and the file sequence must have no
-gaps.  Everything in the json after the sub-pipeline is skipped: it cannot affect the mask,
-and the slow-pulsar writers in it cannot run offline anyway.
+the L1 server aligned those chunks to ifile % 4 == 0 (ifile is the number in the filename), and
+the file sequence must have no gaps.  Everything in the json after the sub-pipeline is skipped:
+it cannot affect the mask, and the slow-pulsar writers in it cannot run offline anyway.
 
 On beam_3146 of the acquisition above (1196 files), the masks reproduce exactly with
 `-p 1e-4`.  With the default prescale of 1 they agree except for a few hundred scattered
@@ -272,7 +272,7 @@ The differences from L1:
   (after moving the cached `.hdf5` of the same name aside).
 
 **Files.**  The largest valid subacquisition (`pirate_frb.chimefrb.acquisition.check_acq()`),
-trimmed to whole 4096-sample chunks aligned like L1's (ichunk % 4 == 0).  The rule is
+trimmed to whole 4096-sample chunks aligned like L1's (ifile % 4 == 0).  The rule is
 `pirate_frb.chimefrb.acquisition.select_files()`, which `pirate_frb cfrb run_acq`
 uses too, so the two run on exactly the same chunks (pirate with postpadding searches all of
 them but the last: see the next section).  The manifest lists the files used, and the files

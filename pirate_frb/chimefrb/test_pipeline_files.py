@@ -23,7 +23,7 @@ import textwrap
 
 import numpy as np
 
-from . import (AssembledChunk, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipelineRunner, Pipeline, PipelineContext,
+from . import (MsgpackFile, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipelineRunner, Pipeline, PipelineContext,
                PythonTransform)
 from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
@@ -55,7 +55,7 @@ TOY_CLASSES = [ToyStatefulTransform, ToyClockTransform, ToyUsesDetrender]
 
 
 def _scratch_dir():
-    from .test_assembled_chunk import _SCRATCH_DIR
+    from .test_msgpack_file import _SCRATCH_DIR
     return tempfile.mkdtemp(prefix=f'pirate_pf_{os.getpid()}_', dir=_SCRATCH_DIR)
 
 
@@ -94,11 +94,11 @@ def _write_with_includes(rng, d, tmp):
 def _check_random_pipeline(rng, tmp):
     """One random pipeline (see the module docstring). Returns a summary string."""
     from .test_chime_offline_dedisperser import random_search_config
-    from .test_chime_pipeline_runner import append_filler, random_chain, random_filler, random_postpadding_chunks
+    from .test_chime_pipeline_runner import append_filler, random_chain, random_filler, random_postpadding_files
 
-    (dd, nfreq_coarse, nupfreq, nt_coarse, cpb) = random_search_config(rng)
+    (dd, nfreq_coarse, nupfreq, nt_coarse, fpch) = random_search_config(rng)
     nt = 16 * nt_coarse
-    G = (1, nfreq_coarse * nupfreq, nfreq_coarse, cpb * nt, nt * random_postpadding_chunks(rng, cpb))
+    G = (1, nfreq_coarse * nupfreq, nfreq_coarse, fpch * nt, nt * random_postpadding_files(rng, fpch))
     chain = random_chain(rng, *G[1:])
     if rng.uniform() < 0.7:
         chain = append_filler(chain, random_filler(rng, chain)[0])
@@ -320,15 +320,15 @@ class DumpGlobal(PythonTransform):
 
 def _check_module(rng, tmp):
     """A pipeline with two transforms from a file (see the module docstring)."""
-    from .test_assembled_chunk_reader import TempChunkFiles
+    from .test_msgpack_reader import TempMsgpackFiles
     from .test_chime_offline_dedisperser import random_search_config
-    from .test_chime_pipeline_runner import decode_block, make_chunk_sequence
+    from .test_chime_pipeline_runner import decode_block, make_file_sequence
 
-    (dd, nfreq_coarse, nupfreq, nt_coarse, cpb) = random_search_config(rng)
+    (dd, nfreq_coarse, nupfreq, nt_coarse, fpch) = random_search_config(rng)
     (nfreq, nt) = (nfreq_coarse * nupfreq, 16 * nt_coarse)
-    (tau, nblocks, npre, ichunk0) = (float(rng.uniform(1.0, 5.0)), 4, 1, 8 * cpb)
+    (tau, nblocks, npre, ifile0) = (float(rng.uniform(1.0, 5.0)), 4, 1, 8 * fpch)
     transforms = [{'class_name': 'RunningVariance', 'tau': tau}, {'class_name': 'DumpGlobal', 'array_name': 'running_variance', 'outdir': tmp}]
-    d = {'class_name': 'Pipeline', 'nt_unpadded': cpb * nt, 'nt_postpadding': 0, 'transforms': transforms}
+    d = {'class_name': 'Pipeline', 'nt_unpadded': fpch * nt, 'nt_postpadding': 0, 'transforms': transforms}
     _expect_raise(ValueError, Pipeline.from_yaml_dict, d, match="unknown transform class_name 'RunningVariance'")
 
     name = f'pirate_pf_{os.getpid()}_b'
@@ -344,16 +344,16 @@ def _check_module(rng, tmp):
 
     pipeline = Pipeline.from_yaml_dict(d, classes=classes)
     pipe = ChimePipelineRunner(pipeline, pipeline.make_plan(dd, input_freq_descending=True), 1.0)
-    chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
+    files = make_file_sequence(rng, fpch * nblocks, nfreq_coarse, nupfreq, nt_coarse, ifile0)
     avg = np.zeros((1, nfreq))
-    with TempChunkFiles(chunks, rng) as filenames:
-        chunks = [AssembledChunk.from_msgpack(f) for f in filenames]
-        for (i, c) in enumerate(chunks):
-            pipe.put_chunk(c, prelude=(i < npre * cpb))
+    with TempMsgpackFiles(files, rng) as filenames:
+        files = [MsgpackFile.read(f) for f in filenames]
+        for (i, c) in enumerate(files):
+            pipe.put_file(c, prelude=(i < npre * fpch))
         for k in range(nblocks):
-            (intensity, _) = decode_block(chunks[cpb*k : cpb*(k+1)], 1.0)
+            (intensity, _) = decode_block(files[fpch*k : fpch*(k+1)], 1.0)
             avg += (np.var(intensity, axis=2, dtype=np.float64) - avg) / tau
-            f = os.path.join(tmp, f'running_variance_{(ichunk0 + cpb*k) * nt}.npy')
+            f = os.path.join(tmp, f'running_variance_{(ifile0 + fpch*k) * nt}.npy')
             assert os.path.exists(f) == (k >= npre), (k, f)
             if k >= npre:
                 assert np.allclose(np.load(f), avg, rtol=1e-4, atol=0), f'test_pipeline_files: block {k}: the global on disk is wrong'

@@ -1,4 +1,4 @@
-#include "../../include/pirate/chimefrb/AssembledChunk.hpp"
+#include "../../include/pirate/chimefrb/MsgpackFile.hpp"
 #include "../../include/pirate/SlabAllocator.hpp"
 #include "../../include/pirate/constants.hpp"   // bytes_per_gpu_cache_line
 #include "../../include/pirate/inlines.hpp"     // align_up()
@@ -234,7 +234,7 @@ struct FileLayout
 
 // Parses items 0..13 plus the item-14 bin header out of a prefix buffer, filling in the
 // scalar metadata and enough of 'layout' to locate everything else.
-static void parse_prefix(AssembledChunk &c, FileLayout &layout, const uint8_t *prefix,
+static void parse_prefix(MsgpackFile &c, FileLayout &layout, const uint8_t *prefix,
                          long prefix_nbytes, const string &filename)
 {
     Cursor cur(prefix, prefix_nbytes, filename);
@@ -299,19 +299,19 @@ static void parse_prefix(AssembledChunk &c, FileLayout &layout, const uint8_t *p
         cur.fail(ss.str());
     }
     c.nfreq_coarse = c.nscales / c.nt_coarse;
-    c.nt_per_chunk = c.nt_coarse * c.nt_per_packet;
+    c.nt_per_file = c.nt_coarse * c.nt_per_packet;
 
-    if (c.ndata != c.nfreq_coarse * c.nupfreq * c.nt_per_chunk) {
+    if (c.ndata != c.nfreq_coarse * c.nupfreq * c.nt_per_file) {
         stringstream ss;
-        ss << "ndata (" << c.ndata << ") != nfreq_coarse*nupfreq*nt_per_chunk ("
-           << c.nfreq_coarse << "*" << c.nupfreq << "*" << c.nt_per_chunk << " = "
-           << c.nfreq_coarse * c.nupfreq * c.nt_per_chunk << ")";
+        ss << "ndata (" << c.ndata << ") != nfreq_coarse*nupfreq*nt_per_file ("
+           << c.nfreq_coarse << "*" << c.nupfreq << "*" << c.nt_per_file << " = "
+           << c.nfreq_coarse * c.nupfreq * c.nt_per_file << ")";
         cur.fail(ss.str());
     }
-    if (fpga_n != uint64_t(c.nt_per_chunk) * uint64_t(c.fpga_counts_per_sample) * uint64_t(c.binning)) {
+    if (fpga_n != uint64_t(c.nt_per_file) * uint64_t(c.fpga_counts_per_sample) * uint64_t(c.binning)) {
         stringstream ss;
-        ss << "fpga_end-fpga_begin (" << fpga_n << ") != nt_per_chunk*fpga_counts_per_sample*binning ("
-           << c.nt_per_chunk << "*" << c.fpga_counts_per_sample << "*" << c.binning << ")";
+        ss << "fpga_end-fpga_begin (" << fpga_n << ") != nt_per_file*fpga_counts_per_sample*binning ("
+           << c.nt_per_file << "*" << c.fpga_counts_per_sample << "*" << c.binning << ")";
         cur.fail(ss.str());
     }
     // Uncompressed, so item 3 must agree with item 10. (A compressed file was rejected above.)
@@ -346,7 +346,7 @@ static void parse_prefix(AssembledChunk &c, FileLayout &layout, const uint8_t *p
 //
 // Their WIDTH cannot be assumed: msgpack encodes a bin length in 1, 2 or 4 bytes
 // (tags 0xc4/0xc5/0xc6), so a header is 2, 3 or 5 bytes. Real files use bin32 for both,
-// since the bodies are hundreds of kilobytes, but a small synthetic chunk -- exactly what
+// since the bodies are hundreds of kilobytes, but a small synthetic file -- exactly what
 // the unit tests generate -- does not. So read each header, take its actual width, and
 // only then compute where the next one is.
 static void resolve_mid_headers(int fd, FileLayout &layout, long file_nbytes,
@@ -395,7 +395,7 @@ static void resolve_mid_headers(int fd, FileLayout &layout, long file_nbytes,
 
 // Reads and parses items 17..20 (which live after the data blob), and computes where the
 // rfi_mask body is.
-static void parse_tail(AssembledChunk &c, FileLayout &layout, int fd, long file_nbytes,
+static void parse_tail(MsgpackFile &c, FileLayout &layout, int fd, long file_nbytes,
                        const string &filename)
 {
     // Items 17..20 are: uint64 (<=9 bytes), int (<=5), bool (1), bin header (<=5).
@@ -416,9 +416,9 @@ static void parse_tail(AssembledChunk &c, FileLayout &layout, int fd, long file_
         cur.fail("negative nrfifreq");
 
     // ch_frb_io writes a zero-length blob when the mask was never filled in.
-    long expect = c.has_rfi_mask ? (c.nrfifreq * c.nt_per_chunk / 8) : 0;
-    if (c.has_rfi_mask && ((c.nt_per_chunk % 8) != 0))
-        cur.fail("has_rfi_mask is set, but nt_per_chunk is not a multiple of 8");
+    long expect = c.has_rfi_mask ? (c.nrfifreq * c.nt_per_file / 8) : 0;
+    if (c.has_rfi_mask && ((c.nt_per_file % 8) != 0))
+        cur.fail("has_rfi_mask is set, but nt_per_file is not a multiple of 8");
     if (mask_nbytes != expect) {
         stringstream ss;
         ss << "rfi_mask blob is " << mask_nbytes << " bytes, expected " << expect
@@ -457,7 +457,7 @@ struct SlabLayout
 };
 
 
-static SlabLayout get_slab_layout(const AssembledChunk &c, long mask_nbytes)
+static SlabLayout get_slab_layout(const MsgpackFile &c, long mask_nbytes)
 {
     SlabLayout s;
     s.scales = 0;
@@ -469,7 +469,7 @@ static SlabLayout get_slab_layout(const AssembledChunk &c, long mask_nbytes)
 }
 
 
-// Initializes one of the chunk's arrays as a 2-d view into the buffer at 'byte_offset'.
+// Initializes one of the MsgpackFile's arrays as a 2-d view into the buffer at 'byte_offset'.
 // (Array's default constructor leaves the caller to fill in every member; see the
 // "non-standard situations" note in ksgpu/Array.hpp.)
 template<typename T>
@@ -486,7 +486,7 @@ static void init_array(Array<T> &arr, const shared_ptr<void> &buffer, long byte_
     arr.dtype = Dtype::native<T>();
     arr.aflags = aflags;
     arr.base = buffer;
-    arr.check_invariants("pirate::chimefrb::AssembledChunk");
+    arr.check_invariants("pirate::chimefrb::MsgpackFile");
 }
 
 
@@ -504,12 +504,12 @@ static shared_ptr<void> alloc_unpinned_buffer(long nbytes)
 
 // -------------------------------------------------------------------------------------------------
 //
-// AssembledChunk::from_msgpack()
+// MsgpackFile::read()
 
 
-shared_ptr<AssembledChunk> AssembledChunk::from_msgpack(const string &filename,
-                                                        bool metadata_only,
-                                                        const shared_ptr<SlabAllocator> &allocator)
+shared_ptr<MsgpackFile> MsgpackFile::read(const string &filename,
+                                          bool metadata_only,
+                                          const shared_ptr<SlabAllocator> &allocator)
 {
     Fd f(::open(filename.c_str(), O_RDONLY));
     if (f.fd < 0)
@@ -520,9 +520,9 @@ shared_ptr<AssembledChunk> AssembledChunk::from_msgpack(const string &filename,
         throw runtime_error("chimefrb: " + filename + ": fstat failed: " + strerror(errno));
     long file_nbytes = st.st_size;
 
-    auto chunk = make_shared<AssembledChunk> ();
-    chunk->filename = filename;
-    chunk->metadata_only = metadata_only;
+    auto file = make_shared<MsgpackFile> ();
+    file->filename = filename;
+    file->metadata_only = metadata_only;
     FileLayout layout;
 
     // Step 1: a fixed prefix, big enough for items 0..13 plus the item-14 bin header.
@@ -533,22 +533,22 @@ shared_ptr<AssembledChunk> AssembledChunk::from_msgpack(const string &filename,
     if (prefix_nbytes <= 0)
         throw runtime_error("chimefrb: " + filename + ": file is empty");
     pread_exact(f.fd, prefix, prefix_nbytes, 0, filename, "the msgpack header");
-    parse_prefix(*chunk, layout, prefix, prefix_nbytes, filename);
+    parse_prefix(*file, layout, prefix, prefix_nbytes, filename);
 
     // Steps 2-4: verify the computed positions of the two bin headers the prefix could not
     // reach, then read the tail (which is what tells us nrfifreq, hence the buffer size),
     // then check the computed layout against the file size.
     resolve_mid_headers(f.fd, layout, file_nbytes, filename);
-    parse_tail(*chunk, layout, f.fd, file_nbytes, filename);
+    parse_tail(*file, layout, f.fd, file_nbytes, filename);
 
     // A metadata-only read stops here. Everything above is the parse -- no array body has
     // been touched (those are steps 5 and 6 below), and no slab has been requested, so a
     // metadata scan does not fix a fresh SlabAllocator's slab size.
     if (metadata_only)
-        return chunk;
+        return file;
 
-    long mask_nbytes = chunk->has_rfi_mask ? (chunk->nrfifreq * chunk->nt_per_chunk / 8) : 0;
-    SlabLayout slab = get_slab_layout(*chunk, mask_nbytes);
+    long mask_nbytes = file->has_rfi_mask ? (file->nrfifreq * file->nt_per_file / 8) : 0;
+    SlabLayout slab = get_slab_layout(*file, mask_nbytes);
 
     // Step 5: allocate. Everything above this point is validation, so a corrupt file never
     // takes a slab from the pool.
@@ -556,7 +556,7 @@ shared_ptr<AssembledChunk> AssembledChunk::from_msgpack(const string &filename,
     if (allocator) {
         aflags = allocator->aflags;
         try {
-            chunk->buffer = allocator->get_slab(slab.nbytes);
+            file->buffer = allocator->get_slab(slab.nbytes);
         }
         catch (const exception &e) {
             // SlabAllocator fixes its slab size on first use, so a file whose parameters
@@ -564,18 +564,18 @@ shared_ptr<AssembledChunk> AssembledChunk::from_msgpack(const string &filename,
             // asked for -- the raw size mismatch is hard to act on.
             stringstream ss;
             ss << "chimefrb: " << filename << ": could not get a " << slab.nbytes
-               << "-byte slab (nupfreq=" << chunk->nupfreq
-               << ", nt_per_packet=" << chunk->nt_per_packet
-               << ", nrfifreq=" << chunk->nrfifreq
+               << "-byte slab (nupfreq=" << file->nupfreq
+               << ", nt_per_packet=" << file->nt_per_packet
+               << ", nrfifreq=" << file->nrfifreq
                << "). A SlabAllocator serves one slab size, so all files sharing one"
                << " allocator must have identical parameters. Underlying error: " << e.what();
             throw runtime_error(ss.str());
         }
-        if (!chunk->buffer)
+        if (!file->buffer)
             throw runtime_error("chimefrb: " + filename + ": SlabAllocator returned an empty slab");
     }
     else
-        chunk->buffer = alloc_unpinned_buffer(slab.nbytes);
+        file->buffer = alloc_unpinned_buffer(slab.nbytes);
 
     // Step 6: read the four bodies straight into their aligned slots. This is the whole
     // point of parsing by hand -- the 16 MB payload is never copied twice.
@@ -583,31 +583,31 @@ shared_ptr<AssembledChunk> AssembledChunk::from_msgpack(const string &filename,
     // (SlabAllocator's free list is intrusive and clobbers the first 16 bytes of a
     // returned slab. 'scales' sits at buffer offset 0, and the pread below overwrites it
     // in full, so nothing stale survives.)
-    char *buf = (char *)chunk->buffer.get();
+    char *buf = (char *)file->buffer.get();
     pread_exact(f.fd, buf + slab.scales, layout.scales_nbytes, layout.scales_body,
                 filename, "the scales array");
     pread_exact(f.fd, buf + slab.offsets, layout.scales_nbytes, layout.offsets_body,
                 filename, "the offsets array");
-    pread_exact(f.fd, buf + slab.data, chunk->ndata, layout.data_body,
+    pread_exact(f.fd, buf + slab.data, file->ndata, layout.data_body,
                 filename, "the data array");
     if (mask_nbytes > 0)
         pread_exact(f.fd, buf + slab.rfi_mask, mask_nbytes, layout.rfi_mask_body,
                     filename, "the rfi_mask array");
 
-    init_array(chunk->scales, chunk->buffer, slab.scales, chunk->nfreq_coarse, chunk->nt_coarse, aflags);
-    init_array(chunk->offsets, chunk->buffer, slab.offsets, chunk->nfreq_coarse, chunk->nt_coarse, aflags);
-    init_array(chunk->data, chunk->buffer, slab.data, chunk->nfreq(), chunk->nt(), aflags);
+    init_array(file->scales, file->buffer, slab.scales, file->nfreq_coarse, file->nt_coarse, aflags);
+    init_array(file->offsets, file->buffer, slab.offsets, file->nfreq_coarse, file->nt_coarse, aflags);
+    init_array(file->data, file->buffer, slab.data, file->nfreq(), file->nt(), aflags);
     if (mask_nbytes > 0)
-        init_array(chunk->rfi_mask, chunk->buffer, slab.rfi_mask, chunk->nrfifreq,
-                   chunk->nt_per_chunk / 8, aflags);
+        init_array(file->rfi_mask, file->buffer, slab.rfi_mask, file->nrfifreq,
+                   file->nt_per_file / 8, aflags);
 
-    return chunk;
+    return file;
 }
 
 
 // -------------------------------------------------------------------------------------------------
 //
-// AssembledChunk::time_reversed()
+// MsgpackFile::time_reversed()
 
 
 // The bits of a byte in the opposite order. Reversing a row of a bit-packed, LSB-first mask in
@@ -641,26 +641,26 @@ static void reverse_rows(Array<T> &dst, const Array<T> &src)
 }
 
 
-shared_ptr<AssembledChunk> AssembledChunk::time_reversed(uint64_t new_fpga_begin) const
+shared_ptr<MsgpackFile> MsgpackFile::time_reversed(uint64_t new_fpga_begin) const
 {
     if (metadata_only)
-        throw runtime_error("AssembledChunk::time_reversed(): " + filename + " was read with"
+        throw runtime_error("MsgpackFile::time_reversed(): " + filename + " was read with"
                             " metadata_only=true, so it has no arrays to reverse");
     if (!data.data)
-        throw runtime_error("AssembledChunk::time_reversed(): this chunk has no data arrays"
+        throw runtime_error("MsgpackFile::time_reversed(): this MsgpackFile has no data arrays"
                             " (was it default-constructed?)");
 
     xassert_gt(fpga_counts_per_sample, 0);
     if (new_fpga_begin % uint64_t(fpga_counts_per_sample)) {
         stringstream ss;
-        ss << "AssembledChunk::time_reversed(): fpga_begin=" << new_fpga_begin << " is not a"
+        ss << "MsgpackFile::time_reversed(): fpga_begin=" << new_fpga_begin << " is not a"
            << " multiple of fpga_counts_per_sample=" << fpga_counts_per_sample << " (" << filename << ")";
         throw runtime_error(ss.str());
     }
 
     // Every scalar member is copied. The arrays and the buffer are copied too, as references
-    // to this chunk's buffer, and replaced below.
-    auto ret = make_shared<AssembledChunk> (*this);
+    // to this MsgpackFile's buffer, and replaced below.
+    auto ret = make_shared<MsgpackFile> (*this);
     ret->fpga_begin = new_fpga_begin;
     ret->fpga_end = new_fpga_begin + (fpga_end - fpga_begin);
     ret->is_time_reversed = !is_time_reversed;
@@ -707,7 +707,7 @@ shared_ptr<AssembledChunk> AssembledChunk::time_reversed(uint64_t new_fpga_begin
 
 
 // Shared argument checking for the two decode entry points.
-static void check_decode_args(const AssembledChunk &c, const Array<float> &dst,
+static void check_decode_args(const MsgpackFile &c, const Array<float> &dst,
                               bool apply_rfimask, const char *where)
 {
     if (c.nt_per_packet != 16) {
@@ -718,7 +718,7 @@ static void check_decode_args(const AssembledChunk &c, const Array<float> &dst,
         throw runtime_error(ss.str());
     }
     if (!c.data.data)
-        throw runtime_error(string(where) + ": this chunk has no data arrays"
+        throw runtime_error(string(where) + ": this MsgpackFile has no data arrays"
                             + (c.metadata_only ? " (it was read with metadata_only=true)"
                                                : " (was it default-constructed?)"));
 
@@ -745,9 +745,9 @@ static inline __m256 rfimask_bits_to_ps(uint8_t bits)
 }
 
 
-void AssembledChunk::decode_intensity(Array<float> &dst, bool apply_rfimask, float scale) const
+void MsgpackFile::decode_intensity(Array<float> &dst, bool apply_rfimask, float scale) const
 {
-    check_decode_args(*this, dst, apply_rfimask, "AssembledChunk::decode_intensity()");
+    check_decode_args(*this, dst, apply_rfimask, "MsgpackFile::decode_intensity()");
 
     const long nt_ = nt();
     const long dstride = dst.strides[0];
@@ -789,9 +789,9 @@ void AssembledChunk::decode_intensity(Array<float> &dst, bool apply_rfimask, flo
 }
 
 
-void AssembledChunk::decode_weights(Array<float> &dst, bool apply_rfimask) const
+void MsgpackFile::decode_weights(Array<float> &dst, bool apply_rfimask) const
 {
-    check_decode_args(*this, dst, apply_rfimask, "AssembledChunk::decode_weights()");
+    check_decode_args(*this, dst, apply_rfimask, "MsgpackFile::decode_weights()");
 
     const long nt_ = nt();
     const long dstride = dst.strides[0];

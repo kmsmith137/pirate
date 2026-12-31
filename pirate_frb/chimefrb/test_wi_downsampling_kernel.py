@@ -21,7 +21,7 @@ import numpy as np
 
 from . import GpuWiDownsamplingKernel, ReferenceWiDownsamplingKernel
 from ..utils import atomic_print
-from .test_assembled_chunk import _expect_raise
+from .test_msgpack_file import _expect_raise
 from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples,
                         random_good_samples)
 from .utils import pack_rfi_mask, unpack_rfi_mask

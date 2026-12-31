@@ -14,8 +14,8 @@ A yaml file describes a pipeline (``Pipeline``), and a second one, a ``Dedispers
 pipelines are in ``configs/chimefrb/``, with a README that says which transforms each one has, and when to use it. ``docs/source/classes/chimefrb/index.md`` has a list of
 all classes.
 
-Around the pipelines: a reader for CHIME's msgpack data files (``AssembledChunk`` for one,
-``AssembledChunkReader`` for a list); ``ChimePipelineRunner``, which runs a chain on a stream of these; and
+Around the pipelines: a reader for CHIME's msgpack data files (``MsgpackFile`` for one,
+``MsgpackReader`` for a list); ``ChimePipelineRunner``, which runs a chain on a stream of these; and
 ``ChimeOfflineDedisperser`` (``pirate_frb cfrb run_acq``), which searches saved data and writes a run directory per
 beam (``ChimeRunWriter``, ``ChimeRunReader``). ``BonsaiRunReader`` reads the old pipeline's run
 directories, with the accessors ``ChimeRunReader`` has too. ``show_run.py`` reports on a run of
@@ -38,7 +38,7 @@ See ``notes/chimefrb.md`` for the porting rules this subpackage follows, and for
 
 # The two pybind11 classes with no method injections. Every other one comes from
 # cpp_transforms below.
-from ..pirate_pybind11 import AssembledChunk, GpuClipperBase
+from ..pirate_pybind11 import MsgpackFile, GpuClipperBase
 
 # cpp_transforms.py holds the python side of every OTHER pybind11 class in this subpackage.
 # It applies the injections as an import side effect and re-exports the classes, so it is
@@ -51,10 +51,10 @@ from .cpp_transforms import (PipelineTransform, PipelineTransformParams, GpuBadC
                              PipelineArray, PipelineContext)
 
 # Three more classes with injections in files of their own, none of them a transform. The reader
-# (iteration, the context manager) and the kernel that turns a chunk into the (intensity,
+# (iteration, the context manager) and the kernel that turns a file into the (intensity,
 # rfi_mask) pair a chain runs on are steps before a chain; the kernel that fills the masked
 # samples with noise is what the transform BonsaiMaskFiller (above) runs.
-from .AssembledChunkReader import AssembledChunkReader
+from .MsgpackReader import MsgpackReader
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from .BonsaiMaskFillingKernel import BonsaiMaskFillingKernel
 
@@ -99,8 +99,8 @@ from .PipelineContainerBase import PipelineContainerBase
 from .Pipeline import Pipeline
 from .RfiMaskPipeline import RfiMaskPipeline
 
-# The driver: runs a chain on a stream of AssembledChunks. The results are the chain's globals, and
-# one RFI mask per chunk. Not a transform.
+# The driver: runs a chain on a stream of MsgpackFiles. The results are the chain's globals, and
+# one RFI mask per file. Not a transform.
 from .ChimePipelineRunner import ChimePipelineRunner
 
 # Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host

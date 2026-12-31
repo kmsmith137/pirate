@@ -844,11 +844,11 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('wrms: L next to the shared-memory threshold', at_threshold, ndraw, (3, 20),
              'both values of L, on the two sides of it')
 
-    # ---- The random chunks for an RFI mask at the coarse frequency resolution
+    # ---- The random files for an RFI mask at the coarse frequency resolution
 
-    from ..chimefrb.test_assembled_chunk import make_random_chunk
+    from ..chimefrb.test_msgpack_file import make_random_file
 
-    rep.section('chimefrb.test_assembled_chunk.make_random_chunk(coarse_missing=True)',
+    rep.section('chimefrb.test_msgpack_file.make_random_file(coarse_missing=True)',
                 subtitle=f'{ndraw} draws. A fine channel is missing at a time sample if the data are 0 or 255',
                 consumer='test --cfrb: ChimeDequantizationKernel, which masks a coarse channel if any of its fine'
                          ' channels is missing')
@@ -857,7 +857,7 @@ def _sec_chimefrb(rep, ndraw):
     words_good, nwords, partial_tile, single, odd = 0, 0, 0, 0, 0
 
     for _ in range(ndraw):
-        c = make_random_chunk(coarse_missing=True)
+        c = make_random_file(coarse_missing=True)
         missing = (c.data == 0) | (c.data == 255)
         nmiss = missing.reshape(c.nfreq_coarse, c.nupfreq, c.nt).sum(axis=1)      # (nfreq_coarse, nt)
 
@@ -1539,20 +1539,20 @@ def _sec_chimefrb(rep, ndraw):
 
     (p0, pmid, pfull, partial, none) = (0, 0, 0, 0, 0)
     for _ in range(ndraw):
-        (_, cpb, p, nchunks) = cpt.random_run_geometry(rng)
+        (_, fpch, p, nfiles) = cpt.random_run_geometry(rng)
         p0 += (p == 0)
-        pmid += (0 < p < cpb)
-        pfull += (p == cpb) and (p > 0)
-        partial += (nchunks % cpb != 0)
-        none += ((nchunks - p) // cpb <= 0)
+        pmid += (0 < p < fpch)
+        pfull += (p == fpch) and (p > 0)
+        partial += (nfiles % fpch != 0)
+        none += ((nfiles - p) // fpch <= 0)
     rep.rate('random_run_geometry: P = 0', p0, ndraw, (35, 65), 'the plain block')
     rep.rate('random_run_geometry: 0 < P < U', pmid, ndraw, (10, 40), 'overlapping blocks, a partial overlap')
     rep.rate('random_run_geometry: P = U', pfull, ndraw, (15, 45),
-             'the longest postpadding the driver allows: every chunk is decoded twice')
+             'the longest postpadding the driver allows: every file is decoded twice')
     rep.rate('random_run_geometry: a partial block at the end', partial, ndraw, (20, 55),
              'finish() drops more than the last block')
     rep.rate('random_run_geometry: no block processed', none, ndraw, (1, 20),
-             'too few chunks for one block and its postpadding: no mask at all')
+             'too few files for one block and its postpadding: no mask at all')
 
     (none_, outer, inner, clock, no_ext) = (0, 0, 0, 0, 0)
     for _ in range(ndraw):
@@ -1569,7 +1569,7 @@ def _sec_chimefrb(rep, ndraw):
              'its pstate array, declared two containers deep')
     rep.rate('random_chain_layout: ToyClockTransform in the Pipeline', clock, ndraw, (35, 65),
              'the driver must launch the chain with the block\'s own beam_id and t0')
-    rep.rate('random_chain_layout: no RfiMaskExtractor', no_ext, ndraw, (8, 35), 'nobody takes masks, and put_chunk() must not wait for that')
+    rep.rate('random_chain_layout: no RfiMaskExtractor', no_ext, ndraw, (8, 35), 'nobody takes masks, and put_file() must not wait for that')
 
     # ---- The joint spline fit, and the transforms that use it. Many rows need the kernels on the GPU, and a fit in float64: the tests'
     # own check functions make a record of every comparison.

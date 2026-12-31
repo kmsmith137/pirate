@@ -55,7 +55,7 @@ import numpy as np
 from . import BonsaiMaskFillingKernel
 from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel, fill_uniform, philox4x32_10
 from ..utils import atomic_print
-from .test_assembled_chunk import _expect_raise
+from .test_msgpack_file import _expect_raise
 from .testutils import (BASE_KINDS, assert_same_bits, default_rng as _default_rng, fill_masked_samples,
                         random_good, random_weight_base)
 from .utils import pack_rfi_mask

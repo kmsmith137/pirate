@@ -22,10 +22,10 @@ category here, and in alphabetical order in the toctree at the end of this file.
 :width: 100%
 :class: chimefrb-classes
 
-* - [`AssembledChunk`](AssembledChunk.md)
+* - [`MsgpackFile`](MsgpackFile.md)
   - One CHIME data file ("assembled_chunk" in msgpack format): 1024 time samples x 16K channels of quantized intensity, plus the RFI mask computed on site. Decodes on the CPU.
-* - [`AssembledChunkReader`](AssembledChunkReader.md)
-  - Reads a list of data files with a thread pool, and hands back AssembledChunks in filename order.
+* - [`MsgpackReader`](MsgpackReader.md)
+  - Reads a list of data files with a thread pool, and hands back MsgpackFiles in filename order.
 ```
 
 ## Running a pipeline (GPU)
@@ -38,7 +38,7 @@ A pipeline is a chain of transforms: RFI removal, detrending and mask filling, t
 :class: chimefrb-classes
 
 * - [`ChimePipelineRunner`](ChimePipelineRunner.md)
-  - Runs a chain of transforms on a stream of chunks: decodes them, assembles them into blocks, and launches the chain on each. The results are the chain's globals, and optionally one RFI mask per chunk. The chain can be a whole search (`ChimeOfflineDedisperser`), or RFI removal alone (`pirate_frb cfrb reproduce_rfimask`).
+  - Runs a chain of transforms on a stream of files: decodes them, assembles them into blocks, and launches the chain on each. The results are the chain's globals, and optionally one RFI mask per file. The chain can be a whole search (`ChimeOfflineDedisperser`), or RFI removal alone (`pirate_frb cfrb reproduce_rfimask`).
 * - &emsp;&#8627;&nbsp;[`ChimeDequantizationKernel`](ChimeDequantizationKernel.md)
   - *Helper.* Decodes one block of data files into the intensity (times the prescale) and the RFI mask that the RFI chain runs on. A coarse channel is masked where any of its fine channels is missing.
 ```
@@ -290,7 +290,7 @@ later transforms with `create_global()`; and an array that an earlier transform 
 - `attach_global(..., previous_launch=True)`: the transform reads a global that a *later* transform creates, and gets the
   values of the previous launch, or zeros in the first launch.
 
-To run a chain by hand, construct its context, and allocate it. (`ChimePipelineRunner` does this for a stream of chunks.) The context
+To run a chain by hand, construct its context, and allocate it. (`ChimePipelineRunner` does this for a stream of files.) The context
 needs a dedispersion plan, which also says what the data look like:
 
 ```python
@@ -348,8 +348,6 @@ to it, so that the elements it holds are resolved too.
 
 AspirationalSnrmapWeights
 AspirationalVarianceEstimator
-AssembledChunk
-AssembledChunkReader
 BonsaiMaskFiller
 BonsaiMaskFillingKernel
 BonsaiRunReader
@@ -381,6 +379,8 @@ JointDetrender
 JointFitTransform
 joint_spline_fit
 MaskFillingJointDetrender
+MsgpackFile
+MsgpackReader
 Pipeline
 PipelineContainerBase
 PipelineContext

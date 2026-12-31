@@ -17,8 +17,8 @@ import ksgpu
 from . import pirate_pybind11
 from . import casm
 from . import chime
-from .chimefrb import test_assembled_chunk as chimefrb_tests
-from .chimefrb import test_assembled_chunk_reader as chimefrb_acr_tests
+from .chimefrb import test_msgpack_file as chimefrb_tests
+from .chimefrb import test_msgpack_reader as chimefrb_mpr_tests
 from .chimefrb import test_wi_downsampling_kernel as chimefrb_wi_tests
 from .chimefrb import test_wrms_kernel as chimefrb_wrms_tests
 from .chimefrb import test_intensity_clipper as chimefrb_ic_tests
@@ -349,8 +349,8 @@ def test(args):
             chime.test_chime_frb_upchan()
 
         if run_all_tests or args.cfrb:
-            chimefrb_tests.test_assembled_chunk(i)
-            chimefrb_acr_tests.test_assembled_chunk_reader(i)
+            chimefrb_tests.test_msgpack_file(i)
+            chimefrb_mpr_tests.test_msgpack_reader(i)
             chimefrb_acq_tests.test_acquisition(i)
             chimefrb_cdq_tests.test_chime_dequantization_kernel(i)
             chimefrb_rm_tests.test_rfi_mask(i)
@@ -1841,7 +1841,7 @@ def parse_cfrb_check_acq(subparsers):
 def cfrb_check_acq(args):
     """Report the largest valid subacquisitions of one acqdir, and optionally split it.
 
-    An acquisition is valid if its chunk indices are consecutive and every file agrees on
+    An acquisition is valid if its file indices are consecutive and every file agrees on
     (beam_id, nupfreq, nt_per_packet, fpga_counts_per_sample, nrfifreq). Some of ours are
     not, which is what this exists to find: the report is one line per subacquisition, with
     the reason for each break -- a gap, a changed field, an unreadable file -- on an indented
@@ -2137,10 +2137,10 @@ def parse_cfrb_reproduce_rfimask(subparsers):
                         help=f'multiply the intensity by this at decode time (default 1; the real-time'
                              f' pipeline used {REALTIME_PRESCALE:g})')
     parser.add_argument('--nfiles', type=int, default=0, metavar='N',
-                        help='after trimming, use only the first N files (a multiple of the chunks per block), for a quick run')
+                        help='after trimming, use only the first N files (a multiple of the files per block), for a quick run')
     parser.add_argument('--nthreads', type=int, default=4, help='file-reading threads (default 4)')
     parser.add_argument('--pinned', action='store_true',
-                        help='read the chunks into pinned host memory (a dummy-mode SlabAllocator), so their copies to the GPU are DMAs')
+                        help='read the files into pinned host memory (a dummy-mode SlabAllocator), so their copies to the GPU are DMAs')
     parser.add_argument('-g', '--gpu', type=int, default=0, help='GPU to use (default 0)')
     parser.add_argument('-v', '--verbose', action='store_true', help='one line per file')
 
@@ -2214,7 +2214,7 @@ def cfrb_run_acq(args):
         try:
             # Every CHIME file is 1024 samples (ch_frb_io's nt_per_assembled_chunk); run()
             # checks the files against the block length.
-            sel = select_files(acqdir, max_blocks=args.max_blocks, files_per_block=pipeline.nt_unpadded // 1024)
+            sel = select_files(acqdir, max_blocks=args.max_blocks, files_per_chunk=pipeline.nt_unpadded // 1024)
             if sel.report is not None:
                 atomic_print(f'{acqdir}: not one valid subacquisition; using the largest\n{sel.report}')
             m = s.run(sel, os.path.join(args.outdir, name))

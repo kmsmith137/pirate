@@ -15,9 +15,9 @@ runs __init__.py first). Import these classes from pirate_frb.chimefrb, or from 
 from pirate_frb.pirate_pybind11, which hands back the same class objects but does not guarantee
 that the injections have run.
 
-Not every bound class in the subpackage is here. AssembledChunk and GpuClipperBase have no
+Not every bound class in the subpackage is here. MsgpackFile and GpuClipperBase have no
 injections at all, and __init__.py imports them straight from pirate_frb.pirate_pybind11.
-AssembledChunkReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel are not transforms, and have files of their
+MsgpackReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel are not transforms, and have files of their
 own.
 """
 

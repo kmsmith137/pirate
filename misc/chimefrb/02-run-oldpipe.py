@@ -24,7 +24,8 @@ outputs.
 Files are chosen by pirate_frb.chimefrb.acquisition.select_files(), as pirate's
 'cfrb run_acq' chooses them, so that the two run on exactly the same chunks: the
 largest valid subacquisition (check_acq()), with the files at either end that do not complete
-a 4096-sample chunk dropped (the L1 server aligned its chunks to ichunk % 4 == 0).
+a 4096-sample chunk dropped (the L1 server aligned its chunks to ifile % 4 == 0, where ifile is
+the number in the filename).
 
 bonsai needs its config compiled into an .hdf5 file by bonsai-mkweight. This is cached in
 misc/chimefrb/oldpipe/bonsai_configs/, and made when missing, which takes about 10 minutes.
@@ -66,7 +67,7 @@ sys.path.insert(0, os.path.join(HERE, 'spot_checks'))
 import harness
 
 from pirate_frb.utils import atomic_print
-from pirate_frb.chimefrb import AssembledChunk
+from pirate_frb.chimefrb import MsgpackFile
 from pirate_frb.chimefrb.acquisition import select_files
 
 
@@ -156,7 +157,7 @@ def files_run(acqdir, args):
     acqdir = os.path.abspath(acqdir.rstrip('/'))
     name = os.path.basename(acqdir)
     try:
-        (paths, dropped, report) = select_files(acqdir, max_blocks=args.max_chunks, files_per_block=FILES_PER_CHUNK)
+        (paths, dropped, report) = select_files(acqdir, max_blocks=args.max_chunks, files_per_chunk=FILES_PER_CHUNK)
     except ValueError as e:
         die(str(e))
     if report is not None:
@@ -167,10 +168,10 @@ def files_run(acqdir, args):
 
     # Metadata the runner does not see. check_acq() has already required that the five fields
     # it checks agree across the files; binning is not one of them.
-    md = [AssembledChunk.from_msgpack(p, metadata_only=True) for p in paths]
+    md = [MsgpackFile.read(p, metadata_only=True) for p in paths]
     bad = [m for m in md if m.binning != 1]
     if bad:
-        die(f'{bad[0].filename}: binning={bad[0].binning}. A downsampled chunk from the L1 ring buffer'
+        die(f'{bad[0].filename}: binning={bad[0].binning}. A downsampled file from the L1 ring buffer'
             f' cannot be searched like the others ({len(bad)} such files)')
 
     rundir = make_rundir(args.outdir, name)

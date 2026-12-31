@@ -164,7 +164,7 @@ def _random_bonsai_run(rng, rundir):
 
 
 def _scratch_dir(tag):
-    from .test_assembled_chunk import _SCRATCH_DIR
+    from .test_msgpack_file import _SCRATCH_DIR
     d = _SCRATCH_DIR if (_SCRATCH_DIR is not None) else tempfile.gettempdir()
     return tempfile.mkdtemp(prefix=f'pirate_{tag}_', dir=d)
 
@@ -680,14 +680,14 @@ def test_end_to_end(iteration=0, rng=None):
     from .compare_runs import compare_beam, compare_runs, identical_runs, _events_beam, ratio_window
     from .run_helpers import Grid, RunView, open_run
     from ..SnrMapFile import SnrMapFile
-    from .test_assembled_chunk_reader import TempChunkFiles
+    from .test_msgpack_reader import TempMsgpackFiles
     from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, search_pipeline, with_filler
     from .testutils import ToyCautiousWeights
 
     rng = _default_rng(rng)
-    (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
+    (config, chain, files, nblocks, prescale, seed) = _draw_case(rng)
     ntime = chain.nt_unpadded
-    cpb = ntime // chunks[0].nt                              # files per block
+    fpch = ntime // files[0].nt                              # files per block
     p = int(chain.nt_postpadding > 0)                        # with postpadding, the last block is not processed
     # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
     tau = ntime * config.time_sample_ms * 1e-3 * rng.uniform(0.5, 2.0)
@@ -698,13 +698,13 @@ def test_end_to_end(iteration=0, rng=None):
     tmp = _scratch_dir('compare_runs')
     try:
         dirs = {}
-        with TempChunkFiles(chunks, rng) as filenames:
+        with TempMsgpackFiles(files, rng) as filenames:
             # One ChimeOfflineDedisperser for all runs, except for run 'b', which has another seed.
             (s, s_b) = (ChimeOfflineDedisperser(search_pipeline(with_filler(chain, tau, x), nfreq_bins), config, prelude=prelude, prescale=prescale, nthreads=1)
                         for x in (seed, seed + 1))
             for (name, nb) in (('a', nblocks), ('a2', nblocks), ('b', nblocks), ('c', k)):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
-                (s_b if (name == 'b') else s).run(filenames[:nb * cpb], dirs[name])
+                (s_b if (name == 'b') else s).run(filenames[:nb * fpch], dirs[name])
             # Two runs without files of the weights.
             for name in ('toy1', 'toy2'):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')

@@ -30,10 +30,10 @@ REALTIME_PRESCALE = 1.0e-4
 _FILENAME_RE = re.compile(r'^chunk_(\d{8})\.msg$')
 
 
-def list_chunk_files(acqdir):
-    """Sorted (name, ichunk) pairs for the chunk_NNNNNNNN.msg files in 'acqdir'.
+def list_msgpack_files(acqdir):
+    """Sorted (name, ifile) pairs for the chunk_NNNNNNNN.msg files in 'acqdir'.
 
-    Raises ValueError if there are none, or if any ichunk is skipped: a gap would silently shift
+    Raises ValueError if there are none, or if any ifile is skipped: a gap would silently shift
     every later block boundary, so it is refused rather than papered over."""
 
     if not os.path.isdir(acqdir):
@@ -50,33 +50,33 @@ def list_chunk_files(acqdir):
     for ((n0, i0), (n1, i1)) in zip(pairs[:-1], pairs[1:]):
         if i1 != i0 + 1:
             raise ValueError(f'files are not consecutive: {n0} is followed by {n1}'
-                             f' ({i1 - i0 - 1} chunk(s) missing)')
+                             f' ({i1 - i0 - 1} file(s) missing)')
     return pairs
 
 
-def trim_to_blocks(pairs, chunks_per_block, nfiles=0, quiet=False):
+def trim_to_blocks(pairs, files_per_chunk, nfiles=0, quiet=False):
     """Drop the files at either end that do not belong to a complete, aligned block.
 
-    A block is 'chunks_per_block' chunks, aligned to ichunk % chunks_per_block == 0 (the L1
+    A block is 'files_per_chunk' files, aligned to ifile % files_per_chunk == 0 (the L1
     server's alignment). Prints what was dropped (unless 'quiet'). 'nfiles', if nonzero, then keeps
-    only the first that many (a multiple of chunks_per_block)."""
+    only the first that many (a multiple of files_per_chunk)."""
 
-    n = chunks_per_block
+    n = files_per_chunk
     starts = [k for (k, (_, i)) in enumerate(pairs) if i % n == 0]
     ends = [k for (k, (_, i)) in enumerate(pairs) if i % n == n - 1]
     if (not starts) or (not ends) or (ends[-1] < starts[0]):
-        raise ValueError(f'no complete block: need {n} consecutive files, the first with ichunk % {n} == 0')
+        raise ValueError(f'no complete block: need {n} consecutive files, the first with ifile % {n} == 0')
 
     (k0, k1) = (starts[0], ends[-1] + 1)
     for (where, dropped) in (('start', pairs[:k0]), ('end', pairs[k1:])):
         if dropped and not quiet:
             atomic_print(f'Trimmed {len(dropped)} file(s) at the {where}, to align with the'
-                         f' {n}-chunk blocks: ' + ' '.join(name for (name, _) in dropped))
+                         f' blocks of {n} files: ' + ' '.join(name for (name, _) in dropped))
 
     kept = pairs[k0:k1]
     if nfiles:
         if nfiles % n:
-            raise ValueError(f'--nfiles must be a multiple of chunks_per_block = {n}')
+            raise ValueError(f'--nfiles must be a multiple of files_per_chunk = {n}')
         kept = kept[:nfiles]
     return kept
 
@@ -109,37 +109,37 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
     Only the transforms up to the one with the RfiMaskExtractor are run. The files of the last block are not compared if the pipeline has
     postpadding."""
 
-    from . import AssembledChunk, AssembledChunkReader, ChimePipelineRunner
+    from . import MsgpackFile, MsgpackReader, ChimePipelineRunner
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
     from .utils import check_no_search, make_placeholder_plan
     from ..core import SlabAllocator
 
-    pairs = list_chunk_files(acqdir)
+    pairs = list_msgpack_files(acqdir)
 
-    # The first file's header fixes the chunk length, the channel counts and the sample length,
+    # The first file's header fixes the length of a file, the channel counts and the sample length,
     # which the chain is initialized for: the RFI mask has one channel per coarse channel. Every later
     # file must match (ChimePipelineRunner checks).
-    md = AssembledChunk.from_msgpack(os.path.join(acqdir, pairs[0][0]), metadata_only=True)
+    md = MsgpackFile.read(os.path.join(acqdir, pairs[0][0]), metadata_only=True)
 
     chain = _rfi_removal(pipeline_file)
     check_no_search(chain, pipeline_file)
     (nt_unpadded, nt_postpadding) = (chain.nt_unpadded, chain.nt_postpadding)
     plan = make_placeholder_plan(1, md.nfreq, md.nfreq_coarse, nt_unpadded, time_sample_ms=1.0e3*md.fpga_counts_per_sample*SECONDS_PER_FPGA_COUNT)
     if nt_unpadded % md.nt:
-        raise ValueError(f'the block length {nt_unpadded} is not a multiple of the chunk length {md.nt}')
-    chunks_per_block = nt_unpadded // md.nt
+        raise ValueError(f'the block length {nt_unpadded} is not a multiple of the length of a file, {md.nt}')
+    files_per_chunk = nt_unpadded // md.nt
 
-    pairs = trim_to_blocks(pairs, chunks_per_block, nfiles)
+    pairs = trim_to_blocks(pairs, files_per_chunk, nfiles)
     names = [name for (name, _) in pairs]
     paths = [os.path.join(acqdir, name) for name in names]
-    atomic_print(f'Using {len(names)} files ({len(names) // chunks_per_block} blocks of {nt_unpadded}'
+    atomic_print(f'Using {len(names)} files ({len(names) // files_per_chunk} blocks of {nt_unpadded}'
                  f' samples): {names[0]} .. {names[-1]}')
     atomic_print(f'Chain: the first {len(chain.transforms)} transform(s) of {pipeline_file} at (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = (1,'
-                 f' {md.nfreq}, {md.nfreq_coarse}, {nt_unpadded}, {nt_postpadding}), {chunks_per_block}'
-                 f' chunks of {md.nt} samples per block')
+                 f' {md.nfreq}, {md.nfreq_coarse}, {nt_unpadded}, {nt_postpadding}), {files_per_chunk}'
+                 f' files of {md.nt} samples per block')
     if nt_postpadding > 0:
         atomic_print(f'Each block is processed with the {nt_postpadding} samples after it, so the last block'
-                     f' ({chunks_per_block} files) is not processed')
+                     f' ({files_per_chunk} files) is not processed')
 
     # A non-blocking stream of its own, so that the driver's work is not ordered with
     # anything else on the GPU (the default stream would be). Nothing here reads the driver's
@@ -149,21 +149,21 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
         stream = cp.cuda.Stream(non_blocking=True)
     pipe = ChimePipelineRunner(chain, plan, prescale, stream=stream, cuda_device_id=gpu)
 
-    # The producer: files -> chunks -> the driver, passing each file's saved mask to the
-    # consumer through a queue (the chunk itself is dropped once put_chunk() returns).
+    # The producer: reads the files and puts them into the driver, passing each file's saved mask to the
+    # consumer through a queue (the MsgpackFile itself is dropped once put_file() returns).
     saved_masks = queue.Queue()
     producer_error = []
 
     def producer():
         try:
             allocator = SlabAllocator('af_rhost') if pinned else None
-            with AssembledChunkReader(paths, nthreads, allocator) as reader:
-                for chunk in reader:
-                    if not chunk.has_rfi_mask:
-                        raise ValueError(f'{chunk.filename}: no RFI mask saved (nrfifreq={chunk.nrfifreq});'
+            with MsgpackReader(paths, nthreads, allocator) as reader:
+                for file in reader:
+                    if not file.has_rfi_mask:
+                        raise ValueError(f'{file.filename}: no RFI mask saved (nrfifreq={file.nrfifreq});'
                                          f' the L1 server that wrote this acquisition was not saving masks')
-                    saved_masks.put(np.array(chunk.rfi_mask))
-                    pipe.put_chunk(chunk)
+                    saved_masks.put(np.array(file.rfi_mask))
+                    pipe.put_file(file)
             pipe.finish()
         except BaseException as e:
             producer_error.append(e)
@@ -205,7 +205,7 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
             elif nfiles_done % 200 == 0:
                 atomic_print(f'    {nfiles_done} / {len(names)} files, {time.time() - t0:.0f} s')
     except BaseException as e:
-        # Wake the producer, which may be blocked in put_chunk() waiting for masks that this
+        # Wake the producer, which may be blocked in put_file() waiting for masks that this
         # thread will no longer take: without this, join() below would wait forever.
         pipe.stop(e)
         raise
@@ -216,13 +216,13 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
     if producer_error:
         raise producer_error[0]
     # The files whose block was not processed (the last block, with postpadding) have no mask.
-    ndropped = pipe.nchunks_dropped
+    ndropped = pipe.nfiles_dropped
     if nfiles_done + ndropped != len(names):
         raise RuntimeError(f'got {nfiles_done} masks for {len(names)} files, of which {ndropped} were dropped')
     ncompared = len(names) - ndropped
 
     total = float(counts.sum())
-    lines = [f'Compared {ncompared} files ({ncompared // chunks_per_block} blocks), {int(total)} mask'
+    lines = [f'Compared {ncompared} files ({ncompared // files_per_chunk} blocks), {int(total)} mask'
              f' samples, run time {run_time:.0f} s']
     if ndropped:
         lines.append(f'  Not compared: the last {ndropped} file(s), whose block has no postpadding: '

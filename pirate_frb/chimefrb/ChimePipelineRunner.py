@@ -1,6 +1,6 @@
-"""ChimePipelineRunner: runs a chain of chimefrb transforms on a stream of AssembledChunks.
+"""ChimePipelineRunner: runs a chain of chimefrb transforms on a stream of MsgpackFiles.
 
-Chunks go in (e.g. from an AssembledChunkReader), are decoded on the GPU (ChimeDequantizationKernel), and are
+Files go in (e.g. from a MsgpackReader), are decoded on the GPU (ChimeDequantizationKernel), and are
 assembled into blocks, on which the chain is launched. The results are in the chain's global arrays. The class
 knows nothing about what the chain computes. See the class docstring.
 
@@ -18,11 +18,11 @@ from .RfiMaskExtractor import RfiMaskExtractor
 
 
 class ChimePipelineRunner:
-    """Runs a chain of transforms on one beam's stream of :class:`AssembledChunk` objects. Usage::
+    """Runs a chain of transforms on one beam's stream of :class:`MsgpackFile` objects. Usage::
 
         pipe = ChimePipelineRunner(chain, plan, 1.0e-4)    # constructs and allocates the chain's context, pipe.ctx
-        for chunk in chunks:                               # in time order
-            if pipe.put_chunk(chunk):                      # True: a block was launched
+        for file in files:                                 # in time order
+            if pipe.put_file(file):                        # True: a block was launched
                 snr = pipe.ctx.get_global('coarse_snr_0')
                 ...                                        # read the block's results, on the same CUDA stream
         pipe.finish()
@@ -30,64 +30,64 @@ class ChimePipelineRunner:
     The chain can be anything from RFI removal alone to a whole search. The class only knows its geometry (see
     :class:`PipelineTransform`), and that it may contain an :class:`RfiMaskExtractor`.
 
-    **Blocks.** The chunks are decoded into GPU blocks of intensity and RFI mask. Block k is the
-    ``chunks_per_block = nt_unpadded // nt`` chunks starting at chunk ``k * chunks_per_block`` (its unpadded part),
-    followed by the ``chunks_postpadding = nt_postpadding // nt`` chunks after them (its postpadding, which the
-    chain sees as context), where ``nt`` is the number of samples in a chunk. So consecutive blocks overlap by the
-    postpadding, and a block is launched once its last postpadding chunk has arrived. With postpadding, a stream's
-    last block is never launched: :meth:`finish` drops it, and any partial block, and :attr:`nchunks_dropped` says how
-    many chunks that were.
+    **Blocks.** The files are decoded into GPU blocks of intensity and RFI mask. Block k is the
+    ``files_per_chunk = nt_unpadded // nt_per_file`` files starting at file ``k * files_per_chunk`` (its unpadded part),
+    followed by the ``files_postpadding = nt_postpadding // nt_per_file`` files after them (its postpadding, which the
+    chain sees as context), where ``nt_per_file`` is the number of samples in a file. So consecutive blocks overlap by the
+    postpadding, and a block is launched once its last postpadding file has arrived. With postpadding, a stream's
+    last block is never launched: :meth:`finish` drops it, and any partial block, and :attr:`nfiles_dropped` says how
+    many files that were.
 
-    Chunks must arrive without gaps, and have the same parameters. The first chunk of every block must start at a whole
+    Files must arrive without gaps, and have the same parameters. The first file of every block must start at a whole
     sample (``fpga_begin`` a multiple of ``fpga_counts_per_sample``, as in every CHIME file). By default, it must also be
-    aligned the way the CHIME L1 server aligned its 4096-sample blocks: ``ichunk % chunks_per_block == 0``, with
-    ``ichunk = fpga_begin // (fpga_counts_per_sample * nt)``. All of this is checked.
+    aligned the way the CHIME L1 server aligned its 4096-sample blocks: ``ifile % files_per_chunk == 0``, with
+    ``ifile = fpga_begin // (fpga_counts_per_sample * nt_per_file)``. All of this is checked.
 
-    The RFI mask has one channel per coarse channel of the chunks (``nfreq_coarse``), which must be the chain's
+    The RFI mask has one channel per coarse channel of the files (``nfreq_coarse``), which must be the chain's
     ``nfreq_coarse``. A coarse channel is masked at a time sample if any of its fine channels is missing there
     (:class:`ChimeDequantizationKernel`).
 
     **The context.** A chain belongs to one :class:`PipelineContext`, which this class constructs, and keeps state from
-    block to block. So a second stream of chunks (another beam, or data after a gap) needs a new chain and a new
+    block to block. So a second stream of files (another beam, or data after a gap) needs a new chain and a new
     ChimePipelineRunner. Before each launch, the class sets ``ctx.beam_ids``, ``ctx.t0``, ``ctx.is_prelude`` and
     ``ctx.iblock``.
 
     **Prelude.** A stream can start with blocks that are only there to let slow transforms settle (see ``is_prelude`` in
-    :class:`PipelineContext`). Their chunks are put with ``put_chunk(chunk, prelude=True)``.
+    :class:`PipelineContext`). Their files are put with ``put_file(file, prelude=True)``.
 
     **RFI masks.** If the chain has an RfiMaskExtractor with the default ``array_name`` (``has_rfimask``), its mask
-    can be taken with :meth:`get_rfimask`, one chunk at a time, in the format of the masks in CHIME's data files. Then
-    ALL masks of a block must be taken: the ``put_chunk()`` call that would launch the next block waits until they are.
+    can be taken with :meth:`get_rfimask`, one file at a time, in the format of the masks in CHIME's data files. Then
+    ALL masks of a block must be taken: the ``put_file()`` call that would launch the next block waits until they are.
     There are two ways to do this:
 
-    - On the same thread, as soon as ``put_chunk()`` has returned True::
+    - On the same thread, as soon as ``put_file()`` has returned True::
 
-          if pipe.put_chunk(chunk):
-              masks = [pipe.get_rfimask() for _ in range(pipe.chunks_per_block)]
+          if pipe.put_file(file):
+              masks = [pipe.get_rfimask() for _ in range(pipe.files_per_chunk)]
 
-      Any later is too late: the ``put_chunk()`` that launches the next block would wait forever.
+      Any later is too late: the ``put_file()`` that launches the next block would wait forever.
     - On a second thread, which calls ``get_rfimask()`` until it returns None. This is the only method (besides
       :meth:`stop`) that a second thread may call, and ``ctx`` is for the first thread only.
 
-    Without an extractor, there is nothing to take, and ``put_chunk()`` doesn't wait.
+    Without an extractor, there is nothing to take, and ``put_file()`` doesn't wait.
 
     **CUDA streams.** Everything is queued on ``stream``: the constructor's argument, or by default the cupy stream
     that is current when the class is built. The results of a block (``intensity``, ``rfi_mask``, and the chain's globals) are valid
-    on that stream, after the ``put_chunk()`` call that launched it, and until the next call of ``put_chunk()``. So the
+    on that stream, after the ``put_file()`` call that launched it, and until the next call of ``put_file()``. So the
     simple way to be correct is to construct the class, and to run everything that reads its arrays, inside one
     ``with stream:`` (or no ``with`` at all, i.e. on the default stream). The class's next writes are then queued behind
     that work. Work on any other stream is not ordered with respect to the class's. (cupy's current stream is per
-    thread.) In detail, ``intensity`` and ``rfi_mask`` are overwritten by the next ``put_chunk()`` call, which starts to
+    thread.) In detail, ``intensity`` and ``rfi_mask`` are overwritten by the next ``put_file()`` call, which starts to
     assemble the next block in the same arrays, and the globals by the call that launches the next block.
 
-    **Errors** latch: after an exception in :meth:`put_chunk` or :meth:`get_rfimask`, every later call reports the same
+    **Errors** latch: after an exception in :meth:`put_file` or :meth:`get_rfimask`, every later call reports the same
     error. :meth:`stop` wakes a thread that is blocked in either. Used as a context manager, the class calls ``stop()`` at the
     end.
 
     **Memory.** On the GPU: one (1, nfreq, nt_padded) block of intensity and its RFI mask, the chain's context, and the raw
-    arrays of one chunk and of the postpadding's chunks (about 17 MB each for CHIME). In pinned host memory: one block's
-    extracted RFI mask. The caller may drop a chunk as soon as ``put_chunk()`` returns. Chunks in pinned
-    memory make the copies to the GPU faster: ``AssembledChunkReader(paths, allocator=SlabAllocator('af_rhost'))``.
+    arrays of one file and of the postpadding's files (about 17 MB each for CHIME). In pinned host memory: one block's
+    extracted RFI mask. The caller may drop a file as soon as ``put_file()`` returns. Files in pinned
+    memory make the copies to the GPU faster: ``MsgpackReader(paths, allocator=SlabAllocator('af_rhost'))``.
 
     Attributes (read-only):
 
@@ -102,15 +102,15 @@ class ChimePipelineRunner:
     - ``intensity`` -- (1, nfreq, nt_padded) float32 cupy array, and ``rfi_mask`` -- (1,
       nfreq_coarse, nt_padded//32) uint32 cupy array: the current block (the last one launched), as the chain has left it,
       postpadding included.
-    - ``beam_id`` (int) -- the beam id of every chunk; None until the first chunk.
+    - ``beam_id`` (int) -- the beam id of every file; None until the first file.
     - ``block_t0`` (int) -- the absolute index of the current block's first sample (the first
-      of its unpadded part), ``fpga_begin / fpga_counts_per_sample`` of its first chunk. None
+      of its unpadded part), ``fpga_begin / fpga_counts_per_sample`` of its first file. None
       until the first block is launched.
-    - ``nt``, ``chunks_per_block``, ``chunks_postpadding`` -- samples per chunk, chunks per
-      block (its unpadded part) and chunks of postpadding; None until the first chunk, which
-      fixes them (and the chunk parameters every later one must match).
-    - ``nchunks_put``, ``nchunks_got``, ``nblocks_launched``, ``is_stopped``.
-    - ``nchunks_dropped`` -- the chunks put that are not in the unpadded part of any launched block: 0 until
+    - ``nt_per_file``, ``files_per_chunk``, ``files_postpadding`` -- samples per file, files per
+      block (its unpadded part) and files of postpadding; None until the first file, which
+      fixes them (and the parameters every later file must match).
+    - ``nfiles_put``, ``nfiles_got``, ``nblocks_launched``, ``is_stopped``.
+    - ``nfiles_dropped`` -- the files put that are not in the unpadded part of any launched block: 0 until
       :meth:`finish` is called.
     """
 
@@ -122,11 +122,11 @@ class ChimePipelineRunner:
         chain : PipelineTransform
             Newly constructed: a :class:`Pipeline` (or any transform), for one beam. Its
             ``nt_unpadded`` is the block length and its ``nt_postpadding`` the postpadding, both
-            multiples of the chunk length (checked at the first chunk), with ``nt_postpadding <=
+            multiples of the length of a file (checked at the first file), with ``nt_postpadding <=
             nt_unpadded``.
         plan : DedispersionPlan
             Initializes the chain, see :class:`PipelineContext`. For one beam. The channels in its config must be the
-            chunks', ``nfreq`` and ``nfreq_coarse``.
+            files', ``nfreq`` and ``nfreq_coarse``.
         prescale : float
             Multiplies every intensity at decode time (:class:`ChimeDequantizationKernel`'s
             ``scale``), the way the CHIME L1 server's ``intensity_prescale`` did. No default:
@@ -137,7 +137,7 @@ class ChimePipelineRunner:
             on the device ``cuda_device_id``. None means the stream that is current on that
             device when the class is built (the default stream, outside any ``with``).
         check_alignment : bool, optional
-            Require the first chunk of every block to have ``ichunk % chunks_per_block == 0``
+            Require the first file of every block to have ``ifile % files_per_chunk == 0``
             (see the class docstring). On by default; turn off for data that was not
             produced by an L1 server with a matching ``nt_align``.
         cuda_device_id : int or None, optional
@@ -160,7 +160,7 @@ class ChimePipelineRunner:
             raise ValueError(f'ChimePipelineRunner: expected a dedispersion plan for one beam (this version'
                              f' drives one beam), got {plan.config.beams_per_batch}')
         # A longer postpadding would have three blocks or more in assembly at once, which the
-        # single block buffer (see put_chunk()) does not support.
+        # single block buffer (see put_file()) does not support.
         if chain.nt_postpadding > chain.nt_unpadded:
             raise ValueError(f'ChimePipelineRunner: expected a chain with nt_postpadding <= nt_unpadded, got'
                              f' nt_unpadded={chain.nt_unpadded}, nt_postpadding={chain.nt_postpadding}')
@@ -183,23 +183,23 @@ class ChimePipelineRunner:
         self.prescale = prescale
         self.check_alignment = bool(check_alignment)
 
-        # Fixed by the first chunk (see _initialize()).
-        self.nt = None
-        self.chunks_per_block = None
-        self.chunks_postpadding = None
-        self._first = None             # the parameters every later chunk must match
-        self._next_fpga_begin = None   # where the next chunk must start
+        # Fixed by the first file (see _initialize()).
+        self.nt_per_file = None
+        self.files_per_chunk = None
+        self.files_postpadding = None
+        self._first = None             # the parameters every later file must match
+        self._next_fpga_begin = None   # where the next file must start
         self._dqk = None
         self._g_scales = self._g_offsets = self._g_data = None
         self.beam_id = None
 
         # Producer side only. The absolute time of each block's first sample, and whether it is a prelude
-        # block, recorded at its first chunk and taken when the block is launched: with postpadding, the
-        # next block's first chunk has been put by then, so two blocks are in assembly at once.
+        # block, recorded at its first file and taken when the block is launched: with postpadding, the
+        # next block's first file has been put by then, so two blocks are in assembly at once.
         self._t0_by_block = {}
         self._prelude_by_block = {}
-        # Also producer side only: the prelude flag of the last chunk put, the data blocks (not prelude)
-        # launched so far, and whether the previous put_chunk() launched a block whose postpadding must be
+        # Also producer side only: the prelude flag of the last file put, the data blocks (not prelude)
+        # launched so far, and whether the previous put_file() launched a block whose postpadding must be
         # decoded again.
         self._last_prelude = True
         self._ndata_blocks = 0
@@ -211,9 +211,9 @@ class ChimePipelineRunner:
 
         # The producer/consumer handshake. Everything below the condition is protected by it.
         # Waiters and predicates:
-        #   put_chunk(), before launching block k:  no extractor, or _blocks_consumed >= k, or stopped
-        #   get_rfimask(), for chunk i:  blocks launched * chunks_per_block > i, or (finished and
-        #     no block holding chunk i will be launched), or stopped
+        #   put_file(), before launching block k:  no extractor, or _blocks_consumed >= k, or stopped
+        #   get_rfimask(), for file i:  blocks launched * files_per_chunk > i, or (finished and
+        #     no block holding file i will be launched), or stopped
         # Signaled with notify_all on every change, since the two predicates differ.
         self._cond = threading.Condition()
         self._nput = 0
@@ -270,110 +270,110 @@ class ChimePipelineRunner:
 
     # ---------------------------------------------------------------------------------
     #
-    # Chunk validation
+    # File validation
 
     @staticmethod
-    def _ichunk(chunk):
-        return chunk.fpga_begin // (chunk.fpga_counts_per_sample * chunk.nt)
+    def _ifile(file):
+        return file.fpga_begin // (file.fpga_counts_per_sample * file.nt)
 
-    def _initialize(self, chunk):
-        """Fix the chunk geometry from the first chunk, and allocate what depends on it."""
+    def _initialize(self, file):
+        """Fix the geometry of a file from the first one, and allocate what depends on it."""
         import cupy as cp
 
         who = 'ChimePipelineRunner'
-        if chunk.nfreq != self.nfreq:
-            raise ValueError(f'{who}: the chunk has {chunk.nfreq} channels, the chain {self.nfreq}')
-        if chunk.nfreq_coarse != self.nfreq_coarse:
-            raise ValueError(f'{who}: the chunk has {chunk.nfreq_coarse} coarse channels, but the chain\'s'
+        if file.nfreq != self.nfreq:
+            raise ValueError(f'{who}: the file has {file.nfreq} channels, the chain {self.nfreq}')
+        if file.nfreq_coarse != self.nfreq_coarse:
+            raise ValueError(f'{who}: the file has {file.nfreq_coarse} coarse channels, but the chain\'s'
                              f' RFI mask has nfreq_coarse={self.nfreq_coarse}; the decode makes one mask channel'
                              f' per coarse channel. (In a dedispersion file, the number of coarse channels is zone_nfreq_coarse)')
         for (name, n) in (('nt_unpadded', self.nt_unpadded), ('nt_postpadding', self.nt_postpadding)):
-            if n % chunk.nt != 0:
-                raise ValueError(f'{who}: the chain\'s {name} ({n}) is not a multiple of the chunk length'
-                                 f' ({chunk.nt})')
+            if n % file.nt != 0:
+                raise ValueError(f'{who}: the chain\'s {name} ({n}) is not a multiple of the length of a file'
+                                 f' ({file.nt})')
 
-        nt = chunk.nt
-        cpb = self.nt_unpadded // nt
+        nt = file.nt
+        fpch = self.nt_unpadded // nt
         p = self.nt_postpadding // nt
 
         # The kernel's constructor checks nt_per_packet == 16, that nt is a multiple of 32, and the
         # coarse geometry.
-        self._dqk = ChimeDequantizationKernel(self.nfreq, nt, chunk.nfreq_coarse, chunk.nt_coarse)
+        self._dqk = ChimeDequantizationKernel(self.nfreq, nt, file.nfreq_coarse, file.nt_coarse)
 
-        # The chunks' raw arrays on the GPU, in p+1 slots: slot q < p holds the q-th postpadding
-        # chunk of the block in assembly, which is decoded again into the next block (see
-        # put_chunk()); slot p holds any other chunk, for its one decode.
+        # The files' raw arrays on the GPU, in p+1 slots: slot q < p holds the q-th postpadding
+        # file of the block in assembly, which is decoded again into the next block (see
+        # put_file()); slot p holds any other file, for its one decode.
         with cp.cuda.Device(self.cuda_device_id):
-            self._g_scales = cp.empty((p + 1, chunk.nfreq_coarse, chunk.nt_coarse), dtype=cp.float32)
-            self._g_offsets = cp.empty((p + 1, chunk.nfreq_coarse, chunk.nt_coarse), dtype=cp.float32)
+            self._g_scales = cp.empty((p + 1, file.nfreq_coarse, file.nt_coarse), dtype=cp.float32)
+            self._g_offsets = cp.empty((p + 1, file.nfreq_coarse, file.nt_coarse), dtype=cp.float32)
             self._g_data = cp.empty((p + 1, self.nfreq, nt), dtype=cp.uint8)
 
-        self.nt = nt
-        self.chunks_per_block = cpb
-        self.chunks_postpadding = p
-        self.beam_id = chunk.beam_id
-        self._first = dict(beam_id=chunk.beam_id, nupfreq=chunk.nupfreq, nt_per_packet=chunk.nt_per_packet,
-                           fpga_counts_per_sample=chunk.fpga_counts_per_sample, nt=chunk.nt,
-                           nfreq_coarse=chunk.nfreq_coarse, binning=chunk.binning)
+        self.nt_per_file = nt
+        self.files_per_chunk = fpch
+        self.files_postpadding = p
+        self.beam_id = file.beam_id
+        self._first = dict(beam_id=file.beam_id, nupfreq=file.nupfreq, nt_per_packet=file.nt_per_packet,
+                           fpga_counts_per_sample=file.fpga_counts_per_sample, nt=file.nt,
+                           nfreq_coarse=file.nfreq_coarse, binning=file.binning)
 
-    def _validate(self, chunk, i, prelude):
-        """Checks a chunk (the i-th of the stream) against the ones before it.
+    def _validate(self, file, i, prelude):
+        """Checks a file (the i-th of the stream) against the ones before it.
 
-        The checks: the arrays are present, the parameters match the first chunk's, it starts where the
+        The checks: the arrays are present, the parameters match the first file's, it starts where the
         previous one ended, and (at a block start) it starts at a whole sample and is aligned. The
         flag 'prelude' only changes at a block start, and only from True to False. At a block start,
         also records the block's absolute time and its flag."""
 
-        who = 'ChimePipelineRunner.put_chunk()'
-        if chunk.metadata_only:
-            raise ValueError(f'{who}: {chunk.filename!r} was read with metadata_only=True and has no arrays')
-        if chunk.binning != 1:
-            raise ValueError(f'{who}: {chunk.filename!r} has binning={chunk.binning}; only'
-                             f' undownsampled chunks (binning 1) can be run through the chain')
+        who = 'ChimePipelineRunner.put_file()'
+        if file.metadata_only:
+            raise ValueError(f'{who}: {file.filename!r} was read with metadata_only=True and has no arrays')
+        if file.binning != 1:
+            raise ValueError(f'{who}: {file.filename!r} has binning={file.binning}; only'
+                             f' undownsampled files (binning 1) can be run through the chain')
 
         if self._first is None:
-            self._initialize(chunk)
+            self._initialize(file)
         else:
             for (key, want) in self._first.items():
-                got = getattr(chunk, key)
+                got = getattr(file, key)
                 if got != want:
-                    raise ValueError(f'{who}: {chunk.filename!r} has {key}={got}, but the first chunk'
-                                     f' had {key}={want}; every chunk must come from the same'
+                    raise ValueError(f'{who}: {file.filename!r} has {key}={got}, but the first file'
+                                     f' had {key}={want}; every file must come from the same'
                                      f' beam with the same parameters')
 
-        if (self._next_fpga_begin is not None) and (chunk.fpga_begin != self._next_fpga_begin):
-            gap = (int(chunk.fpga_begin) - int(self._next_fpga_begin)) / float(chunk.fpga_counts_per_sample * chunk.nt)
-            raise ValueError(f'{who}: {chunk.filename!r} starts at fpga_begin={chunk.fpga_begin}, but the'
-                             f' previous chunk ended at {self._next_fpga_begin} (a gap of {gap:g}'
-                             f' chunks); chunks must be consecutive')
+        if (self._next_fpga_begin is not None) and (file.fpga_begin != self._next_fpga_begin):
+            gap = (int(file.fpga_begin) - int(self._next_fpga_begin)) / float(file.fpga_counts_per_sample * file.nt)
+            raise ValueError(f'{who}: {file.filename!r} starts at fpga_begin={file.fpga_begin}, but the'
+                             f' previous file ended at {self._next_fpga_begin} (a gap of {gap:g}'
+                             f' files); files must be consecutive')
 
-        (k, j) = divmod(i, self.chunks_per_block)
+        (k, j) = divmod(i, self.files_per_chunk)
         if (j != 0) and (prelude != self._last_prelude):
-            raise ValueError(f'{who}: {chunk.filename!r} has prelude={prelude}, but the chunk before it, in the same'
+            raise ValueError(f'{who}: {file.filename!r} has prelude={prelude}, but the file before it, in the same'
                              f' block, had prelude={self._last_prelude}')
         if prelude and not self._last_prelude:
-            raise ValueError(f'{who}: {chunk.filename!r} has prelude=True, but it follows data that are not prelude')
+            raise ValueError(f'{who}: {file.filename!r} has prelude=True, but it follows data that are not prelude')
         self._last_prelude = prelude
 
         if self.check_alignment and (j == 0):
-            ichunk = self._ichunk(chunk)
-            if ichunk % self.chunks_per_block != 0:
-                raise ValueError(f'{who}: {chunk.filename!r} (ichunk={ichunk}) starts a block, but'
-                                 f' ichunk % chunks_per_block = {ichunk % self.chunks_per_block} != 0:'
-                                 f' the L1 server aligned its blocks to ichunk % {self.chunks_per_block}'
+            ifile = self._ifile(file)
+            if ifile % self.files_per_chunk != 0:
+                raise ValueError(f'{who}: {file.filename!r} (ifile={ifile}) starts a block, but'
+                                 f' ifile % files_per_chunk = {ifile % self.files_per_chunk} != 0:'
+                                 f' the L1 server aligned its blocks to ifile % {self.files_per_chunk}'
                                  f' == 0, so the masks would not correspond. Start the stream at an'
-                                 f' aligned chunk, or pass check_alignment=False')
+                                 f' aligned file, or pass check_alignment=False')
 
         if j == 0:
             # The chain is launched with the block's absolute sample index t0, which must be
             # exact: a transform may depend on it (BonsaiMaskFiller's random numbers are a
             # function of it, and it checks that t0 is a multiple of 128 itself).
-            fpc = chunk.fpga_counts_per_sample
-            if chunk.fpga_begin % fpc != 0:
-                raise ValueError(f'{who}: {chunk.filename!r} starts a block at fpga_begin={chunk.fpga_begin},'
+            fpc = file.fpga_counts_per_sample
+            if file.fpga_begin % fpc != 0:
+                raise ValueError(f'{who}: {file.filename!r} starts a block at fpga_begin={file.fpga_begin},'
                                  f' which is not a multiple of fpga_counts_per_sample={fpc}, so the'
                                  f' block has no absolute sample index t0 for the chain')
-            self._t0_by_block[k] = int(chunk.fpga_begin // fpc)
+            self._t0_by_block[k] = int(file.fpga_begin // fpc)
             self._prelude_by_block[k] = prelude
 
     # ---------------------------------------------------------------------------------
@@ -391,7 +391,7 @@ class ChimePipelineRunner:
     def stop(self, e=None):
         """Put the instance in the stopped state, and wake any blocked thread.
 
-        A thread blocked in :meth:`put_chunk` or :meth:`get_rfimask` then raises. With ``e``, an
+        A thread blocked in :meth:`put_file` or :meth:`get_rfimask` then raises. With ``e``, an
         exception, that is what later calls report; without, they report a plain stop."""
         with self._cond:
             if (e is not None) and (self._error is None):
@@ -405,12 +405,12 @@ class ChimePipelineRunner:
             return self._stopped
 
     @property
-    def nchunks_put(self):
+    def nfiles_put(self):
         with self._cond:
             return self._nput
 
     @property
-    def nchunks_got(self):
+    def nfiles_got(self):
         with self._cond:
             return self._ngot
 
@@ -420,7 +420,7 @@ class ChimePipelineRunner:
             return self._blocks_launched
 
     @property
-    def nchunks_dropped(self):
+    def nfiles_dropped(self):
         with self._cond:
             return self._ndropped
 
@@ -436,33 +436,33 @@ class ChimePipelineRunner:
     # The two entry points
 
     def _decode(self, slot, pos):
-        """Decode the raw arrays in 'slot' into the block's chunk window 'pos'.
+        """Decode the raw arrays in 'slot' into the block, as its file number 'pos'.
 
         Writes the intensity and the mask, on the class's stream."""
-        (t0, t1) = (pos * self.nt, (pos + 1) * self.nt)
+        (t0, t1) = (pos * self.nt_per_file, (pos + 1) * self.nt_per_file)
         self._dqk.launch(self.intensity[0, :, t0:t1], self.rfi_mask[0, :, t0//32:t1//32],
                          self._g_scales[slot], self._g_offsets[slot], self._g_data[slot],
                          scale=self.prescale, stream=self.stream)
 
-    def put_chunk(self, chunk, prelude=False):
-        """Feed the next chunk (producer side).
+    def put_file(self, file, prelude=False):
+        """Feed the next file (producer side).
 
-        Copies the chunk's arrays to the GPU and decodes them into the block in assembly; the
+        Copies the file's arrays to the GPU and decodes them into the block in assembly; the
         call that completes a block's postpadding (its unpadded part when there is none) also
         launches the chain -- if the chain has an extractor, after waiting until every mask of the
-        previous block was taken. Returns once the chunk's arrays are no longer needed (the copies to the
-        GPU are complete), so the caller may drop the chunk. Work queued on ``stream`` before
+        previous block was taken. Returns once the file's arrays are no longer needed (the copies to the
+        GPU are complete), so the caller may drop the file. Work queued on ``stream`` before
         is waited for too, since the copies are queued behind it.
 
         Parameters
         ----------
-        chunk : AssembledChunk
-            Fully read (not ``metadata_only``), with the same parameters as the first chunk,
+        file : MsgpackFile
+            Fully read (not ``metadata_only``), with the same parameters as the first file,
             starting where the previous one ended.
         prelude : bool, optional
-            Whether the block whose UNPADDED part holds the chunk is a prelude block (see the
-            class docstring). It must be the same for all chunks of a block, and prelude blocks can only come
-            first. (With postpadding, the last prelude block is launched by the first chunks after the prelude,
+            Whether the block whose UNPADDED part holds the file is a prelude block (see the
+            class docstring). It must be the same for all files of a block, and prelude blocks can only come
+            first. (With postpadding, the last prelude block is launched by the first files after the prelude,
             and is still a prelude block.)
 
         Returns
@@ -474,7 +474,7 @@ class ChimePipelineRunner:
         Raises
         ------
         ValueError
-            If the chunk fails the checks in the class docstring, or ``prelude`` breaks the rules above.
+            If the file fails the checks in the class docstring, or ``prelude`` breaks the rules above.
         RuntimeError
             If the instance is stopped, or a previous call raised.
         """
@@ -482,54 +482,54 @@ class ChimePipelineRunner:
 
         prelude = bool(prelude)
         with self._cond:
-            self._raise_if_unusable('put_chunk')
+            self._raise_if_unusable('put_file')
             if self._finished:
-                raise RuntimeError('ChimePipelineRunner.put_chunk(): called after finish()')
+                raise RuntimeError('ChimePipelineRunner.put_file(): called after finish()')
             i = self._nput
 
         try:
             with cp.cuda.Device(self.cuda_device_id):
-                # _validate() also initializes from the first chunk, which fixes the chunk counts.
-                self._validate(chunk, i, prelude)
-                (cpb, p) = (self.chunks_per_block, self.chunks_postpadding)
+                # _validate() also initializes from the first file, which fixes the numbers of files per block.
+                self._validate(file, i, prelude)
+                (fpch, p) = (self.files_per_chunk, self.files_postpadding)
                 s = self.stream
 
-                # The block in assembly is the oldest one not yet launched, b: its chunks are
-                # cpb*b ... cpb*b + cpb + p - 1, the last p being its postpadding. This chunk goes
-                # to position 'pos' of it. Since p <= cpb, the chunk belongs to block b only, or
-                # (pos >= cpb) to block b's postpadding and to block b+1's unpadded part.
-                b = max(0, (i - p) // cpb)
-                pos = i - cpb * b
+                # The block in assembly is the oldest one not yet launched, b: its files are
+                # fpch*b ... fpch*b + fpch + p - 1, the last p being its postpadding. This file goes
+                # to position 'pos' of it. Since p <= fpch, the file belongs to block b only, or
+                # (pos >= fpch) to block b's postpadding and to block b+1's unpadded part.
+                b = max(0, (i - p) // fpch)
+                pos = i - fpch * b
 
                 if self._redecode:
-                    # The previous call launched block b-1, whose postpadding chunks are block
-                    # b's first p chunks. The chain modified them in place, so they are decoded
+                    # The previous call launched block b-1, whose postpadding files are block
+                    # b's first p files. The chain modified them in place, so they are decoded
                     # again, from their raw arrays, now rather than in that call: the caller can read
                     # block b-1's 'intensity' and 'rfi_mask' until this call.
                     for q in range(p):
                         self._decode(q, q)
                     self._redecode = False
 
-                # A postpadding chunk's raw arrays stay in a slot of their own until the next
+                # A postpadding file's raw arrays stay in a slot of their own until the next
                 # block is assembled. Every write below is queued on 's', behind the decodes
                 # (and the chain) that read the slot before.
-                slot = (pos - cpb) if (pos >= cpb) else p
-                self._g_scales[slot].set(np.asarray(chunk.scales), stream=s)
-                self._g_offsets[slot].set(np.asarray(chunk.offsets), stream=s)
-                self._g_data[slot].set(np.asarray(chunk.data), stream=s)
+                slot = (pos - fpch) if (pos >= fpch) else p
+                self._g_scales[slot].set(np.asarray(file.scales), stream=s)
+                self._g_offsets[slot].set(np.asarray(file.offsets), stream=s)
+                self._g_data[slot].set(np.asarray(file.data), stream=s)
                 self._decode(slot, pos)
                 self._h2d_event.record(s)
 
-                launched = (pos == cpb + p - 1)
+                launched = (pos == fpch + p - 1)
                 if launched:
                     # The chain is about to overwrite the extractor's array: wait until the
                     # consumer has taken every mask of the previous block.
                     with self._cond:
                         while self.has_rfimask and (self._blocks_consumed < b):
-                            self._raise_if_unusable('put_chunk')
+                            self._raise_if_unusable('put_file')
                             self._cond.wait()
                     # Block b's own t0 and flag, taken BEFORE the launch: with postpadding, block b+1's first
-                    # chunk has been put by now, and 'block_t0' still holds block b-1's.
+                    # file has been put by now, and 'block_t0' still holds block b-1's.
                     t0 = self._t0_by_block.pop(b)
                     is_prelude = self._prelude_by_block.pop(b)
                     self.ctx.beam_ids = [self.beam_id]
@@ -545,7 +545,7 @@ class ChimePipelineRunner:
                         self._blocks_launched += 1
                         self._cond.notify_all()
 
-                self._next_fpga_begin = chunk.fpga_end
+                self._next_fpga_begin = file.fpga_end
                 with self._cond:
                     self._nput += 1
                     self._cond.notify_all()
@@ -560,15 +560,15 @@ class ChimePipelineRunner:
             raise
 
     def get_rfimask(self, out=None):
-        """Take the next chunk's mask (consumer side).
+        """Take the next file's mask (consumer side).
 
-        Blocks until the chain has run on the block containing the next chunk. For the first chunk of a
+        Blocks until the chain has run on the block containing the next file. For the first file of a
         block, the mask of the whole block is then copied from the GPU.
 
         Parameters
         ----------
         out : numpy.ndarray or None, optional
-            A uint8, C-contiguous array of shape ``(nfreq_coarse, nt // 8)`` to write into;
+            A uint8, C-contiguous array of shape ``(nfreq_coarse, nt_per_file // 8)`` to write into;
             None allocates a pinned one (``cupyx.empty_pinned``).
 
         Returns
@@ -576,7 +576,7 @@ class ChimePipelineRunner:
         numpy.ndarray or None
             The mask, bit-packed LSB-first with a SET bit meaning GOOD data (the layout of a
             data file's ``rfi_mask``): ``out``, or the new array. None once :meth:`finish` has
-            been called and every mask of the launched blocks has been taken (the chunks it
+            been called and every mask of the launched blocks has been taken (the files it
             dropped have none).
 
         Raises
@@ -595,17 +595,17 @@ class ChimePipelineRunner:
             i = self._ngot
             while True:
                 self._raise_if_unusable('get_rfimask')
-                cpb = self.chunks_per_block
-                nready = self._blocks_launched * (cpb or 0)
+                fpch = self.files_per_chunk
+                nready = self._blocks_launched * (fpch or 0)
                 if nready > i:
                     break
                 if self._finished:
                     return None
                 self._cond.wait()
-            (k, j) = divmod(i, cpb)
+            (k, j) = divmod(i, fpch)
 
         try:
-            shape = (self.nfreq_coarse, self.nt // 8)
+            shape = (self.nfreq_coarse, self.nt_per_file // 8)
             if out is None:
                 out = self._empty_pinned(shape, dtype=np.uint8)
             elif (not isinstance(out, np.ndarray)) or (out.dtype != np.uint8) \
@@ -619,13 +619,13 @@ class ChimePipelineRunner:
                     self._event.synchronize()          # the chain that wrote the extractor's array is done
                     self._g_mask[0].get(out=self._h_mask)       # one contiguous array, synchronous copy
 
-            # A chunk's mask is a range of columns of the block's mask, seen as bytes.
-            nb = self.nt // 8
+            # A file's mask is a range of columns of the block's mask, seen as bytes.
+            nb = self.nt_per_file // 8
             out[...] = self._h_mask.view(np.uint8)[:, j*nb:(j+1)*nb]
 
             with self._cond:
                 self._ngot += 1
-                if j == cpb - 1:
+                if j == fpch - 1:
                     self._blocks_consumed += 1
                 self._cond.notify_all()
             return out
@@ -636,17 +636,17 @@ class ChimePipelineRunner:
     def finish(self):
         """Declare the end of the stream (producer side).
 
-        The chunks put that are not in a launched block -- the last block's, whose postpadding
+        The files put that are not in a launched block -- the last block's, whose postpadding
         never came, and those of a partial block -- are dropped, and counted in
-        :attr:`nchunks_dropped`. :meth:`get_rfimask` returns None once every mask of the launched
+        :attr:`nfiles_dropped`. :meth:`get_rfimask` returns None once every mask of the launched
         blocks has been taken."""
         with self._cond:
             self._raise_if_unusable('finish')
-            self._ndropped = self._nput - self._blocks_launched * (self.chunks_per_block or 0)
+            self._ndropped = self._nput - self._blocks_launched * (self.files_per_chunk or 0)
             self._finished = True
             self._cond.notify_all()
 
     def __repr__(self):
         return (f'ChimePipelineRunner(nfreq={self.nfreq}, nt_unpadded={self.nt_unpadded},'
-                f' nt_postpadding={self.nt_postpadding}, nt={self.nt}, prescale={self.prescale:g},'
-                f' put={self.nchunks_put}, got={self.nchunks_got})')
+                f' nt_postpadding={self.nt_postpadding}, nt_per_file={self.nt_per_file}, prescale={self.prescale:g},'
+                f' put={self.nfiles_put}, got={self.nfiles_got})')

@@ -15,9 +15,10 @@ code (rebuilt for this machine by misc/chimefrb/build_oldpipe.sh), on the raw da
 compares the mask it gets with the saved one.  It prints the percentage of mask samples in
 each of the four (saved, new) x (masked, unmasked) combinations.
 
-The L1 server ran the chain in 4096-sample chunks aligned to ichunk % 4 == 0, so the
-files are used in groups of four with that alignment: files at either end that do not
-complete a group are dropped (and named), and the file sequence must have no gaps.
+The L1 server ran the chain in 4096-sample chunks aligned to ifile % 4 == 0, where ifile is
+the number in the filename, so the files are used in groups of four with that alignment:
+files at either end that do not complete a group are dropped (and named), and the file
+sequence must have no gaps.
 
 Needs the old pipeline built (misc/chimefrb/build_oldpipe.sh).  The work happens under the
 old pipeline's python 2.7; invoked from python 3, the script re-executes itself there and
@@ -193,7 +194,7 @@ class mask_comparator(_transform_base):
             raise RuntimeError('mask_comparator: pos=%d is not a multiple of %d' % (pos, NT))
         i = pos // NT
         if i >= len(self.names):
-            raise RuntimeError('mask_comparator: the chain produced more chunks than there are saved files (%d)' % len(self.names))
+            raise RuntimeError('mask_comparator: the chain produced more masks than there are saved files (%d)' % len(self.names))
 
         saved = unpack_mask(self.saved_masks[i])
         new = (weights > 0.0)
@@ -237,7 +238,7 @@ def unpack_mask(packed):
 
 
 def list_files(acqdir):
-    """Sorted (name, ichunk) pairs for the chunk_NNNNNNNN.msg files in acqdir; dies if any ichunk is skipped."""
+    """Sorted (name, ifile) pairs for the chunk_NNNNNNNN.msg files in acqdir; dies if any ifile is skipped."""
 
     if not os.path.isdir(acqdir):
         die('%s is not a directory' % acqdir)
@@ -252,7 +253,7 @@ def list_files(acqdir):
 
     for (n0, i0), (n1, i1) in zip(pairs[:-1], pairs[1:]):
         if i1 != i0 + 1:
-            die('files are not consecutive: %s is followed by %s (%d chunks missing)' % (n0, n1, i1 - i0 - 1))
+            die('files are not consecutive: %s is followed by %s (%d files missing)' % (n0, n1, i1 - i0 - 1))
 
     return pairs
 
@@ -260,8 +261,8 @@ def list_files(acqdir):
 def trim_to_rfi_chunks(pairs, nfiles):
     """Drops the files at either end that do not belong to a complete 4096-sample RFI chunk.
 
-    The L1 server aligned its 4096-sample RFI chunks to ichunk % 4 == 0, so the offline stream
-    must start on such a file and end on one with ichunk % 4 == 3; otherwise the chain's
+    The L1 server aligned its 4096-sample RFI chunks to ifile % 4 == 0, so the offline stream
+    must start on such a file and end on one with ifile % 4 == 3; otherwise the chain's
     4096-sample transforms would see different chunk boundaries than the real-time run did.
     """
 
@@ -269,7 +270,7 @@ def trim_to_rfi_chunks(pairs, nfiles):
     starts = [k for k, (_, i) in enumerate(pairs) if i % n == 0]
     ends = [k for k, (_, i) in enumerate(pairs) if i % n == n - 1]
     if not starts or not ends or ends[-1] < starts[0]:
-        die('no complete rfi chunk: need %d consecutive files, the first with ichunk %% %d == 0' % (n, n))
+        die('no complete rfi chunk: need %d consecutive files, the first with ifile %% %d == 0' % (n, n))
 
     k0, k1 = starts[0], ends[-1] + 1
     for where, dropped in (('start', pairs[:k0]), ('end', pairs[k1:])):
@@ -294,7 +295,7 @@ def read_saved_masks(acqdir, pairs, sub):
     header = None
     masks = []
 
-    for name, ichunk in pairs:
+    for name, ifile in pairs:
         path = os.path.join(acqdir, name)
         with open(path, 'rb') as f:
             arr = next(msgpack.Unpacker(f))
@@ -311,17 +312,17 @@ def read_saved_masks(acqdir, pairs, sub):
         nrfifreq_expected = sub['nfreq_out'] if sub['nfreq_out'] else nfreq // sub['Df']
 
         if arr[MSG_BINNING] != 1:
-            die('%s: binning=%d.  This chunk was time-downsampled by the L1 ring buffer, so its mask\n'
-                '       was combined from other chunks rather than computed by the RFI chain.' % (path, arr[MSG_BINNING]))
+            die('%s: binning=%d.  This file was time-downsampled by the L1 ring buffer, so its mask\n'
+                '       was combined from other files rather than computed by the RFI chain.' % (path, arr[MSG_BINNING]))
         if h['nrfifreq'] == 0 or not arr[MSG_HAS_RFI_MASK]:
             die('%s: no RFI mask saved (nrfifreq=%d, has_rfi_mask=%s).  The L1 server that wrote this\n'
                 '       acquisition was not saving masks (nrfifreq: 0 in its config).' % (path, h['nrfifreq'], arr[MSG_HAS_RFI_MASK]))
         if h['nrfifreq'] != nrfifreq_expected:
             die("%s: the saved mask has %d channels, but the chain's sub-pipeline runs at %d channels"
                 % (path, h['nrfifreq'], nrfifreq_expected))
-        if arr[MSG_FPGA_BEGIN] != ichunk * NT * h['fpga_counts_per_sample']:
-            die('%s: fpga_begin=%d does not match the ichunk in the filename (expected %d)'
-                % (path, arr[MSG_FPGA_BEGIN], ichunk * NT * h['fpga_counts_per_sample']))
+        if arr[MSG_FPGA_BEGIN] != ifile * NT * h['fpga_counts_per_sample']:
+            die('%s: fpga_begin=%d does not match the ifile in the filename (expected %d)'
+                % (path, arr[MSG_FPGA_BEGIN], ifile * NT * h['fpga_counts_per_sample']))
         if header is None:
             header = h
         elif h != header:
@@ -489,7 +490,7 @@ def main():
     run_time = time.time() - t0
 
     if comparator.ncalls != len(names):
-        die('the chain produced %d chunks for %d files' % (comparator.ncalls, len(names)))
+        die('the chain produced %d masks for %d files' % (comparator.ncalls, len(names)))
 
     print_report(comparator, len(names), args.prescale, run_time)
     return 0 if not comparator.disagreements else 2

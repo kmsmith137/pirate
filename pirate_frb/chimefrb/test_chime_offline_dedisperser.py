@@ -3,30 +3,30 @@
 Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
 
 A random small config, a random chain (test_chime_pipeline_runner.random_chain(), with a random
-postpadding of p chunks, 0 half of the time) with a BonsaiMaskFiller with the drawn seed
+postpadding of p files, 0 half of the time) with a BonsaiMaskFiller with the drawn seed
 and a reweighting timescale (= its prelude timescale, except as below) of a few blocks, then BonsaiSnrmapWeights and
 ChimeDedisperser, make a pipeline (search_pipeline()). A
-few blocks of random chunks (test_chime_pipeline_runner.make_chunk_sequence()) go through
+few blocks of random files (test_chime_pipeline_runner.make_file_sequence()) go through
 ChimeOfflineDedisperser.run(), so that the prelude is sometimes the whole of the data and
 sometimes capped at twice the timescale. Half the draws have the prelude, and half start from
 zero without it. The run directory is then compared, BIT FOR BIT, with the same pieces run by
 hand, which share nothing with the driver but the kernels and the classes that the estimator consists of (tested
 on their own): the driver has a BonsaiSnrmapWeights in its chain, and by hand it is a ReferenceBonsaiSnrmapWeights. (A
-block has 1, 2 or 4 chunks, since ChimeDedisperser's output variance is exact only if the number of samples is a power
+block has 1, 2 or 4 files, since ChimeDedisperser's output variance is exact only if the number of samples is a power
 of 2.) A third of the draws have a testutils.ToySnrmapWeights instead of the BonsaiSnrmapWeights, and no output
 variance: random weights, and half of the time a random trigger mask. Then the run directory has no diagnostics of
 BonsaiSnrmapWeights, and ChimeRunReader must say so when it is asked for them. Another third have a testutils.ToyCautiousWeights,
 and the global normalized_mean_square_{i}: then there are files with it, with V and N_out, and with the sums over groups of
 channels, and a weight that is NaN must stop the run. The by-hand filler is BonsaiMaskFillingKernel launched directly (not the chain's
 BonsaiMaskFiller), built from the filler's own var_weight and w_clamp, so that the two sides
-share every number. By hand, the prelude and the data are ONE sequence of chunks, block g being
-the chunks cpb*g ... cpb*g + cpb + p - 1 of it, so that with postpadding the last prelude
-block's postpadding is the data's first chunks, and the last data block, which has no
+share every number. By hand, the prelude and the data are ONE sequence of files, block g being
+the files fpch*g ... fpch*g + fpch + p - 1 of it, so that with postpadding the last prelude
+block's postpadding is the data's first files, and the last data block, which has no
 postpadding, is not processed (N-1 of the N data blocks are):
 
   - the prelude: the files in reverse order, each decoded on the CPU (the intensity, and the
     RFI mask from the CPU's weights) and reversed in time with numpy (not
-    AssembledChunk.time_reversed()), through a second copy of the chain WITHOUT its filler (with
+    MsgpackFile.time_reversed()), through a second copy of the chain WITHOUT its filler (with
     one context, which the data blocks continue from too) and a BonsaiMaskFillingKernel on each
     block's unpadded part, with one state (which the data blocks then continue from);
     the masks compared with the saved masks reversed by numpy (the manifest's counts);
@@ -39,7 +39,7 @@ postpadding, is not processed (N-1 of the N data blocks are):
     does not save it, and in a fifth the chain has no extractor: the reader then gives None, and without an
     extractor the counts are None too). The trigger mask is equal in every block and tree in which
     m is positive everywhere; otherwise more rows can be masked by hand, but not fewer (see
-    test_bonsai_snrmap_weights.py). The chunks have stationary statistics, and
+    test_bonsai_snrmap_weights.py). The files have stationary statistics, and
     there are enough blocks, that the estimator's weights become nonzero within the run;
   - the counters of failed fits, with toy transforms (_test_fit_counters());
   - ChimeRunReader.live(), against the by-hand mask and weights in force; and the accessors
@@ -55,7 +55,7 @@ a filler, and of one without a dedisperser, which leave no run directory. The
 chain is freed at the end of the run. With postpadding, the run directory covers the N-1 processed blocks (files.txt, rfimask.npy, the
 manifest's nchunks), and the manifest records nt_postpadding and the last block's files, which
 ChimeRunReader reads back (and its label() names the postpadding). The metadata of snrmap.asdf
-(SnrMapFile, md5s verified) against the chunks and the config. And ChimeRunReader reads the directory back, the trigger mask applied to
+(SnrMapFile, md5s verified) against the files and the config. And ChimeRunReader reads the directory back, the trigger mask applied to
 coarse_snr and global_max() by default, and refuses it when snrmap.asdf or another file that
 every run has is missing, or once a weights file has the wrong shape.
 
@@ -63,7 +63,7 @@ MEASURED, by mutating the code: the iterations out of 20 (seed 1, this test alon
 have a prelude (9 of more than one file), 14 have a BonsaiSnrmapWeights, and 10 of these have nonzero weights in force
 within the run.
 
-  - The prelude's files in forward order (each still reversed): 9. The prelude's chunks put without the prelude
+  - The prelude's files in forward order (each still reversed): 9. The prelude's files put without the prelude
     flag: 10.
   - BonsaiSnrmapWeights uses the output variances of the block before: 14.
   - BonsaiSnrmapWeights gives each block the weights of the block before: 10.
@@ -87,9 +87,9 @@ from .testutils import (ToyCautiousWeights, ToyGlobalSource, ToySnrmapWeights, d
 
 
 def random_search_config(rng):
-    """A small random DedispersionConfig for data in chunks, and the geometry of the chunks.
+    """A small random DedispersionConfig for data in files, and the geometry of the files.
 
-    Returns (config, nfreq_coarse, nupfreq, nt_coarse, cpb), with cpb chunks per block. Configs that
+    Returns (config, nfreq_coarse, nupfreq, nt_coarse, fpch), with fpch files per block. Configs that
     ChimeDedisperser or BonsaiSnrmapWeights reject (early triggers, or a tree too small for its
     default DM bins) are redrawn."""
 
@@ -105,7 +105,7 @@ def random_search_config(rng):
         nfreq = nfreq_coarse * nupfreq
         nt_coarse = 64 * int(rng.integers(1, 3))            # nt = 1024 or 2048
         nt = 16 * nt_coarse
-        cpb = int(rng.choice([1, 2, 4]))                    # not 3: see the module docstring
+        fpch = int(rng.choice([1, 2, 4]))                    # not 3: see the module docstring
 
         config = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=0,
                                                 force_float32=True, no_host_mega_ringbuf=True,
@@ -113,8 +113,8 @@ def random_search_config(rng):
         config.zone_nfreq = [nfreq]
         config.zone_nfreq_coarse = [nfreq_coarse]
         config.zone_freq_edges = [400.0, 800.0]
-        config.time_samples_per_chunk = cpb * nt
-        # The chunks' sample time (make_chunk_sequence()'s 384 FPGA counts per sample), as in
+        config.time_samples_per_chunk = fpch * nt
+        # The files' sample time (make_file_sequence()'s 384 FPGA counts per sample), as in
         # configs/chimefrb/: the run's snrmap file requires the config to agree with its timing.
         config.time_sample_ms = 384 * NANOSECONDS_PER_FPGA_COUNT / 1.0e6
         try:
@@ -122,27 +122,27 @@ def random_search_config(rng):
             plan = DedispersionPlan(config, input_freq_descending=True)
             if min(int(p.dd_rank) for p in plan.stage2_dd_kernel_params) < 3:
                 continue
-            params = make_params(cpb * nt, 0)
+            params = make_params(fpch * nt, 0)
             PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params)]), plan)
             # BonsaiSnrmapWeights' defaults (8 DM bins, nclip0 = 32).
             ad = ChimeTreeAdapter(config)
             ChimeTransferMatrix(config, nfreq_bins=1, nclip=ad.nclip)
         except (RuntimeError, ValueError):
             continue
-        return (config, nfreq_coarse, nupfreq, nt_coarse, cpb)
+        return (config, nfreq_coarse, nupfreq, nt_coarse, fpch)
 
     raise RuntimeError('test_chime_offline_dedisperser: no usable config in 200 draws')
 
 
 def _draw_case(rng):
-    """A random case: (config, chain, chunks, nblocks, prescale, seed).
+    """A random case: (config, chain, files, nblocks, prescale, seed).
 
     The config is a :func:`random_search_config`. The chain has no mask filler yet: :func:`with_filler`
     appends one, with the seed and a timescale the caller draws."""
 
-    from .test_chime_pipeline_runner import make_chunk_sequence, random_chain, random_postpadding_chunks
+    from .test_chime_pipeline_runner import make_file_sequence, random_chain, random_postpadding_files
 
-    (config, nfreq_coarse, nupfreq, nt_coarse, cpb) = random_search_config(rng)
+    (config, nfreq_coarse, nupfreq, nt_coarse, fpch) = random_search_config(rng)
     (nfreq, nt) = (nfreq_coarse * nupfreq, 16 * nt_coarse)
 
     # Enough blocks for some of the estimator's weights to become nonzero: a bin's first
@@ -150,16 +150,16 @@ def _draw_case(rng):
     # later.
     nblocks = int(rng.integers(8, 15))
     beam_id = int(rng.integers(0, 1 << 31))
-    ichunk0 = cpb * int(rng.integers(nblocks, 1000))      # the prelude's timestamps stay >= 0
-    chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id)
-    chain = random_chain(rng, nfreq, nfreq_coarse, cpb * nt, nt * random_postpadding_chunks(rng, cpb))
+    ifile0 = fpch * int(rng.integers(nblocks, 1000))      # the prelude's timestamps stay >= 0
+    files = make_file_sequence(rng, fpch * nblocks, nfreq_coarse, nupfreq, nt_coarse, ifile0, beam_id)
+    chain = random_chain(rng, nfreq, nfreq_coarse, fpch * nt, nt * random_postpadding_files(rng, fpch))
 
     # Stationary statistics, so that the record is stable enough for the estimator: each
-    # channel keeps one scale and offset in every chunk (make_chunk_sequence() draws them per
+    # channel keeps one scale and offset in every file (make_file_sequence() draws them per
     # coarse sample, which makes the variance jump by orders of magnitude).
     scale = rng.uniform(0.5, 2.0, size=(nfreq_coarse, 1)).astype(np.float32)
     offset = rng.uniform(-100.0, 100.0, size=(nfreq_coarse, 1)).astype(np.float32)
-    for c in chunks:
+    for c in files:
         live = (np.asarray(c.scales) != 0)
         c.scales = np.where(live, scale, 0).astype(np.float32)
         c.offsets = np.where(live, offset, 0).astype(np.float32)
@@ -168,13 +168,13 @@ def _draw_case(rng):
     # mask counts are always compared. Random bits: a mask compared without its reversal, or
     # reversed twice, gives a different count.
     nr = nfreq_coarse
-    for c in chunks:
+    for c in files:
         c.nrfifreq = nr
         c.rfi_mask = rng.integers(0, 256, size=(nr, nt // 8), dtype=np.uint8)
 
     prescale = float(rng.choice([1.0, 1.0e-4, rng.uniform(0.01, 100.0)]))
     seed = int(rng.integers(1, 1 << 62))
-    return (config, chain, chunks, nblocks, prescale, seed)
+    return (config, chain, files, nblocks, prescale, seed)
 
 
 def with_filler(chain, tau, seed):
@@ -266,7 +266,7 @@ def _run_and_check_freed(s, files, rundir):
     return m
 
 
-def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfreq_bins, toy):
+def _by_hand(cp, config, chain, filenames, nblocks, nprelude, fpch, prescale, nfreq_bins, toy):
     """The run done by hand (module docstring).
 
     It has a prelude of 'nprelude' blocks (0 for none), on data of 'nblocks' blocks, of which all but
@@ -275,16 +275,16 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     ToySnrmapWeights) if it is not None. Returns a dict of what the run directory should hold (with
     'toy': without BonsaiSnrmapWeights' diagnostics)."""
 
-    from . import AssembledChunk, BonsaiMaskFiller, BonsaiMaskFillingKernel, ReferenceBonsaiSnrmapWeights
+    from . import MsgpackFile, BonsaiMaskFiller, BonsaiMaskFillingKernel, ReferenceBonsaiSnrmapWeights
     from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
     from .ChimeVarianceRingbuf import variance_record
     from .test_chime_pipeline_runner import OracleChain, decode_block
 
-    chunks = [AssembledChunk.from_msgpack(fn) for fn in filenames]
+    files = [MsgpackFile.read(fn) for fn in filenames]
     ((nfreq,), (nfreq_coarse,), ntime) = (config.zone_nfreq, config.zone_nfreq_coarse, chain.nt_unpadded)
-    (nt, fpc, beam_id) = (chunks[0].nt, chunks[0].fpga_counts_per_sample, chunks[0].beam_id)
-    n = nprelude * cpb
-    t_data = chunks[0].fpga_begin // fpc                  # the data's first sample
+    (nt, fpc, beam_id) = (files[0].nt, files[0].fpga_counts_per_sample, files[0].beam_id)
+    n = nprelude * fpch
+    t_data = files[0].fpga_begin // fpc                   # the data's first sample
     t_prelude = t_data - n * nt                           # the prelude's
 
     p = chain.nt_postpadding // nt
@@ -295,7 +295,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     f = chain.transforms[-1]
     assert isinstance(f, BonsaiMaskFiller), f'expected the chain to end in its filler, got {f!r}'
     plan = make_plan(1, nfreq, nfreq_coarse, ntime, config=config)
-    oracle = OracleChain(cp, Pipeline(list(chain.transforms[:-1])), plan, cpb)
+    oracle = OracleChain(cp, Pipeline(list(chain.transforms[:-1])), plan, fpch)
     # The filler's own rates (not from_timescales()): the comparison stays exact.
     f = BonsaiMaskFiller(f.params, f.variance_timescale, f.reweighting_timescale)
     PipelineContext(f, plan)
@@ -303,22 +303,22 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     state = filler.make_state()
 
     # The sequence: the prelude's files (the first n, in reverse order, each reversed in time),
-    # then the data's, as (chunk, reversed) pairs. Block g of it starts at sample t_prelude +
+    # then the data's, as (file, reversed) pairs. Block g of it starts at sample t_prelude +
     # g * ntime.
-    seq = [(c, True) for c in chunks[:n][::-1]] + [(c, False) for c in chunks]
+    seq = [(c, True) for c in files[:n][::-1]] + [(c, False) for c in files]
 
     def front_end(g):
         """Block g of the sequence, through the chain and the filler.
 
         The chain sees the postpadding too, and the filler only the block's unpadded part. Returns
-        (x, masks, state, its unpadded chunks)."""
-        cs = seq[cpb*g : cpb*g + cpb + p]
+        (x, masks, state, its unpadded files)."""
+        cs = seq[fpch*g : fpch*g + fpch + p]
         t0 = t_prelude + g * ntime
         (masks, gi, gm) = oracle.launch(*decode_block([c for (c, _) in cs], prescale, [rev for (_, rev) in cs]),
                                         beam_id, t0)
         x = cp.empty((1, nfreq, ntime), dtype=cp.float32)
         filler.launch(x[0], state, gi[0, :, :ntime], gm[0, :, :ntime//32], beam_id, t0)
-        return (x, masks, cp.asnumpy(state), [c for (c, _) in cs[:cpb]])
+        return (x, masks, cp.asnumpy(state), [c for (c, _) in cs[:fpch]])
 
     ret = {'prelude_masks': []}
     for g in range(nprelude):
@@ -619,15 +619,15 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     from .ChimeRunReader import ChimeRunReader
     from .ChimeRunWriter import ChimeRunWriter
     from ..SnrMapFile import SnrMapFile
-    from .test_assembled_chunk import _SCRATCH_DIR
-    from .test_assembled_chunk_reader import TempChunkFiles
+    from .test_msgpack_file import _SCRATCH_DIR
+    from .test_msgpack_reader import TempMsgpackFiles
 
     rng = _default_rng(rng)
     _test_fit_counters(rng)
     prelude = (rng.uniform() < 0.5)
-    (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
-    (nt, ntime) = (chunks[0].nt, chain.nt_unpadded)
-    cpb = ntime // nt
+    (config, chain, files, nblocks, prescale, seed) = _draw_case(rng)
+    (nt, ntime) = (files[0].nt, chain.nt_unpadded)
+    fpch = ntime // nt
     p = chain.nt_postpadding // nt
     nproc = nblocks - (1 if (p > 0) else 0)              # the blocks processed: not the last with postpadding
     # In two thirds of the draws, tau of at most 2 blocks (and sometimes less than half a block, where the prelude has one block): the filler then settles within the
@@ -665,7 +665,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         assert c.prelude_timescale == want
     assert s._prelude_blocks(nblocks, 0.0) == 0
 
-    tag = (f'{"prelude" if prelude else "no prelude"}: nfreq={nfreq} nt={nt} cpb={cpb} p={p}'
+    tag = (f'{"prelude" if prelude else "no prelude"}: nfreq={nfreq} nt={nt} fpch={fpch} p={p}'
            f' nblocks={nblocks} nprelude={nprelude} tau={tau / t_block:.2f} blocks'
            f' prescale={prescale:g}'
            f'{"" if (toy is None) else f" {type(toy).__name__} (trigger mask: {toy.trigger_mask})"}'
@@ -676,11 +676,11 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     shutil.rmtree(rundir, ignore_errors=True)
 
     try:
-        with TempChunkFiles(chunks, rng) as filenames:
+        with TempMsgpackFiles(files, rng) as filenames:
             # With the prelude, data shorter than tau raise before anything is written. Without
             # it, there is no minimum length: the main run below is often shorter than tau.
             if prelude and (nshort >= 2):                  # (one block is not enough with postpadding)
-                _expect_raise(ValueError, s.run, filenames[:nshort * cpb], rundir, match='could not settle')
+                _expect_raise(ValueError, s.run, filenames[:nshort * fpch], rundir, match='could not settle')
 
             # run() refuses a chain with BonsaiSnrmapWeights but without a mask filler (nothing creates the global V),
             # and a chain without a dedisperser.
@@ -700,7 +700,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
                 shutil.rmtree(rundir)
             m = _run_and_check_freed(s, filenames, rundir)
             _expect_raise(ValueError, s.run, filenames, rundir, match='not empty')
-            want = _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfreq_bins, toy)
+            want = _by_hand(cp, config, chain, filenames, nblocks, nprelude, fpch, prescale, nfreq_bins, toy)
             acqdir = os.path.dirname(os.path.abspath(filenames[0]))
 
         run = ChimeRunReader(rundir)
@@ -715,10 +715,10 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         # The run covers the processed blocks; the manifest still describes the selected files,
         # and lists the last block's when it was not processed.
         paths = [os.path.abspath(fn) for fn in filenames]
-        assert run.files() == paths[:nproc * cpb], tag
+        assert run.files() == paths[:nproc * fpch], tag
         assert (m['nt_postpadding'], m['inputs']['nfiles'], m['inputs']['last_file']) == \
             (p * nt, len(paths), os.path.basename(paths[-1])), tag
-        assert m['inputs']['files_without_postpadding'] == [os.path.basename(x) for x in paths[nproc * cpb:]], tag
+        assert m['inputs']['files_without_postpadding'] == [os.path.basename(x) for x in paths[nproc * fpch:]], tag
         assert (run.nt_postpadding, run.files_without_postpadding) == (p * nt, m['inputs']['files_without_postpadding']), tag
         assert (f'postpadding {p * nt}' in run.label()) == (p > 0), (tag, run.label())
 
@@ -726,12 +726,12 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         # where the dedisperser starts. (Its arrays are run.coarse_snr() and run.argmax_token(),
         # compared below.)
         f = SnrMapFile(os.path.join(rundir, 'snrmap.asdf'), verify=True)
-        fpc = int(chunks[0].fpga_counts_per_sample)
-        ichunk_first = int(chunks[0].fpga_begin) // (fpc * ntime)
+        fpc = int(files[0].fpga_counts_per_sample)
+        ichunk_first = int(files[0].fpga_begin) // (fpc * ntime)
         assert (f.beam_id, f.ichunk_first, f.nchunks, f.ichunk_producer_start) == \
-            (int(chunks[0].beam_id), ichunk_first, nproc, ichunk_first), tag
+            (int(files[0].beam_id), ichunk_first, nproc, ichunk_first), tag
         assert f.timing == {'seq_per_frb_time_sample': fpc, 'dt_ns_per_seq': 2560,
-                            'unix_ns_at_seq_0': int(chunks[0].frame0_nano)}, (tag, f.timing)
+                            'unix_ns_at_seq_0': int(files[0].frame0_nano)}, (tag, f.timing)
         assert f.xengine_metadata_yaml is None, tag
         assert f.config.to_yaml_string() == config.to_yaml_string(), tag
         assert f.pipeline_yaml == m['inputs']['pipeline_yaml'], tag
