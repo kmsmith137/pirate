@@ -198,8 +198,9 @@ cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair:
 import cupy as cp
 import numpy as np
 from pirate_frb.chimefrb import PythonTransform
-from pirate_frb.chimefrb.utils import unpack_rfi_mask
+from pirate_frb.chimefrb.utils import register_transform, unpack_rfi_mask
 
+@register_transform                                                          # a yaml file can name it
 class ChannelNormalizer(PythonTransform):
     """Divides each channel by its rms, estimated with an averaging time of 'tau' seconds."""
 
@@ -305,7 +306,7 @@ To run a chain by hand, construct its context, and allocate it. (`ChimePipelineR
 needs a dedispersion plan, which also says what the data look like:
 
 ```python
-chain = Pipeline.read_yaml_file('my_pipeline.yml', classes=[ChannelNormalizer])
+chain = Pipeline.read_yaml_file('my_pipeline.yml')
 config = DedispersionConfig.from_yaml('dedisperser_nosb.yml')
 ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True))
 ctx.allocate()
@@ -332,8 +333,8 @@ caller's, with the pipeline's stream current). `PythonTransform` is plain python
 `launch()`: a failed check raises `RuntimeError` with a message starting with your class's name
 (`ChannelNormalizer.launch(): expected 'rfi_mask' of shape (1, 64, 2), got (1, 64, 1)`).
 Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
-`launch_checked()` is a `NotImplementedError` at the first launch. In python, a class defined outside
-`pirate_frb.chimefrb` is handed to the yaml readers as `classes=[ChannelNormalizer]`.
+`launch_checked()` is a `NotImplementedError` at the first launch. Forgetting
+`@register_transform` is a `ValueError` when the pipeline file is read, or the pipeline is cloned.
 
 The first constructor argument of every transform, `params`, is a `PipelineTransformParams`: what the transforms of a chain have in
 common. The reader makes it from the keys at the root of the pipeline file. It has the length of a chunk, the splines of the detrenders and the random seed.

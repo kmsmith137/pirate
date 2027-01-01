@@ -86,9 +86,8 @@ running average sets the member `prelude_timescale` (below). A transform written
 top of the base that holds the constructor, the `launch_checked()` and yaml stubs a
 subclass replaces, the hook the trampoline calls, and the docstring a python author reads.
 One that RUNS other transforms subclasses `PipelineContainerBase` one level further down (the
-two pipeline classes are those): it supplies what they share, and it is the class the
-readers in `pirate_frb/chimefrb/utils.py` test in order to pass the extra `classes`
-argument down to a container's factory. That file
+two pipeline classes are those): it supplies what they share. A transform that a yaml file can name has the decorator
+`@register_transform`, which is in `pirate_frb/chimefrb/utils.py`. That file
 states the whole interface. A newly
 ported transform should follow it (constructor: `params` first, then the semantic
 parameters in the old code's order, then performance knobs; the class name passed to the

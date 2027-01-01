@@ -1999,21 +1999,22 @@ def _add_pipeline_args(parser):
     parser.add_argument('--dedispersion', required=True, metavar='FILE',
                         help='the dedispersion config, e.g. configs/chimefrb/dedisperser_nosb.yml (required)')
     parser.add_argument('--module', default=None, metavar='FILE.py',
-                        help='a python file with transform classes of your own, which the pipeline file can then name')
+                        help='a python file with transforms of your own (with the decorator @register_transform), which the pipeline file can then name')
 
 
 def _read_pipeline(args, seed=None):
     """Returns (Pipeline, DedispersionConfig). Raises ValueError, RuntimeError, TypeError or OSError."""
     from .chimefrb import Pipeline
-    from .chimefrb.utils import load_module_classes
+    from .chimefrb.utils import import_transform_file
 
     if os.path.isdir(args.pipeline):
         raise ValueError(f'the first argument must be a pipeline file (e.g. configs/chimefrb/pipeline_fake_bonsai.yml), but'
                          f' {args.pipeline} is a directory')
-    classes = load_module_classes(args.module) if (args.module is not None) else []
+    if args.module is not None:
+        import_transform_file(args.module)
     if not os.path.isfile(args.dedispersion):
         raise FileNotFoundError(f'no such file: {args.dedispersion}')
-    return (Pipeline.read_yaml_file(args.pipeline, classes=classes, seed=seed), DedispersionConfig.from_yaml(args.dedispersion))
+    return (Pipeline.read_yaml_file(args.pipeline, seed=seed), DedispersionConfig.from_yaml(args.dedispersion))
 
 
 ####################################   cfrb time_pipeline command  ##################################

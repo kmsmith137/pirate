@@ -8,7 +8,7 @@ WHAT A TRANSFORM IS. A subclass of :class:`PipelineTransform`, which is anything
 :class:`PythonTransform`, which is plain python on top of it -- ``ExamplePythonTransform`` (the
 worked example) and anything a user writes. ``PythonTransform``'s docstring says how. A transform that RUNS other
 transforms subclasses :class:`PipelineContainerBase` one level further down: the two pipeline
-classes are those, and their ``from_yaml_dict`` take the extra argument ``classes``. (A Pipeline takes no ``params``.) Every
+classes are those. (The ``from_yaml_dict()`` of a Pipeline takes no ``params``.) Every
 transform has::
 
     params                   PipelineTransformParams: the parameters that the transforms of a
@@ -83,10 +83,9 @@ SERIALIZATION.
   :class:`RfiMaskPipeline`; ``pirate_frb cfrb json2yaml`` makes one from a json file of the old search
   (see ``pipeline_yaml_from_legacy_json.py``).
 
-HOW A class_name BECOMES A CLASS. :func:`resolve_class` looks the name up first among the
-``classes`` the caller passed in (matched by ``__name__``; this is how a transform you wrote
-yourself, in a notebook or in your own module, gets found: :func:`load_module_classes`), then among the classes with the
-decorator :func:`register_transform`.
+HOW A class_name BECOMES A CLASS. Every transform that a yaml file can name has the decorator :func:`register_transform`. This is also
+how a transform you wrote yourself gets found. It can be in a notebook, or in a file that you import
+(the command line has an argument for such a file, see :func:`import_transform_file`).
 """
 
 import importlib
@@ -315,61 +314,41 @@ def register_transform(cls):
     return cls
 
 
-def resolve_class(class_name, classes=None):
-    """The transform class named ``class_name``.
-
-    See the section "how a class_name becomes a class" in the module docstring.
-
-    Parameters
-    ----------
-    class_name : str
-        A python class name, as written by ``to_yaml_dict()``.
-    classes : sequence of type or None, optional
-        The caller's own transform classes, searched first, by ``__name__``.
+def resolve_class(class_name):
+    """The transform class named ``class_name``, as written by ``to_yaml_dict()``. See :func:`register_transform`.
 
     Raises
     ------
     ValueError
-        If nothing of that name is found, or what is found is not a PipelineTransform subclass. For a class that older yaml files name,
-        the message says what to write instead.
+        If no class of that name is registered. For a class that older yaml files name, the message says what to write instead.
     """
 
     if not isinstance(class_name, str):
         raise ValueError(f"expected 'class_name' to be a string, got {class_name!r}")
-
-    for cls in (classes or ()):
-        if getattr(cls, '__name__', None) == class_name:
-            return _checked_transform_class(cls, class_name)
-
     if class_name in REPLACED_CLASSES:
         raise ValueError(f"the transform class {class_name!r} no longer exists: please change the yaml file. {REPLACED_CLASSES[class_name]}")
-
     if class_name not in _registered_transforms:
-        raise ValueError(f"unknown transform class_name {class_name!r}: there is no transform of this name with the decorator"
-                         " @register_transform, nor in the argument 'classes'")
+        raise ValueError(f"unknown transform class_name {class_name!r}. (A transform of your own needs the decorator @register_transform,"
+                         " and the file that defines it must be imported.)")
     return _registered_transforms[class_name]
 
 
-def load_module_classes(filename):
-    """The transform classes in a python file of your own, for the ``classes`` argument of the readers.
+def import_transform_file(filename):
+    """Imports a python file with transforms of your own, so that a yaml file can name them.
 
-    The file is imported as a normal module: its directory is added to ``sys.path``, so it can import other files from
-    there. Classes that it has imported from ``pirate_frb`` are left out.
+    They must have the decorator :func:`register_transform`. The file is imported as a normal module: its directory is added to
+    ``sys.path``, so it can import other files from there.
 
     Parameters
     ----------
     filename : str
         A python file, ``NAME.py``.
 
-    Returns
-    -------
-    list of type
-
     Raises
     ------
     ValueError
-        If there is another module with the same name (e.g. a file called ``numpy.py``), or if the file has no transform
-        class.
+        If there is another module with the same name (e.g. a file called ``numpy.py``), or if the file has no transform class
+        with the decorator.
     OSError
         If there is no such file.
     """
@@ -377,54 +356,41 @@ def load_module_classes(filename):
     (directory, basename) = os.path.split(path)
     (name, ext) = os.path.splitext(basename)
     if (ext != '.py') or ('.' in name):
-        raise ValueError(f'load_module_classes: expected a python file NAME.py, without other dots in the name, got {filename!r}')
+        raise ValueError(f'import_transform_file: expected a python file NAME.py, without other dots in the name, got {filename!r}')
     if not os.path.isfile(path):
-        raise FileNotFoundError(f'load_module_classes: no such file: {path}')
+        raise FileNotFoundError(f'import_transform_file: no such file: {path}')
 
     if directory not in sys.path:
         sys.path.insert(0, directory)
+    importlib.invalidate_caches()        # without this, a file that was written a moment ago may not be found
     module = importlib.import_module(name)
     found = getattr(module, '__file__', None)
     if (found is None) or not os.path.samefile(found, path):
-        raise ValueError(f'load_module_classes: importing {name!r} gives another module ({found}), not {path}. Rename the file')
+        raise ValueError(f'import_transform_file: importing {name!r} gives another module ({found}), not {path}. Rename the file')
 
-    ret = [c for c in vars(module).values() if isinstance(c, type) and issubclass(c, PipelineTransform)
-           and (c.__module__.split('.')[0] != 'pirate_frb')]
-    if not ret:
-        raise ValueError(f'load_module_classes: {path} defines no transform class (a subclass of PythonTransform)')
-    return ret
-
-
-def _checked_transform_class(cls, class_name):
-    if not (isinstance(cls, type) and issubclass(cls, PipelineTransform)):
-        raise ValueError(f"{class_name!r} is not a transform class (it does not subclass PipelineTransform)")
-    return cls
+    # The file may also have got its transforms from another file, but pirate's own don't count.
+    registered = list(_registered_transforms.values())
+    if not any(any(c is r for r in registered) and (c.__module__.split('.')[0] != 'pirate_frb') for c in vars(module).values()):
+        raise ValueError(f'import_transform_file: {path} has no transform class with the decorator @register_transform')
 
 
-def transform_from_yaml_dict(d, params, classes=None):
+def transform_from_yaml_dict(d, params):
     """Build the transform that the yaml dict ``d`` describes, with the given :class:`PipelineTransformParams`.
 
-    Dispatches on ``d['class_name']`` (see :func:`resolve_class`). The argument ``classes`` is only passed on to a
-    CONTAINER -- a transform that runs other transforms, i.e. a :class:`PipelineContainerBase` -- which needs it in order
-    to resolve its own elements, at any depth. So the factory of any other transform has the plain signature (d, params).
-
-    A :class:`Pipeline` is refused, since it has its own parameters, and is not part of another pipeline.
+    Dispatches on ``d['class_name']`` (see :func:`resolve_class`). A :class:`Pipeline` is refused, since it has its own parameters, and
+    is not part of another pipeline.
     """
 
-    # Here, not at module level: import cycle.
-    from .Pipeline import Pipeline
-    from .PipelineContainerBase import PipelineContainerBase
+    from .Pipeline import Pipeline      # here, not at module level: import cycle
 
     if isinstance(d, dict) and ('include' in d):
         raise ValueError(f"got {d!r}: an 'include' only works in a yaml file, see chimefrb.utils.read_transform_yaml()")
     if not isinstance(d, dict) or ('class_name' not in d):
         raise ValueError(f"expected a dict with a 'class_name' key describing a transform, got {d!r}")
 
-    cls = resolve_class(d['class_name'], classes)
+    cls = resolve_class(d['class_name'])
     if issubclass(cls, Pipeline):
         raise ValueError("a Pipeline can only be at the root of a yaml file. Put its transforms in this list instead")
-    if issubclass(cls, PipelineContainerBase):
-        return cls.from_yaml_dict(d, params, classes=classes)
     return cls.from_yaml_dict(d, params)
 
 

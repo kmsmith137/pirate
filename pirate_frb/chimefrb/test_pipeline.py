@@ -54,10 +54,10 @@ from .testutils import (ToyGlobalSource, ToyStatefulTransform, default_rng as _d
 # -------------------------------------------------------------------------------------------------
 #
 # Toy transforms. Each is a complete transform (PythonTransform supplies the checked launch),
-# so they also exercise the base class and the 'classes=' mechanism of the yaml reader, which
-# is how the reader finds classes that are not part of pirate_frb.chimefrb.
+# so they also exercise the base class, and the decorator with which the yaml reader finds them.
 
 
+@register_transform
 class _ToyAdd(PythonTransform):
     """intensity += c, with a scratch array.
 
@@ -84,6 +84,7 @@ class _ToyAdd(PythonTransform):
         return cls(params, d['c'])
 
 
+@register_transform
 class _ToyScale(PythonTransform):
     """intensity *= m."""
 
@@ -103,6 +104,7 @@ class _ToyScale(PythonTransform):
         return cls(params, d['m'])
 
 
+@register_transform
 class _ToyZeroChannels(PythonTransform):
     """Masks every step-th channel of the mask: rfi_mask[:, ::step, :] = 0."""
 
@@ -122,6 +124,7 @@ class _ToyZeroChannels(PythonTransform):
         return cls(params, d['step'])
 
 
+@register_transform
 class _ToyThreshold(PythonTransform):
     """Masks every sample whose intensity exceeds 'cutoff'. Needs nfreq == nfreq_coarse."""
 
@@ -144,12 +147,12 @@ class _ToyThreshold(PythonTransform):
         return cls(params, d['cutoff'])
 
 
+@register_transform
 class _ToyContainer(PipelineContainerBase):
     """The smallest possible container: runs its elements in order, at its own geometry.
 
     It exercises PipelineContainerBase's helpers, and it stands in for a container written
-    OUTSIDE pirate_frb.chimefrb, which is the case chimefrb.utils has to get right (see
-    _check_container_base)."""
+    OUTSIDE pirate_frb.chimefrb."""
 
     def __init__(self, transforms):
         (transforms, params) = self.check_transforms(transforms)
@@ -166,9 +169,9 @@ class _ToyContainer(PipelineContainerBase):
         return {'class_name': '_ToyContainer', 'transforms': self.transforms_yaml_list()}
 
     @classmethod
-    def from_yaml_dict(cls, d, params, classes=None):
+    def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, ['transforms'])
-        return cls(cls.transforms_from_yaml_list(d, params, classes))
+        return cls(cls.transforms_from_yaml_list(d, params))
 
 
 class _DuckTransform:
@@ -238,8 +241,6 @@ class _ToyGlobal(PythonTransform):
         else:
             ctx[self.pa_x][...] = self.value
 
-
-TOY_CLASSES = [_ToyAdd, _ToyScale, _ToyZeroChannels, _ToyThreshold, _ToyContainer]
 
 
 def predict(pipeline, intensity, good):
@@ -409,7 +410,7 @@ def _check_arguments():
         _expect_raise(ValueError, cls, [_ToyAdd(make_params(T, 32), 1), _ToyAdd(make_params(T, 0), 1)], match='nt_postpadding')
 
     _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': 'NoSuchTransform'}, make_params(*G[3:]))
-    _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0}, make_params(*G[3:]))  # no classes=
+    _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': '_ToySpy'}, make_params(*G[3:]))        # not registered
     _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0, 'd': 2}, make_params(*G[3:]))  # extra key
     _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd'}, make_params(*G[3:]))              # missing key
     _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyScale', 'c': 1.0}, make_params(*G[3:]))  # wrong class
@@ -749,12 +750,7 @@ def _check_devices(cp):
 def _check_container_base(cp):
     """PipelineContainerBase: the base class of a transform that runs other transforms.
 
-    The case that matters is a container defined OUTSIDE pirate_frb.chimefrb.
-    chimefrb.utils decides whether to pass 'classes' down to a factory by testing
-    issubclass(cls, PipelineContainerBase), so such a container must have its own elements
-    resolved from the caller's list. Code that named the two pipeline classes instead would
-    raise "unknown transform class_name '_ToyAdd'" here -- telling the caller to pass a class
-    they had already passed."""
+    With a container that is not one of the two in pirate_frb.chimefrb."""
 
     (B, F, C, U, P) = (1, 64, 32, 64, 32)
     T = U + P
@@ -764,10 +760,8 @@ def _check_container_base(cp):
     assert d['transforms'][0]['class_name'] == '_ToyContainer'
     assert _count_transforms(d) == 1 + 1 + 2
 
-    back = Pipeline.from_yaml_dict(d, classes=TOY_CLASSES)
+    back = Pipeline.from_yaml_dict(d)
     assert back.to_yaml_dict() == d, "a caller's own container did not round-trip through yaml"
-    # ... and the classes= list really is what finds the nested toys.
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, d)
 
     # It runs: (i + 2) * 3, through the container, on the caller's arrays.
     (gi, _) = _run(cp, back, make_context(back, make_plan(*G)), np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
@@ -796,7 +790,7 @@ def _check_register_transform():
     """The decorator that makes a class known to the yaml reader."""
     d = {'class_name': '_ToyRegistered', 'c': 2.0}
     params = make_params(64, 0)
-    _expect_raise(ValueError, transform_from_yaml_dict, d, params, match='with the decorator @register_transform')
+    _expect_raise(ValueError, transform_from_yaml_dict, d, params, match='needs the decorator @register_transform')
 
     def define(name):
         return type(name, (_ToyAdd,), {'__module__': __name__, '__qualname__': name, 'to_yaml_dict': lambda self: dict(d, c=self.c)})
@@ -1307,20 +1301,18 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     _assert_equal(gi, want_i, f'intensity {tag}')
     _assert_equal(gg, want_g, f'mask {tag}')
 
-    # (b) yaml round trip: the dict, and the reconstruction's output. The toys are not part of
-    # pirate_frb.chimefrb, so the reader needs classes=; without it, it must say so.
+    # (b) yaml round trip: the dict, and the reconstruction's output. 
     assert (p.nbeams, p.nfreq, p.nfreq_coarse, p.nt_unpadded, p.nt_postpadding) == shape, tag
     d = p.to_yaml_dict()
     d2 = yaml.safe_load(yaml.safe_dump(d, sort_keys=False))
     assert d2 == d, f'yaml.safe_dump/safe_load changed the dict {tag}'
-    p2 = Pipeline.from_yaml_dict(d2, classes=TOY_CLASSES)
+    p2 = Pipeline.from_yaml_dict(d2)
     assert p2.to_yaml_dict() == d, f'yaml round trip changed the pipeline {tag}'
     ctx2 = make_context(p2, make_plan(*shape))
     assert ctx2.scratch_nbytes == ctx.scratch_nbytes
     (gi, gg) = _run(cp, p2, ctx2, intensity, good)
     _assert_equal(gi, want_i, f'intensity after yaml round trip {tag}')
     _assert_equal(gg, want_g, f'mask after yaml round trip {tag}')
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, d2)
 
     # Several chunks: stateful transforms, and what the elements of a nested chain are told about the chunk.
     _check_stateful_toys(cp, rng)

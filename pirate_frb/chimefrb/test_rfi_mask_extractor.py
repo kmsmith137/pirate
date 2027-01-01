@@ -17,10 +17,11 @@ import numpy as np
 
 from . import PythonTransform, Pipeline, PipelineContext, RfiMaskExtractor, RfiMaskPipeline
 from ..utils import atomic_print
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from .utils import pack_rfi_mask, register_transform, unpack_rfi_mask
 from .testutils import default_rng as _default_rng, make_context, random_good_samples, random_nt_postpadding, make_params, make_plan
 
 
+@register_transform
 class ToyClipper(PythonTransform):
     """Toy transform: masks the samples where the intensity exceeds 'cutoff'.
 
@@ -54,6 +55,7 @@ class ToyClipper(PythonTransform):
         return cls(params, cutoff=d['cutoff'])
 
 
+@register_transform
 class ToyMaskEveryOther(PythonTransform):
     """Toy transform: masks every other channel of the mask, starting at channel 1.
 
@@ -234,7 +236,7 @@ def _check_yaml():
     assert d['transforms'][0]['transforms'][0] == {'class_name': 'RfiMaskExtractor', 'array_name': 'before'}, d
     assert d['transforms'][0]['transforms'][-1] == {'class_name': 'RfiMaskExtractor'}, d
 
-    p2 = Pipeline.from_yaml_dict(d, classes=[ToyClipper, ToyMaskEveryOther])
+    p2 = Pipeline.from_yaml_dict(d)
     assert p2.to_yaml_dict() == d
     PipelineContext(p2, make_plan(B, F, C, T))
     (e1, _, e2) = p2.transforms[0].transforms

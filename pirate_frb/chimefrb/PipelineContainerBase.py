@@ -36,23 +36,6 @@ class PipelineContainerBase(PythonTransform):
     globals of their own, as in an RfiMaskPipeline. Without, they share the globals of the pipeline that
     the container is in.
 
-    WHY THIS CLASS IS A SEPARATE ONE, and not just shared code. A container's
-    ``from_yaml_dict()`` takes an argument that a leaf transform's does not -- ``classes`` --
-    because a container has to pass it down when it builds its elements.
-    ``chimefrb.utils.transform_from_yaml_dict()`` decides whether to supply that argument by
-    testing ``issubclass(cls, PipelineContainerBase)``, so a container written outside this package
-    is recognized exactly as the two here are. Deriving from :class:`PythonTransform` and
-    merely LOOKING like a container is not enough: the argument would be dropped, and the
-    container's own elements would then fail to resolve.
-
-    So a container's yaml factory signature is::
-
-        from_yaml_dict(cls, d, params, classes=None)
-
-    which is the one way it differs from the signatures in :class:`PythonTransform`'s
-    docstring. It is not declared here (there is nothing useful a base could do in it), just
-    required. (A :class:`Pipeline` has no argument ``params``, since it is always the root of a yaml file, which has these parameters.)
-
     Attributes (read-only):
 
     - ``transforms`` (tuple) -- the elements, in launch order, at whatever geometry the
@@ -146,11 +129,10 @@ class PipelineContainerBase(PythonTransform):
         return [t.to_yaml_dict() for t in self.transforms]
 
     @classmethod
-    def transforms_from_yaml_list(cls, d, params, classes):
+    def transforms_from_yaml_list(cls, d, params):
         """The inverse of :meth:`transforms_yaml_list`: builds the transforms in ``d['transforms']``.
 
-        They are built with the given ``params``. ``classes`` is passed down, so that a transform of the
-        caller's own is found at any depth. If one can't be built, then the message of the exception starts with its position and its class,
+        They are built with the given ``params``. If one can't be built, then the message of the exception starts with its position and its class,
         e.g. ``transforms[12] (GpuStdDevClipper): ...``"""
 
         if not (isinstance(d['transforms'], list) and (len(d['transforms']) > 0)):
@@ -159,7 +141,7 @@ class PipelineContainerBase(PythonTransform):
         out = []
         for (i, e) in enumerate(d['transforms']):
             try:
-                out.append(transform_from_yaml_dict(e, params, classes))
+                out.append(transform_from_yaml_dict(e, params))
             except (ValueError, RuntimeError, TypeError) as exc:
                 name = e.get('class_name') if isinstance(e, dict) else None
                 name = '' if ((name is None) or str(exc).startswith(str(name))) else f' ({name})'

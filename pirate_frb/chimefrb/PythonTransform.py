@@ -112,13 +112,15 @@ class PythonTransform(PipelineTransform):
 
     The yaml methods are the subclass's own, so that what a file contains is visible in the
     subclass rather than assembled by machinery elsewhere. ``class_name`` is the class's
-    python name. When a file is read, a class that is not part of ``pirate_frb.chimefrb`` must
-    be handed to the reader::
+    python name. To make the class known to the yaml reader, use a decorator::
 
-        Pipeline.read_yaml_file('my_pipeline.yml', classes=[MyTransform])
+        from pirate_frb.chimefrb.utils import register_transform
 
-    or, if it is in a file of its own, on the command line: ``pirate_frb cfrb run_acq my_pipeline.yml
-    --module my_transform.py ...``.
+        @register_transform
+        class MyTransform(PythonTransform):
+
+    (:meth:`Pipeline.clone` needs this, too.) If the class is in a file of its own, give it on the command line: ``pirate_frb cfrb run_acq
+    my_pipeline.yml --module my_transform.py ...``.
 
     ``pirate_frb.chimefrb.utils`` states the whole interface.
 

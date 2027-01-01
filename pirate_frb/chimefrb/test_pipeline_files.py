@@ -10,7 +10,7 @@ own, in random directories, which are included. Then:
   - it can be initialized with the plan from make_plan(), and its transforms then have the right sample length, seed and dedispersion config;
   - its yaml form, written to a single file, gives the same pipeline.
 
-On iteration 0 also the errors, each identified by its message; and load_module_classes(), with a file that has two
+On iteration 0 also the errors, each identified by its message; and import_transform_file(), with a file that has two
 transforms: RunningVariance, which publishes a running average of the variance per channel, and DumpGlobal, which writes a
 global to disk. The pipeline runs on a few chunks, and the numbers on disk are compared with numpy.
 """
@@ -29,9 +29,10 @@ from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
 from .test_pipeline import _expect_raise
 from .testutils import ToyClockTransform, ToyStatefulTransform, default_rng as _default_rng
-from .utils import load_module_classes, yaml_string
+from .utils import import_transform_file, register_transform, yaml_string
 
 
+@register_transform
 class ToyUsesDetrender(PythonTransform):
     """A transform that needs the splines of the detrender, and does nothing."""
 
@@ -49,9 +50,6 @@ class ToyUsesDetrender(PythonTransform):
     def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, [])
         return cls(params)
-
-
-TOY_CLASSES = [ToyStatefulTransform, ToyClockTransform, ToyUsesDetrender]
 
 
 def _scratch_dir():
@@ -124,7 +122,7 @@ def _check_random_pipeline(rng, tmp):
     tag = f'test_pipeline_files:\n{yaml_string(d)}'
 
     (filename, nfiles) = _write_with_includes(rng, d, tmp)
-    read = lambda filename=filename, **kw: Pipeline.read_yaml_file(filename, classes=TOY_CLASSES, **kw)
+    read = lambda filename=filename, **kw: Pipeline.read_yaml_file(filename, **kw)
     p = read()
     single = os.path.join(tmp, 'single.yml')
     p.write_yaml_file(single)
@@ -257,14 +255,16 @@ def _check_errors(tmp):
         PipelineContext(p, p.make_plan(config, input_freq_descending=True))
         assert (p.nbeams, p.nbatches, p.num_active_batches) == (n, ngpu // n, active)
 
-    # load_module_classes().
+    # import_transform_file().
     path = list(sys.path)
     try:
-        _expect_raise(ValueError, load_module_classes, write('numpy.py', 'x = 1\n'), match='gives another module')
-        _expect_raise(ValueError, load_module_classes, write(f'pirate_pf_{os.getpid()}_a.py', 'from pirate_frb.chimefrb import Pipeline\n'),
-                      match='defines no transform class')
-        _expect_raise(ValueError, load_module_classes, write('x.txt', 'x = 1\n'), match='NAME.py')
-        _expect_raise(FileNotFoundError, load_module_classes, os.path.join(tmp, 'nothing.py'), match='no such file')
+        _expect_raise(ValueError, import_transform_file, write('numpy.py', 'x = 1\n'), match='gives another module')
+        _expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_a.py', 'from pirate_frb.chimefrb import Pipeline\n'),
+                      match='has no transform class with the decorator')
+        toy = 'from pirate_frb.chimefrb import PythonTransform\nclass Toy(PythonTransform): pass\n'
+        _expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_c.py', toy), match='has no transform class with the decorator')
+        _expect_raise(ValueError, import_transform_file, write('x.txt', 'x = 1\n'), match='NAME.py')
+        _expect_raise(FileNotFoundError, import_transform_file, os.path.join(tmp, 'nothing.py'), match='no such file')
     finally:
         sys.path[:] = path
 
@@ -273,8 +273,10 @@ _MODULE_TEXT = '''
 import cupy as cp
 import numpy as np
 from pirate_frb.chimefrb import PythonTransform
+from pirate_frb.chimefrb.utils import register_transform
 
 
+@register_transform
 class RunningVariance(PythonTransform):
     def __init__(self, params, tau):
         super().__init__(params)
@@ -296,6 +298,7 @@ class RunningVariance(PythonTransform):
         ctx[self.pa_V][...] = avg
 
 
+@register_transform
 class DumpGlobal(PythonTransform):
     def __init__(self, params, array_name, outdir):
         super().__init__(params)
@@ -332,13 +335,12 @@ def _check_module(rng, tmp):
         f.write(_MODULE_TEXT)
     path = list(sys.path)
     try:
-        classes = load_module_classes(os.path.join(tmp, name + '.py'))
+        import_transform_file(os.path.join(tmp, name + '.py'))
     finally:
         sys.path[:] = path
         sys.modules.pop(name, None)
-    assert [c.__name__ for c in classes] == ['RunningVariance', 'DumpGlobal']
 
-    pipeline = Pipeline.from_yaml_dict(d, classes=classes)
+    pipeline = Pipeline.from_yaml_dict(d)
     pipe = ChimePipelineRunner(pipeline, pipeline.make_plan(dd, input_freq_descending=True), 1.0)
     files = make_file_sequence(rng, fpch * nchunks, nfreq_coarse, nupfreq, nt_coarse, ifile0)
     avg = np.zeros((1, nfreq))

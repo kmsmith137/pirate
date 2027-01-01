@@ -9,7 +9,7 @@ import numpy as np
 from ..utils import no_stream_sync
 from .PythonTransform import PythonTransform
 from .cpp_transforms import PipelineTransformParams, PipelineContext
-from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, make_placeholder_plan, pack_rfi_mask, unpack_rfi_mask
+from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, make_placeholder_plan, pack_rfi_mask, register_transform, unpack_rfi_mask
 
 
 def default_rng(rng=None):
@@ -418,12 +418,13 @@ def weight_arrays(plan):
     return {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(shapes)}
 
 
+@register_transform
 class ToySnrmapWeights(PythonTransform):
     """Takes the place of BonsaiSnrmapWeights in a test.
 
     It creates the globals ``snrmap_weights_{i}`` with random values, and if 'trigger_mask' is True,
     also ``trigger_mask_{i}`` with random bits. They depend only on 'toy_seed' and on the chunk's
-    index (:meth:`values`). A yaml reader needs ``classes=[ToySnrmapWeights]``."""
+    index (:meth:`values`)."""
 
     def __init__(self, params, toy_seed, trigger_mask):
         super().__init__(params)
@@ -463,6 +464,7 @@ class ToySnrmapWeights(PythonTransform):
             ctx[pa][...] = cp.asarray(a)
 
 
+@register_transform
 class ToyCautiousWeights(ToySnrmapWeights):
     """Takes the place of a CautiousDetrender and a CautiousSnrmapWeights in a test.
 
@@ -504,6 +506,7 @@ class ToyCautiousWeights(ToySnrmapWeights):
         return cp.asarray(self.noise(ctx.ichunk)[1])
 
 
+@register_transform
 class ToyStatefulTransform(PythonTransform):
     """A deterministic transform that keeps state between chunks (pstate), for tests.
 
@@ -527,9 +530,6 @@ class ToyStatefulTransform(PythonTransform):
     with fresh state, or gives two transforms one state, changes the result. Every operation is
     deterministic, so two runs of the same chain on the same chunks agree bit for bit, which is
     what the tests compare.
-
-    Not part of pirate_frb.chimefrb, so a yaml reader needs ``classes=[ToyStatefulTransform]``.
-
     """
 
     def __init__(self, params, period):
@@ -568,6 +568,7 @@ class ToyStatefulTransform(PythonTransform):
         return cls(params, d['period'])
 
 
+@register_transform
 class ToyClockTransform(PythonTransform):
     """A deterministic transform whose output depends on the chunk's beam ids and ``t0``, for tests.
 
@@ -587,9 +588,7 @@ class ToyClockTransform(PythonTransform):
     every sample. The mask is not touched, and there is no state.
 
     Refuses unknown beam ids or ``t0`` with a RuntimeError: a driver that launches
-    without them fails loudly here. Not part of pirate_frb.chimefrb, so a yaml reader needs
-    ``classes=[ToyClockTransform]``.
-
+    without them fails loudly here.
     """
 
     PERIOD = 8191

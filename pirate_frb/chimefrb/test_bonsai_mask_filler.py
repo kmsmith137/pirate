@@ -39,7 +39,7 @@ from .test_bonsai_mask_filling_kernel import random_intensity, random_state, ran
 from .test_pipeline import _ToyContainer, _expect_raise
 from .testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, make_context,
                         random_good_samples, random_nt_postpadding, make_params, make_plan)
-from .utils import pack_rfi_mask, transform_from_yaml_dict
+from .utils import pack_rfi_mask, register_transform, transform_from_yaml_dict
 
 
 # CHIME's time sample, as the drivers give it (DedispersionConfig.time_sample_ms * 1e-3).
@@ -158,6 +158,7 @@ def _check_rates(rng, ndraws=20):
 # What the yaml reader gives to a transform at any depth: its PipelineTransformParams
 
 
+@register_transform
 class _Plain(PythonTransform):
     """A leaf that does nothing."""
     def launch_checked(self, intensity, rfi_mask, ctx):
@@ -168,9 +169,6 @@ class _Plain(PythonTransform):
     def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, [])
         return cls(params)
-
-
-SPY_CLASSES = (_Plain, _ToyContainer)
 
 # The geometry of these chains: an RfiMaskPipeline needs nfreq_coarse a multiple of
 # 32 and nfreq a larger multiple of it, and BonsaiMaskFiller a chunk of a multiple of 128.
@@ -224,7 +222,7 @@ def _check_params_from_reader(rng):
     params = make_params(_U, 0, seed=seed, nt_node=nt_node, nfreq_intervals=nfreq_intervals)
     plan = make_plan(_B, _F, _C, _U, dt_sample=dt)
     dt = 1.0e-3 * plan.config.time_sample_ms       # can differ in the last bit
-    read = lambda p=params: transform_from_yaml_dict(d, p, SPY_CLASSES)
+    read = lambda p=params: transform_from_yaml_dict(d, p)
     chain = read()
     tag = f'test_bonsai_mask_filler: params from the reader, layout {kinds}'
 

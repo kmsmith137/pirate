@@ -115,8 +115,8 @@ class RfiMaskPipeline(PipelineContainerBase):
         return {'class_name': 'RfiMaskPipeline', 'transforms': [t.to_yaml_dict() for t in self.transforms]}
 
     @classmethod
-    def from_yaml_dict(cls, d, params, classes=None):
-        """The inverse of :meth:`to_yaml_dict`. ``classes`` is as in :meth:`Pipeline.read_yaml_file`.
+    def from_yaml_dict(cls, d, params):
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
 
         Raises ValueError on a dict with the keys ``Df``, ``Dt`` or ``w_cutoff``, which an
         RfiMaskPipeline does not take, with a message that says what to do."""
@@ -130,7 +130,7 @@ class RfiMaskPipeline(PipelineContainerBase):
                              f' Df = nfreq/nfreq_coarse, Dt = 1 and w_cutoff = 0; otherwise it cannot be expressed')
 
         cls.check_yaml_keys(d, ['transforms'])
-        return cls(cls.transforms_from_yaml_list(d, params, classes))
+        return cls(cls.transforms_from_yaml_list(d, params))
 
     def __repr__(self):
         return f'RfiMaskPipeline({self._repr_geometry()}, {len(self.transforms)} transform(s))'

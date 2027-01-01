@@ -90,14 +90,10 @@ class Pipeline(PipelineContainerBase):
             t.launch(intensity, rfi_mask, ctx)
 
     def clone(self):
-        """A new Pipeline with the same transforms and parameters. It is not initialized, even if this one is."""
+        """A new Pipeline with the same transforms and parameters. It is not initialized, even if this one is.
 
-        def classes(t):
-            yield type(t)
-            for x in getattr(t, 'transforms', ()):
-                yield from classes(x)
-
-        return self.from_yaml_dict(self.to_yaml_dict(), classes=list(classes(self)))
+        This goes through the yaml form, so all transforms must have the decorator :func:`~pirate_frb.chimefrb.utils.register_transform`."""
+        return self.from_yaml_dict(self.to_yaml_dict())
 
     def make_plan(self, dedispersion_config, *, input_freq_descending):
         """Makes a dedispersion plan that this pipeline can be initialized with.
@@ -125,15 +121,14 @@ class Pipeline(PipelineContainerBase):
     # The yaml form
 
     @classmethod
-    def read_yaml_file(cls, filename, *, classes=None, seed=None):
+    def read_yaml_file(cls, filename, *, seed=None):
         """Reads a pipeline file, in the format of the class docstring.
+
+        The file can also name transforms of your own, see :func:`~pirate_frb.chimefrb.utils.register_transform`.
 
         Parameters
         ----------
         filename : str
-        classes : sequence of type or None, optional
-            Transform classes that are not in ``pirate_frb.chimefrb``, and that the file names (e.g. from
-            :func:`~pirate_frb.chimefrb.utils.load_module_classes`).
         seed : int or None, optional
             Replaces the seed in the file.
 
@@ -155,7 +150,7 @@ class Pipeline(PipelineContainerBase):
                 if 'seed' not in d:
                     raise ValueError("a seed was given, but the file has none (a pipeline without random numbers has none)")
                 d['seed'] = _checked_seed(seed, 'the seed')
-            return cls.from_yaml_dict(d, classes=classes)
+            return cls.from_yaml_dict(d)
         except (ValueError, RuntimeError, TypeError) as e:
             exc = next(t for t in (ValueError, RuntimeError, TypeError) if isinstance(e, t))
             raise exc(f'{filename}: {e}') from e
@@ -175,8 +170,8 @@ class Pipeline(PipelineContainerBase):
     _optional_keys = ('detrender_nt_node', 'detrender_nfreq_intervals', 'seed')
 
     @classmethod
-    def from_yaml_dict(cls, d, *, classes=None):
-        """The inverse of :meth:`to_yaml_dict`. See :meth:`read_yaml_file` for ``classes``, and what is raised.
+    def from_yaml_dict(cls, d):
+        """The inverse of :meth:`to_yaml_dict`. See :meth:`read_yaml_file` for what is raised.
 
         Unlike this method of the other transforms, it doesn't have an argument ``params``, since these are in the dict."""
 
@@ -195,7 +190,7 @@ class Pipeline(PipelineContainerBase):
         params.update({k: _checked_int(d[k], k, 1) for k in ('detrender_nt_node', 'detrender_nfreq_intervals') if k in d})
         if 'seed' in d:
             params['seed'] = _checked_seed(d['seed'], 'seed')
-        return cls(cls.transforms_from_yaml_list(d, PipelineTransformParams(**params), classes))
+        return cls(cls.transforms_from_yaml_list(d, PipelineTransformParams(**params)))
 
     def __repr__(self):
         return f'Pipeline({self._repr_geometry()}, {len(self.transforms)} transform(s))'
