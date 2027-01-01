@@ -173,8 +173,10 @@ struct FitGeometry
 // same noise in every launch and transform (fill_uniform() in bonsai_device.hpp).
 struct FitNoise
 {
+    static constexpr long max_nbeams = 64;     // the kernels get the beam ids as an argument of this size
+
     uint64_t seed;
-    long beam_id;                // of the first beam. The others follow
+    std::vector<long> beam_ids;  // one per beam, in [0, 2^32). In any order
     long t0;                     // of the chunk's first sample. A multiple of 128
 };
 

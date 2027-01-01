@@ -262,10 +262,11 @@ def _sample_spectrum_min(x, Af):
     return np.where((np.einsum('tii->ti', G) > 0).all(axis=1), lam, 0.0)
 
 
-# check_invisibility(): beams (realizations of the noise), and the largest deviation, in standard
-# deviations, of the statistics that should be 0. MEASURED (800 draws): their rms is 1.0, the largest 4.1,
-# and 5.8 for the largest single boxcar of a draw.
+# check_invisibility(): beams (realizations of the noise), how many of them are in one launch (64 is the limit), and
+# the largest deviation, in standard deviations, of the statistics that should be 0. MEASURED (800 draws): their rms
+# is 1.0, the largest 4.1, and 5.8 for the largest single boxcar of a draw.
 INVISIBILITY_NBEAMS = 1024
+INVISIBILITY_BATCH = 64
 INVISIBILITY_NSIGMA = 6.0
 
 
@@ -288,11 +289,11 @@ def check_invisibility(rng, measure=None):
     variance at that sample is then wrong by up to a factor of 2."""
     import cupy as cp
 
-    B = INVISIBILITY_NBEAMS
+    (B, B1) = (INVISIBILITY_NBEAMS, INVISIBILITY_BATCH)
     (rf, h) = (int(rng.choice([1, 16])), int(rng.choice([32, 64])))
     F = 64 if (rf == 16) else 16
     (C, U, T) = (F // rf, 128, 128 + h)
-    geometry = (B, F, C, U, h, h, 1)
+    geometry = (B1, F, C, U, h, h, 1)
     kind = str(rng.choice(('scattered', 'gap', 'runs')))
     seed = int(rng.integers(1, 2**63))
     var = np.exp(rng.uniform(0, np.log(30), size=F))               # above the floor: the mask is then exactly invisible
@@ -315,23 +316,28 @@ def check_invisibility(rng, measure=None):
         return
     gen = cp.random.RandomState(int(rng.integers(0, 2**32)))
 
-    def run(goods):
-        """The output of the second chunk; and per beam, whether a fit failed."""
+    def run_batch(goods, beam_ids, t0):
+        """For B1 beams: the output of the second chunk; and per beam, whether a fit failed."""
         (t, plan) = filler_from_rates(geometry, 1.0e-9, 1.0e-9, 0.01, seed)
         ctx = make_context(t, plan)
         assert_rates(t, 1.0e-9, 1.0e-9)
         ctx[t.pa_state][...] = cp.asarray(state)
-        ctx.beam_ids = list(range(B))
-        t0 = 128 * int(rng.integers(1, 2**30))
+        ctx.beam_ids = beam_ids
         tail = None
         for (k, good) in enumerate(goods):
-            d = gen.standard_normal((B, F, T), dtype=cp.float32) * cp.asarray(np.sqrt(var), dtype=cp.float32)[None, :, None]
+            d = gen.standard_normal((B1, F, T), dtype=cp.float32) * cp.asarray(np.sqrt(var), dtype=cp.float32)[None, :, None]
             if tail is not None:
                 d[:, :, :T-U] = tail                               # the previous chunk's postpadding
             tail = d[:, :, U:].copy()
             ctx.t0 = t0 + k*U
-            t.launch(d, cp.asarray(pack_rfi_mask(np.broadcast_to(good, (B, C, T)))), ctx)
+            t.launch(d, cp.asarray(pack_rfi_mask(np.broadcast_to(good, (B1, C, T)))), ctx)
         return (d[:, :, :U].astype(cp.float64), cp.asnumpy(t.failed_counts).any(axis=1))
+
+    def run(goods):
+        """The same for all B beams."""
+        t0 = 128 * int(rng.integers(1, 2**30))
+        (d, failed) = zip(*[run_batch(goods, list(range(b, b + B1)), t0) for b in range(0, B, B1)])
+        return (cp.concatenate(d), np.concatenate(failed))
 
     (x, failed_x) = run(masks)
     (y, failed_y) = run([np.ones((C, T), dtype=bool)] * 2)

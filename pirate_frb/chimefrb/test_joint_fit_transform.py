@@ -120,6 +120,13 @@ def _check_arguments(name):
         _expect_raise(RuntimeError, _make, name, geometry, 64, 2, match='multiple of 128')
     else:
         allowed(geometry, 64, 2)
+
+    # And there can be at most 64 beams.
+    allowed((64, 64, 64, 128, 64), 64, 2)
+    if has_noise:
+        refused(RuntimeError, 'at most 64 beams', later=True, nbeams=65)
+    else:
+        allowed((65, 64, 64, 128, 64), 64, 2)
     for (k, v) in own_args.items():
         if isinstance(v, float):
             refused(TypeError, 'incompatible', **{k: str(v)})
@@ -269,7 +276,7 @@ def _check_refused_launches(rng, name):
         chain = Pipeline(_make_source(name, g, 32) + [_make(name, g, 32, 1)])
         runs.append((chain, make_context(chain, make_plan(*g))))
     refused = ((dict(beam_ids=[], t0=0), 'expected known'), (dict(beam_ids=[0, 1], t0=-1), 'expected known'),
-               (dict(beam_ids=[0, 1], t0=64), 'multiple of 128'), (dict(beam_ids=[0, 2], t0=0), 'consecutive'))
+               (dict(beam_ids=[0, 1], t0=64), 'multiple of 128'))
     for k in range(2):
         x0 = cp.asarray(rng.normal(size=(B, F, U + P)) + rng.uniform(-10, 10, size=(B, F, 1)), dtype=cp.float32)
         m0 = cp.asarray(pack_rfi_mask(rng.uniform(size=(B, C, U + P)) < 0.9))

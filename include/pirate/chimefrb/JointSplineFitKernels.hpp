@@ -19,6 +19,7 @@ static constexpr int jd_nif_max = 7;     // frequency intervals
 static constexpr int jd_pf = 16;         // per-sample stride of frequency coefficients: 2*(jd_nif_max+1)
 static constexpr int jd_nit_max = 15;    // time intervals of the window (2*(15+1) = 32 time coefficients)
 static constexpr int jd_rt = 16;         // time samples per weight sample (the weights are constant there)
+static constexpr int jd_nbeams_noise = 64;   // beams in a launch with simulated noise (JdArgs::beam_ids)
 
 
 // Per-beam state of the conjugate-gradient iteration, in scratch.
@@ -89,10 +90,10 @@ struct JdArgs
     const float *W;           // (B, F, NWW), or (F, NWW) for all beams if W_beam_stride is 0
     long W_beam_stride;
 
-    // Simulated noise, from the random field fill_uniform() (bonsai_device.hpp), whose beam id is
-    // beam_id + ib, at absolute time s0 + t for window sample t.
+    // Simulated noise, from the random field fill_uniform() (bonsai_device.hpp), at absolute time s0 + t for
+    // window sample t.
     uint2 key;
-    uint beam_id;
+    uint beam_ids[jd_nbeams_noise];    // the first B are used
     long s0;                  // may be negative
     const float *amp;         // (B, F, NWW): pass 1 adds noise of this amplitude to the data. May be null.
 

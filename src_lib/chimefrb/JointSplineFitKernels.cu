@@ -990,7 +990,7 @@ __global__ void __launch_bounds__(128) jd_pass1(const JdArgs a)
                 if (wp && ((nib & 15u) != 0u)) {
                     const float amp = a.amp[((long)ib * a.nfreq + f) * a.nww + (t >> 5)];
                     #pragma unroll
-                    for (int i = 0; i < 4; i++) y[i] += amp * fill_uniform(a.key, a.beam_id + ib, f, a.s0 + t + i);
+                    for (int i = 0; i < 4; i++) y[i] += amp * fill_uniform(a.key, a.beam_ids[ib], f, a.s0 + t + i);
                 }
             }
             #pragma unroll
@@ -1845,7 +1845,7 @@ __global__ void __launch_bounds__(128) jd_output(const JdArgs a, const float *sc
                 const float amp = sqrtf(3.0f * fill_variance[(long)f * a.nww]);
                 #pragma unroll
                 for (int i = 0; i < 4; i++)
-                    if (!(nib & (1u << i))) y[i] = amp * fill_uniform(a.key, a.beam_id + ib, f, a.s0 + t + i);
+                    if (!(nib & (1u << i))) y[i] = amp * fill_uniform(a.key, a.beam_ids[ib], f, a.s0 + t + i);
             }
         }
         if constexpr (SQUARES) {

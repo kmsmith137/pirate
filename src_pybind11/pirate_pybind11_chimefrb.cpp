@@ -1124,7 +1124,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "transforms know about it. (Nothing else changes the RFI mask.)\n"
         "\n"
         "**Simulated noise.** Some subclasses use random numbers. They have a ``seed``, and then ``launch()`` needs\n"
-        "``ctx.beam_ids``, which must be consecutive, and ``ctx.t0``, a multiple of 128. The noise is a function of (seed, beam id,\n"
+        "``ctx.beam_ids`` and ``ctx.t0``, a multiple of 128. There can be at most 64 beams. The noise is a function of (seed, beam id,\n"
         "channel, absolute time sample), the same one as in :class:`BonsaiMaskFiller`.\n"
         "\n"
         "**Geometry.** ``nfreq/nfreq_coarse`` is 16 or 1, and ``nfreq`` a multiple of 16. ``nfreq_intervals`` is 1 to 7, and at most\n"

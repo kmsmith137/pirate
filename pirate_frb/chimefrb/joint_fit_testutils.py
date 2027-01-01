@@ -176,11 +176,12 @@ def random_stream(rng, nfits=1, noise=False, large=False, sigma_range=1.0, max_o
 
     fail = (rng.uniform(size=(STREAM_NCHUNKS, B, nfits)) < 0.2) & (rng.uniform() < 0.3)
     max_iterations = int(rng.integers(1, 3)) if (rng.uniform() < 0.2) else 0
-    (seed, beam_id, t0) = random_seed_beam_time(rng)
-    (beam_id, t0) = (min(beam_id, 2**32 - B), 0 if (rng.uniform() < 0.15) else t0)
+    (seed, _, t0) = random_seed_beam_time(rng)
+    t0 = 0 if (rng.uniform() < 0.15) else t0
+    beam_ids = [random_seed_beam_time(rng)[1] for _ in range(B)]
     seed = max(seed, 1)                      # 0 would mean "no seed"
     return types.SimpleNamespace(geometry=g, large=large, data=data, sigma=sigma, masks=masks, kinds=kinds, fail=fail, max_iterations=max_iterations,
-                                 seed=seed, beam_ids=[beam_id + b for b in range(B)], t0=t0)
+                                 seed=seed, beam_ids=beam_ids, t0=t0)
 
 
 def variance_bound(n, nsamples, pfail=1.0e-9):

@@ -351,10 +351,9 @@ has the theory, and the test of the numpy reference `ReferenceMaskFillingJointDe
 **Transforms with a joint spline fit.** `MaskFillingJointDetrender` is a subclass of `JointFitTransform`, the base class of all
 transforms that fit splines in time and in frequency together. (Another one is `JointDetrender`, which just subtracts the
 fit.) The docstring of the base class describes the fit, the rules for its arguments, and what a driver must know: the launches
-must be consecutive chunks, the beam ids must be consecutive if there is simulated noise, and results are not reproducible bit for
-bit. If a fit fails, then the chunk and its postpadding count as masked in this beam. A transform that changes the intensity then
-clears the RFI mask, too. But the saved RFI mask only shows a failure in the RFI removal, since `RfiMaskExtractor` comes before the
-other transforms. The counters `failed_counts` and `flag_counts` say how often this happens, and `ChimeRunReader.fits()`
+must be consecutive chunks, and results are not reproducible bit for bit. If a fit fails, then the chunk and its postpadding
+count as masked in this beam. A transform that changes the intensity then clears the RFI mask, too. But the saved RFI mask only
+shows a failure in the RFI removal, since `RfiMaskExtractor` comes before the other transforms. The counters `failed_counts` and `flag_counts` say how often this happens, and `ChimeRunReader.fits()`
 in which chunks of a run. A C++ transform makes its fits with the helper class `FitWindow` (`JointSplineFit.hpp`), which also has the
 rule for failed fits. The numpy version of all this is in `pirate_frb/chimefrb/ReferenceJointSplineFit.py`. To try the fit on any
 array, use `joint_spline_fit()`. `pirate_frb cfrb fit_cases` shows its errors, for RFI masks that cause numerical problems.

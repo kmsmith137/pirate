@@ -517,6 +517,11 @@ FitWindow::FitWindow(const JointSplineFit &fit, const FitWindowArgs &args) :
         xassert_shape_eq(args.force_fail, ({B, ncount}));
         xassert(on_gpu(args.force_fail));
     }
+    if (args.noise) {
+        static_assert(FitNoise::max_nbeams == jd_nbeams_noise);
+        xassert_eq(long(args.noise->beam_ids.size()), B);
+        xassert_le(B, FitNoise::max_nbeams);
+    }
 
     JdArgs &a = *_a;
     fit.init_args(a, args.intensity.data, args.rfi_mask.data, args.saved_look.data, args.saved_mask.data);
@@ -531,7 +536,8 @@ FitWindow::FitWindow(const JointSplineFit &fit, const FitWindowArgs &args) :
     if (args.noise) {
         // The lookback can start before the time origin. The values there don't matter, since a stream starts with a masked lookback.
         a.key = make_uint2(uint(args.noise->seed), uint(args.noise->seed >> 32));
-        a.beam_id = uint(args.noise->beam_id);
+        for (long b = 0; b < B; b++)
+            a.beam_ids[b] = uint(args.noise->beam_ids[b]);
         a.s0 = args.noise->t0 - g.nt_node;
     }
 
@@ -899,7 +905,9 @@ void FitWindow::test()
     args.failed_counts = Array<long> ({B, nfits}, af_gpu | af_zero);
     args.limit_counts = Array<long> ({B, nfits}, af_gpu | af_zero);
     args.force_fail = force.to_gpu();
-    args.noise = FitNoise { uint64_t(rand_int(0, 1L << 62)), rand_int(0, 1000), 128 * rand_int(0, 1L << 30) };
+    args.noise = FitNoise { uint64_t(rand_int(0, 1L << 62)), vector<long>(B), 128 * rand_int(0, 1L << 30) };
+    for (long &id: args.noise->beam_ids)
+        id = rand_int(0, 1L << 32);
     map<string, Array<float>> kept;
     args.kept = &kept;
     const Array<float> raw = args.intensity.to_host(), raw_look = args.saved_look.to_host();

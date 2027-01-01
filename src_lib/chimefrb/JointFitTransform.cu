@@ -50,6 +50,12 @@ JointFitTransform::JointFitTransform(const string &class_name_, const Params &pa
 
 void JointFitTransform::initialize_checked(PipelineContext &ctx)
 {
+    if (seed && (nbeams > FitNoise::max_nbeams)) {
+        stringstream ss;
+        ss << class_name << ": a transform that makes simulated noise can process at most " << FitNoise::max_nbeams << " beams, got nbeams=" << nbeams;
+        throw runtime_error(ss.str());
+    }
+
     _fit = make_unique<const JointSplineFit> (class_name, nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
                                               settings, settings.max_iterations);
     xassert_eq(_fit->nt_window, nt_window);
@@ -68,11 +74,7 @@ static FitNoise _noise_from_context(const string &class_name, uint64_t seed, lon
 {
     BonsaiMaskFiller::check_beam_ids_and_t0(class_name, ctx.beam_ids, ctx.t0);
     xassert_eq(long(ctx.beam_ids.size()), nbeams);
-    for (long b = 1; b < nbeams; b++)
-        if (ctx.beam_ids[b] != ctx.beam_ids[0] + b)
-            throw runtime_error(class_name + ".launch(): expected PipelineContext.beam_ids to be consecutive");
-
-    return { seed, ctx.beam_ids[0], ctx.t0 };
+    return { seed, ctx.beam_ids, ctx.t0 };
 }
 
 
