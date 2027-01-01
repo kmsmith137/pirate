@@ -536,16 +536,15 @@ void FrbGrouperServer::_process_handshake(const fg::Handshake &hs)
 
     // Geometry cross-checks (defensive).
     num_batch_slots = hs.num_batch_slots();
-    initial_chunk = hs.initial_chunk();   // producer's GpuDedisperser::Params::initial_chunk
+    initial_chunk = hs.initial_chunk();
     // Positivity check on the raw wire value: a zero would pass the checks of
     // the array descriptors below vacuously (consistently empty arrays).
     xassert_gt(num_batch_slots, 0);
     xassert_eq(hs.num_trees(), ntrees);
     xassert_eq(hs.beams_per_batch(), beams_per_batch);
     // The snrmap_ringbuf leading (beam) axis is num_batch_slots *
-    // beams_per_batch (== producer nbatches_out * beams_per_batch), NOT
-    // total_beams. It may be smaller or larger than total_beams: if larger, the
-    // ring holds batches from more than one time chunk. Either way works, since
+    // beams_per_batch, NOT total_beams. It may be smaller or larger than
+    // total_beams: if larger, the ring holds batches from more than one time chunk. Either way works, since
     // acquire_output() rebuilds the chunk and beam range from seq_id, not from
     // the ring slot.
     long ring_nbeams = num_batch_slots * beams_per_batch;
@@ -634,8 +633,8 @@ void FrbGrouperServer::_receive_loop()
             lock_guard<std::mutex> lock(mutex);
             xassert_eq(n, rb_produced);   // producer sends in order 0,1,2,...
             // Producer back-pressure invariant (mirrors the producer side:
-            // GpuDedisperser writes batch n only after
-            // GpuExternalGrouper::wait_until_released(n - nbatches_out) has
+            // FrbServer launches batch n only after
+            // GpuExternalGrouper::wait_until_released(n - num_batch_slots) has
             // returned): produced(n) implies the producer RECEIVED our
             // consumed(n - num_batch_slots), which implies the send thread
             // claimed that id first (rb_consumed_sent is advanced BEFORE the

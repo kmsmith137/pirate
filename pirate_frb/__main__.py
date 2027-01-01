@@ -1412,7 +1412,7 @@ def show_dedisperser(args):
     if args.time:
         atomic_print(f'# DedispersionPlan construction took {plan_dt:.3f} seconds\n\n')
         # Also time the C++ compute_detrender_free_varcoarse(). This is what the real-time
-        # server pays on every weight update: GpuDedisperser::_fill_analytic_weights() calls
+        # server pays on every weight update: GpuDedisperser::fill_analytic_weights() calls
         # it, so the number below is the one that matters operationally. (Uses unit input
         # variances -- the running time does not depend on the values.)
         import numpy as np
@@ -1447,17 +1447,19 @@ def show_dedisperser(args):
         nin = plan.beams_per_batch * plan.nfreq * plan.nt_in
         nbits = plan.nbits
 
-        # Add a dequantizer and h2g copies (raw_data + scales_offsets), to give
-        # a more realistic accounting of cost. Matches GpuDedisperser::time().
+        # Add a dequantizer, h2g copies (raw_data + scales_offsets), and the caller's GPU
+        # arrays, to give a more realistic accounting of cost. Matches GpuDedisperser::time().
         raw_bytes   = (nin * 4) // 8      # int4 input
         out_bytes   = (nin * nbits) // 8  # fp16/fp32 output
         scoff_bytes = nin // 64           # 4 bytes per (scale, offset) pair, one pair per 256 samples
-        stream_pool = core.CudaStreamPool(plan.num_active_batches)
-        dedisperser = GpuDedisperser(plan, stream_pool, cuda_device_id=0, num_consumers=1)
+        dedisperser = GpuDedisperser(plan, cuda_device_id=0)
         rt = dedisperser.resource_tracker.clone()
         rt.add_kernel('dequantizer',        raw_bytes + scoff_bytes + out_bytes)
         rt.add_memcpy_h2g('raw_data',       raw_bytes)
         rt.add_memcpy_h2g('scales_offsets', scoff_bytes)
+        rt.add_gmem_footprint('input_arrays', plan.num_active_batches * dedisperser.input_nbytes)
+        rt.add_gmem_footprint('pf_weights', dedisperser.weights_nbytes)    # shared by all batches
+        rt.add_gmem_footprint('snrmaps', plan.num_active_batches * dedisperser.snrmap_nbytes)
 
         multiplier = (config.beams_per_gpu / config.beams_per_batch) / (1.0e-3 * config.time_samples_per_chunk * config.time_sample_ms)
         fine_grained = args.fine_grained_resources
@@ -1564,17 +1566,20 @@ def time_dedisperser(args):
     if use_hugepages:
         cpu_aflags += ' | af_mmap_huge'
     
-    # Create GpuDedisperser (unallocated, to get resource tracking)
+    # Create GpuDedisperser (unallocated, to get resource tracking). It uses the same copy
+    # streams as in FrbServer. (The timing loop's own copies are on high_priority_h2g_stream.)
     atomic_print(f'Creating GpuDedisperser...')
     stream_pool = core.CudaStreamPool(plan.num_active_batches)
-    dedisperser = GpuDedisperser(plan, stream_pool, cuda_device_id=0,
-                                 num_consumers=1)
+    dedisperser = GpuDedisperser(plan, cuda_device_id=0,
+                                 g2h_stream = stream_pool.g2h_stream,
+                                 dd_h2g_stream = stream_pool.low_priority_h2g_stream,
+                                 et_h2g_stream = stream_pool.high_priority_h2g_stream)
     
     # Calculate total memory needed. Dedisperser footprints come from
     # resource tracking and already include BumpAllocator's 128-byte
-    # alignment. The timing loop additionally allocates four user-side
-    # arrays (matching the layouts in GpuDedisperser::time() and
-    # pirate_frb.utils.time_cupy_dedisperser()):
+    # alignment. The timing loop (GpuDedisperser::time() or
+    # pirate_frb.utils.time_cupy_dedisperser()) additionally allocates:
+    #   the dedisperser's inputs (S copies), outputs (S copies) and weights (one copy)
     #   multi_raw_{cpu,gpu}:   (S, B, F, T) int4   ->  S*B*F*T/2 bytes each
     #   multi_scoff_{cpu,gpu}: (S, B, F, T//256, 2) fp16 -> S*B*F*T/64 bytes each
     # Both raw and scoff are needed on each side (cpu_allocator and
@@ -1587,7 +1592,9 @@ def time_dedisperser(args):
     scoff_nbytes = S * B * F * (T // 256) * 2 * 2     # 2 fp16 entries per minichunk
     alignment_margin = 256                            # 128 bytes per user-side allocation (raw + scoff)
 
-    gpu_nbytes = dedisperser.resource_tracker.get_gmem_footprint() + raw_nbytes + scoff_nbytes + alignment_margin
+    dd_arrays_nbytes = S * (dedisperser.input_nbytes + dedisperser.snrmap_nbytes) + dedisperser.weights_nbytes
+
+    gpu_nbytes = dedisperser.resource_tracker.get_gmem_footprint() + dd_arrays_nbytes + raw_nbytes + scoff_nbytes + alignment_margin
     cpu_nbytes = dedisperser.resource_tracker.get_hmem_footprint() + raw_nbytes + scoff_nbytes + alignment_margin
     
     # Create allocators with pre-computed capacities and allocate. The
@@ -1610,10 +1617,10 @@ def time_dedisperser(args):
     atomic_print(f'Running timing (niterations={niterations}, use_hugepages={use_hugepages}, python={use_python})...')
     if use_python:
         # Python version of timing code: pirate_frb.utils.time_cupy_dedisperser().
-        utils.time_cupy_dedisperser(dedisperser, gpu_allocator, cpu_allocator, niterations)
+        utils.time_cupy_dedisperser(dedisperser, stream_pool, gpu_allocator, cpu_allocator, niterations)
     else:
         # C++ version of timing code: GpuDedisperser::time().
-        dedisperser.time(gpu_allocator, cpu_allocator, niterations)
+        dedisperser.time(stream_pool, gpu_allocator, cpu_allocator, niterations)
     
     atomic_print('Timing complete!')
 

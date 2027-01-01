@@ -920,7 +920,7 @@ void register_kernel_bindings(pybind11::module &m)
     // PythonGrouper below), rather than the std::shared_ptr holder of other stoppable classes
     // (notes/stoppable_class.md). Python code subclasses PythonGrouper, and smart_holder keeps
     // the python half of such an object alive for as long as C++ holds it. smart_holder still
-    // converts to std::shared_ptr arguments (e.g. GpuDedisperser's grouper=). A base class and
+    // converts to std::shared_ptr arguments (e.g. FrbGrouperServer.run()'s). A base class and
     // its subclasses must use the same holder, which pybind11 doesn't check: any future binding
     // of a GpuGrouperBase subclass (e.g. GpuExternalGrouper) must use py::smart_holder too.
     // Don't give these classes std::enable_shared_from_this: pybind11 3.0 doesn't support it
@@ -932,8 +932,8 @@ void register_kernel_bindings(pybind11::module &m)
     //
     // Skipped: stop() (dropping the last reference is enough: the subclass destructors stop the
     // object), try_get_events() (the get_events() binding below is its interruptible python form),
-    // init_ring() and wait_until_released() (used only by GpuDedisperser and FrbGrouperServer.run()),
-    // and the members sifter_client and resource_tracker.
+    // init_ring() and wait_until_released() (used only by FrbServer and FrbGrouperServer.run()),
+    // and the member sifter_client.
     py::class_<GpuGrouperBase, py::smart_holder>(m, "GpuGrouperBase",
         "The GPU grouper interface (include/pirate/GpuGrouperBase.hpp). A grouper consumes the\n"
         "dedisperser's S/N maps (FrbSnrMap), one batch of beams per ``process_batch()`` call,\n"
@@ -984,7 +984,9 @@ void register_kernel_bindings(pybind11::module &m)
         "- ``nbatches`` (int) -- batches per chunk, ``total_beams // beams_per_batch``.\n"
         "- ``flush_nchunks`` (int) -- the chunks of zeros that ``flush()`` processes (0 for a\n"
         "  grouper that decides each chunk as it arrives).\n"
-        "- ``zeroed_scratch_nelts`` (int) -- the length of the ``zeroed_scratch`` array.\n\n"
+        "- ``zeroed_scratch_nelts`` (int) -- the length of the ``zeroed_scratch`` array.\n"
+        "- ``resource_tracker`` (ResourceTracker) -- the GPU and host memory that ``allocate()``\n"
+        "  needs, and the memory traffic per ``process_batch()`` call.\n\n"
         "Writable attribute, until the first ``process_batch()`` or ``flush()``:\n\n"
         "- ``print_chunks`` (bool, default False) -- if True, print one line per chunk, after\n"
         "  the chunk's last list (see \"Chunk lines\" in notes/grouper_interface.md). The line\n"
@@ -1009,6 +1011,7 @@ void register_kernel_bindings(pybind11::module &m)
           .def_readonly("ntrees", &GpuGrouperBase::ntrees)
           .def_readonly("flush_nchunks", &GpuGrouperBase::flush_nchunks)
           .def_readonly("zeroed_scratch_nelts", &GpuGrouperBase::zeroed_scratch_nelts)
+          .def_readonly("resource_tracker", &GpuGrouperBase::resource_tracker)
           .def("allocate", &GpuGrouperBase::allocate,
                py::arg("gpu_allocator"), py::arg("host_allocator"),
                py::call_guard<py::gil_scoped_release>(),   // allocations, and may spawn threads
@@ -1063,10 +1066,7 @@ void register_kernel_bindings(pybind11::module &m)
                "(KeyboardInterrupt) and leaves the grouper as it was.")
     ;
 
-    // GpuBowtieGrouper. It can also be passed unallocated to GpuDedisperser(grouper=), whose
-    // resource_tracker then includes the grouper's memory ('test --serv' sizes its GPU allocator
-    // this way). Registered before GpuDedisperser, whose grouper=None default needs this type.
-    // Holder: see GpuGrouperBase above.
+    // GpuBowtieGrouper. Holder: see GpuGrouperBase above.
     //
     // Skipped: unpack_events() and to_event_list() (low-level, for C++ callers), and the
     // members other than those of GpuGrouperBase.

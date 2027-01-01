@@ -6,7 +6,7 @@ import numpy as np
 
 import ksgpu
 from .pirate_pybind11 import DedispersionPlan, GpuDedisperser
-from .core import BumpAllocator, CudaStreamPool
+from .core import BumpAllocator, FrbSnrMap
 from .kernels import GpuDequantizationKernel
 
 
@@ -27,22 +27,31 @@ class OfflineDedisperser:
         od = OfflineDedisperser(config)
 
         # loop over time chunks in single beam
-        for frame in frames:
-            # 'snrmap' has type FrbSnrMap.
-            # WARNING: don't use output arrays outside their context manager, or
-            # you'll get a silent race condition!! (The output arrays are views
-            # into a shared GPU memory ring buffer, which is reused soon after
-            # context manager exit.)
-            with od.dedisperse(frame) as snrmap:
-                snr = max(float(cp.asarray(snrmap.coarse_snr[t]).max())
-                          for t in range(od.ntrees))
-                print(f'max snr in chunk = {snr}')
+        with cp.cuda.Stream():
+            for frame in frames:
+                # 'snrmap' has type FrbSnrMap.
+                # WARNING: don't use output arrays outside their context manager, or
+                # you'll get a silent race condition!! (The next call to dedisperse()
+                # overwrites them.)
+                with od.dedisperse(frame) as snrmap:
+                    snr = max(float(cp.asarray(snrmap.coarse_snr[t]).max())
+                              for t in range(od.ntrees))
+                    print(f'max snr in chunk = {snr}')
     
+    All calls to dedisperse() must be on the same cupy stream. The default stream also works,
+    but then a chunk takes about 1.5 times as long (see :class:`GpuDedisperser`, "Speed").
+
     The first call to dedisperse() does a lot of initialization, including
     initializing attributes config / nfreq / nt_in / ntrees / trees / plan / dd.
     """
 
     def __init__(self, config, cuda_device_id=0):
+        # Set by the first dedisperse() call: cupy's current stream, and the cupy.cuda.Device.
+        # All later calls must be on the same stream. (As long as we keep the stream object,
+        # no other stream can get the same handle.)
+        self._stream = None
+        self._device = None
+
         self.original_config = config
         self.config = None
         self.cuda_device_id = cuda_device_id
@@ -52,7 +61,6 @@ class OfflineDedisperser:
         self.plan = None
         self.dd = None
         self.dqk = None
-        self.stream_pool = None
         self.nfreq = None
         self.nt_in = None
         self.ntrees = None
@@ -79,10 +87,14 @@ class OfflineDedisperser:
         # dedisperse() calls then fail fast -- see the latch in dedisperse().
         self._failed = None
 
-    def _initialize(self, md, initial_chunk):
-        """Build the plan + dedisperser from the first frame's metadata and chunk index.
+    def __del__(self):
+        # Our arrays must not be freed while the GPU still uses them, e.g. if the caller's
+        # with-block raised an exception right after the launch.
+        if self._device is not None:
+            self._device.synchronize()
 
-        'md' is the first frame's XEngineMetadata, and 'initial_chunk' its time_chunk_index.
+    def _initialize(self, md):
+        """Build the plan + dedisperser from the first frame's metadata 'md' (an XEngineMetadata).
 
         The metadata is authoritative for the frequency-zone structure and time
         sampling, so those config fields are overwritten before the plan is built.
@@ -104,20 +116,22 @@ class OfflineDedisperser:
         self.ntrees = self.plan.ntrees
         self.trees = self.plan.trees
 
-        self.stream_pool = CudaStreamPool(self.config.num_active_batches)
-        self.dd = GpuDedisperser(
-            self.plan, self.stream_pool,
-            cuda_device_id=self.cuda_device_id,
-            num_consumers=1,
-            nbatches_out=self.config.num_active_batches,   # 1: strictly sequential
-            nbatches_wt=self.config.num_active_batches,    # 1: one weight slot
-            initial_chunk=initial_chunk,   # so that ichunk_fpga_based == time_chunk_index
-        )
+        self.dd = GpuDedisperser(self.plan, self.cuda_device_id)
+
         # Dummy-mode allocators (capacity < 0): each internal array gets its own
         # allocation. Simplest correct choice for an offline one-shot run.
-        self._gpu_alloc = BumpAllocator(ksgpu.af_gpu | ksgpu.af_zero, -1)
-        self._host_alloc = BumpAllocator(ksgpu.af_rhost | ksgpu.af_zero, -1)
-        self.dd.allocate(self._gpu_alloc, self._host_alloc)
+        gpu_alloc = BumpAllocator(ksgpu.af_gpu | ksgpu.af_zero, -1)
+        host_alloc = BumpAllocator(ksgpu.af_rhost | ksgpu.af_zero, -1)
+
+        # One copy of each array is enough, since all chunks are on the same stream.
+        self._input = gpu_alloc.allocate_array(self.dtype, (1, self.nfreq, self.nt_in))
+        self._weights = self.dd.allocate_weights(gpu_alloc)
+        self._snrmap = FrbSnrMap.make_unallocated(self.plan, 1)
+        self._snrmap.allocate(gpu_alloc)
+
+        # Must come after the arrays above, since it waits until the GPU has zeroed them too.
+        # (Otherwise they could be zeroed after the first chunk has written them.)
+        self.dd.allocate(gpu_alloc, host_alloc)
 
         # int4 -> float16 dequantizer (single beam).
         self.dqk = GpuDequantizationKernel(self.dtype, 1, self.nfreq, self.nt_in)
@@ -126,7 +140,7 @@ class OfflineDedisperser:
         # coarse_snr comes out as an SNR.
         fv = np.ascontiguousarray(md.get_channel_variances(), dtype=np.float64)
         assert fv.shape == (self.nfreq,), (fv.shape, self.nfreq)
-        self.dd.fill_analytic_weights(fv)
+        self.dd.fill_analytic_weights(self._weights, fv)
 
         # Capture the metadata that later frames must match.
         self.zone_nfreq = list(md.zone_nfreq)
@@ -165,19 +179,21 @@ class OfflineDedisperser:
         """Dedisperse one time chunk; yield its FrbSnrMap as a context manager.
         
         WARNING: don't use output arrays outside their context manager, or
-        you'll get a silent race condition!! (The output arrays are views
-        into a shared GPU memory ring buffer, which is reused soon after
-        context manager exit.)
+        you'll get a silent race condition!! (The next call to dedisperse()
+        overwrites them.)
 
-        Stream semantics: dedisperse() issues all GPU work (upload, dequantization,
-        dedispersion kernels, output acquire/release) on the cupy stream that is
-        current when it is called, and the yielded outputs are tied to that stream.
+        Stream semantics: dedisperse() queues all GPU work on cupy's current stream, and
+        the yielded outputs are ready on that stream. The first call determines the
+        stream. A later call with another current stream (or CUDA device) raises a
+        RuntimeError before anything is changed, so it can be repeated on the right one.
 
         With "normal" cupy usage you shouldn't need to worry about race conditions,
         but if you use multiple streams or asynchronous copies, then you may need to
         synchronize. For example, cupy's arr.get() / cp.asnumpy() are fine, but if
         you call arr.get(blocking=False) then you must synchronize the stream before
-        exiting the context manager (or reading the numpy array).
+        reading the numpy array. If you use the outputs on another stream, then the other
+        stream must wait for this one before it reads them, and this one must wait for the
+        other before you exit the context manager.
 
         The first call to dedisperse() does a lot of initialization, including
         initializing attributes config / nfreq / nt_in / ntrees / trees / plan / dd.
@@ -185,24 +201,32 @@ class OfflineDedisperser:
         The yielded FrbSnrMap's ichunk_fpga_based is frame.time_chunk_index, and its
         ichunk_zero_based counts chunks from the first frame.
 
-        If a dedisperse() call raises -- from the GPU pipeline, from the caller's
-        with-block, or from a frame-sequencing assert -- the OfflineDedisperser
-        must be DISCARDED: internal state (including the seq_id cursors shared
-        with the C++ GpuDedisperser) may be out of sync, so every later call
-        raises RuntimeError pointing back at the original error. Construct a
-        fresh OfflineDedisperser to continue.
+        If a dedisperse() call raises for any other reason -- from the GPU pipeline,
+        from the caller's with-block, or from a frame-sequencing assert -- the
+        OfflineDedisperser must be DISCARDED: every later call raises RuntimeError
+        pointing back at the original error. Construct a fresh OfflineDedisperser to
+        continue.
         """
         import cupy as cp
 
-        # A previous dedisperse() call raised: internal state (the python/C++
-        # seq_id cursors, or a partially-built pipeline) may be inconsistent, so
-        # fail fast with the root cause instead of tripping a confusing
-        # cursor-mismatch assert deeper in (see the except-latch below).
+        # A previous dedisperse() call raised: fail with the root cause (see the
+        # 'except' below).
         if self._failed is not None:
             raise RuntimeError(
                 "OfflineDedisperser: a previous dedisperse() call raised "
                 f"({self._failed!r}); internal state may be out of sync -- "
                 "construct a fresh OfflineDedisperser") from self._failed
+
+        device = cp.cuda.runtime.getDevice()
+        if device != self.cuda_device_id:
+            raise RuntimeError(f"OfflineDedisperser.dedisperse(): the current CUDA device is {device}, "
+                               f"expected {self.cuda_device_id} (the constructor's cuda_device_id)")
+
+        stream = cp.cuda.get_current_stream()
+        if (self._stream is not None) and (stream.ptr != self._stream.ptr):
+            raise RuntimeError("OfflineDedisperser.dedisperse(): cupy's current stream is "
+                               f"{stream}, but the first call was on {self._stream}. "
+                               "All calls must be on the same stream")
 
         md = frame.metadata
         assert md is not None, "OfflineDedisperser: frame.metadata is None"
@@ -215,7 +239,9 @@ class OfflineDedisperser:
             if self.dd is None:
                 self._beam_id = frame.beam_id
                 self._initial_tci = frame.time_chunk_index
-                self._initialize(md, frame.time_chunk_index)
+                self._stream = stream
+                self._device = cp.cuda.Device(self.cuda_device_id)
+                self._initialize(md)
             else:
                 # Consecutive frames must be the same beam and adjacent in time (the
                 # dedisperser is a streaming engine, so a gap or reordering would splice
@@ -231,39 +257,33 @@ class OfflineDedisperser:
             assert frame.nfreq == self.nfreq, (frame.nfreq, self.nfreq)
             assert frame.ntime == self.nt_in, (frame.ntime, self.nt_in)
 
-            seq = self._seq_id
-            stream = cp.cuda.get_current_stream()
+            # The plan has one beam, so there is one batch per chunk (ibatch=0).
+            ichunk = self._seq_id
 
-            # Upload this chunk's quantized data to the GPU (add a length-1 beam axis)
-            # and dequantize it directly into the dedisperser's input buffer. Leaving
-            # the get_input() block launches the dedispersion kernels for this seq_id.
-            with self.dd.get_input(seq, stream=stream) as arr:               # (1, nfreq, nt_in), dtype
-                data_gpu = cp.asarray(np.asarray(frame.data))[None]          # (1, nfreq, nt_in/2) uint8
-                scoff_gpu = cp.asarray(np.asarray(frame.scales_offsets))[None]  # (1, nfreq, mpc, 2) float16
-                self.dqk.launch(arr, scoff_gpu, data_gpu, stream=stream)
+            # A new FrbSnrMap object with this chunk's indices, but always the same arrays.
+            # (initial_chunk is chosen so that ichunk_fpga_based == time_chunk_index.)
+            snrmap = self._snrmap.get_batch(ichunk, nbatches=1, beams_per_batch=1, initial_chunk=self._initial_tci)
+            assert snrmap.ichunk_fpga_based == frame.time_chunk_index, \
+                (snrmap.ichunk_fpga_based, frame.time_chunk_index)
 
-            # Input committed; advance the seq counter now (before yielding) so that a
-            # caller exception inside the output block cannot desync us from the
-            # dedisperser's internal counters, which already advanced above.
+            # Upload this chunk's quantized data to the GPU (with a length-1 beam axis),
+            # dequantize it, and dedisperse it.
+            data_gpu = cp.asarray(np.asarray(frame.data))[None]             # (1, nfreq, nt_in/2) uint8
+            scoff_gpu = cp.asarray(np.asarray(frame.scales_offsets))[None]  # (1, nfreq, mpc, 2) float16
+            self.dqk.launch(self._input, scoff_gpu, data_gpu, stream=stream)
+            self.dd.launch(self._input, self._weights, snrmap.coarse_snr, snrmap.argmax_token,
+                           ichunk, 0, stream=stream)
             self._seq_id += 1
 
-            # get_output() acquires this chunk's output on entry and releases it on
-            # exit. release_output is stream-ordered, so no explicit host sync is
-            # needed: the caller consumes 'snrmap' on the same stream inside the block.
-            with self.dd.get_output(seq, stream=stream) as snrmap:
-                assert snrmap.ichunk_fpga_based == frame.time_chunk_index, \
-                    (snrmap.ichunk_fpga_based, frame.time_chunk_index)
-                yield snrmap
+            # The caller reads 'snrmap' on the same stream, so nothing needs to be synchronized:
+            # neither here, nor before the next chunk overwrites it.
+            yield snrmap
         except BaseException as e:
-            # Anything that raises in here can leave internal state out of
-            # lockstep: an exception inside the get_input block advances the C++
-            # input cursor (the context manager's finally still releases and
-            # launches) but skips the _seq_id += 1; a partial _initialize()
-            # leaves self.dd built but not allocated/weighted; a sequencing
-            # assert means the frame stream itself is broken. Every such failure
-            # is loud, but a RETRY would trip a confusing C++ cursor xassert
-            # (which also stops the GpuDedisperser) -- so latch the failure and
-            # make later calls fail fast with a clear message instead (see the
-            # _failed check above).
+            # After most errors, we can't continue: a partial _initialize() leaves self.dd
+            # without memory or weights, GpuDedisperser.launch() stops the dedisperser if it
+            # throws, and a sequencing assert means that the frame stream itself is broken. An
+            # exception in the caller's with-block is harmless, but the rule is simpler
+            # without an exception. So remember the error, and let later calls fail with a
+            # clear message (see the _failed check above).
             self._failed = e
             raise

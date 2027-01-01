@@ -380,7 +380,7 @@ def _sec_make_random(rep, ndraw):
         rep.rate('toplevel_tree_rank exceeded the requested bound', n_over, ndraw, (0, 0), tag)
 
         if note_key == 'loopback':
-            # test --serv: FrbServer gives the dedisperser 2*num_active_batches output slots,
+            # test --serv: FrbServer's ring buffer of SNR maps has 2*num_active_batches slots,
             # so FrbGrouperServer's output ring spans time chunks when that exceeds the beam-batches
             # per chunk. The one-beam server is the extreme case.
             n_span = sum(1 for c in configs

@@ -33,26 +33,30 @@ struct CudaStreamPool
     // However, having two h2g streams does help. Copies on the same stream run in order, so
     // if a copy waits for a kernel, then all copies behind it on the stream also wait.
     //
-    //   - low_priority_h2g_stream: only for the GpuDedisperser's large ring buffer copies.
-    //     Each of these waits for a kernel that has only just been launched.
+    //   - low_priority_h2g_stream: only for the GpuDedisperser's large ring buffer copies
+    //     (Params::dd_h2g_stream). Each of these waits for a kernel that has only just been
+    //     launched.
     //
     //   - high_priority_h2g_stream: for all other copies, i.e. the raw data, and the
-    //     GpuDedisperser's early trigger copies.
+    //     GpuDedisperser's early trigger copies (Params::et_h2g_stream).
+    //
+    // The caller of the GpuDedisperser passes these streams to it, in GpuDedisperser::Params.
     //
     // It's important that the early trigger copies are on the high-priority stream. On the
     // low-priority stream, the early trigger copy for each beam batch would be queued behind
     // the large copy for the next batch, and the h2g link would be idle for 15-20% of the time.
     // (Even if there are no early triggers, since an empty copy is still queued.)
     //
-    // The g2h stream is only used for the GpuDedisperser's ring buffer copies. These also wait
-    // for kernels that have only just been launched, so if we ever need other g2h copies, they
-    // should probably get their own stream.
+    // The g2h stream is only used for the GpuDedisperser's ring buffer copies
+    // (Params::g2h_stream). These also wait for kernels that have only just been launched, so if
+    // we ever need other g2h copies, they should probably get their own stream.
 
     ksgpu::CudaStreamWrapper g2h_stream;                // GPU to host
     ksgpu::CudaStreamWrapper low_priority_h2g_stream;   // Host to GPU
     ksgpu::CudaStreamWrapper high_priority_h2g_stream;  // Host to GPU
     
-    // Compute streams (default priority = 0).
+    // Compute streams (default priority = 0). For a GpuDedisperser, the pool should have one
+    // compute stream per active batch, which its launches use in rotation.
     std::vector<ksgpu::CudaStreamWrapper> compute_streams;
 
     // Factory function to create a CudaStreamPool.

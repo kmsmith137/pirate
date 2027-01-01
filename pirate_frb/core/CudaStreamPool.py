@@ -13,9 +13,16 @@ class CudaStreamPoolInjections:
 
     Constructor syntax::
 
-        # The pool of a GpuDedisperser needs one compute stream per active batch.
+        # To run a GpuDedisperser: one compute stream per active batch.
         stream_pool = CudaStreamPool(num_compute_streams = plan.num_active_batches,
                                      compute_stream_priority = 0)    # the default
+
+        # The dedisperser only uses the streams that you pass to it: the copy streams here,
+        # and one compute stream in each call to dd.launch().
+        dd = GpuDedisperser(plan, cuda_device_id,
+                            g2h_stream = stream_pool.g2h_stream,
+                            dd_h2g_stream = stream_pool.low_priority_h2g_stream,
+                            et_h2g_stream = stream_pool.high_priority_h2g_stream)
 
     The stream accessors (``g2h_stream``, ``high_priority_h2g_stream``,
     ``compute_streams``, ...) return ``ksgpu.CudaStreamWrapper`` objects, which can be
@@ -53,7 +60,7 @@ class CudaStreamPoolInjections:
     def low_priority_h2g_stream(self):
         """Low-priority host-to-GPU transfer stream.
 
-        Only for the GpuDedisperser's internal copies. For anything else, use
+        Only for the GpuDedisperser's large copies (its ``dd_h2g_stream``). For anything else, use
         :attr:`high_priority_h2g_stream`, otherwise your copies may wait for the dedisperser's kernels.
 
         Returns
@@ -66,6 +73,8 @@ class CudaStreamPoolInjections:
     @property
     def high_priority_h2g_stream(self):
         """High-priority host-to-GPU transfer stream.
+
+        For uploading data, and for the GpuDedisperser's small copies (its ``et_h2g_stream``).
 
         Returns
         -------

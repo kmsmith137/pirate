@@ -200,7 +200,7 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
                             event_file=None, verbose=False):
     """Offline dedispersion of an acqdir, beam by beam, followed by a grouper.
 
-    Runs on the current CUDA device. See the module docstring.
+    Runs on the current CUDA device, on a new stream. See the module docstring.
 
     Parameters
     ----------
@@ -235,6 +235,7 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
     The grouper and the event file are checked before any GPU work. Raises ValueError if the
     config has no grouper (and none is named, and 'no_grouper' is False).
     """
+    import cupy as cp
     from . import Acquisition, DedispersionConfig
     from .make_grouper import grouper_description
     from .offline_grouping import check_event_file_path, totals_line, write_event_file
@@ -261,12 +262,15 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
     grouper = "no grouper (-G)" if (gc is None) else ("grouper: " + grouper_description(gc, source, snr_threshold is not None))
     atomic_print(f"offline_dedisperser: {len(beams)} beam(s) ({' '.join(map(str, beams))}) in {acqdir}{chunks}; {grouper}")
 
+    # A new stream, because on cupy's default stream, the dedisperser takes about 1.5 times as long
+    # (see the docstring of GpuDedisperser, "Speed").
     drivers = []
-    for beam_id in beams:
-        files = _beam_files(acq, beam_id, max_chunks)
-        d = _process_beam(beam_id, files, config, gc=gc, snrmap_dir=snrmap_dir, acqdir=acqdir, verbose=verbose)
-        if d is not None:
-            drivers.append(d)
+    with cp.cuda.Stream():
+        for beam_id in beams:
+            files = _beam_files(acq, beam_id, max_chunks)
+            d = _process_beam(beam_id, files, config, gc=gc, snrmap_dir=snrmap_dir, acqdir=acqdir, verbose=verbose)
+            if d is not None:
+                drivers.append(d)
 
     if gc is None:
         return

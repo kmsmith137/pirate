@@ -570,25 +570,25 @@ class RunServerHelper:
             # SINGLE host memory pool (async ctor: returns immediately;
             # workers handle zero + register, in hugepage case). Two carvers
             # share it:
-            #   1. The processing thread's GpuDedisperser::allocate call
-            #      (via FrbServer's host_allocator), which carves exactly
-            #      what the dedispersion plan needs;
+            #   1. The processing thread (via FrbServer's host_allocator),
+            #      which carves exactly what the GpuDedisperser and the
+            #      in-process grouper need;
             #   2. the SlabAllocator below, whose frame pool carves ONE SLAB
             #      AT A TIME until the pool is exhausted -- by design, the
             #      frame ring buffer's retention expands to absorb all
             #      remaining memory.
             #
             # CARVE-ORDERING INVARIANT: correctness requires that the
-            # dedisperser's carves land before the frame pool exhausts the
+            # processing thread's carves land before the frame pool exhausts the
             # bump. Both start after the first X-engine metadata arrives,
             # but the margin is large (~two orders of magnitude): the
-            # dedisperser's allocations are instant bump-pointer advances,
+            # processing thread's allocations are instant bump-pointer advances,
             # made seconds after metadata (once the plan is built), while
             # the frame pool grows at the real-time data rate and would
             # need MINUTES to encroach on the dedispersion share. If the
             # invariant were ever violated (e.g. a stalled processing
-            # thread), GpuDedisperser::allocate fails loudly with a
-            # capacity error rather than corrupting anything.
+            # thread), its allocations fail loudly with a capacity error
+            # rather than corrupting anything.
             host_nbytes = self.config['host_memory_per_server_bytes']
             host_bump = BumpAllocator(
                 self.host_aflags, host_nbytes,
@@ -603,8 +603,9 @@ class RunServerHelper:
                 f"This host memory pool is sized by the config key 'host_memory_per_server' "
                 f"(= {self.config['host_memory_per_server']!r} in {self.server_config_filename}), "
                 f"and is SHARED by the dedispersion host buffers and the frame ring buffer. "
-                f"To fix: increase 'host_memory_per_server'. (The dedispersion share is "
-                f"printed at server startup: 'GpuDedisperser::allocate() done ... hmem=...'.)")
+                f"To fix: increase 'host_memory_per_server'. (The server prints the dedispersion "
+                f"share before it allocates, once it has received X-engine data: "
+                f"'FrbServer: host memory needed: ...'.)")
 
             # SlabAllocator: async-aware. Returns immediately; carves slabs
             # from host_bump on demand, one per get_slab() call (the first
@@ -634,9 +635,9 @@ class RunServerHelper:
                 f"(= {self.config['gpu_memory_per_server']!r} in {self.server_config_filename}). "
                 f"To fix: increase 'gpu_memory_per_server', or decrease 'max_gpu_clag' in the "
                 f"dedispersion config (which keeps fewer dedispersion ring buffers on the GPU, "
-                f"trading GPU memory for host memory + PCIe bandwidth). (The dedispersion "
-                f"GPU footprint is printed at server startup: "
-                f"'GpuDedisperser::allocate() done ... gmem=...'.)")
+                f"trading GPU memory for host memory + PCIe bandwidth). (The server prints how "
+                f"much GPU memory it needs before it allocates, once it has received X-engine "
+                f"data: 'FrbServer: GPU memory needed: ...'.)")
 
             # FileWriter: writes frames to SSD and copies to NFS.
             # Spawns ssd_threads + nfs_threads worker threads.

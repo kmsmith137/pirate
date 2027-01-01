@@ -1,204 +1,202 @@
 """GpuDedisperser method injections (+ re-export of the pybind11 class)."""
 
-from contextlib import contextmanager
-
 import ksgpu
 from .pirate_pybind11 import GpuDedisperser
+from .utils import no_stream_sync
+
+
+def _raw_stream(name, stream):
+    """The C++ object in a ksgpu.CudaStreamWrapper.
+
+    The dedisperser keeps a copy of this object, which keeps the stream alive. A plain cupy
+    stream has no such object, so it is refused."""
+
+    if not isinstance(stream, ksgpu.CudaStreamWrapper):
+        raise TypeError(f'GpuDedisperser: {name} must be a ksgpu.CudaStreamWrapper (e.g. from a CudaStreamPool'
+                        f' or CudaStreamWrapper.create()) or None, got {type(stream).__name__}')
+    if stream.is_default:
+        # In C++, this is an empty CudaStreamWrapper, which means "create a stream".
+        raise ValueError(f"GpuDedisperser: {name} can't be the default stream")
+    return stream._cpp_wrapper
 
 
 @ksgpu.inject_methods(GpuDedisperser)
 class GpuDedisperserInjections:
-    """Low-level C++ GPU dedisperser class, with a python context-manager interface.
+    """Dedisperses on the GPU. Each launch processes one batch of beams and one time chunk, and makes its SNR map.
 
-    This is probably not the class you want -- you probably want OfflineDedisperser!
-    The OfflineDedisperser is a wrapper which handles details like memory allocation
-    and parsing AssembledFrames.
+    This is a low-level class. If you have one beam of AssembledFrames, use :class:`OfflineDedisperser`.
 
-    GpuDedisperser has two interfaces: a high-level context manager interface::
+    :meth:`launch` looks like a kernel launch: the caller passes the arrays and the stream. The caller owns the
+    input, the peak-finding weights and the outputs. The dedisperser owns its state from earlier chunks, and its
+    ring buffers on the GPU and on the host.
 
-        self.get_input(seq_id) -> (context manager)
-        self.get_output(seq_id) -> (context manager)
+    Example, with everything on one stream::
 
-    and a lower-level interface which is closer to C++::
+        dd = GpuDedisperser(plan, cuda_device_id=0)
 
-        self._acquire_input(seq_id, stream_ptr) -> (cupy array)
-        self._release_input_and_launch_dd_kernels(seq_id, stream_ptr) -> None
-        self._acquire_output(consumer_id, seq_id, stream_ptr) -> FrbSnrMap
-        self._release_output(consumer_id, seq_id, stream_ptr) -> None
+        # The caller's arrays. With one stream, one copy of each is enough.
+        x = gpu_allocator.allocate_array(dd.dtype, (dd.beams_per_batch, dd.nfreq, dd.nt_in))
+        weights = dd.allocate_weights(gpu_allocator)
+        snrmap = FrbSnrMap.make_unallocated(plan, dd.beams_per_batch)
+        snrmap.allocate(gpu_allocator)
 
-    Processing is one seq_id at a time (seq_id = ichunk*nbatches + ibatch).
-
-    The constructor's optional ``grouper`` argument (an unallocated GpuBowtieGrouper, with the
-    same plan and initial_chunk) is allocated by allocate() and run on every batch, and
-    ``resource_tracker`` includes its memory. To run, the grouper needs an ``xmd``, and its
-    events are read with ``GpuBowtieGrouper.get_events()``.
-
-    WARNING: don't use input/output arrays outside their context managers -- otherwise
-    you'll get a silent race condition!! (The input/output arrays are views into a
-    GPU memory ring buffer, and will be overwritten soon after context manager exit.)
-
-    Example code::
-
-        dd = GpuDedisperser(plan, stream_pool, cuda_device_id=0, num_consumers=1)
+        # After the arrays above, since it waits until the GPU has zeroed them too.
         dd.allocate(gpu_allocator, host_allocator)
-        dd.fill_analytic_weights(freq_variances)   # so coarse_snr comes out as an SNR
+        dd.fill_analytic_weights(weights, freq_variances)    # so coarse_snr comes out as an SNR
 
-        for seq_id in range(nchunks * dd.nbatches):
-            # Write this beam-batch's input; leaving the block launches the
-            # dedispersion kernels. in_arr has shape (beams_per_batch, nfreq, nt_in).
-            with dd.get_input(seq_id) as in_arr:
-                in_arr[:] = chunk_data             # e.g. a cupy array
+        nlaunches = nchunks * dd.nbatches
+        snr_max = cp.zeros(nlaunches)
+        stream = cp.cuda.Stream()
 
-            # Read this seq_id's outputs (only valid inside the block).
-            with dd.get_output(seq_id) as snrmap:
-                for itree in range(dd.ntrees):
-                    coarse_snr = snrmap.coarse_snr[itree]        # (beams_per_batch, ndm, nt)
-                    argmax_token = snrmap.argmax_token[itree]
-                    ...
+        with stream:
+            for n in range(nlaunches):
+                (ichunk, ibatch) = divmod(n, dd.nbatches)
+                x[...] = data[n]                             # or any other GPU work on the current stream
+                dd.launch(x, weights, snrmap.coarse_snr, snrmap.argmax_token, ichunk, ibatch)
+                snr_max[n] = snrmap.coarse_snr[0].max()      # the next launch overwrites snrmap
+            print(snr_max.get())                             # waits for the GPU
 
-    Stream semantics. All synchronization is via CUDA events on the stream you pass
-    to get_input()/get_output() (default: cupy's current stream, captured at context
-    manager entry). The context managers never synchronize the host with the GPU:
+    **Rules.** S is ``plan.num_active_batches``, and ``n = ichunk * nbatches + ibatch`` counts the launches.
 
-    - get_input(): entry makes 'stream' wait until the input slot is free; exit
-      records an event on 'stream' which the dedispersion kernels wait on. So all
-      writes to the input array must be ENQUEUED ON 'stream', inside the block.
-      They need only be enqueued (not finished) by exit. The buffer holds stale
-      data from an earlier chunk -- overwrite it completely.
+    - The launches are in order, n = 0, 1, 2, ...
+    - Launch n is on the same stream as launch n-S. So use one stream for everything, or S streams in rotation.
+      If the stream is wrong, :meth:`launch` raises an exception.
+    - The input and the weights must be ready on the stream before the launch. The outputs are ready on the stream
+      after it.
+    - The dedisperser synchronizes all accesses to its own memory. The caller synchronizes all accesses to the
+      arrays that it passes.
 
-    - get_output(): entry makes 'stream' wait until the outputs for seq_id are
-      ready. (The host may block until the producing kernel has been *launched*,
-      but never waits for it to *finish* -- so at entry the outputs are visible
-      only to work enqueued on 'stream', not to the host or other streams.) Exit
-      records an event on 'stream'; the ring slot is reused only after that event,
-      so reads also need only be enqueued (not finished) by exit.
+    On one stream, the last rule needs no code. Nor is one stream slow, since the large copies between the GPU and
+    the host have streams of their own. The next two sections are only for callers with more streams.
 
-    Gotchas which follow from the above:
+    **How many copies of each array?** With S streams, one batch can start before the previous one has finished. So
+    everything that changes from batch to batch needs S copies, or a multiple of S. (Also the weights, if they
+    change.) Then a copy is always reused on the same stream, and no synchronization is needed::
 
-    - GPU work submitted on any OTHER stream inside a block is unordered in both
-      directions: it can read outputs before the kernels finish, and the ring slot
-      can be recycled while it is still running. With default cupy usage, just
-      don't change the current stream inside the block.
+        for n in range(nlaunches):
+            i = n % S
+            with streams[i]:
+                fill(x[i])
+                dd.launch(x[i], weights, snrmaps[i].coarse_snr, snrmaps[i].argmax_token, *divmod(n, dd.nbatches))
+                use(snrmaps[i])
 
-    - A GPU->host copy of the outputs enqueued on the context manager's stream is
-      safe with no host sync (slot reuse is stream-ordered behind it), but the
-      HOST buffer is not valid until the copy actually finishes. Blocking copies
-      (cupy's arr.get() / cp.asnumpy(), blocking=True by default) handle this;
-      after arr.get(blocking=False) you must stream.synchronize() before reading
-      the numpy array.
+    With e.g. 3 SNR maps and 2 streams, a launch can overwrite an SNR map that is still being read on the other
+    stream.
 
-    - Back-pressure: exiting the get_input(seq_id) block blocks the host until
-      output (seq_id - nbatches_out) has been released. A single thread driving
-      both inputs and outputs (as in the example above) must therefore not let
-      output releases lag input submissions by more than nbatches_out batches,
-      or it will deadlock.
+    **Work on another stream.** If ``use()`` runs on a stream ``other``, this takes two waits. The second one is
+    easy to forget::
+
+            if done[i] is not None:
+                streams[i].wait_event(done[i])       # wait 2: before overwriting snrmaps[i], for its last reader
+            with streams[i]:
+                fill(x[i])
+                dd.launch(...)
+            other.wait_event(streams[i].record())    # wait 1: before reading, for the launch
+            with other:
+                use(snrmaps[i])
+            done[i] = other.record()
+
+    It's the same if ``fill()`` runs on another stream.
+
+    **Freeing arrays.** :meth:`launch` returns before the GPU has used the arrays, and doesn't keep them alive. So
+    before you drop an array, wait for the GPU (``stream.synchronize()``), also if there was an exception. Only a
+    cupy array that was created on the launch stream can be dropped right after the launch, since cupy reuses its
+    memory only on that stream.
+
+    **Speed.** Three things keep the GPU from overlapping its copies and kernels. The first and the last made our
+    test loops 30% to 60% slower.
+
+    - Launches on cupy's default stream, which is the current stream unless you choose another one, as in the
+      example. All other streams wait for it, and it waits for them.
+    - Waiting for the GPU after every launch, e.g. with ``float()`` or ``.get()``. It's better to leave the results
+      on the GPU, and to read them later.
+    - Passing cupy arrays to other C++ functions, such as ``GpuDequantizationKernel.launch(x, ...)``, while one of your
+      streams is the current stream. Then cupy makes all streams wait for this one. You can avoid it with
+      ``pirate_frb.utils.no_stream_sync(x)``, or by passing the stream as an argument (``stream=...``) instead of using
+      a ``with`` block. (:meth:`launch` avoids it itself.)
+
+    **Streams for the dedisperser's own copies.** The constructor's optional arguments ``g2h_stream``,
+    ``dd_h2g_stream`` and ``et_h2g_stream`` (type ``ksgpu.CudaStreamWrapper``) are for its copies between the GPU and
+    the host. By default, it creates these streams. If other code also copies data on the same GPU, it's best to
+    share the streams of a :class:`~pirate_frb.core.CudaStreamPool`, whose docstring shows how.
+
+    Attributes (read-only):
+
+    - ``plan`` (DedispersionPlan), ``config`` (DedispersionConfig) -- what the dedisperser was made from.
+    - ``dtype``, ``nfreq``, ``nt_in``, ``beams_per_batch``, ``ntrees``, ``trees`` -- as in the plan.
+    - ``total_beams`` (int) -- number of beams, the plan's ``beams_per_gpu``.
+    - ``nbatches`` (int) -- number of launches per time chunk, ``total_beams / beams_per_batch``.
+    - ``nstreams`` (int) -- the number S above, the plan's ``num_active_batches``.
     """
     # This class docstring (above) is the GpuDedisperser docstring: the pybind11
     # binding deliberately sets none, and inject_methods copies this one onto the
     # class (option 2 in notes/docstrings.md).
 
-    # The get_input()/get_output() context managers below are the Python interface.
-    # They wrap the low-level C++ acquire/release methods, which are bound (with a
-    # leading underscore, to mark them internal) in pirate_pybind11.cpp:
-    #     self._acquire_input(seq_id, stream_ptr)
-    #     self._release_input_and_launch_dd_kernels(seq_id, stream_ptr)
-    #     self._acquire_output(consumer_id, seq_id, stream_ptr)
-    #     self._release_output(consumer_id, seq_id, stream_ptr)
-    # These take a raw cudaStream_t pointer (not a cupy stream); call them directly
-    # only if you need low-level acquire/release control outside the context managers.
+    # Save original C++ constructor
+    _cpp_init = GpuDedisperser.__init__
 
-    @contextmanager
-    def get_input(self, seq_id, stream=None):
-        """Context manager for acquiring and releasing input buffer.
-
-        Acquires the input buffer on entry and releases it on exit. Entry makes
-        'stream' wait until the slot is free; exit records an event on 'stream'
-        and launches the dedispersion kernels behind it. All writes to the buffer
-        must be enqueued on 'stream' inside the block (enqueued suffices -- they
-        need not have completed by exit). The buffer holds stale data from an
-        earlier chunk: overwrite it completely. See the class docstring ("Stream
-        semantics") for gotchas.
-
-        Note: the release-and-launch happens in a 'finally', so leaving the block
-        by RAISING an exception still launches the dedispersion kernels on whatever
-        is in the input buffer (partially-written or stale). This keeps the internal
-        seq_id cursors consistent (the alternative -- skipping the launch -- would
-        desync them), at the cost of producing garbage outputs for this seq_id
-        rather than an error. So don't rely on an exception here to abort the chunk.
+    def __init__(self, plan, cuda_device_id, g2h_stream=None, dd_h2g_stream=None, et_h2g_stream=None):
+        """Create a GpuDedisperser. To allocate its memory, call :meth:`allocate`.
 
         Parameters
         ----------
-        seq_id : int
-            Global batch index 0, 1, 2, ... (= ichunk*nbatches + ibatch).
-        stream : cupy.cuda.Stream or None, optional
-            CUDA stream to use. If None, uses current cupy stream.
-
-        Yields
-        ------
-        cupy.ndarray
-            Input buffer, on the GPU. Write the batch's input into it. Frequency channel 0
-            is the lowest frequency, or the highest if the plan was built with
-            ``input_freq_descending=True``.
-
-        Examples
-        --------
-        >>> g = GpuDedisperser(plan, stream_pool, cuda_device_id=0, num_consumers=1)
-        >>> g.allocate(gpu_alloc, host_alloc)
-        >>> with g.get_input(seq_id=0) as arr:
-        ...     arr[:] = input_data  # write to the buffer
+        plan : DedispersionPlan
+            A complete plan, i.e. not made with ``mega_ringbuf=False`` or ``gpu_kernels=False``.
+        cuda_device_id : int
+            CUDA device. The streams must be on this device, and it must be the current device whenever you pass GPU
+            arrays to a method (e.g. :meth:`launch`).
+        g2h_stream : ksgpu.CudaStreamWrapper or None, optional
+            For all copies from the GPU to the host. If None, the dedisperser creates a stream. (The same for the
+            other two.)
+        dd_h2g_stream : ksgpu.CudaStreamWrapper or None, optional
+            For the large copies from the host to the GPU. They wait for kernels, and so does everything that is
+            queued behind them. So nobody else should use this stream.
+        et_h2g_stream : ksgpu.CudaStreamWrapper or None, optional
+            For the early triggers' copies from the host to the GPU. Can be shared, e.g. with the caller's uploads.
         """
-        import cupy as cp
-        if stream is None:
-            stream = cp.cuda.get_current_stream()
-        arr = self._acquire_input(seq_id, stream.ptr)
-        try:
-            yield arr
-        finally:
-            self._release_input_and_launch_dd_kernels(seq_id, stream.ptr)
+        streams = dict(g2h_stream=g2h_stream, dd_h2g_stream=dd_h2g_stream, et_h2g_stream=et_h2g_stream)
+        streams = {name: _raw_stream(name, s) for (name, s) in streams.items() if (s is not None)}
+        self._cpp_init(plan, cuda_device_id, **streams)
 
-    @contextmanager
-    def get_output(self, seq_id, stream=None, consumer_id=0):
-        """Context manager for acquiring and releasing output buffer.
+    def launch(self, input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream=None):
+        """Dedisperse one batch of beams, for one time chunk. Asynchronous on ``stream``.
 
-        Acquires the output buffer on entry and yields an FrbSnrMap
-        object; releases the buffer on exit. Entry makes 'stream' wait until the
-        outputs are ready (the host does not wait for the producing kernel to
-        finish, so at entry the outputs are visible only to work enqueued on
-        'stream'). Exit records an event on 'stream'; the ring slot is reused only
-        after that event, so reads need only be enqueued (not completed) by exit.
-        A GPU->host copy enqueued on 'stream' is therefore race-free, but its host
-        buffer is only valid once the copy finishes (cupy's arr.get() blocks by
-        default; after a non-blocking copy, synchronize the stream before reading
-        it). See the class docstring ("Stream semantics") for gotchas.
+        Call :meth:`allocate` first. The class docstring has the rules for the order of the launches, for the
+        streams, and for accesses to the arrays. Can block the calling thread, but only until the GPU has made
+        progress with earlier batches.
+
+        After an exception, the dedisperser is stopped, and can't be used any more.
 
         Parameters
         ----------
-        seq_id : int
-            Global batch index 0, 1, 2, ... (= ichunk*nbatches + ibatch).
+        input : cupy.ndarray
+            Shape ``(beams_per_batch, nfreq, nt_in)``, dtype ``dtype``. Frequency channel 0 is the lowest frequency,
+            or the highest if the plan was made with ``input_freq_descending=True``. The frequency axis can have a
+            stride (even, for float16), so the first ``nt_in`` samples of a longer array are fine.
+        weights : list of cupy.ndarray
+            Peak-finding weights, one array per tree, from :meth:`allocate_weights` (or in the same layout, see
+            ``pf_weight_layouts``).
+        coarse_snr : list of cupy.ndarray
+            Output, one array per tree, shape ``(beams_per_batch, ndm_out, nt_out)``, dtype ``dtype``.
+            Overwritten. See :class:`~pirate_frb.core.FrbSnrMap`, which can allocate the outputs.
+        argmax_token : list of cupy.ndarray
+            Output, one array per tree, the same shapes, dtype uint32. Overwritten.
+        ichunk : int
+            Time chunk, 0 in the first launch.
+        ibatch : int
+            Batch of beams, ``0 <= ibatch < nbatches``.
         stream : cupy.cuda.Stream or None, optional
-            CUDA stream to use. If None, uses current cupy stream.
-        consumer_id : int, optional
-            Output consumer id in [0, num_consumers). Defaults to 0, which
-            is correct for the typical num_consumers=1 case.
-
-        Yields
-        ------
-        FrbSnrMap
-            Object with coarse_snr and argmax_token attributes (see docstring)
-
-        Examples
-        --------
-        >>> g = GpuDedisperser(plan, stream_pool, cuda_device_id=0, num_consumers=1)
-        >>> g.allocate(gpu_alloc, host_alloc)
-        >>> with g.get_output(seq_id=0) as snrmap:
-        ...     for itree in range(g.ntrees):
-        ...         process_tree(snrmap.coarse_snr[itree], snrmap.argmax_token[itree])
+            If None, uses current cupy stream.
         """
         import cupy as cp
+
         if stream is None:
             stream = cp.cuda.get_current_stream()
-        snrmap = self._acquire_output(consumer_id, seq_id, stream.ptr)
-        try:
-            yield snrmap
-        finally:
-            self._release_output(consumer_id, seq_id, stream.ptr)
+
+        # By the rules in the class docstring, the arrays are ready on 'stream'. Without
+        # no_stream_sync(), each of them would make all streams wait for the current stream, and
+        # then batches on different streams could hardly overlap.
+        input = no_stream_sync(input)
+        (weights, coarse_snr, argmax_token) = ([no_stream_sync(a) for a in arrs] for arrs in (weights, coarse_snr, argmax_token))
+
+        self._launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream.ptr)

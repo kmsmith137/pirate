@@ -11,6 +11,7 @@ One flat module, divided by ``####`` comment banners into:
   - ASDF header display
   - network/NIC helpers
   - host<->device memcpy wrappers, for hugepage-backed buffers
+  - no_stream_sync(), for passing cupy arrays to a C++ launch() without making cuda streams wait
   - a python/cupy timing benchmark for GpuDedisperser
 
 Each banner says what its section is for, and why the code needs to exist.
@@ -35,7 +36,7 @@ __all__ = ['integer_log2', 'print_separator', 'run_processes',
            'GrouperHistogram', 'GpuGrouperHistogram',
            'time_cupy_dedisperser', 'show_asdf',
            'extract_ip', 'check_mtu', 'resolve_ip_spec', 'resolve_addr',
-           'safe_h2g_copy', 'safe_g2h_copy',
+           'safe_h2g_copy', 'safe_g2h_copy', 'no_stream_sync',
            'atomic_print', 'silence_grpc_info', 'test_atomic_print', 'test_utils',
            'test_avx2_simulate_4bit_noise', 'time_avx2_simulate_4bit_noise']
 
@@ -899,15 +900,52 @@ def safe_g2h_copy(cpu_arr, gpu_arr, stream):
 
 ####################################################################################################
 #
+# Passing cupy arrays to C++ without making cuda streams wait.
+#
+# When a cupy array is passed to C++, ksgpu converts it by calling its __dlpack__() method. cupy
+# doesn't know on which stream the C++ code will use the array. So if the current stream isn't the
+# default stream, then __dlpack__() makes the default stream wait for the current stream. All other
+# streams wait for the default stream. So every conversion makes all streams wait for everything
+# that is queued on the current stream, and work that should run at the same time doesn't.
+
+
+import cupy as cp
+
+
+class _NoStreamSync:
+    """The array 'arr', but its conversion to a C++ array doesn't make any stream wait."""
+
+    def __init__(self, arr):
+        self.arr = arr
+
+    def __dlpack__(self):
+        return self.arr.__dlpack__(stream=-1)    # in the DLPack standard, -1 means "don't synchronize"
+
+    def __repr__(self):
+        return repr(self.arr)    # for error messages
+
+
+def no_stream_sync(arr):
+    """Use ``f(no_stream_sync(arr))`` instead of ``f(arr)``, to pass a cupy array to a C++ function without making cuda streams wait.
+
+    For functions whose caller guarantees anyway that the array is ready on the stream where it is used, e.g. an
+    asynchronous ``launch()``. The return value is only good for passing it to C++. If ``arr`` isn't a cupy
+    array, it is returned unchanged, so the C++ function raises the same error as without this function.
+    """
+    return _NoStreamSync(arr) if isinstance(arr, cp.ndarray) else arr
+
+
+####################################################################################################
+#
 # Timing benchmark for GpuDedisperser, driven from python/cupy.
 
 
 import cupy as cp
 
-from .pirate_pybind11 import GpuDequantizationKernel
+from .pirate_pybind11 import GpuDequantizationKernel, FrbSnrMap
 
 
-def time_cupy_dedisperser(dedisperser, gpu_allocator, cpu_allocator, niterations):
+def time_cupy_dedisperser(dedisperser, stream_pool, gpu_allocator, cpu_allocator, niterations):
     """
     Time the GpuDedisperser using Python/cupy, similar to C++ GpuDedisperser::time().
 
@@ -919,17 +957,20 @@ def time_cupy_dedisperser(dedisperser, gpu_allocator, cpu_allocator, niterations
     management. It:
 
     1. Creates the GpuDequantizationKernel
-    2. Allocates raw data + scales_offsets arrays using the provided allocators
+    2. Allocates the dedisperser's input, weights and outputs, and the raw data +
+       scales_offsets arrays, using the provided allocators
     3. Runs a timing loop that:
        - Copies raw data (int4) and scales_offsets (float16) from host to device
          on h2g_stream (back-to-back; the stream sequences them)
        - Uses CUDA events to synchronize between h2g_stream and compute_stream
        - Runs dequantization kernel on compute_stream
-       - Runs dedispersion kernels via get_input() context manager
+       - Runs dedispersion kernels on compute_stream (GpuDedisperser.launch())
        - Measures timing per iteration
 
     Args:
         dedisperser: An allocated GpuDedisperser instance
+        stream_pool: CudaStreamPool with num_active_batches compute streams. Its copy
+            streams should be those of the dedisperser, as in FrbServer.
         gpu_allocator: BumpAllocator for GPU memory
         cpu_allocator: BumpAllocator for CPU (pinned) memory
         niterations: Number of timing iterations to run
@@ -938,7 +979,6 @@ def time_cupy_dedisperser(dedisperser, gpu_allocator, cpu_allocator, niterations
     # Extract key parameters from dedisperser
     config = dedisperser.config
     plan = dedisperser.plan
-    stream_pool = dedisperser.stream_pool
 
     dtype = plan.dtype
     B = plan.beams_per_batch          # beams per batch
@@ -948,6 +988,8 @@ def time_cupy_dedisperser(dedisperser, gpu_allocator, cpu_allocator, niterations
     Tc = 1.0e-3 * T * config.time_sample_ms  # chunk duration in seconds
 
     assert niterations > 2 * S, f"niterations ({niterations}) must be > 2*num_active_batches ({2*S})"
+    assert stream_pool.num_compute_streams == S, \
+        f"stream_pool has {stream_pool.num_compute_streams} compute streams, expected num_active_batches ({S})"
     assert T % 256 == 0, f"T ({T}) must be divisible by 256"
 
     atomic_print(f"time_cupy_dedisperser: B={B}, F={F}, T={T}, S={S}, Tc={Tc:.3f}s")
@@ -976,7 +1018,7 @@ def time_cupy_dedisperser(dedisperser, gpu_allocator, cpu_allocator, niterations
     # so the raw data shape is (S, B, F, T//2). scales_offsets is fp16 with shape
     # (S, B, F, T//256, 2); last axis is (scale, offset).
     # Note that cpu_allocator returns pinned memory.
-    atomic_print("time_cupy_dedisperser: allocating raw data + scales_offsets arrays")
+    atomic_print("time_cupy_dedisperser: allocating arrays")
 
     multi_raw_shape   = (S, B, F, T // 2)
     multi_scoff_shape = (S, B, F, T // 256, 2)
@@ -985,19 +1027,29 @@ def time_cupy_dedisperser(dedisperser, gpu_allocator, cpu_allocator, niterations
     multi_scoff_cpu = cpu_allocator.allocate_array(np.float16, multi_scoff_shape)
     multi_scoff_gpu = gpu_allocator.allocate_array(cp.float16, multi_scoff_shape)
 
+    # The dedisperser's input and outputs: one copy per compute stream. All batches share one
+    # set of weights, which stay zero (the kernels take the same time as with real weights).
+    multi_dd_input = gpu_allocator.allocate_array(dtype, (S, B, F, T))
+    weights = dedisperser.allocate_weights(gpu_allocator)
+    snrmaps = [FrbSnrMap.make_unallocated(plan, B) for _ in range(S)]
+    for snrmap in snrmaps:
+        snrmap.allocate(gpu_allocator)
+
     # Timing loop
     atomic_print(f"time_cupy_dedisperser: running {niterations} iterations...")
     atomic_print("\n")
 
-    # Warmup and drain any pending work
+    # Warmup and drain any pending work (e.g. zeroing the arrays above)
     cp.cuda.Device().synchronize()
 
     timestamps = [time.perf_counter()]
     event = cp.cuda.Event(disable_timing=True)
+    dq_events = [cp.cuda.Event(disable_timing=True) for _ in range(S)]
 
     for iteration in range(niterations):
         # iteration is the seq_id (global batch index).
         istream = iteration % S
+        (ichunk, ibatch) = divmod(iteration, dedisperser.nbatches)
 
         # Setup for current iteration.
         # Use h2g_stream for host->GPU copies, compute_stream for kernels.
@@ -1007,6 +1059,13 @@ def time_cupy_dedisperser(dedisperser, gpu_allocator, cpu_allocator, niterations
         raw_gpu   = multi_raw_gpu[istream]
         scoff_cpu = multi_scoff_cpu[istream]
         scoff_gpu = multi_scoff_gpu[istream]
+        dd_input  = multi_dd_input[istream]
+        snrmap    = snrmaps[istream]
+
+        # The copies overwrite the arrays that the dequantization kernel read S iterations
+        # ago, so they wait for it.
+        if iteration >= S:
+            h2g_stream.wait_event(dq_events[istream])
 
         # Copy raw data + scales_offsets from CPU to GPU on h2g_stream
         # (back-to-back; the stream sequences them). Use safe_h2g_copy
@@ -1027,19 +1086,13 @@ def time_cupy_dedisperser(dedisperser, gpu_allocator, cpu_allocator, niterations
         event.record(h2g_stream)
         compute_stream.wait_event(event)
 
-        # Run dequantization and dedispersion kernels.
-        # The get_input() context manager handles synchronization with dedisperser.
-        with dedisperser.get_input(iteration, stream=compute_stream) as dd_in:
-            # The kernel expects uint8 data which it interprets as int4.
-            dequantization_kernel.launch(dd_in, scoff_gpu, raw_gpu, compute_stream)
-            # Note: exiting the context manager triggers all the dedispersion kernels.
-
-        # We're throwing away the output for timing purposes, but we still call get_output()
-        # since it performs important synchronization. (get_output() yields a
-        # FrbSnrMap object with .coarse_snr / .argmax_token attributes; we don't use
-        # them here.)
-        with dedisperser.get_output(iteration, stream=compute_stream) as snrmap:
-            pass
+        # Run dequantization and dedispersion kernels, all on compute_stream. Each array of
+        # slot 'istream' is only used on this stream, so no more synchronization is needed.
+        # (The dequantization kernel expects uint8 data which it interprets as int4.)
+        dequantization_kernel.launch(dd_input, scoff_gpu, raw_gpu, compute_stream)
+        dq_events[istream].record(compute_stream)
+        dedisperser.launch(dd_input, weights, snrmap.coarse_snr, snrmap.argmax_token,
+                           ichunk, ibatch, stream=compute_stream)
 
         # Calculate and print timing after warmup
         # Use the same averaging logic as C++ KernelTimer

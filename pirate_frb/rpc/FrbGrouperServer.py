@@ -22,7 +22,7 @@ class FrbGrouperServerInjections:
 
     - ``ip_addr`` (str) is the grouper's own ``ip:port`` listen address (e.g.
       '127.0.0.1:7000'); the producer (an FrbServer running pirate) connects to it and
-      hands off the GpuDedisperser's ring buffer of SNR maps over CUDA IPC. Use the
+      hands off its ring buffer of SNR maps over CUDA IPC. Use the
       object as a context manager (see below).
 
     - ``restore_cuda_device`` (bool): if True, the context manager switches back to the

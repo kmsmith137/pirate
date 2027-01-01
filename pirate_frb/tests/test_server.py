@@ -63,7 +63,6 @@ import numpy as np
 from ..core import (
     AssembledFrameAllocator,
     BumpAllocator,
-    CudaStreamPool,
     FakeXEngine,
     FileWriter,
     Receiver,
@@ -251,10 +250,10 @@ class ServerTester:
         here, and there is always a grouper: 'mode' is 'external' or 'bowtie'
         (see module docstring), with equal odds.
 
-        FrbServer builds its dedisperser with nbatches_out = 2*num_active_batches,
-        so the output ring often holds more batches than one chunk has, and spans
-        time chunks (always, for a one-beam config). 'dev coverage --config'
-        reports how often the draw reaches both cases.
+        FrbServer's output ring holds 2*num_active_batches batches, which is often
+        more than one chunk has, so that the ring spans time chunks (always, for a
+        one-beam config). 'dev coverage --config' reports how often the draw
+        reaches both cases.
         """
         mode = random.choice(['external', 'bowtie'])
         bowtie = (mode == 'bowtie')
@@ -263,7 +262,6 @@ class ServerTester:
         config = make_random_subscale_config(bowtie=(bowtie or (random.random() < 0.5)), low_threshold=bowtie)
         total_nfreq = sum(config.zone_nfreq)
         num_receivers, nworkers = pick_receiver_worker_counts(total_nfreq)
-        nab = config.num_active_batches
 
         return dict(
             mode                   = mode,
@@ -274,11 +272,8 @@ class ServerTester:
             nbeams                 = config.beams_per_gpu,
             total_nfreq            = total_nfreq,
             base_beam_id           = random.randint(0, 10000),
-            # Weight-ring depth, randomized as in 'test --dd': uniform in
-            # [nstreams, 2*nbatches_out) with nbatches_out = 2*nab (FrbServer-fixed).
-            nbatches_wt            = random.randint(nab, 4*nab - 1),
-            # Number of real (verified) data chunks. >= 5 guarantees the weight
-            # ring wraps (nchunks*nbatches > nbatches_wt, since nbatches >= nab).
+            # Number of real (verified) data chunks. Enough for the output ring to wrap
+            # (it holds 2*num_active_batches batches, which is at most 2 chunks).
             nchunks                = random.randint(6, 12),
             # Initial time-chunk index (chunk-aligned start; workers all begin
             # at minichunk c0*mpc, so FrbServer's initial_chunk == c0).
@@ -306,7 +301,6 @@ class ServerTester:
         self.nbatches = p['nbeams'] // self.B
         self.mpc      = p['time_samples_per_chunk'] // 256
         self.c0       = p['c0']
-        self.nbw      = p['nbatches_wt']
         self.nchunks  = p['nchunks']
         self.mode     = p['mode']
 
@@ -325,7 +319,6 @@ class ServerTester:
         self.factory     = None
         self.framesets   = {}     # absolute chunk index -> AssembledFrameSet
         # Reference-side state (built in _setup_reference).
-        self.wt          = None
         self.rdd         = None
         self.rdqk        = None
         self.pf_kernels  = None
@@ -408,36 +401,40 @@ class ServerTester:
     # ---- Private builders ----
 
     def _compute_gpu_nbytes(self):
-        """Exact GPU BumpAllocator capacity for the FrbServer.
+        """GPU BumpAllocator capacity for the FrbServer: just enough.
 
         In external mode, the grouper handshake exports the gpu_allocator's base
         over CUDA IPC, so (unlike test --net) the allocator must be real
         (capacity > 0). Since the test builds the DedispersionConfig first and
-        derives the XMD from it, config_postfilled == config, and the footprint
-        can be computed exactly: a throwaway unallocated GpuDedisperser with the
-        same plan and ring depths gives the gmem footprint (the server's
-        GpuExternalGrouper and consumer count don't change it; in bowtie mode, a
-        throwaway unallocated GpuBowtieGrouper adds the bowtie's footprint), plus
-        the processing thread's per-stream scratch (int4_data_gpu +
-        scales_offsets_gpu; see FrbServer.cpp) and a little alignment slop
-        (BumpAllocator aligns each allocation to 128 bytes).
+        derives the XMD from it, config_postfilled == config, and the memory can
+        be computed in advance. A throwaway unallocated GpuDedisperser (and in
+        bowtie mode, a throwaway unallocated GpuBowtieGrouper) gives the sizes.
+        This is the same sum as in the server's processing thread (see 'gmem_needed'
+        in FrbServer.cpp).
         """
         p = self.p
         config = p['config']
-        nab = config.num_active_batches
-        S, B, F, T = nab, self.B, p['total_nfreq'], p['time_samples_per_chunk']
+        S, B, F, T = config.num_active_batches, self.B, p['total_nfreq'], p['time_samples_per_chunk']
 
         dev = ksgpu.get_cuda_device()
         plan_tmp = DedispersionPlan(config)
-        sp_tmp = CudaStreamPool(nab)
-        grouper_tmp = make_grouper(config.grouper, plan_tmp, dev) if (self.mode == 'bowtie') else None
-        dd_tmp = GpuDedisperser(plan_tmp, sp_tmp, cuda_device_id=dev, num_consumers=1,
-                                nbatches_out=2*nab, nbatches_wt=self.nbw, grouper=grouper_tmp)
-        gmem = dd_tmp.resource_tracker.get_gmem_footprint()
+        dd_tmp = GpuDedisperser(plan_tmp, dev)
 
-        scratch = S * B * F * (T // 2)                  # int4_data_gpu
-        scratch += S * B * F * (T // 256) * 2 * 2       # scales_offsets_gpu (fp16)
-        return gmem + scratch + (1 << 16)               # alignment slop
+        gmem = dd_tmp.resource_tracker.get_gmem_footprint()
+        gmem += S * dd_tmp.input_nbytes                 # dedispersion input
+        gmem += dd_tmp.weights_nbytes                   # one set of weights
+        gmem += 2*S * dd_tmp.snrmap_nbytes              # output ring
+        gmem += S * B * F * (T // 2)                    # raw data (int4)
+        gmem += S * B * F * (T // 256) * 2 * 2          # its scales and offsets (fp16)
+
+        if self.mode == 'bowtie':
+            grouper_tmp = make_grouper(config.grouper, plan_tmp, dev)
+            gmem += grouper_tmp.resource_tracker.get_gmem_footprint()
+            gmem += S * grouper_tmp.zeroed_scratch_nelts * 8
+
+        # BumpAllocator rounds up the size of each array to 128 bytes. This is already included,
+        # except for the raw data (2 arrays) and the scratch (S arrays).
+        return gmem + (S+2) * 128
 
     def _build_server(self):
         p = self.p
@@ -473,9 +470,9 @@ class ServerTester:
         ]
 
         # Host allocator: dummy mode (as in test --net); in bowtie mode, it also
-        # backs the bowtie's pinned host event ring. GPU allocator: real, exactly
-        # sized (in external mode, the grouper handshake needs a real IPC-able
-        # base, and the dedisperser's snrmap_ringbuf must be its first
+        # backs the bowtie's pinned host event ring. GPU allocator: real, just large
+        # enough (in external mode, the grouper handshake needs a real IPC-able
+        # base, and the FrbServer's output ring must be its first
         # allocation -- hence a fresh, dedicated allocator).
         host_alloc = BumpAllocator(ksgpu.af_rhost | ksgpu.af_zero, -1)
         gpu_alloc  = BumpAllocator(ksgpu.af_gpu | ksgpu.af_zero,
@@ -498,7 +495,6 @@ class ServerTester:
                                 cuda_device_id=dev,
                                 grouper_client=self.grouper_client,
                                 sifter_client=self.sifter_client,
-                                nbatches_wt=p['nbatches_wt'],
                                 quiet=True,
                                 # Pinned explicitly (not inherited from the
                                 # default) so this test's safety argument is
@@ -675,21 +671,6 @@ class ServerTester:
         trees = dd.trees
         self.ntrees = len(trees)
 
-        # Random weights, one fill per tree covering all nbatches_wt slots.
-        # Pre-round to fp16-representable values: for fp16 configs the GPU
-        # weight layout stores fp16, while the reference uses fp32 -- rounding
-        # here makes both sides use bit-identical weight values. (Harmless for
-        # fp32 configs: both sides then use the same fp32 values either way.)
-        rng = np.random.default_rng(np.random.randint(1 << 31))   # from the master seed, so that a failure replays
-        self.wt = []
-        for t, tree in enumerate(trees):
-            shape = (self.nbw, self.B, tree.ndm_wt, tree.nt_wt,
-                     tree.frequency_subbands.N, tree.nprofiles)
-            w = rng.random(size=shape, dtype=np.float32)
-            w = w.astype(np.float16).astype(np.float32)
-            dd.fill_all_weights(t, w)
-            self.wt.append(w)
-
         # Reference chain. Dcores are the GPU cdd2 kernels' own, so the reference
         # peak-finder emits exactly the same argmax tokens.
         self.rdd = ReferenceDedisperser(plan, sophistication=2, Dcores=dd.Dcores)
@@ -700,6 +681,20 @@ class ServerTester:
                        for tr in trees]
         self.dq_out = np.zeros((self.B, p['total_nfreq'], p['time_samples_per_chunk']),
                                dtype=np.float32)
+
+        # Random weights, which all batches use. (They do differ between the beams of a batch.)
+        # Pre-round to fp16-representable values: for fp16 configs the GPU
+        # weight layout stores fp16, while the reference uses fp32 -- rounding
+        # here makes both sides use bit-identical weight values. (Harmless for
+        # fp32 configs: both sides then use the same fp32 values either way.)
+        rng = np.random.default_rng(np.random.randint(1 << 31))   # from the master seed, so that a failure replays
+        for t, tree in enumerate(trees):
+            shape = (self.B, tree.ndm_wt, tree.nt_wt,
+                     tree.frequency_subbands.N, tree.nprofiles)
+            w = rng.random(size=shape, dtype=np.float32)
+            w = w.astype(np.float16).astype(np.float32)
+            dd.fill_weights(self.server.pf_weights, t, w)
+            np.asarray(self.rdd.wt_arrays[t])[...] = w
 
         # Comparison threshold. The formula lives in C++ (peak_finding_test_tolerance(),
         # declared in include/pirate/Dedisperser.hpp), shared with
@@ -825,18 +820,12 @@ class ServerTester:
         maxdiff = 0.0
 
         for ibatch in range(self.nbatches):
-            seq = z * self.nbatches + ibatch
-
             # Reference input: dequantize the same bytes the server assembled.
             frames = [fs.frames[ibatch * self.B + k] for k in range(self.B)]
             data  = np.stack([np.asarray(fr.data)           for fr in frames])
             scoff = np.stack([np.asarray(fr.scales_offsets) for fr in frames])
             self.rdqk.apply(self.dq_out, scoff, data)
             np.asarray(self.rdd.input_array)[...] = self.dq_out
-
-            # Reference weights: mirror the GPU's slot choice (iwt = seq % nbatches_wt).
-            for t in range(self.ntrees):
-                np.asarray(self.rdd.wt_arrays[t])[...] = self.wt[t][seq % self.nbw]
 
             self.rdd.dedisperse(z, ibatch)
 

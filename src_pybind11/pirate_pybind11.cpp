@@ -29,10 +29,9 @@
 #include "../include/pirate/CoalescedDdKernel2.hpp"    // GpuDedisperser::cdd2_kernels
 #include "../include/pirate/CudaStreamPool.hpp"
 #include "../include/pirate/Dedisperser.hpp"
-#include "../include/pirate/GpuBowtieGrouper.hpp"      // GpuDedisperser's grouper= argument
 #include "../include/pirate/DedispersionConfig.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"
-#include "../include/pirate/PeakFindingKernel.hpp"     // ReferenceDedisperser.pf_kernels
+#include "../include/pirate/PeakFindingKernel.hpp"     // ReferenceDedisperser.pf_kernels, GpuDedisperser.pf_weight_layouts
 
 using namespace std;
 using namespace ksgpu;
@@ -773,40 +772,29 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "over (dm, multiplet, profile) must check them itself.")
     ;
 
-    // GpuDedisperser. No class docstring here: it lives in the Python injector, since the
-    // primary Python interface is the injected get_input()/get_output() context managers
-    // (option 2 in notes/docstrings.md). Those context managers wrap the low-level
-    // acquire/release methods below, which are bound with a leading underscore
-    // (_acquire_input, ...) to mark them internal -- Python callers should use the context
-    // managers, not call these directly.
+    // GpuDedisperser. No class docstring here: it lives in the Python injector
+    // (pirate_frb/GpuDedisperser.py, option 2 in notes/docstrings.md), which also injects:
+    //   - the constructor, which takes ksgpu.CudaStreamWrapper (or None) for the three streams.
+    //   - launch(), which takes a cupy stream (default: the current stream), and wraps _launch().
     py::class_<GpuDedisperser, std::shared_ptr<GpuDedisperser>>(m, "GpuDedisperser")
           .def(py::init([](std::shared_ptr<DedispersionPlan> plan,
-                          std::shared_ptr<CudaStreamPool> stream_pool,
                           int cuda_device_id,
-                          long num_consumers,
-                          long nbatches_out,
-                          long nbatches_wt,
-                          long initial_chunk,
-                          std::shared_ptr<GpuBowtieGrouper> grouper) {
+                          const CudaStreamWrapper &g2h_stream,
+                          const CudaStreamWrapper &dd_h2g_stream,
+                          const CudaStreamWrapper &et_h2g_stream) {
               GpuDedisperser::Params params;
               params.plan = plan;
-              params.stream_pool = stream_pool;
               params.cuda_device_id = cuda_device_id;
-              params.num_consumers = num_consumers;
-              params.nbatches_out = nbatches_out;
-              params.nbatches_wt = nbatches_wt;
-              params.initial_chunk = initial_chunk;
-              params.grouper = grouper;
+              params.g2h_stream = g2h_stream;
+              params.dd_h2g_stream = dd_h2g_stream;
+              params.et_h2g_stream = et_h2g_stream;
               return GpuDedisperser::create(params);
           }),
           py::arg("plan"),
-          py::arg("stream_pool"),
           py::arg("cuda_device_id"),
-          py::arg("num_consumers") = -1,
-          py::arg("nbatches_out") = 0,
-          py::arg("nbatches_wt") = 0,
-          py::arg("initial_chunk") = 0,
-          py::arg("grouper") = std::shared_ptr<GpuBowtieGrouper>())
+          py::arg("g2h_stream") = CudaStreamWrapper(),
+          py::arg("dd_h2g_stream") = CudaStreamWrapper(),
+          py::arg("et_h2g_stream") = CudaStreamWrapper())
           .def_readonly("config", &GpuDedisperser::config)
           .def_readonly("plan", &GpuDedisperser::plan)
           .def_readonly("dtype", &GpuDedisperser::dtype)
@@ -818,8 +806,25 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def_readonly("nbatches", &GpuDedisperser::nbatches)
           .def_readonly("ntrees", &GpuDedisperser::ntrees)
           .def_readonly("trees", &GpuDedisperser::trees)
-          .def_readonly("resource_tracker", &GpuDedisperser::resource_tracker)
-          .def_readonly("stream_pool", &GpuDedisperser::stream_pool)
+          .def_readonly("resource_tracker", &GpuDedisperser::resource_tracker,
+               "Resource usage per beam batch. Doesn't include the arrays which the caller passes\n"
+               "to ``launch()``, see ``input_nbytes``, ``weights_nbytes`` and ``snrmap_nbytes``.")
+          .def_readonly("input_nbytes", &GpuDedisperser::input_nbytes,
+               "GPU memory (bytes) of the input array for one beam batch.")
+          .def_readonly("weights_nbytes", &GpuDedisperser::weights_nbytes,
+               "GPU memory (bytes) of the peak-finding weights for one beam batch.")
+          .def_readonly("snrmap_nbytes", &GpuDedisperser::snrmap_nbytes,
+               "GPU memory (bytes) of the output arrays (coarse_snr and argmax_token, all trees)\n"
+               "for one beam batch.")
+          .def_property_readonly("pf_weight_layouts",
+               [](const GpuDedisperser &self) {
+                   std::vector<GpuPfWeightLayout> ret;
+                   for (const auto &kernel: self.cdd2_kernels)
+                       ret.push_back(kernel->pf_weight_layout);
+                   return ret;
+               },
+               "List of GpuPfWeightLayout (length ntrees), the GPU memory layout of the peak-finding\n"
+               "weights.")
           .def_readonly("Dcores", &GpuDedisperser::Dcores,
                "Per-tree internal time-downsampling factors of the GPU peak-finding kernels\n"
                "(length ntrees). Compiled into the cdd2 kernels, so they cannot be predicted\n"
@@ -829,102 +834,82 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def("allocate", &GpuDedisperser::allocate,
                py::arg("gpu_allocator"), py::arg("host_allocator"),
                py::call_guard<py::gil_scoped_release>(),   // GPU/host buffer allocation + worker spawn
-               "Allocate GPU and host memory buffers for dedispersion.\n\n"
+               "Allocate the dedisperser's own GPU and host memory. Must be called before ``launch()``.\n\n"
                "Args:\n"
-               "    gpu_allocator: BumpAllocator for GPU memory\n"
-               "    host_allocator: BumpAllocator for host memory")
-          // Low-level acquire/release (raw stream_ptr). Underscore-prefixed to mark them
-          // internal: the Python interface is the get_input()/get_output() context managers
-          // (pirate_frb/GpuDedisperser.py), which wrap these.
-          //
-          // All four release the GIL. Each can block on progress driven by a DIFFERENT
-          // python thread (e.g. acquire_output blocks until the producer thread calls
-          // release_input_and_launch_dd_kernels for the same seq_id, and vice versa
-          // for back-pressure), so holding the GIL here would deadlock a multithreaded
-          // producer/consumer driver. The lambda bodies are pure C++ (safe to run
-          // GIL-free); the returned Array/FrbSnrMap views are converted to python after
-          // the GIL is reacquired.
-          .def("_acquire_input",
-               [](GpuDedisperser &self, long seq_id, uintptr_t stream_ptr) {
+               "    gpu_allocator: BumpAllocator for GPU memory (with flags 'af_gpu | af_zero')\n"
+               "    host_allocator: BumpAllocator for host memory (with flags 'af_rhost | af_zero')")
+          // Low-level launch (raw stream_ptr). Python callers should use launch(), which is injected
+          // in pirate_frb/GpuDedisperser.py. Releases the GIL, since it can block until the GPU has
+          // made progress, and until the dedisperser's worker thread has queued its work.
+          .def("_launch",
+               [](GpuDedisperser &self,
+                  const Array<void> &input,
+                  const std::vector<Array<void>> &weights,
+                  const std::vector<Array<void>> &coarse_snr,
+                  const std::vector<Array<uint>> &argmax_token,
+                  long ichunk, long ibatch, uintptr_t stream_ptr) {
                    cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                   return self.acquire_input(seq_id, stream);
+                   self.launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream);
                },
-               py::arg("seq_id"), py::arg("stream_ptr"),
-               py::call_guard<py::gil_scoped_release>(),
-               "Acquire the input buffer for seq_id and return a cupy array\n"
-               "view of it. After this call 'stream' sees an empty\n"
-               "input buffer ready for writing; the returned view is valid until\n"
-               "the matching _release_input_and_launch_dd_kernels() call.")
-          .def("_release_input_and_launch_dd_kernels",
-               [](GpuDedisperser &self, long seq_id, uintptr_t stream_ptr) {
-                   cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                   self.release_input_and_launch_dd_kernels(seq_id, stream);
-               },
-               py::arg("seq_id"), py::arg("stream_ptr"),
+               py::arg("input"), py::arg("weights"), py::arg("coarse_snr"), py::arg("argmax_token"),
+               py::arg("ichunk"), py::arg("ibatch"), py::arg("stream_ptr"),
                py::call_guard<py::gil_scoped_release>())
-          .def("_acquire_output",
-               [](GpuDedisperser &self, long consumer_id, long seq_id, uintptr_t stream_ptr) {
-                   cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                   return self.acquire_output(consumer_id, seq_id, stream);
-               },
-               py::arg("consumer_id"), py::arg("seq_id"), py::arg("stream_ptr"),
+          .def("allocate_weights", &GpuDedisperser::allocate_weights,
+               py::arg("gpu_allocator"),
                py::call_guard<py::gil_scoped_release>(),
-               "Acquire the output buffer for (consumer_id, seq_id) and return a\n"
-               "FrbSnrMap object holding lists of cupy array views of\n"
-               "coarse_snr and argmax_token.\n"
-               "After this call 'stream' sees a full output buffer ready for reading;\n"
-               "the returned views are valid until the matching _release_output() call.\n"
-               "consumer_id must be in [0, num_consumers).")
-          .def("_release_output",
-               [](GpuDedisperser &self, long consumer_id, long seq_id, uintptr_t stream_ptr) {
-                   cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                   self.release_output(consumer_id, seq_id, stream);
-               },
-               py::arg("consumer_id"), py::arg("seq_id"), py::arg("stream_ptr"),
-               py::call_guard<py::gil_scoped_release>())
+               "Allocate peak-finding weights for one beam batch, in the memory layout that\n"
+               "``launch()`` expects. Can be called before ``allocate()``.\n\n"
+               "Returns a list of cupy arrays (length ntrees), to be filled by the caller, e.g. with\n"
+               "``fill_analytic_weights()``.\n\n"
+               "Args:\n"
+               "    gpu_allocator: BumpAllocator for GPU memory")
+          .def("fill_analytic_weights", &GpuDedisperser::fill_analytic_weights,
+               py::arg("weights"), py::arg("freq_variances"),
+               py::call_guard<py::gil_scoped_release>(),   // CPU loops + GPU copies + synchronize
+               "Fill the peak-finding weights with NON-random analytic weights, derived from the\n"
+               "per-channel noise variances. All beams get identical weights. This is the\n"
+               "weighting a real search uses, so peak-finding coarse_snr values come out as SNRs.\n\n"
+               "Returns after the weights have been copied to the GPU. Doesn't wait for previous\n"
+               "launches which use the same weights: the caller must do this first.\n\n"
+               "Args:\n"
+               "    weights: list of cupy arrays, from ``allocate_weights()``.\n"
+               "    freq_variances: host numpy array, float64, length nfreq (all positive).\n"
+               "        Typically XEngineMetadata.get_channel_variances(). Ordered from lowest to\n"
+               "        highest frequency, even if the input array is not (i.e. if the plan was\n"
+               "        built with ``input_freq_descending=True``).")
+          .def("fill_weights", &GpuDedisperser::fill_weights,
+               py::arg("weights"), py::arg("itree"), py::arg("host_weights"),
+               py::call_guard<py::gil_scoped_release>(),   // heavy CPU permute + blocking H2D copy
+               "Fill the peak-finding weights for one tree, from an array on the host. (Slow,\n"
+               "intended for tests.)\n\n"
+               "Returns after the weights have been copied to the GPU. Doesn't wait for previous\n"
+               "launches which use the same weights: the caller must do this first.\n\n"
+               "Args:\n"
+               "    weights: list of cupy arrays, from ``allocate_weights()``. Only ``weights[itree]``\n"
+               "        is modified.\n"
+               "    itree: tree index, in [0, ntrees)\n"
+               "    host_weights: host numpy array, float32, shape (beams_per_batch, t.ndm_wt,\n"
+               "        t.nt_wt, t.frequency_subbands.N, t.nprofiles) with t = plan.trees[itree].")
           .def_static("test_random", &GpuDedisperser::test_random,
                py::call_guard<py::gil_scoped_release>())
           .def_static("test_one", &GpuDedisperser::test_one,
                py::arg("config"),
                py::arg("nchunks"),
-               py::arg("nbatches_out") = 0,
-               py::arg("nbatches_wt") = 0,
-               py::arg("num_consumers") = 1,
                py::arg("host_only") = false,
                py::arg("use_grouper") = false,
                py::call_guard<py::gil_scoped_release>())
           .def("time", &GpuDedisperser::time,
-               py::arg("gpu_allocator"), py::arg("cpu_allocator"), py::arg("niterations"),
+               py::arg("stream_pool"), py::arg("gpu_allocator"), py::arg("cpu_allocator"), py::arg("niterations"),
                py::call_guard<py::gil_scoped_release>(),   // minutes-long benchmark loop
                "Run timing benchmark.\n\n"
-               "Must call allocate() first.\n\n"
+               "Must be called after ``allocate()``, and before the first ``launch()``.\n\n"
                "Args:\n"
-               "    gpu_allocator: BumpAllocator for GPU memory (for raw data arrays)\n"
-               "    cpu_allocator: BumpAllocator for host memory (for raw data arrays)\n"
+               "    stream_pool: CudaStreamPool with ``plan.num_active_batches`` compute streams. For\n"
+               "        realistic timings, the dedisperser's copy streams should be from this pool.\n"
+               "    gpu_allocator: BumpAllocator for GPU memory (for raw data, and all arrays which\n"
+               "        are passed to ``launch()``)\n"
+               "    cpu_allocator: BumpAllocator for host memory (for raw data)\n"
                "    niterations: Number of timing iterations")
-          .def("fill_all_weights", &GpuDedisperser::fill_all_weights,
-               py::arg("itree"), py::arg("pf_weights"),
-               py::call_guard<py::gil_scoped_release>(),   // heavy CPU permute + blocking H2D copies
-               "Copy host-side peak-finding weights to the GPU for one tree, filling all\n"
-               "nbatches_wt weight slots. Must call allocate() first.\n\n"
-               "Args:\n"
-               "    itree: tree index, in [0, ntrees)\n"
-               "    pf_weights: host numpy array, float32, shape (nbatches_wt, beams_per_batch,\n"
-               "        t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles) with\n"
-               "        t = plan.trees[itree]. Weights may differ per slot and per beam.")
-          .def("fill_analytic_weights", &GpuDedisperser::fill_analytic_weights,
-               py::arg("freq_variances"),
-               py::call_guard<py::gil_scoped_release>(),   // D2D copies + cudaDeviceSynchronize
-               "Fill the peak-finding weight arrays with NON-random analytic weights,\n"
-               "derived from the per-channel noise variances. All weight slots and beams\n"
-               "get identical weights (unlike fill_all_weights). This is the weighting a\n"
-               "real search uses, so peak-finding coarse_snr values come out as SNRs. Must\n"
-               "call allocate() first; blocks (cudaDeviceSynchronize) before returning.\n\n"
-               "Args:\n"
-               "    freq_variances: host numpy array, float64, length nfreq (all positive).\n"
-               "        Typically XEngineMetadata.get_channel_variances(). Ordered from lowest to\n"
-               "        highest frequency, even if the input array is not (i.e. if the plan was\n"
-               "        built with ``input_freq_descending=True``).")
     ;
 
     // ReferenceDedisperser: CPU reference dedisperser (testing / variance studies).

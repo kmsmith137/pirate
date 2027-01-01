@@ -34,16 +34,15 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 //   - GpuExternalGrouper (GpuExternalGrouper.hpp) forwards each batch to a grouper process,
 //     which produces the events itself.
 //
-// GpuDedisperser can own a grouper and drive it (see GpuDedisperser::Params::grouper).
+// FrbServer's processing thread calls a grouper after each GpuDedisperser::launch(), on the same
+// stream. FrbGrouperServer::run() calls one in a grouper process.
 //
 // Calls:
 //
 //   - process_batch() is called once per batch, in seq_id order (checked).
 //   - The stream ends with ONE flush() call (see "End of stream" below), which may be omitted
 //     if nobody needs the tail's events or the end signal.
-//   - Calls made from different threads must be serialized by the caller. (GpuDedisperser
-//     calls process_batch() from the thread that calls its
-//     release_input_and_launch_dd_kernels().)
+//   - Calls made from different threads must be serialized by the caller.
 //   - process_batch() may block for back-pressure (GpuBowtieGrouper blocks if its event thread
 //     is 'nevent_slots' calls behind), but never for long in steady state.
 //
@@ -61,6 +60,8 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 //   (a) GPU side: the work that process_batch() queued on its stream has finished, or the
 //       caller's own stream waits for it;
 //   (b) host side: wait_until_released(seq_id) has returned.
+//
+// With a ring of batch slots, (a) is automatic if a slot is always used on the same stream.
 //
 // For GpuBowtieGrouper, (b) is immediate. For GpuExternalGrouper, (a) is immediate, since
 // process_batch() queues no GPU work that reads the batch.
@@ -111,8 +112,11 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 // after get_events() returns that list comes after the line.
 //
 // Synchronous groupers. A subclass whose process_batch() waits for the GPU (e.g. PythonGrouper)
-// works, but attached to GpuDedisperser it stalls the thread that queues all of the
-// dedisperser's GPU work (the caller of GpuDedisperser::release_input_and_launch_dd_kernels()).
+// works, but is slow if the calling thread also launches the dedisperser: then no later batch is
+// queued during the wait.
+//
+// Teardown. Destroying a grouper doesn't wait for the GPU, which may still be using the grouper's
+// memory. So the caller must wait for the GPU first (see GpuSyncGuard in utils.hpp).
 //
 // Stoppable class (notes/stoppable_class.md), with its stop-pattern state in the base class.
 // Subclasses classify their own methods. In the base class, process_batch(), flush(),
@@ -132,7 +136,7 @@ struct GpuGrouperBase
         GrouperConfig grouper;
 
         int cuda_device_id = -1;                          // required
-        long initial_chunk = 0;                           // = GpuDedisperser::Params::initial_chunk
+        long initial_chunk = 0;                           // = (ichunk_fpga_based - ichunk_zero_based), for every batch
 
         // Needed to convert events to physical units. Must agree with the plan
         // (FrbEventList::check_metadata()). Whether it is required depends on the subclass.

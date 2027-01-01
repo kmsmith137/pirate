@@ -21,12 +21,12 @@ struct DedispersionPlan;   // defined in DedispersionPlan.hpp
 // dedispersion tree, it holds a coarse SNR array ('coarse_snr') and an argmax token array
 // ('argmax_token'), see PeakFindingKernel.hpp. Used in two contexts:
 //
-//  - GpuDedisperser::snrmap_ringbuf is a ring buffer (shared between dedisperser and
-//    grouper), containing the SNR maps of many beam batches. (A grouper in another process
+//  - A ring buffer, containing the SNR maps of many beam batches. For example, the FrbServer
+//    has one: its dedisperser writes it, and its grouper reads it. (A grouper in another process
 //    sees the same memory as FrbGrouperServer::snrmap_ringbuf.)
 //
-//  - One batch of beams: a slice of the ring buffer (see get_batch()), which GpuDedisperser
-//    passes to its grouper (GpuGrouperBase::process_batch()) and returns from acquire_output().
+//  - One batch of beams: a slice of the ring buffer (see get_batch()). It has the output arrays
+//    of one GpuDedisperser::launch(), and is the input of one GpuGrouperBase::process_batch().
 //    In a grouper process, FrbGrouperServer::acquire_output() returns one. Or built from the
 //    caller's arrays by from_arrays().
 
@@ -36,7 +36,7 @@ struct FrbSnrMap
     ksgpu::Dtype dtype;
 
     // Beam count, whose value is context-dependent:
-    //   - GpuDedisperser::snrmap_ringbuf: nbeams = nbatches_out * beams_per_batch.
+    //   - Ring buffer: nbeams = (number of slots) * beams_per_batch.
     //   - One batch of beams: nbeams = beams_per_batch.
     long nbeams = 0;
 
@@ -73,7 +73,9 @@ struct FrbSnrMap
     //   initial_chunk   = (ichunk_fpga_based - ichunk_zero_based) >= 0.
     //
     // Throws if beams_per_batch doesn't divide nbeams, or if the arrays aren't allocated.
-    // (Must return by value: see the comment at GpuDedisperser::acquire_output().)
+    //
+    // Must return by value, like all functions that python uses to get an FrbSnrMap: in python,
+    // each object caches its coarse_snr and argmax_token (see pirate_frb/core/FrbSnrMap.py).
     FrbSnrMap get_batch(long n, long nbatches, long beams_per_batch, long initial_chunk) const;
 
     // Builds an FrbSnrMap that references the caller's arrays (no copy). For each tree,

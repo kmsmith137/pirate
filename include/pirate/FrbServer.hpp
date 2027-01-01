@@ -8,6 +8,7 @@
 #include "XEngineMetadata.hpp"
 #include "constants.hpp"       // inactive_file_stream_capacity, default_server_max_unprocessed_chunks
 
+#include <ksgpu/Array.hpp>
 #include <ksgpu/xassert.hpp>
 
 #include <array>
@@ -32,7 +33,7 @@ namespace pirate {
 struct BumpAllocator;     // BumpAllocator.hpp (only shared_ptr<> members here)
 struct DedispersionPlan;  // DedispersionPlan.hpp
 struct GpuDedisperser;    // Dedisperser.hpp
-struct CudaStreamPool;    // CudaStreamPool.hpp
+struct GpuGrouperBase;    // GpuGrouperBase.hpp
 struct CudaEventRingbuf;  // CudaEventRingbuf.hpp
 struct FrbSearchService;  // defined in FrbServer.cpp
 struct FrbGrouperClient;  // FrbGrouperClient.hpp (producer-side grouper connection)
@@ -53,14 +54,13 @@ struct FrbSifterClient;   // FrbSifterClient.hpp
 // thread once XEngineMetadata is available. The "filled" config is
 // reachable as FrbServer::plan->config after the plan has been built.
 //
-// The processing thread also builds a GpuDedisperser (alongside a private
-// CudaStreamPool) once the plan exists. 'plan' and 'dedisperser' (along with
-// evrb_dq / evrb_h2g and dedisperser_is_initialized) become
-// non-null atomically (published in the same critical section).
+// Once the plan exists, the processing thread also builds a GpuDedisperser, and
+// what it needs: the CUDA streams, the arrays (raw data, dedispersion input,
+// weights, output), and a grouper. Then 'plan', 'dedisperser', 'grouper',
+// 'pf_weights', 'evrb_dq' and 'evrb_h2g' are published, i.e. assigned in one
+// critical section, which also sets dedisperser_is_initialized.
 //
-// The grouper. The processing thread can also build a grouper, and pass it to
-// the GpuDedisperser, which owns it and drives it (see
-// GpuDedisperser::Params::grouper). There are three modes:
+// The grouper gets each output batch of the dedisperser. There are three modes:
 //
 //   - params.sifter_client set: the config's grouper, which must be a C++
 //     grouper (make_cpp_grouper(), e.g. a GpuBowtieGrouper). It runs in this
@@ -71,10 +71,10 @@ struct FrbSifterClient;   // FrbSifterClient.hpp
 //
 // processing_thread: after publishing, snapshots rb_curr = rb_processed once
 // rb_initialized is true, then loops over (ichunk, ibatch, beam) doing a
-// per-beam H2G copy of the assembled frame into per-stream GPU scratch
-// (bumping the local rb_curr), per-batch dequantization into the dedisperser
-// input buffer, and per-batch release_input_and_launch_dd_kernels.
-// It does NOT bump rb_processed.
+// per-beam H2G copy of the assembled frame into a GPU array (bumping the local
+// rb_curr), then per-batch dequantization, GpuDedisperser::launch() and
+// GpuGrouperBase::process_batch(). It does NOT bump rb_processed. No other
+// thread launches GPU work that uses the arrays or the grouper.
 //
 // frame_finalizing_thread: bridges H2G-copy completion (signaled via
 // evrb_h2g) to the FrbServer ringbuf accounting. For each fired
@@ -149,12 +149,6 @@ struct FrbServer
         // after FrbServer::stop(), which delivers any messages still queued. FrbServer calls
         // send_configuration() once the plan exists, and stops the client only on an error stop.
         std::shared_ptr<FrbSifterClient> sifter_client;
-
-        // Weight-ring depth (GpuDedisperser::Params::nbatches_wt) of the internal
-        // dedisperser. 0 (default) = num_active_batches. Must be >= num_active_batches
-        // if nonzero (enforced by the GpuDedisperser constructor). Only used by unit
-        // tests (e.g. 'test --serv'), which randomize the weight-ring depth.
-        long nbatches_wt = 0;
 
         // If true, the processing thread skips ALL GPU work: data is not even
         // copied host->device, and no dequantization / dedispersion kernels are
@@ -363,13 +357,23 @@ struct FrbServer
     // members transition from null to non-null together. Protected by 'mutex'.
     std::shared_ptr<GpuDedisperser> dedisperser;
 
-    // Lock-protected. Published by processing_thread once
-    // GpuDedisperser::allocate() returns and the post-allocate setup
-    // is complete (along with dedisperser_is_initialized = true).
+    // The grouper (see the top-of-file comment), or null if there is none.
+    // Published together with 'dedisperser'. Protected by 'mutex'.
+    std::shared_ptr<GpuGrouperBase> grouper;
+
+    // The dedisperser's peak-finding weights, one GPU array per tree (see
+    // GpuDedisperser::launch()). One set, which all batches read. Published together
+    // with 'dedisperser', filled with analytic weights, and not changed by FrbServer
+    // afterwards. A unit test can overwrite them (GpuDedisperser::fill_weights()), but
+    // only before the first frame is assembled. Protected by 'mutex'.
+    std::vector<ksgpu::Array<void>> pf_weights;
+
+    // The next two members are also published together with 'dedisperser', and
+    // protected by 'mutex'.
 
     // evrb_dq: produced by the dequantization kernel on compute_stream,
-    //   consumed (with lag nstreams) by the H2G copies on h2g_stream.
-    //   Gates per-stream-slot scratch reuse.
+    //   consumed (with lag num_active_batches) by the H2G copies on h2g_stream.
+    //   The copies wait for it before they overwrite a slot of the raw-data arrays.
     std::shared_ptr<CudaEventRingbuf> evrb_dq;
 
     // evrb_h2g: produced by processing_thread on h2g_stream after the
@@ -379,7 +383,7 @@ struct FrbServer
     std::shared_ptr<CudaEventRingbuf> evrb_h2g;
 
     // Lock-protected. Set to true by processing_thread once
-    // { plan, dedisperser, evrb_dq, evrb_h2g } are
+    // { plan, dedisperser, grouper, pf_weights, evrb_dq, evrb_h2g } are
     // all assigned. Used by frame_finalizing_thread to know it's safe
     // to read evrb_h2g.
     bool dedisperser_is_initialized = false;

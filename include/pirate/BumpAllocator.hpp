@@ -63,6 +63,11 @@ namespace pirate {
 //     until init completes; failures rethrow.
 //   - capacity >= 0 required (no dummy mode).
 //
+// Zeroing GPU memory (af_gpu | af_zero) is special: in all modes, it is only queued on the
+// default stream, and nobody waits for it. This matters if you use the memory on a stream that
+// doesn't wait for the default stream (one made with cudaStreamNonBlocking). Then call
+// cudaDeviceSynchronize() first, after the last allocation.
+//
 // Argument requirements:
 //   - cuda_device >= 0 if af_gpu is set with capacity > 0 (sync and
 //     async alike: the ctor uses it to pick the device for cudaMalloc /

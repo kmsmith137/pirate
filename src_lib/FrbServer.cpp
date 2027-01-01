@@ -1,8 +1,9 @@
 #include "../include/pirate/FrbServer.hpp"
 #include "../include/pirate/FrbGrouperClient.hpp"
 #include "../include/pirate/FrbSifterClient.hpp"
+#include "../include/pirate/FrbSnrMap.hpp"
+#include "../include/pirate/GpuGrouperBase.hpp"      // GpuGrouperBase, make_cpp_grouper()
 #include "../include/pirate/GpuExternalGrouper.hpp"
-#include "../include/pirate/GpuBowtieGrouper.hpp"
 #include "../include/pirate/BumpAllocator.hpp"    // gpu_allocator / host_allocator (complete type)
 #include "../include/pirate/SlabAllocator.hpp"    // reaper's block_until_empty() gate (complete type)
 #include "../include/pirate/FileWriter.hpp"
@@ -11,16 +12,19 @@
 #include "../include/pirate/CudaStreamPool.hpp"
 #include "../include/pirate/CudaEventRingbuf.hpp"
 #include "../include/pirate/GpuDequantizationKernel.hpp"
-#include "../include/pirate/utils.hpp"               // safe_memcpy_h2g_async
+#include "../include/pirate/inlines.hpp"             // align_up
+#include "../include/pirate/utils.hpp"               // safe_memcpy_h2g_async, GpuSyncGuard
 #include "../include/pirate/network_utils.hpp"       // parse_ip_address, is_loopback_address, silence_grpc_info
 
+#include <ksgpu/cuda_utils.hpp>    // CUDA_CALL()
 #include <ksgpu/string_utils.hpp>  // tuple_str()
 
 #include <algorithm> // find (stream beam matching), remove_if (stream expiry), sort (WriteFiles response)
 #include <chrono>    // duration<double> (processing-thread delay) + ms (MonitorRingbuf timeout)
 #include <tuple>     // WriteFiles response entries (chunk, beam position, filename)
+#include <utility>   // pair (_print_memory_needed())
 #include <thread>    // this_thread::sleep_for (processing-thread delay)
-#include <iomanip>   // setprecision (throughput suffix on the per-chunk line)
+#include <iomanip>   // setprecision (throughput suffix on the per-chunk line, memory in GiB)
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -264,7 +268,7 @@ FrbServer::FrbServer(const Params &p) : params(p)
         // (capacity == 0) gpu_allocator early, so the error is at construction rather
         // than on the processing thread. Dummy mode makes get_base() throw; empty mode
         // makes it return a null shared_ptr (cudaIpcGetMemHandle(nullptr) would then
-        // fail). Neither can back snrmap_ringbuf, so require capacity > 0.
+        // fail). Neither can back the ring of SNR maps, so require capacity > 0.
         if (params.gpu_allocator->capacity <= 0) {
             throw runtime_error("FrbServer: an external grouper requires a non-empty, "
                                 "non-dummy gpu_allocator (CUDA IPC needs a real GPU "
@@ -422,6 +426,7 @@ void FrbServer::stop(std::exception_ptr e) const
     // mutex and aborts once we've set it above, so "null here" means "never
     // published", not "published just after we looked".
     shared_ptr<GpuDedisperser>   dd   = dedisperser;
+    shared_ptr<GpuGrouperBase>   gr   = grouper;
     shared_ptr<CudaEventRingbuf> edq  = evrb_dq;
     shared_ptr<CudaEventRingbuf> eh2g = evrb_h2g;
 
@@ -454,20 +459,22 @@ void FrbServer::stop(std::exception_ptr e) const
     // block_until_empty() wait).
     frame_allocator->stop(e);
 
-    // Cascade to the dedisperser. GpuDedisperser::stop() also stops the
-    // dedisperser's internal CudaEventRingbufs, which is how the
-    // processing_thread is unblocked if it is parked in a blocking evrb_et_h2g
-    // wait inside release_input_and_launch_dd_kernels. It also stops the
-    // dedisperser's grouper (if any). A GpuExternalGrouper cancels the grouper
-    // Session after marking itself stopped, so its threads exit quietly.
+    // Cascade to the dedisperser and the grouper. The processing thread can be blocked in either:
+    // in GpuDedisperser::launch(), which can wait for the dedisperser's worker thread, or in
+    // GpuGrouperBase::wait_until_released() or process_batch(). The two don't know each other, so
+    // neither stop() can look like an error to the other object.
     //
-    // (FrbServer deliberately does not cancel the grouper client itself: a cancel
-    // that ran before the cascade would make the grouper's receive thread report
-    // a spurious "stream closed unexpectedly". Before the dedisperser is
-    // published, the grouper is reachable only from the processing thread, which
-    // stops it on its way out.)
+    // A GpuExternalGrouper cancels the grouper Session after marking itself stopped, so its
+    // threads exit quietly. (FrbServer deliberately does not cancel the grouper client itself: a
+    // cancel that ran before GpuGrouperBase::stop() would make the grouper's receive thread
+    // report a spurious "stream closed unexpectedly".)
+    //
+    // Before they are published, only the processing thread can reach these two objects. It stops
+    // them on its way out, by destroying them.
     if (dd)
         dd->stop(e);
+    if (gr)
+        gr->stop(e);
 
     // The sifter client (bowtie mode): an error stop cascades to it only before the
     // dedisperser is published. Then the processing thread may be blocked in
@@ -515,7 +522,7 @@ bool FrbServer::poll_from_python(int timeout_ms) const
     unique_lock<std::mutex> lock(mutex);
 
     if (!stop_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] { return is_stopped; })) {
-        shared_ptr<GpuDedisperser> dd = dedisperser;   // null until the processing thread publishes it
+        shared_ptr<GpuGrouperBase> gr = grouper;   // null until the processing thread publishes it, or if there is none
         lock.unlock();
 
         try {
@@ -523,8 +530,8 @@ bool FrbServer::poll_from_python(int timeout_ms) const
             // sifter client's own error says more.
             if (params.sifter_client)
                 params.sifter_client->check();
-            if (dd && dd->params.grouper)
-                dd->params.grouper->check();
+            if (gr)
+                gr->check();
             return false;
         } catch (...) {
             // If another thread has stopped the server meanwhile (which also stops the
@@ -831,20 +838,47 @@ void FrbServer::reaper_thread_main()
 // the five metadata-dependent members of params.config_prefilled
 // (zone_nfreq, zone_nfreq_coarse, zone_freq_edges, time_sample_ms,
 // beams_per_gpu) to build a "postfilled" DedispersionConfig, validates it,
-// and constructs a DedispersionPlan. It then builds a CudaStreamPool and a GpuDedisperser
-// on top of the plan and calls allocate() to attach the FrbServer's
-// host/gpu allocators. plan + dedisperser (along with evrb_dq /
-// evrb_h2g and dedisperser_is_initialized) are published via the
+// and constructs a DedispersionPlan. It then builds everything that runs on the GPU: a
+// CudaStreamPool, a GpuDedisperser, a dequantization kernel, the grouper (if any), and the
+// arrays that these work on, allocated from the FrbServer's host/gpu allocators. The
+// dedisperser and its companions (see dedisperser_is_initialized) are published via the
 // lock-protected members in a single critical section.
 //
-// After publishing, the thread allocates per-stream GPU scratch + a
-// GpuDequantizationKernel, snapshots rb_curr = rb_processed once
-// rb_initialized is true, then loops over (ichunk, ibatch, beam): per-beam
-// H2G copy of the assembled frame into the scratch (bumping the local
-// rb_curr), per-batch dequantization into the dedisperser input buffer, and
-// per-batch release_input_and_launch_dd_kernels. It does NOT bump
-// rb_processed -- the frame_finalizing_thread does that (in batches of
-// beams_per_batch) once the H2G copies are observably complete on the GPU.
+// After publishing, the thread snapshots rb_curr = rb_processed once rb_initialized is true,
+// then loops over (ichunk, ibatch, beam): per-beam H2G copy of the assembled frame into a GPU
+// array (bumping the local rb_curr), then per-batch dequantization, GpuDedisperser::launch()
+// and GpuGrouperBase::process_batch(). It does NOT bump rb_processed -- the
+// frame_finalizing_thread does that (in batches of beams_per_batch) once the H2G copies are
+// observably complete on the GPU.
+
+
+// Prints one line, and returns the total in bytes. For example:
+//
+//   FrbServer: GPU memory needed: 31.204 GiB (dedisperser 28.900, raw data 2.304), pool size 40.000 GiB
+//
+// Called before anything is allocated, so that the user sees the numbers even if the pool is too
+// small. (In this case, run_server.py's error message refers to this line, so keep its text in
+// sync.) 'pool_nbytes' is the allocator's capacity, which is not positive if there is no pool.
+static long _print_memory_needed(const char *gpu_or_host, const vector<pair<string,long>> &parts, long pool_nbytes)
+{
+    constexpr double GiB = 1073741824.0;
+    long total = 0;
+    stringstream ss;
+    ss << fixed << setprecision(3);
+
+    for (const auto &[name, nbytes]: parts) {
+        ss << (ss.tellp() > 0 ? ", " : "") << name << " " << (nbytes / GiB);
+        total += nbytes;
+    }
+
+    AtomicPrint a;
+    a << fixed << setprecision(3);
+    a << "FrbServer: " << gpu_or_host << " memory needed: " << (total / GiB) << " GiB (" << ss.str() << ")";
+    if (pool_nbytes > 0)
+        a << ", pool size " << (pool_nbytes / GiB) << " GiB";
+
+    return total;
+}
 
 
 void FrbServer::_processing_thread_main()
@@ -948,48 +982,74 @@ void FrbServer::_processing_thread_main()
         _check_stopped("FrbServer::processing_thread_main");
     }
 
+    // B = beams_per_batch, F = nfreq, T = nt_in, S = number of batches in progress on the GPU.
+    const long S         = plan_p->num_active_batches;
+    const long B         = plan_p->beams_per_batch;
+    const long F         = plan_p->nfreq;
+    const long T         = plan_p->nt_in;
+    const Dtype dtype    = plan_p->dtype;
+    const Dtype dt_int4  = Dtype::from_str("int4");
+
+    // Number of output slots. A multiple of S, so that a slot is always reused on the same
+    // compute stream. The factor 2 gives an external grouper some headroom.
+    const long nout = 2 * S;
+
+    // The canonical initial_time_chunk: the FPGA-based chunk index of the very first frame, i.e.
+    // of seq_id=0 in the loop below (the same value the receivers seed rb_* with). Blocks
+    // until the first Receiver-reader has parsed a per-minichunk header; harmless
+    // here since this thread already blocked on get_metadata() above.
+    const long initial_time_chunk = frame_allocator->wait_for_initial_chunk();
+
+    // Everything that the GPU uses is declared here, and filled in below. 'gpu_sync_guard' comes
+    // last, so it is destroyed first: whichever way this function is left (e.g. the server is
+    // stopped, or an exception is thrown, during the setup or later), the thread waits for the
+    // GPU before any of the memory is freed.
+    //
+    // This also protects the grouper and the weights after they have been published as members of
+    // FrbServer: only this thread launches GPU work that uses them, and ~FrbServer joins it before
+    // it destroys any member. (The dedisperser has a worker thread, which launches GPU work too,
+    // but ~GpuDedisperser waits for it.)
+    FrbSnrMap snrmap_ring;                   // dedispersion output, for nout batches
+    Array<void> dd_input;                    // dedispersion input, shape (S,B,F,T)
+    vector<Array<void>> weights;             // one set of peak-finding weights, read by all batches
+    vector<Array<ulong>> grouper_scratch;    // length S (empty arrays, if the grouper needs no scratch)
+    Array<void> int4_data_gpu;               // raw data, shape (S,B,F,T)
+    Array<__half> scales_offsets_gpu;        // raw data, shape (S,B,F,T/256,2)
+    shared_ptr<CudaStreamPool> stream_pool;
+    shared_ptr<GpuGrouperBase> grouper_p;    // empty, if there is no grouper
+    shared_ptr<GpuDedisperser> dedisperser_p;
+    GpuSyncGuard gpu_sync_guard(params.cuda_device_id);
+
     // Build the CudaStreamPool and GpuDedisperser (also OUTSIDE the mutex;
     // these create CUDA streams and other GPU-side resources, so they should
     // not block lock-only RPC handlers).
     //
-    // num_compute_streams = nstreams = config.num_active_batches by design:
-    // one compute stream per active batch lets the dedispersion pipeline
+    // One compute stream per active batch lets the dedispersion pipeline
     // overlap a batch's compute with the next batch's I/O. compute_stream_priority
     // = -1 (high priority) -- dedispersion compute is the time-critical path,
     // and the host<->device copy streams in the pool already run at the
     // default priority of 0.
-    auto stream_pool = CudaStreamPool::create(
-        /*num_compute_streams=*/ config_postfilled.num_active_batches,
+    stream_pool = CudaStreamPool::create(
+        /*num_compute_streams=*/ S,
         /*compute_stream_priority=*/ -1);
 
-    // num_consumers = 0: the grouper (if any) is not an acquire_output() consumer,
-    // but Params::grouper (below). Without a grouper, the dedisperser drops outputs
-    // as soon as cdd2 produces them.
+    // The high_priority_h2g_stream is also used for the raw data, in the loop below. See
+    // CudaStreamPool.hpp for the reason why the copies are on these streams.
     GpuDedisperser::Params dd_params;
     dd_params.plan = plan_p;
-    dd_params.stream_pool = stream_pool;
-    dd_params.nbatches_out = 2 * config_postfilled.num_active_batches;  // leave a little headroom for grouper
-    dd_params.nbatches_wt = (params.nbatches_wt > 0) ? params.nbatches_wt
-                                                     : config_postfilled.num_active_batches;
-    dd_params.num_consumers = 0;
     dd_params.cuda_device_id = params.cuda_device_id;
+    dd_params.g2h_stream = stream_pool->g2h_stream;
+    dd_params.dd_h2g_stream = stream_pool->low_priority_h2g_stream;
+    dd_params.et_h2g_stream = stream_pool->high_priority_h2g_stream;
     // Whether the caller shares the host allocator with concurrent carvers
     // (run_server: the frame ring buffer's SlabAllocator) -- see Params.
     dd_params.shared_host_allocator = params.shared_host_allocator;
-    
-    // initial_chunk: the canonical initial_time_chunk (time-chunk index of the
-    // very first frame, relative to FPGA seq 0). Lets the dedisperser stamp each
-    // output with its FPGA-based chunk index (FrbSnrMap::ichunk_fpga_based). Blocks
-    // until the first Receiver-reader has parsed a per-minichunk header; harmless
-    // here since this thread already blocked on get_metadata() above.
-    dd_params.initial_chunk = frame_allocator->wait_for_initial_chunk();
 
-    // The grouper, if any (see the top-of-file comment in FrbServer.hpp), which the dedisperser
-    // owns and drives. Its threads start in GpuDedisperser::allocate() below.
+    // The grouper, if any (see the top-of-file comment in FrbServer.hpp).
     //
-    //   - GpuExternalGrouper: its threads connect to the grouper process. The handshake sends
-    //     the FrbServer's canonical metadata 'm', which is frequency-scrubbed (see the
-    //     xengine_metadata_yaml comment in frb_grouper.proto).
+    //   - GpuExternalGrouper: its threads connect to the grouper process (see init_ring()
+    //     below). The handshake sends the FrbServer's canonical metadata 'm', which is
+    //     frequency-scrubbed (see the xengine_metadata_yaml comment in frb_grouper.proto).
     //
     //   - An in-process C++ grouper (make_cpp_grouper(): the config's grouper, e.g. GpuBowtieGrouper):
     //     converts its events to physical units with the same scrubbed metadata, which has
@@ -998,29 +1058,55 @@ void FrbServer::_processing_thread_main()
         GpuGrouperBase::Params gp;
         gp.plan = plan_p;
         gp.cuda_device_id = params.cuda_device_id;
-        gp.initial_chunk = dd_params.initial_chunk;
+        gp.initial_chunk = initial_time_chunk;
 
         if (params.grouper_client)
-            dd_params.grouper = GpuExternalGrouper::create(gp, params.grouper_client, params.rpc_server_address, m->to_yaml_string());
+            grouper_p = GpuExternalGrouper::create(gp, params.grouper_client, params.rpc_server_address, m->to_yaml_string());
         else {
             gp.xmd = make_shared<XEngineMetadata> (*m);
             gp.sifter_client = params.sifter_client;
-            dd_params.grouper = make_cpp_grouper(gp);
+            grouper_p = make_cpp_grouper(gp);
         }
     }
 
     auto t_dd0 = std::chrono::steady_clock::now();
-    auto dedisperser_p = GpuDedisperser::create(dd_params);
+    dedisperser_p = GpuDedisperser::create(dd_params);
     auto t_dd1 = std::chrono::steady_clock::now();
     double dt_dd = std::chrono::duration<double>(t_dd1 - t_dd0).count();
     AtomicPrint() << "FrbServer: GpuDedisperser constructed in " << dt_dd << " sec"
-                  << " (nstreams=" << dedisperser_p->nstreams << ")";
+                  << " (num_active_batches=" << S << ")";
 
     _check_stopped("FrbServer::processing_thread_main");
 
-    // Allocate GpuDedisperser resources from the FrbServer's host/gpu
-    // BumpAllocators. allocate() also spawns the GpuDedisperser worker
-    // thread, which sets cudaSetDevice on itself, and the grouper's threads.
+    GpuDequantizationKernel dequantization_kernel(dtype, B, F, T);
+
+    // The memory that is allocated below (keep in sync!), in bytes. BumpAllocator rounds up the size
+    // of every array, see 'aligned'.
+    auto aligned = [](long nbytes) { return align_up(nbytes, BumpAllocator::nalign); };
+    const long scratch_nelts = grouper_p ? grouper_p->zeroed_scratch_nelts : 0;
+    long gmem_grouper = S * aligned(scratch_nelts * sizeof(ulong));
+    long hmem_grouper = 0;
+
+    if (grouper_p) {
+        gmem_grouper += grouper_p->resource_tracker.get_gmem_footprint();
+        hmem_grouper += grouper_p->resource_tracker.get_hmem_footprint();
+    }
+
+    const long gmem_needed = _print_memory_needed("GPU", {
+        { "dedisperser", dedisperser_p->resource_tracker.get_gmem_footprint() },
+        { "raw data", aligned(S*B*F*(T/2)) + aligned(S*B*F*(T/256) * 2 * sizeof(__half)) },
+        { "dedisperser input", S * dedisperser_p->input_nbytes },
+        { "weights", dedisperser_p->weights_nbytes },
+        { "dedisperser output", nout * dedisperser_p->snrmap_nbytes },
+        { "grouper", gmem_grouper }
+    }, params.gpu_allocator->capacity);
+
+    _print_memory_needed("host", {
+        { "dedisperser", dedisperser_p->resource_tracker.get_hmem_footprint() },
+        { "grouper", hmem_grouper }
+    }, params.host_allocator->capacity);
+
+    // Allocate everything, from the FrbServer's host/gpu BumpAllocators.
     //
     // Note: in run_server, the host BumpAllocator is SHARED with the frame
     // ring buffer's SlabAllocator, which carves slabs until the pool is
@@ -1028,19 +1114,46 @@ void FrbServer::_processing_thread_main()
     // comment in run_server.py's _build_server (the timing margin is
     // large; a violation fails loudly here with a capacity error).
     auto t_alloc0 = std::chrono::steady_clock::now();
+    const long gmem_before = params.gpu_allocator->get_nbytes_allocated();
+
+    // The ring of output slots must be the first allocation, since a GpuExternalGrouper exports it
+    // to another process (see GpuExternalGrouper::allocate()).
+    snrmap_ring = FrbSnrMap::make_unallocated(*plan_p, nout * B);
+    snrmap_ring.allocate(*params.gpu_allocator);
+
+    // This also spawns the dedisperser's worker thread.
     dedisperser_p->allocate(*params.gpu_allocator, *params.host_allocator);
+
+    dd_input = params.gpu_allocator->allocate_array<void> (dtype, {S, B, F, T});
+    weights = dedisperser_p->allocate_weights(*params.gpu_allocator);
+
+    grouper_scratch.resize(S);
+    if (grouper_p)
+        grouper_p->allocate(*params.gpu_allocator, *params.host_allocator);
+    if (scratch_nelts > 0)
+        for (long i = 0; i < S; i++)
+            grouper_scratch.at(i) = params.gpu_allocator->allocate_array<ulong> ({scratch_nelts});   // zeroed (af_zero)
+
+    int4_data_gpu      = params.gpu_allocator->allocate_array<void>  (dt_int4, {S, B, F, T});
+    scales_offsets_gpu = params.gpu_allocator->allocate_array<__half>({S, B, F, T / 256, 2});
+
+    // Check 'gmem_needed'. It can be slightly too large, since 'snrmap_nbytes' is rounded up for
+    // every output slot, but the slots are adjacent in memory.
+    const long gmem_allocated = params.gpu_allocator->get_nbytes_allocated() - gmem_before;
+    xassert_le(gmem_allocated, gmem_needed);
+    xassert_ge(gmem_allocated, gmem_needed - 2 * plan_p->ntrees * nout * BumpAllocator::nalign);
+
+    // Wait until the GPU has zeroed the arrays (the allocator doesn't wait for it).
+    CUDA_CALL(cudaDeviceSynchronize());
+
     auto t_alloc1 = std::chrono::steady_clock::now();
     double dt_alloc = std::chrono::duration<double>(t_alloc1 - t_alloc0).count();
-    AtomicPrint() << "FrbServer: GpuDedisperser::allocate() done in " << dt_alloc << " sec"
-                  << " (gmem=" << dedisperser_p->resource_tracker.get_gmem_footprint() << " B"
-                  << ", hmem=" << dedisperser_p->resource_tracker.get_hmem_footprint() << " B)";
+    AtomicPrint() << "FrbServer: GPU and host memory allocated in " << dt_alloc << " sec";
 
     _check_stopped("FrbServer::processing_thread_main");
 
-    // One-time fill of the dedisperser's peak-finding weights from analytic variances,
-    // done after allocate() but before the dedisperser is "published" below (so no other
-    // thread can touch the weights concurrently). 'freq_variances' is the per-channel noise
-    // variance, expanded from the X-engine metadata's per-zone noise_variance.
+    // One-time fill of the peak-finding weights from analytic variances. 'freq_variances' is the
+    // per-channel noise variance, expanded from the X-engine metadata's per-zone noise_variance.
     {
         const long nfreq = m->get_total_nfreq();
         const long nzones = (long) m->zone_nfreq.size();
@@ -1055,7 +1168,7 @@ void FrbServer::_processing_thread_main()
 
         AtomicPrint() << "FrbServer: calling fill_analytic_weights() ...";
         auto t0 = std::chrono::steady_clock::now();
-        dedisperser_p->fill_analytic_weights(freq_variances);
+        dedisperser_p->fill_analytic_weights(weights, freq_variances);
         auto t1 = std::chrono::steady_clock::now();
         double dt = std::chrono::duration<double>(t1 - t0).count();
         AtomicPrint() << "FrbServer: filled analytic dedisperser weights in " << dt << " sec";
@@ -1063,27 +1176,9 @@ void FrbServer::_processing_thread_main()
 
     _check_stopped("FrbServer::processing_thread_main");
 
-    // Per-stream GPU scratch + dequantization kernel + the two new
-    // CudaEventRingbufs. These are local to processing_thread; the evrb_*'s
-    // are "published" to FrbServer's lock-protected members below.
-    //
-    // B = beams_per_batch, F = nfreq, T = nt_in, S = nstreams.
-    const long S         = dedisperser_p->nstreams;
-    const long B         = dedisperser_p->beams_per_batch;
-    const long F         = dedisperser_p->nfreq;
-    const long T         = dedisperser_p->nt_in;
-    const Dtype dtype    = dedisperser_p->dtype;
-    const Dtype dt_int4  = Dtype::from_str("int4");
-
-    // Note that we allocate these arrays after calling GpuDedisperser::allocate().
-    // This is so that GpuDedisperser::snrmap_ringbuf will be located as close as
-    // possible to the gpu_allocator 'base' pointer. This seems preferable, since
-    // we plan to share the snrmap_ringbuf over cuda IPC (but I'm not sure if it's
-    // really necessary.)
-    Array<void>   int4_data_gpu      = params.gpu_allocator->allocate_array<void>  (dt_int4, {S, B, F, T});
-    Array<__half> scales_offsets_gpu = params.gpu_allocator->allocate_array<__half>({S, B, F, T / 256, 2});
-
-    GpuDequantizationKernel dequantization_kernel(dtype, B, F, T);
+    // A GpuExternalGrouper starts its threads here, which connect to the grouper process.
+    if (grouper_p)
+        grouper_p->init_ring(snrmap_ring);
 
     // CudaEventRingbuf capacities. As in GpuDedisperser, each ring's max_size is
     // the worst-case host-side span = max lag between the producer's record() and
@@ -1101,18 +1196,18 @@ void FrbServer::_processing_thread_main()
     auto evrb_h2g_p = std::make_shared<CudaEventRingbuf>(
         "h2g", /*nconsumers=*/2, /*max_size=*/2*S, /*blocking_sync=*/true);
 
-    // Publish plan + dedisperser + evrb_* atomically under the mutex, and set
-    // dedisperser_is_initialized (which wakes the frame_finalizing_thread).
+    // Publish plan + dedisperser + grouper + pf_weights + evrb_* atomically under the mutex,
+    // and set dedisperser_is_initialized (which wakes the frame_finalizing_thread).
     //
     // The is_stopped check maintains the invariant that stop() relies on:
     // anything published here was published with is_stopped false, so stop()'s
     // snapshot (which sets is_stopped first, under this same mutex) sees it
     // and cascades stop(e) into it. Without the check, a stop() landing after
     // the last _check_stopped above would snapshot these members as null and
-    // never stop them -- notably the GpuDedisperser worker thread (spawned by
-    // allocate() above) would keep running until ~FrbServer. Returning without
-    // publishing unwinds the locals instead (~GpuDedisperser stops and joins
-    // its worker); every dd_init_cv waiter already handles "stopped without
+    // never stop them -- notably the threads of the dedisperser and the grouper
+    // (spawned above) would keep running until ~FrbServer. Returning without
+    // publishing unwinds the locals instead (the two destructors stop and join
+    // their threads); every dd_init_cv waiter already handles "stopped without
     // publish".
     {
         lock_guard<std::mutex> lock(mutex);
@@ -1120,6 +1215,8 @@ void FrbServer::_processing_thread_main()
             return;
         plan         = plan_p;
         dedisperser  = dedisperser_p;
+        grouper      = grouper_p;
+        pf_weights   = weights;
         evrb_dq      = evrb_dq_p;
         evrb_h2g     = evrb_h2g_p;
         dedisperser_is_initialized = true;
@@ -1149,31 +1246,25 @@ void FrbServer::_processing_thread_main()
     //
     // FrbServer's rb_* counters use ABSOLUTE frame IDs of the form
     // (time_chunk_index * nbeams + ibeam), where time_chunk_index is measured
-    // from fpga_seq=0 (in general nonzero). GpuDedisperser uses a ZERO-BASED
-    // batch index seq_id = 0, 1, 2, ...
+    // from fpga_seq=0 (in general nonzero). GpuDedisperser and the grouper use a
+    // ZERO-BASED batch index seq_id = ichunk * nbatches + ibatch = 0, 1, 2, ...
     //
     // THIS PROCESSING CODE USES ZERO-BASED seq_id THROUGHOUT. seq_id and the
     // per-beam index b are used only for the dedispersion-side arithmetic
-    // (acquire_input, evrb_*, dequant kernel). Ring-buffer access uses
+    // (array slots, evrb_*, GpuDedisperser::launch()). Ring-buffer access uses
     // rb_curr % rb_size (an absolute index); the only bridge between the two
     // worlds is the snapshot above.
     const long rb_size = long(frame_ringbuf.size());
 
-    // Index-convention helpers for the per-frame consistency check below.
-    //   nbeams   = beams per time chunk (= m->get_nbeams() = beams_per_gpu).
-    //   nbatches = batches per time chunk (B = beams_per_batch beams each).
-    //   initial_time_chunk = FPGA-based chunk index of seq_id=0 (the same
-    //     canonical value the receivers seed rb_* with, and that we passed to
-    //     GpuDedisperser::Params::initial_chunk). wait_for_initial_chunk() is
-    //     idempotent and already resolved here, so this does not block.
-    const long nbeams             = m->get_nbeams();
-    const long nbatches           = nbeams / B;
-    const long initial_time_chunk = frame_allocator->wait_for_initial_chunk();
+    // nbatches = batches per time chunk (B = beams_per_batch beams each).
+    const long nbatches = dedisperser_p->nbatches;
 
     for (long seq_id = 0; ; seq_id++) {
+        const long ichunk  = seq_id / nbatches;
+        const long ibatch  = seq_id % nbatches;
         const long istream = seq_id % S;
-        cudaStream_t compute_stream = dedisperser_p->stream_pool->compute_streams.at(istream);
-        cudaStream_t h2g_stream     = dedisperser_p->stream_pool->high_priority_h2g_stream;
+        cudaStream_t compute_stream = stream_pool->compute_streams.at(istream);
+        cudaStream_t h2g_stream     = stream_pool->high_priority_h2g_stream;
 
         // --no-dedispersion threads through this loop as a set of skips rather
         // than a separate path: we run the SAME frame-consuming inner loop (so
@@ -1182,16 +1273,16 @@ void FrbServer::_processing_thread_main()
         // wait, the per-beam host->device copies, and the dequant + dedispersion
         // launches. The dedisperser is still fully built and allocated above; under
         // --no-dedispersion it is simply never fed (and --no-dedispersion implies
-        // --no-grouper, so there is no output consumer to starve). The key reason
+        // --no-grouper, so there is no grouper to starve). The key reason
         // we keep the inner loop is that evrb_h2g must be recorded only AFTER all B
         // frames are assembled -- never ahead of assembly -- or frame_finalizing_thread
         // would advance rb_processed past rb_assembled and trip its invariant (and
         // stall the reaper / trip the receiver's slot-reuse assert).
 
         // Before queueing the h2g copies, wait on its output buffer, by waiting on
-        // the dequant kernel with (seq_id - nstreams). Skipped under
+        // the dequant kernel with (seq_id - S). Skipped under
         // --no-dedispersion: evrb_dq is never recorded there, so this wait
-        // (blocking=false) would throw once seq_id >= nstreams.
+        // (blocking=false) would throw once seq_id >= S.
         if (!params.no_dedispersion)
             evrb_dq_p->wait(h2g_stream, seq_id - S);
 
@@ -1227,18 +1318,17 @@ void FrbServer::_processing_thread_main()
 
             // Defensive: confirm the frame we just pulled is exactly the one
             // this (seq_id, b) is supposed to feed into dedispersion. The
-            // dedisperser stamps each output with an FPGA-based chunk index and
-            // a beam index derived SOLELY from seq_id:
-            //     ichunk_fpga_based = initial_time_chunk + seq_id / nbatches
-            //     ibeam             = (seq_id % nbatches) * B + b
-            // (see GpuDedisperser::acquire_output / FrbSnrMap). This asserts the
-            // INPUT frame carries the matching time_chunk_index / beam_id, so
+            // output (FrbSnrMap::get_batch(), below) is stamped with an FPGA-based
+            // chunk index and a beam index derived SOLELY from seq_id:
+            //     ichunk_fpga_based = initial_time_chunk + ichunk
+            //     ibeam             = ibatch * B + b
+            // This asserts the INPUT frame carries the matching time_chunk_index / beam_id, so
             // any drift between the absolute frame ring (rb_curr) and the
             // zero-based seq_id world -- which would silently mislabel every
             // output -- is caught here rather than downstream. Mirrors the
             // receiver-side insertion check (frame_id = ichunk*nbeams + ibeam).
-            const long expected_chunk   = initial_time_chunk + seq_id / nbatches;
-            const long expected_beam_id = m->beam_ids.at((seq_id % nbatches) * B + b);
+            const long expected_chunk   = initial_time_chunk + ichunk;
+            const long expected_beam_id = m->beam_ids.at(ibatch * B + b);
             xassert_eq(frame->time_chunk_index, expected_chunk);
             xassert_eq(frame->beam_id, expected_beam_id);
 
@@ -1277,24 +1367,35 @@ void FrbServer::_processing_thread_main()
 
         // --no-dedispersion: dedisperser built but never fed -- skip all remaining
         // GPU compute (dequant + dedispersion launches, and the evrb_dq event that
-        // gates h2g-scratch reuse, which nothing consumes under --no-dedispersion).
+        // the next h2g copies wait for, which nothing consumes under --no-dedispersion).
         if (params.no_dedispersion)
             continue;
 
-        // Wait on the dequant kernel's destination buffer via GpuDedisperser::acquire_input().
-        Array<void> dd_inbuf = dedisperser_p->acquire_input(seq_id, compute_stream);
+        // The kernels below need no synchronization between them: they are on one stream, and
+        // every array slot that they use (input, output, scratch) is always used on this stream,
+        // since the number of slots is a multiple of S.
 
         // Launch the dequantization kernel.
+        Array<void>   input       = dd_input          .slice(0, istream);
         Array<void>   raw_batch   = int4_data_gpu     .slice(0, istream);
         Array<__half> scoff_batch = scales_offsets_gpu.slice(0, istream);
-        dequantization_kernel.launch(dd_inbuf, scoff_batch, raw_batch, compute_stream);
+        dequantization_kernel.launch(input, scoff_batch, raw_batch, compute_stream);
 
         // After launching the dequantization kernel, we produce a dq event.
         // blocking=false: the only consumer (dq-wait above) is on this thread (P).
         evrb_dq_p->record(compute_stream, seq_id, /*blocking=*/false);
 
-        // Launch the rest of the dedispersion kernels.
-        dedisperser_p->release_input_and_launch_dd_kernels(seq_id, compute_stream);
+        // The output slot was last used by batch (seq_id - nout). An external grouper reads it in
+        // another process, so this thread waits here until the grouper has finished with it.
+        if (grouper_p)
+            grouper_p->wait_until_released(seq_id - nout);
+
+        // Dedisperse the batch, then pass the output to the grouper.
+        FrbSnrMap snrmap = snrmap_ring.get_batch(seq_id, nbatches, B, initial_time_chunk);
+        dedisperser_p->launch(input, weights, snrmap.coarse_snr, snrmap.argmax_token, ichunk, ibatch, compute_stream);
+
+        if (grouper_p)
+            grouper_p->process_batch(snrmap, grouper_scratch.at(istream), compute_stream);
     }
 }
 

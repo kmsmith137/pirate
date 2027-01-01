@@ -5,7 +5,6 @@
 #include "DedispersionBuffer.hpp"
 #include "DedispersionTree.hpp"
 #include "ResourceTracker.hpp"
-#include "FrbSnrMap.hpp"
 
 #include <mutex>
 #include <thread>
@@ -37,12 +36,54 @@ struct CudaEventRingbuf;              // defined in CudaEventRingbuf.hpp
 struct CudaStreamPool;                // defined in CudaStreamPool.hpp
 struct BumpAllocator;                 // defined in BumpAllocator.hpp
 struct MegaRingbuf;                   // defined in MegaRingbuf.hpp
-struct GpuGrouperBase;                // defined in GpuGrouperBase.hpp
 
 
 // -------------------------------------------------------------------------------------------------
 //
 // GpuDedisperser (defined in src_lib/GpuDedisperser.cpp)
+//
+// Dedisperses intensity data, and computes the coarse_snr and argmax_token arrays (see
+// FrbSnrMap.hpp), for one beam batch and one time chunk at a time. Used like a GPU kernel: each call
+// to launch() queues the work for one batch on the caller's cuda stream, and returns without
+// waiting for the GPU.
+//
+//   - The caller owns the stream, and the input, weights and output arrays.
+//
+//   - The dedisperser owns everything that persists between batches, or is only needed internally
+//     (usually tens of GB, on the GPU and the host). It does all synchronization for this memory,
+//     including copies between GPU and host, which run on streams of their own.
+//
+// A typical caller uses S = num_active_batches streams in rotation, and S copies ("slots") of each
+// array that changes from batch to batch:
+//
+//   for (long n = 0; n < nchunks * nbatches; n++) {
+//       long i = n % S;
+//       fill_input(input[i], stream[i]);    // queues GPU work on stream[i]
+//       dedisperser->launch(input[i], weights, coarse_snr[i], argmax_token[i],
+//                           n / nbatches, n % nbatches, stream[i]);
+//       use_outputs(coarse_snr[i], argmax_token[i], stream[i]);
+//   }
+//
+// This needs no synchronization, since a slot is always used on the same stream. The same is true
+// for one stream and one copy of each array. Otherwise, synchronization is the caller's job:
+//
+//   - If a slot is reused on a different stream, then the new stream must wait for the old one. This
+//     happens if there are S streams, and the number of slots is not a multiple of S.
+//
+//   - If another stream writes the input or reads the outputs, then two waits are needed: one before
+//     the data is used, and one before the slot is overwritten. If this is done by another thread,
+//     use a CudaEventRingbuf, since a stream can only wait for an event that was already recorded.
+//
+//   - Weights which never change can be shared by all batches, as above. Otherwise, they need slots
+//     too, since batch n-1 may still be reading its weights when the weights for batch n are written.
+//
+//   - launch() doesn't hold references to the arrays. The caller must keep them alive until the GPU
+//     has finished, also if there is an exception: see GpuSyncGuard in utils.hpp. (The streams can
+//     be destroyed after the last launch.)
+//
+// GpuDedisperser is a thread-backed class (see notes/thread_backed_class.md). The entry points are
+// allocate(), launch() and time(): if one of them throws an exception, then the dedisperser is
+// stopped, and all later calls to entry points throw the same exception.
 
 
 struct GpuDedisperser
@@ -53,58 +94,28 @@ struct GpuDedisperser
         // and gpu_kernels both true: the constructor asserts it, since it reads the plan's
         // kernel params.
         std::shared_ptr<DedispersionPlan> plan;
-        std::shared_ptr<CudaStreamPool> stream_pool;
 
-        // The streams for the copies between the ring buffers on the GPU and on the host. If one is
-        // empty, the constructor sets it to a stream of 'stream_pool': g2h_stream,
-        // low_priority_h2g_stream or high_priority_h2g_stream, respectively. Any streams on
-        // cuda_device_id give correct results, also one stream for everything, but a bad choice
-        // is slow: see CudaStreamPool.hpp.
-        ksgpu::CudaStreamWrapper g2h_stream;
-        ksgpu::CudaStreamWrapper dd_h2g_stream;   // for speed, nobody else should use this stream
-        ksgpu::CudaStreamWrapper et_h2g_stream;   // early triggers. Can be shared, e.g. with the raw-data uploads
-
-        // Set sizes (in beam batches) of snrmap_ringbuf and the peak-finding weights buffers.
-        // If uninitialized, default is plan->num_active_batches.
-        long nbatches_out = 0;
-        long nbatches_wt = 0;    // infrequently used (only in a unit test)
-
-        // Number of independent downstream consumers of the dedispersion
-        // output, other than Params::grouper. Each consumer drives its own
-        // acquire_output / release_output progress cursor and back-pressure.
-        // num_consumers == 0 is allowed (with no grouper, the dedisperser then
-        // drops outputs as soon as cdd2 produces them). Constructor throws if
-        // num_consumers < 0; the default of -1 is a "you forgot to set it" sentinel.
-        long num_consumers = -1;
-
-        // Optional grouper, which the dedisperser drives in lock-step: each batch's
-        // GpuGrouperBase::process_batch() is queued right after its cdd2 kernel, on the same
-        // compute stream (from the thread that calls release_input_and_launch_dd_kernels()),
-        // and its output slot is not reused until the grouper is done with it. The
-        // grouper's events go to its sifter client, or to GpuGrouperBase::get_events().
-        // Its plan must be the same object as Params::plan, and its cuda_device_id and
-        // initial_chunk must equal ours (the constructor checks). allocate() allocates the
-        // grouper from the same allocators, after snrmap_ringbuf and the other buffers.
-        std::shared_ptr<GpuGrouperBase> grouper;
-
-        // CUDA device id. Required (the constructor throws if there is no such device).
-        // The constructor, allocate() and the destructor temporarily switch to this device,
-        // and the worker thread always uses it. In calls to all other methods that use the GPU,
-        // it must be the caller's current device.
+        // CUDA device id. Required (the constructor throws if there is no such device). All methods
+        // temporarily switch to this device, so it doesn't need to be the caller's current device.
         int cuda_device_id = -1;
 
-        // If true, each consumer must interleave its acquire_output() /
-        // release_output() calls (acquire seq_id N, release seq_id N, acquire
-        // N+1, ...). If false, a consumer may acquire_output() several batches
-        // (consecutive seq_ids) before releasing them -- appropriate for an
-        // asynchronous consumer.
+        // The streams for the copies between the ring buffers on the GPU and on the host. If one is
+        // empty, then the constructor creates a new stream.
         //
-        // Currently the same for all consumers, but could be made per-consumer.
-        bool synchronous = true;
+        // All streams on cuda_device_id give correct results, even one stream for everything, but
+        // some choices are slow. We recommend either leaving all three empty, or using these streams
+        // from a CudaStreamPool (see CudaStreamPool.hpp for an explanation):
+        //
+        //   g2h_stream = CudaStreamPool::g2h_stream
+        //   dd_h2g_stream = CudaStreamPool::low_priority_h2g_stream
+        //   et_h2g_stream = CudaStreamPool::high_priority_h2g_stream
+        //
+        // The caller can use 'et_h2g_stream' for other copies (e.g. uploading raw data), but for
+        // good performance, 'dd_h2g_stream' should not be used for anything else.
 
-        // This optional member is only used to set FrbSnrMap::ichunk_fpga_based
-        // (to FrbSnrMap::ichunk_zero_based + initial_chunk).
-        long initial_chunk = 0;
+        ksgpu::CudaStreamWrapper g2h_stream;
+        ksgpu::CudaStreamWrapper dd_h2g_stream;   // all h2g copies except early triggers
+        ksgpu::CudaStreamWrapper et_h2g_stream;   // early triggers
 
         // Set to true if other threads may allocate CONCURRENTLY from the
         // host_allocator passed to allocate() (e.g. in run_server, the host
@@ -126,13 +137,15 @@ struct GpuDedisperser
     GpuDedisperser& operator=(const GpuDedisperser&) = delete;
     GpuDedisperser(GpuDedisperser&&) = delete;
     GpuDedisperser& operator=(GpuDedisperser&&) = delete;
+
+    // Waits for all GPU work on cuda_device_id, before the dedisperser's memory is freed.
+    ~GpuDedisperser();
     
-    Params params;
+    Params params;   // After construction, all three streams are non-empty
 
     DedispersionConfig config;
     std::shared_ptr<DedispersionPlan> plan;
     std::shared_ptr<MegaRingbuf> mega_ringbuf;
-    std::shared_ptr<CudaStreamPool> stream_pool;
  
     // Some key members of DedispersionPlan, copied into GpuDedisperser for convenience.
     ksgpu::Dtype dtype;                    // same as plan->dtype
@@ -147,68 +160,82 @@ struct GpuDedisperser
 
     // --------------------------  High-level API ---------------------------
 
-    // Both allocators must have af_zero. When allocate() returns, the GPU has finished zeroing
-    // the arrays (for this, it waits for all GPU work on cuda_device_id).
+    // Allocates the dedisperser's own memory. Both allocators must have af_zero. When allocate()
+    // returns, the GPU has finished zeroing the arrays (for this, it waits for all GPU work on
+    // cuda_device_id).
     void allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator);
 
-    // All four progress-cursor methods take a 'seq_id' argument: the global
-    // batch index 0, 1, 2, ..., related to the (ichunk, ibatch) chunk/batch
-    // pair by seq_id = ichunk*nbatches + ibatch. acquire_input / release_input
-    // (and each consumer's acquire_output / release_output) must be called with
-    // seq_id = 0, 1, 2, ... in order.
+    // Dedisperses one beam batch, for one time chunk. Asynchronous: the input and the weights must
+    // be ready on 'stream' before the call, and the outputs are ready on 'stream' after the call.
     //
-    // By default (Params::synchronous==true) a consumer must also INTERLEAVE its
-    // acquire_output()/release_output() calls (acquire N, release N, acquire N+1,
-    // ...). With Params::synchronous==false a consumer may acquire_output()
-    // several batches before releasing them; the only requirement is that release
-    // stays behind acquire (a batch can't be released before it is acquired).
+    //   input          shape (beams_per_batch, nfreq, nt_in). The time axis must be contiguous, but
+    //                  the other axes can have larger strides, e.g. a view of the first nt_in
+    //                  samples of a longer array. (For float16, these strides must be even.)
+    //                  Frequency channel 0 is the lowest frequency, or the highest if
+    //                  DedispersionPlan::Params::input_freq_descending is set.
     //
-    // acquire_input(seq_id, stream): after call, 'stream' sees empty input
-    //                  buffer. Returns the input buffer as ksgpu::Array<void>
-    //                  with shape (beams_per_batch, nfreq, nt_in), valid until
-    //                  the matching release_input_and_launch_dd_kernels() call.
-    //                  Frequency channel 0 is the lowest frequency, or the highest
-    //                  if DedispersionPlan::Params::input_freq_descending is set.
-    // release_input_and_launch_dd_kernels(seq_id, stream): before call,
-    //                  'stream' must see full input buffer.
-    // acquire_output(consumer_id, seq_id, stream, sync, noreturn):
-    //                  after call, 'stream' sees full output buffer (if
-    //                  sync=true, the host thread blocks instead and 'stream'
-    //                  is ignored). Returns an FrbSnrMap (see FrbSnrMap.hpp)
-    //                  holding list-of-Array views of coarse_snr and argmax_token,
-    //                  valid until the matching release_output() call (if
-    //                  noreturn=true, returns an empty FrbSnrMap). consumer_id
-    //                  must be in [0, params.num_consumers).
-    // release_output(consumer_id, seq_id, stream):
-    //                  before call, 'stream' must see empty output buffer.
-    //                  consumer_id must be in [0, params.num_consumers).
+    //   weights        peak-finding weights, length ntrees. These arrays have a complicated memory
+    //                  layout (GpuPfWeightLayout), see the helper functions below.
     //
-    // FIXME: currently there's no explicit API protecting the pf_weights.
-    // The caller is responsible for thinking through race conditions involving
-    // the pf_weights (e.g. in GpuDedisperser::test_one(), where the weights
-    // are updated during the unit test). This issue may go away on its own,
-    // since my tentative long-term plan is to generate the pf_weights
-    // "dynamically" as part of the compute graph.
+    //   coarse_snr     length ntrees. Array shapes are (beams_per_batch, trees[i].ndm_out,
+    //                  trees[i].nt_out), contiguous.
+    //
+    //   argmax_token   same lengths and shapes as 'coarse_snr'.
+    //
+    // All arrays except 'argmax_token' have the dedisperser's dtype, and all arrays are on the GPU.
+    //
+    // launch() must be called for (ichunk, ibatch) = (0,0), (0,1), ..., (0,nbatches-1), (1,0), ...,
+    // by one thread at a time.
+    //
+    // The n-th call must use the same stream as call (n - nstreams). The usual choices are one
+    // stream for all calls, or 'nstreams' streams in rotation. (The default stream is allowed, but
+    // slow: copies between GPU and host can't overlap with kernels on the default stream.)
+    //
+    // All arguments are checked before any GPU work is queued. launch() may block, but only until
+    // the GPU has made progress with previous batches. Calling stop() from another thread unblocks
+    // it, except if it's blocked inside a cuda call (e.g. if too much work is queued on a stream).
 
-    ksgpu::Array<void> acquire_input (long seq_id, cudaStream_t stream);
-    void               release_input_and_launch_dd_kernels (long seq_id, cudaStream_t stream);
+    void launch(const ksgpu::Array<void> &input,
+                const std::vector<ksgpu::Array<void>> &weights,
+                const std::vector<ksgpu::Array<void>> &coarse_snr,
+                const std::vector<ksgpu::Array<uint>> &argmax_token,
+                long ichunk, long ibatch, cudaStream_t stream);
 
-    // If sync=true, then ignore 'stream' and synchronize the host thread
-    // (call evrb_cdd2->synchronize() instead of evrb_cdd2->wait()).
-    // If noreturn=true, then return an empty FrbSnrMap (reduces overhead
-    // for callers who don't need it).
+    // ---------------  Helper functions for peak-finding weights  ---------------
     //
-    // MUST return FrbSnrMap BY VALUE. The Python binding wraps coarse_snr/argmax_token
-    // in a per-instance @cached_property (pirate_frb/core/FrbSnrMap.py),
-    // which is correct only because each call yields a fresh Python object.
-    // Returning a reference/pointer into a persistent FrbSnrMap (e.g. snrmap_ringbuf)
-    // would make that cache serve stale, recycled ring-buffer arrays.
-    FrbSnrMap          acquire_output(long consumer_id, long seq_id, cudaStream_t stream,
-                                      bool sync=false, bool noreturn=false);
-    void               release_output(long consumer_id, long seq_id, cudaStream_t stream);
+    // These functions don't change the state of the dedisperser. They can be called at any time
+    // (e.g. before allocate()), from any thread, and they don't stop the dedisperser if they throw.
+    //
+    // The fill_*() functions return after the weights have been copied to the GPU. They don't wait
+    // for previous launches which use the same weights. The caller must do this before calling them.
 
-    // (No separate view methods; both input and output return their views
-    // directly from acquire.)
+    // Returns weight arrays for one beam batch (length ntrees), to be filled by the caller.
+    // The allocator must have af_gpu.
+    std::vector<ksgpu::Array<void>> allocate_weights(BumpAllocator &gpu_allocator) const;
+
+    // Fills the weights for all trees with NON-random analytic weights, which are the same for all
+    // beams. They are derived from compute_detrender_free_varcoarse(*plan, freq_variances), which
+    // assumes NO DETRENDER (see varmap.hpp).
+    //
+    // FOOTGUN: 'freq_variances' (length nfreq, on the host) is ordered from lowest to highest
+    // frequency, even if the input array is not (i.e. if DedispersionPlan::Params::input_freq_descending
+    // is set).
+    void fill_analytic_weights(const std::vector<ksgpu::Array<void>> &weights,
+                               const ksgpu::Array<double> &freq_variances) const;
+
+    // Fills the weights for one tree from an array on the host, with shape (beams_per_batch, t.ndm_wt,
+    // t.nt_wt, t.frequency_subbands.N, t.nprofiles), where t = trees[itree]. Slow, see GpuPfWeightLayout.
+    void fill_weights(const std::vector<ksgpu::Array<void>> &weights, long itree,
+                      const ksgpu::Array<float> &host_weights) const;
+
+    // GPU memory needed for the arrays which the caller passes to launch(), in bytes, for one beam
+    // batch. They are not included in 'resource_tracker'. Each array is rounded up to a multiple of
+    // BumpAllocator::nalign, so N slots fit into N times these numbers.
+    long input_nbytes = 0;     // 'input' (contiguous)
+    long weights_nbytes = 0;   // 'weights', i.e. allocate_weights()
+    long snrmap_nbytes = 0;    // 'coarse_snr' and 'argmax_token', e.g. FrbSnrMap::make_unallocated() and allocate()
+
+    // ----------------------------------------------------------------------
 
     // Thread-backed class pattern: stop the worker thread and put the object
     // into a "stopped" state. The first caller sets 'error'. If e is null,
@@ -216,48 +243,26 @@ struct GpuDedisperser
     // Entry points called after stop() will rethrow the stored exception.
     void stop(std::exception_ptr e = std::exception_ptr()) const;
 
-    ~GpuDedisperser();
-
     // Static member function: runs one randomized test iteration.
     static void test_random();
 
     // Static member function: do one test run with specified configuration.
-    // nbatches_out=0 defaults to nstreams; nbatches_wt=0 defaults to nbatches_out.
     // If use_grouper is true, the config must have a bowtie grouper (DedispersionConfig::grouper),
-    // and host_only must be false: the test attaches a GpuBowtieGrouper, and checks its event
-    // lists (GpuGrouperBase::get_events()) against a second one.
+    // and host_only must be false: the test runs a GpuBowtieGrouper on the dedisperser's outputs,
+    // and checks its event lists (GpuGrouperBase::get_events()) against a second one.
     static void test_one(const DedispersionConfig &config, long nchunks,
-                         long nbatches_out=0, long nbatches_wt=0, long num_consumers=1,
                          bool host_only=false, bool use_grouper=false);
 
-    // Run timing benchmark (C++ version). Entry point: throws on a stopped
-    // (or never-allocated) instance; any throw stops the GpuDedisperser.
+    // Run timing benchmark (C++ version). Must be called after allocate(), and before the first
+    // launch(). Allocates all arrays that it needs: raw data on the GPU and the host, one set of
+    // weights, and nstreams inputs and outputs. The stream pool must have nstreams compute streams.
+    // For realistic timings, the copy streams in Params should be from the same stream pool.
+    //
     // To run from command line: 'python -m pirate_frb time_dedisperser config.yml'.
     // (Note that the --python flag will run the python version of the timing benchmark, 
     //  which is in pirate_frb.utils.time_cupy_dedisperser().)
-    void time(BumpAllocator &gpu_allocator, BumpAllocator &cpu_allocator, long niterations);
-
-    // Fills the peak-finding weight arrays (wt_arrays) with NON-random analytic weights,
-    // derived from compute_detrender_free_varcoarse(plan->config, freq_variances) -- which
-    // assumes NO DETRENDER; see the comment at _fill_analytic_weights(). All weight
-    // slots and all beams get identical weights. Must be called after allocate(). Blocks
-    // (calls cudaDeviceSynchronize) before returning, so the weights are in place on the
-    // GPU when it returns. Entry point: throws on a stopped (or never-allocated)
-    // instance; any throw stops the GpuDedisperser.
-    //
-    // FOOTGUN: 'freq_variances' is ordered from lowest to highest frequency, even if the
-    // input array is not (i.e. if DedispersionPlan::Params::input_freq_descending is set).
-    void fill_analytic_weights(const ksgpu::Array<double> &freq_variances);
-
-    // Copies host-side peak-finding weights to the GPU weight arrays (wt_arrays[itree]) for a
-    // single tree, filling all 'nbatches_wt' weight slots. 'pf_weights' has shape
-    // (nbatches_wt, beams_per_batch, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles),
-    // with t = plan->trees[itree]. Unlike fill_analytic_weights(), the weights may differ per
-    // slot and per beam. Must be called after allocate(). Does NOT synchronize -- the caller
-    // owns any race conditions on the pf_weights (see the FIXME in the High-level API section).
-    // Entry point: throws on a stopped (or never-allocated) instance; any throw
-    // stops the GpuDedisperser.
-    void fill_all_weights(long itree, const ksgpu::Array<float> &pf_weights);
+    void time(const CudaStreamPool &stream_pool, BumpAllocator &gpu_allocator,
+              BumpAllocator &cpu_allocator, long niterations);
 
 protected:
     // Constructor is protected - use create() factory function instead.
@@ -267,27 +272,6 @@ public:
 
     // --------------------------  Public members  --------------------------
 
-    // Shape (nstreams, beams_per_batch, nfreq, nt_in); slot istream = seq_id % nstreams.
-    ksgpu::Array<void> input_arrays;       // config.dtype
-
-    // "outer" vector has length ntrees
-    // "inner" array shape = this->extended_wt_shapes[itree], see below
-    std::vector<ksgpu::Array<void>> wt_arrays;
-
-    // GpuDedisperser-owned ring buffer of batch slots (see FrbSnrMap.hpp). Its
-    // coarse_snr/argmax_token have inner shape (nbatches_out * beams_per_batch,
-    // t.ndm_out, t.nt_out) with t = plan->trees.at(itree); the leading axis
-    // flattens (nbatches_out, beams_per_batch), so per-batch slot 'iout'
-    // occupies beam range [iout*beams_per_batch, (iout+1)*beams_per_batch),
-    // extracted via snrmap_ringbuf.get_batch().
-    FrbSnrMap snrmap_ringbuf;
-
-    // Only if Params::grouper is set and needs zeroed scratch
-    // (GpuGrouperBase::zeroed_scratch_nelts > 0): one zeroed scratch array per compute
-    // stream, allocated by allocate(). Slot istream is used by the grouper calls on
-    // stream_pool->compute_streams[istream]. Otherwise empty.
-    std::vector<ksgpu::Array<ulong>> grouper_zeroed_scratch;
-
     // allocate() bookkeeping, both protected by 'mutex'. allocate_called is
     // set at the START of allocate() (double-call guard -- correct even for
     // concurrent calls); is_allocated is set at the END, once the buffers
@@ -295,7 +279,8 @@ public:
     bool allocate_called = false;
     bool is_allocated = false;
 
-    ResourceTracker resource_tracker;  // all rates are "per batch"
+    // All rates are "per batch". Doesn't include the arrays which are owned by the caller of launch().
+    ResourceTracker resource_tracker;
     
     // -----------------------------  Internals  -----------------------------
 
@@ -306,8 +291,8 @@ public:
     ksgpu::Array<void> gpu_ringbuf;
     ksgpu::Array<void> host_ringbuf;
 
-    std::shared_ptr<GpuTreeGriddingKernel> tree_gridding_kernel;
-    std::vector<std::shared_ptr<GpuDedispersionKernel>> stage1_dd_kernels;
+    // Length ntrees. The layout of the peak-finding weights for one beam batch is described by
+    // cdd2_kernels[itree]->{pf_weight_layout, expected_wt_shape, expected_wt_strides}.
     std::vector<std::shared_ptr<CoalescedDdKernel2>> cdd2_kernels;
 
     // Per-tree peak-finder core factors, = cdd2_kernels[i]->Dcore (length ntrees). These are
@@ -318,72 +303,70 @@ public:
     // before allocate().
     std::vector<long> Dcores;
 
+    std::shared_ptr<GpuTreeGriddingKernel> tree_gridding_kernel;
+    std::vector<std::shared_ptr<GpuDedispersionKernel>> stage1_dd_kernels;
     std::shared_ptr<GpuLaggedDownsamplingKernel> lds_kernel;
     std::shared_ptr<GpuRingbufCopyKernel> g2g_copy_kernel;
     std::shared_ptr<CpuRingbufCopyKernel> h2h_copy_kernel;
 
-    // Peak-finding weights use a complicated GPU memory layout.
-    // The helper class 'GpuPfWeightLayout' is intended to hide the details.
-    // We have one GpuPfWeightLayout per output tree: cdd2_kernels[itree]->pf_weight_layout.
-    // The shape for one beam batch is here: cdd2_kernels[itree]->expected_wt_shape.
-    // The "extended" shapes below adds an outer index with length (nbatches_wt).
-
-    std::vector<std::vector<long>> extended_wt_shapes;   // length ntrees
-    std::vector<std::vector<long>> extended_wt_strides;  // length ntrees
-    
     // Helpers for individual compute steps. 
     // (These are called once each, so are logically unncecessary, but I like the separation
     // between "compute logic" and "synchronization logic".)
 
-    void _launch_tree_gridding(long ichunk, long ibatch, cudaStream_t stream);
+    void _launch_tree_gridding(const ksgpu::Array<void> &input, long ichunk, long ibatch, cudaStream_t stream);
     void _launch_lagged_downsampler(long ichunk, long ibatch, cudaStream_t stream);
     void _launch_dd_stage1(long ichunk, long ibatch, cudaStream_t stream);
     void _launch_et_g2g(long ichunk, long ibatch, cudaStream_t stream);
     void _launch_g2h(long ichunk, long ibatch, cudaStream_t stream);
     void _launch_h2g(long ichunk, long ibatch, cudaStream_t stream);
-    void _launch_cdd2(long ichunk, long ibatch, cudaStream_t stream);
+    void _launch_cdd2(const std::vector<ksgpu::Array<void>> &weights,
+                      const std::vector<ksgpu::Array<void>> &coarse_snr,
+                      const std::vector<ksgpu::Array<uint>> &argmax_token,
+                      long ichunk, long ibatch, cudaStream_t stream);
 
     // These helpers will run from the et_h2h thread, not the main thread.
     void _do_et_h2h(long ichunk, long ibatch);     // CPU kernel, not GPU kernel
-    void _launch_et_h2g(long ichuink, long ibatch, cudaStream_t stream);
+    void _launch_et_h2g(long ichunk, long ibatch, cudaStream_t stream);
 
     // These methods contain the difficult code :)
-    void _launch_dedispersion_kernels(long seq_id, cudaStream_t stream);
+    void _launch(const ksgpu::Array<void> &input,
+                 const std::vector<ksgpu::Array<void>> &weights,
+                 const std::vector<ksgpu::Array<void>> &coarse_snr,
+                 const std::vector<ksgpu::Array<uint>> &argmax_token,
+                 long ichunk, long ibatch, cudaStream_t stream);
     void _worker_main();
     void worker_main();
 
     // Entry-point bodies. The public methods are thin wrappers that stop the
     // GpuDedisperser if the body throws (see notes/stoppable_class.md).
+    // (The body of launch() is _launch(), see above.)
     void _allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator);
-    ksgpu::Array<void> _acquire_input(long seq_id, cudaStream_t stream);
-    void _release_input_and_launch_dd_kernels(long seq_id, cudaStream_t stream);
-    FrbSnrMap _acquire_output(long consumer_id, long seq_id, cudaStream_t stream, bool sync, bool noreturn);
-    void _release_output(long consumer_id, long seq_id, cudaStream_t stream);
-    void _time(BumpAllocator &gpu_allocator, BumpAllocator &cpu_allocator, long niterations);
-    void _fill_analytic_weights(const ksgpu::Array<double> &freq_variances);
-    void _fill_all_weights(long itree, const ksgpu::Array<float> &pf_weights);
+    void _time(const CudaStreamPool &stream_pool, BumpAllocator &gpu_allocator, BumpAllocator &cpu_allocator, long niterations);
+
+    // Argument checking. These don't look at the dedisperser's state, and 'method_name' is only used
+    // in error messages.
+    void _check_input(const ksgpu::Array<void> &input, const char *method_name) const;
+    void _check_weights(const std::vector<ksgpu::Array<void>> &weights, const char *method_name) const;
+    void _check_outputs(const std::vector<ksgpu::Array<void>> &coarse_snr, const std::vector<ksgpu::Array<uint>> &argmax_token, const char *method_name) const;
+
+    // Called by launch(), before any GPU work is queued. Checks that the call is allowed (e.g. not
+    // stopped, and in the right order), and sets 'launch_in_progress'.
+    void _begin_launch(long ichunk, long ibatch);
+
+    // Called by launch(), before any GPU work is queued. Checks the rule that each launch must use
+    // the same stream as launch (seq_id - nstreams).
+    void _check_launch_stream(long seq_id, cudaStream_t stream);
 
     // Thread-backed class pattern: helpers. Both must be called with 'mutex' held.
     void _throw_if_stopped(const char *method_name);
     void _throw_if_unallocated(const char *method_name);
 
     // The CudaEventRingbufs keep track of lagged dependencies between kernels.
-    std::shared_ptr<CudaEventRingbuf> evrb_tree_gridding;
     std::shared_ptr<CudaEventRingbuf> evrb_g2g;
     std::shared_ptr<CudaEventRingbuf> evrb_g2h;
     std::shared_ptr<CudaEventRingbuf> evrb_h2g;
     std::shared_ptr<CudaEventRingbuf> evrb_cdd2;
     std::shared_ptr<CudaEventRingbuf> evrb_et_h2g;
-
-    // Length params.num_consumers. Each consumer's release_output() events
-    // go into its own ring; the cdd2 kernel waits on all N rings.
-    std::vector<std::shared_ptr<CudaEventRingbuf>> evrb_release_output;
-
-    // Only if params.grouper is set: one event per GpuGrouperBase::process_batch(),
-    // recorded on the compute stream after the grouper's GPU work. Its only job is
-    // protecting output-slot reuse: it is waited on by the cdd2 kernel that reuses
-    // the batch's output slot. (The grouper orders its own state itself.)
-    std::shared_ptr<CudaEventRingbuf> evrb_grouper;
 
     // These members help keep track of lags between kernels.
     long host_seq_lag = 0;     // has_host_ringbuf ? (mega_ringbuf->min_host_clag * nbatches) : (2*nstreams)
@@ -396,19 +379,15 @@ public:
     mutable bool is_stopped = false;
     mutable std::exception_ptr error;
 
-    long curr_input_seq_id = 0;
-    bool curr_input_acquired = false;
+    // State of launch(), protected by 'mutex'. Calls to launch() are counted by
+    // seq_id = (ichunk * nbatches + ibatch).
+    long next_seq_id = 0;              // expected in the next call to launch()
+    bool launch_in_progress = false;   // true while a thread is in launch()
 
-    // Per-consumer progress cursors. Each vector has length params.num_consumers.
-    // curr_output_acquire_seq_id: next seq_id to be passed to acquire_output().
-    // curr_output_release_seq_id: next seq_id to be passed to release_output().
-    // Invariant: curr_output_release_seq_id <= curr_output_acquire_seq_id (a batch
-    // can't be released before it is acquired). In synchronous mode the two
-    // cursors differ by at most 1 (acquire/release must interleave); in
-    // asynchronous mode (params.synchronous==false) acquire may run arbitrarily
-    // far ahead of release.
-    std::vector<long> curr_output_acquire_seq_id;
-    std::vector<long> curr_output_release_seq_id;
+    // Length nstreams. Element (seq_id % nstreams) is the cudaStreamGetId() of the stream. We don't
+    // save the cudaStream_t, since it can be reused by cuda, after the caller destroys the stream.
+    // Not protected by 'mutex': only used by the thread which has set 'launch_in_progress'.
+    std::vector<unsigned long long> launch_stream_ids;
 
     // Thread-backed class pattern: worker thread. Spawned at the end of
     // allocate(), with the handle published under 'mutex' (see "Spawning,

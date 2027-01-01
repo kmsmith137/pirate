@@ -32,7 +32,7 @@ struct GpuGrouperBase;     // defined in GpuGrouperBase.hpp
 // FrbGrouperServer: gRPC *server* side of the FrbGrouper service (frb_grouper.proto).
 //
 // A grouper process uses FrbGrouperServer to receive an FrbServer's
-// GpuDedisperser::snrmap_ringbuf over CUDA IPC. The producer (FrbServer, the
+// dedispersion output (a ring buffer of SNR maps) over CUDA IPC. The producer (FrbServer, the
 // gRPC *client*) connects, sends a Handshake (CUDA IPC mem handle + array
 // descriptors + run-context YAML), then streams produced_seq_id as each output
 // batch is written; the consumer streams back consumed_seq_id as it finishes
@@ -101,12 +101,11 @@ struct FrbGrouperServer
     long nbatches = 0;            // = total_beams / beams_per_batch (beam-batches per time
                                   //   chunk, covering all beams). NOT num_batch_slots (the
                                   //   ring depth); producer seq_id = ichunk*nbatches + ibatch.
-    long num_batch_slots = 0;     // = handshake num_batch_slots (== producer nbatches_out).
+    long num_batch_slots = 0;     // = handshake num_batch_slots (the producer's ring depth).
                                   //   The snrmap_ringbuf leading (beam) axis has length
                                   //   num_batch_slots * beams_per_batch, which may be
                                   //   smaller or larger than total_beams.
-    long initial_chunk = 0;       // = handshake initial_chunk (producer's
-                                  //   GpuDedisperser::Params::initial_chunk). Time-chunk
+    long initial_chunk = 0;       // = handshake initial_chunk. Time-chunk
                                   //   index of the first dedispersion output relative to
                                   //   FPGA seq 0; used to set FrbSnrMap::ichunk_fpga_based.
 
@@ -268,8 +267,8 @@ private:
     // Shared GPU ring buffer: views into the IPC-mapped producer memory. NOT
     // initialized until the handshake is processed (see _process_handshake); it
     // is an empty FrbSnrMap before a client connects. Full ring buffer:
-    // nbeams == num_batch_slots * beams_per_batch (== producer nbatches_out *
-    // beams_per_batch), independent of total_beams (beams_per_gpu).
+    // nbeams == num_batch_slots * beams_per_batch, independent of total_beams
+    // (beams_per_gpu).
     // Private: consumers reach per-batch slices only via acquire_output().
     FrbSnrMap snrmap_ringbuf;
 

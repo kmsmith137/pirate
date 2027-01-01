@@ -18,6 +18,7 @@
 #include "../include/pirate/DedispersionConfig.hpp"  // for PrimaryTree
 #include "../include/pirate/DedispersionPlan.hpp"     // FrbServer.plan property
 #include "../include/pirate/Dedisperser.hpp"           // FrbServer.dedisperser property
+#include "../include/pirate/GpuGrouperBase.hpp"        // FrbServer.grouper property
 #include "../include/pirate/DedispersionTree.hpp"
 #include "../include/pirate/FrequencySubbands.hpp"
 #include "../include/pirate/ResourceTracker.hpp"
@@ -1980,7 +1981,6 @@ void register_core_bindings(pybind11::module &m)
                            std::shared_ptr<FrbGrouperClient> grouper_client,
                            std::shared_ptr<FrbSifterClient> sifter_client,
                            bool no_dedispersion,
-                           long nbatches_wt,
                            bool quiet,
                            long max_unprocessed_chunks,
                            bool shared_host_allocator) {
@@ -1998,7 +1998,6 @@ void register_core_bindings(pybind11::module &m)
                params.grouper_client = std::move(grouper_client);
                params.sifter_client = std::move(sifter_client);
                params.no_dedispersion = no_dedispersion;
-               params.nbatches_wt = nbatches_wt;
                params.quiet = quiet;
                params.max_unprocessed_chunks = max_unprocessed_chunks;
                params.shared_host_allocator = shared_host_allocator;
@@ -2015,7 +2014,6 @@ void register_core_bindings(pybind11::module &m)
                py::arg("grouper_client") = std::shared_ptr<FrbGrouperClient>(),
                py::arg("sifter_client") = std::shared_ptr<FrbSifterClient>(),
                py::arg("no_dedispersion") = false,
-               py::arg("nbatches_wt") = 0,
                py::arg("quiet") = false,
                py::arg("max_unprocessed_chunks") = long(constants::default_server_max_unprocessed_chunks),
                py::arg("shared_host_allocator") = false,
@@ -2035,9 +2033,11 @@ void register_core_bindings(pybind11::module &m)
                "    min_data_mtu: Minimum data-NIC MTU expected on the sender\n"
                "        side; surfaced via the GetConfig RPC.\n"
                "    host_allocator: BumpAllocator with af_rhost | af_zero, used by\n"
-               "        the processing thread to back GpuDedisperser host buffers.\n"
+               "        the processing thread for the host buffers of the GpuDedisperser\n"
+               "        and the in-process grouper.\n"
                "    gpu_allocator: BumpAllocator with af_gpu | af_zero, used by\n"
-               "        the processing thread to back GpuDedisperser GPU buffers.\n"
+               "        the processing thread for all of its GPU arrays. It prints how\n"
+               "        much it needs, before it allocates.\n"
                "    cuda_device_id: CUDA device index. The processing thread and\n"
                "        the GpuDedisperser worker thread both call cudaSetDevice\n"
                "        with this value.\n"
@@ -2046,8 +2046,8 @@ void register_core_bindings(pybind11::module &m)
                "        for simulating slow GPU work in pacing tests.\n"
                "    grouper_client (default None): an FrbGrouperClient (already\n"
                "        pinged) for an external FrbGrouperServer process to feed (the\n"
-               "        FrbServer is the gRPC client). If set, the server feeds the\n"
-               "        grouper from its GpuDedisperser. Its address must be\n"
+               "        FrbServer is the gRPC client). If set, the server sends it the\n"
+               "        output of the GpuDedisperser. Its address must be\n"
                "        loopback (CUDA IPC requires the same node/GPU).\n"
                "    sifter_client (default None): an FrbSifterClient (already\n"
                "        pinged). If set, the server runs the config's grouper\n"
@@ -2065,9 +2065,6 @@ void register_core_bindings(pybind11::module &m)
                "        receive/assemble/ringbuf/reaper pipeline still runs in full.\n"
                "        Implies no grouper, so grouper_client and sifter_client must\n"
                "        be None (the constructor asserts this).\n"
-               "    nbatches_wt (default 0): weight-ring depth of the internal\n"
-               "        GpuDedisperser. 0 = num_active_batches. If nonzero, must be\n"
-               "        >= num_active_batches. Only used by unit tests.\n"
                "    quiet (default False): if True, suppress the per-chunk\n"
                "        'FrbServer: beamset=...' stdout line (one per fully-processed\n"
                "        chunk). Everything else is unaffected.\n"
@@ -2125,6 +2122,19 @@ void register_core_bindings(pybind11::module &m)
                return self.dedisperser;
           }, "GpuDedisperser built by the processing thread (alongside .plan),\n"
              "or None if not yet constructed.")
+          .def_property_readonly("grouper", [](FrbServer &self) {
+               std::lock_guard<std::mutex> lock(self.mutex);
+               return self.grouper;
+          }, "The grouper (a GpuGrouperBase), built together with .dedisperser. None if\n"
+             "not yet constructed, or if the server has no grouper.")
+          .def_property_readonly("pf_weights", [](FrbServer &self) {
+               std::lock_guard<std::mutex> lock(self.mutex);
+               return self.pf_weights;
+          }, "The peak-finding weights, built together with .dedisperser: a list of cupy\n"
+             "arrays, one per tree, which all batches read. Empty if not yet constructed.\n\n"
+             "The server fills them with analytic weights. A unit test can overwrite them\n"
+             "with ``server.dedisperser.fill_weights(server.pf_weights, itree, w)``, but\n"
+             "only before the first frame is assembled.")
           .def_property_readonly("is_stopped", [](FrbServer &self) {
                std::lock_guard<std::mutex> lock(self.mutex);
                return self.is_stopped;
@@ -2134,7 +2144,7 @@ void register_core_bindings(pybind11::module &m)
              "exception (nothing is printed to stderr).")
           .def_property_readonly("host_allocator", [](FrbServer &self) {
                return self.params.host_allocator;
-          }, "BumpAllocator for host memory (used by GpuDedisperser::allocate;\n"
+          }, "BumpAllocator for host memory (used by the GpuDedisperser and the grouper;\n"
              "in run_server, the same pool also backs the frame ring buffer's\n"
              "SlabAllocator). May be async; call wait_until_initialized()\n"
              "before start() if so.")
@@ -2148,11 +2158,10 @@ void register_core_bindings(pybind11::module &m)
              "is from a host BumpAllocator; may be async.")
     ;
 
-    // FrbSnrMap (FrbSnrMap.hpp). Returned by GpuDedisperser.acquire_output() (in
-    // pirate_pybind11.cpp), and passed to a PythonGrouper's hook (by copy, see the trampoline
-    // in pirate_pybind11_kernels.cpp). Python code can also make one, with from_arrays() or
-    // make_unallocated(). Registered before GpuDedisperser, so that its signatures name the
-    // python type. No class docstring here: FrbSnrMap's docstring lives in the Python injector
+    // FrbSnrMap (FrbSnrMap.hpp). Passed to a PythonGrouper's hook (by copy, see the trampoline
+    // in pirate_pybind11_kernels.cpp). Python code can make one with from_arrays(), or with
+    // make_unallocated(), allocate() and get_batch(). No class docstring here:
+    // FrbSnrMap's docstring lives in the Python injector
     // (pirate_frb/core/FrbSnrMap.py, option 2 in notes/docstrings.md). The injector also
     // defines the cached_property accessors coarse_snr/argmax_token, and wraps allocate().
     py::class_<FrbSnrMap>(m, "FrbSnrMap", py::dynamic_attr())
@@ -2169,11 +2178,11 @@ void register_core_bindings(pybind11::module &m)
         // py::dynamic_attr() (above) gives each instance the __dict__ that
         // cached_property caches into.
         //
-        // CACHING CONTRACT: correct only because acquire_output(), get_batch() and the static
-        // functions below return a fresh FrbSnrMap BY VALUE, and the PythonGrouper trampoline
+        // CACHING CONTRACT: correct only because get_batch() and the static functions below
+        // return a fresh FrbSnrMap BY VALUE, and the PythonGrouper trampoline
         // passes a copy, so pybind mints a new Python object (empty __dict__) per batch.
         // Returning a reference to a persistent FrbSnrMap would make the cache serve a prior
-        // batch's recycled arrays -- see acquire_output() in Dedisperser.hpp.
+        // batch's recycled arrays.
         .def_readonly("_coarse_snr", &FrbSnrMap::coarse_snr)
         .def_readonly("_argmax_token", &FrbSnrMap::argmax_token)
         .def_static("make_unallocated", &FrbSnrMap::make_unallocated,
@@ -2242,7 +2251,7 @@ void register_core_bindings(pybind11::module &m)
             "    they are consistent.");
 
     // FrbGrouperServer: gRPC *server* side of the FrbGrouper service. Downstream
-    // consumer of an FrbServer's GpuDedisperser::snrmap_ringbuf over CUDA IPC.
+    // consumer of an FrbServer's ring buffer of SNR maps, over CUDA IPC.
     // py::dynamic_attr() lets the Python injection attach derived attributes (the
     // parsed-yaml dicts, etc.).
     // Injections (pirate_frb/rpc/FrbGrouperServer.py) override __init__ -- python

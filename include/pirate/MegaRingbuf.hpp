@@ -88,7 +88,7 @@ namespace pirate {
 //     (its Params carry none). The physical byte size is known only to the compute/copy
 //     kernels that address the buffer. In the production (dedispersion) path a segment is
 //     always 128 bytes == constants::bytes_per_gpu_cache_line (nelts_per_segment =
-//     bytes_per_gpu_cache_line / sizeof(dtype); hard-asserted at GpuDedisperser.cpp:145),
+//     bytes_per_gpu_cache_line / sizeof(dtype); asserted by the GpuDedisperser constructor),
 //     but MegaRingbuf itself does not depend on that.
 //
 //     The number of ** segments per beam ** that each consumer reads is denoted

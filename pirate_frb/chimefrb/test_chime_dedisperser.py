@@ -64,7 +64,7 @@ import ksgpu
 from . import Pipeline, PipelineContext
 from ..pirate_pybind11 import (DedispersionConfig, DedispersionPlan, ReferenceDedisperser,
                                peak_finding_test_tolerance)
-from ..core import BumpAllocator, CudaStreamPool
+from ..core import BumpAllocator, FrbSnrMap
 from ..kernels import GpuPeakFindingKernel, ReferencePfSquare
 from ..utils import atomic_print
 from .ChimeDedisperser import ChimeDedisperser, expand_pf_weights, strided_pf_weights
@@ -171,10 +171,10 @@ def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, ve
 
     stream = cp.cuda.Stream(non_blocking=True)
     with stream:
-        return _run(config, nchunks, sophistication, rng, stream, verbose)
+        return _run(config, nchunks, sophistication, rng, verbose)
 
 
-def _run(config, nchunks, sophistication, rng, stream, verbose):
+def _run(config, nchunks, sophistication, rng, verbose):
     import cupy as cp
     from ..GpuDedisperser import GpuDedisperser
 
@@ -214,10 +214,12 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
         assert not ctx2.has_global('unweighted_dd_variance_0')
     assert ctx.has_global('unweighted_dd_variance_0') == has_variance
 
-    # nbatches_out = nbatches_wt = 1: one chunk in flight, one weight slot.
-    gdd = GpuDedisperser(plan, CudaStreamPool(1), cuda_device_id=cp.cuda.Device().id,
-                         num_consumers=1, nbatches_out=1, nbatches_wt=1, initial_chunk=0)
-    gdd.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))
+    gpu_allocator = BumpAllocator('af_gpu | af_zero', -1)
+    gdd = GpuDedisperser(plan, cuda_device_id=cp.cuda.Device().id)
+    gdd_weights = gdd.allocate_weights(gpu_allocator)
+    gdd_snrmap = FrbSnrMap.make_unallocated(plan, 1)
+    gdd_snrmap.allocate(gpu_allocator)
+    gdd.allocate(gpu_allocator, BumpAllocator('af_rhost | af_zero', -1))    # last: waits until the arrays above are zeroed
 
     # The standalone peak-finders and the cdd2 kernels come from the same makefile rows, so
     # their Dcores should agree. With the reference given the same Dcores, all three emit the
@@ -252,7 +254,7 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
         for itree in change:
             wt = _random_weights(rng, cd.wt_shapes[itree])
             source.values[f'snrmap_weights_{itree}'] = wt
-            gdd.fill_all_weights(itree, wt[None])           # (nbatches_wt, 1, ...)
+            gdd.fill_weights(gdd_weights, itree, wt)
             np.asarray(rdd.wt_arrays[itree])[...] = wt
         nchanges += (len(change) > 0) and (ichunk > 0)
 
@@ -268,11 +270,9 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             source2.values = source.values
             launch(chain2, ctx2, x_gpu, ichunk)
 
-        with gdd.get_input(ichunk, stream) as arr:
-            arr[...] = x_gpu
-        with gdd.get_output(ichunk, stream) as snrmap:
-            gdd_coarse_snr = [cp.asnumpy(a) for a in snrmap.coarse_snr]
-            gdd_argmax_token = [cp.asnumpy(a) for a in snrmap.argmax_token]
+        gdd.launch(x_gpu, gdd_weights, gdd_snrmap.coarse_snr, gdd_snrmap.argmax_token, ichunk, 0)
+        gdd_coarse_snr = [cp.asnumpy(a) for a in gdd_snrmap.coarse_snr]
+        gdd_argmax_token = [cp.asnumpy(a) for a in gdd_snrmap.argmax_token]
 
         np.asarray(rdd.input_array)[...] = x
         rdd.dedisperse(ichunk, 0)

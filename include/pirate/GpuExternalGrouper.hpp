@@ -30,9 +30,9 @@ struct FrbGrouperClient;   // defined in FrbGrouperClient.hpp
 // grouper process acks each batch when it has finished reading it. The grouper process produces
 // the events (and sends them to the sifter itself), so get_events() throws.
 //
-// Usage: FrbServer builds one next to its DedispersionPlan and passes it to its GpuDedisperser
-// (GpuDedisperser::Params::grouper), which calls allocate(), init_ring() and process_batch() in
-// turn.
+// Usage: FrbServer's processing thread builds one, and calls allocate() and init_ring(). Then, for
+// each batch, it calls wait_until_released() for the batch's slot of the ring, runs the
+// dedisperser, and calls process_batch().
 //
 //   - allocate() records the GPU allocator's base: the IPC export covers the whole allocation,
 //     and the ring passed to init_ring() must be its first allocation.

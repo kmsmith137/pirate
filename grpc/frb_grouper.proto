@@ -5,19 +5,20 @@ package frb.grouper.v1;
 // ============================================================================
 // frb_grouper.proto
 //
-// Control protocol for sharing GpuDedisperser::snrmap_ringbuf -- a GPU ring
-// buffer of SNR maps (coarse SNR and argmax token arrays) -- with a
-// downstream consumer running in a SEPARATE PROCESS. The GPU memory is shared
+// Control protocol for sharing the FrbServer's dedispersion output with a
+// downstream consumer running in a SEPARATE PROCESS. The output is a GPU ring
+// buffer of SNR maps (coarse SNR and argmax token arrays), which is called
+// 'snrmap_ringbuf' in the comments below. The GPU memory is shared
 // via CUDA IPC; this gRPC service is only the control/transport channel (it
 // carries IPC handles and flow-control messages, never the bulk output data
 // itself).
 //
 // Roles (note: client/server is "backwards" relative to data flow):
 //
-//   - PRODUCER = the FrbServer process. Its GpuDedisperser owns the GPU
-//     allocation that backs snrmap_ringbuf, and a GpuExternalGrouper attached
-//     to the GpuDedisperser speaks this protocol. It is the gRPC *client*: it
-//     opens a persistent TCP connection into a long-lived consumer.
+//   - PRODUCER = the FrbServer process. It owns the GPU allocation that backs
+//     snrmap_ringbuf, which its GpuDedisperser writes, and a GpuExternalGrouper,
+//     which speaks this protocol. It is the gRPC *client*: it opens a persistent
+//     TCP connection into a long-lived consumer.
 //
 //   - CONSUMER = downstream process. Maps the producer's GPU memory into its
 //     own address space via cudaIpcOpenMemHandle(). It is the gRPC *server*.
@@ -228,9 +229,8 @@ message Handshake {
   // Number of output trees == number of (coarse_snr, argmax_token) pairs.
   int64 num_trees = 6;
 
-  // Number of batch slots in the ring buffer (GpuDedisperser nbatches_out).
-  // The leading axis of every output array has length
-  // num_batch_slots * beams_per_batch.
+  // Number of batch slots in the ring buffer. The leading axis of every output
+  // array has length num_batch_slots * beams_per_batch.
   int64 num_batch_slots = 7;
 
   // Beams per batch. The batch with sequence id 'seq_id' occupies beam range
@@ -239,9 +239,8 @@ message Handshake {
   int64 beams_per_batch = 8;
 
   // Time-chunk index of the producer's first dedispersion output, relative to
-  // FPGA seq 0 (GpuDedisperser::Params::initial_chunk, which the FrbServer sets
-  // to the frame_allocator's canonical initial_time_chunk). The consumer adds
-  // this to the zero-based chunk index (seq_id / nbatches) to recover the
+  // FPGA seq 0 (the frame_allocator's canonical initial_time_chunk). The consumer
+  // adds this to the zero-based chunk index (seq_id / nbatches) to recover the
   // FPGA-based chunk index of each acquired output (FrbSnrMap::ichunk_fpga_based).
   // (Here nbatches = total_beams / beams_per_batch is the number of beam-batches
   // per time chunk -- distinct from num_batch_slots, the ring-buffer depth.)

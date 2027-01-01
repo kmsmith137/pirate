@@ -25,6 +25,7 @@
 #include "../include/pirate/CudaStreamPool.hpp"
 #include "../include/pirate/Barrier.hpp"
 #include "../include/pirate/AssembledFrame.hpp"
+#include "../include/pirate/FrbSnrMap.hpp"
 #include "../include/pirate/XEngineMetadata.hpp"   // XEngineMetadata::make_fiducial()
 
 
@@ -657,14 +658,23 @@ struct ChimeWorker : public Hwtest::Worker
     shared_ptr<DedispersionPlan> dedispersion_plan;
     shared_ptr<CudaStreamPool> cuda_stream_pool;
     shared_ptr<GpuDedisperser> gpu_dedisperser;
+
+    // Arguments to GpuDedisperser::launch(). All batches use the same peak-finding weights. The
+    // other arrays have one "slot" per compute stream (i.e. nstreams * beams_per_batch beams).
+    Array<void> dd_input;              // shape (nstreams, beams_per_batch, nfreq, nt_in)
+    vector<Array<void>> dd_weights;    // length ntrees
+    FrbSnrMap dd_output;               // nbeams = nstreams * beams_per_batch
     
     int device = -1;
     long seq_id = 0;
 
+    // Waits for the GPU, before any of the members above are destroyed. Must be the last member.
+    GpuSyncGuard sync_guard;
     
     ChimeWorker(Hwtest *hwtest_, const vector<int> &vcpu_list_, int cpu_, int device_) :
         Worker(hwtest_, vcpu_list_, cpu_),
-        device(device_)
+        device(device_),
+        sync_guard(device_)
     {
         xassert(device >= 0);
         xassert(device < Hwtest::Stats::max_gpu);
@@ -715,10 +725,10 @@ struct ChimeWorker : public Hwtest::Worker
 
         GpuDedisperser::Params gdd_params;
         gdd_params.plan = dedispersion_plan;
-        gdd_params.stream_pool = cuda_stream_pool;
-        gdd_params.num_consumers = 1;
         gdd_params.cuda_device_id = this->device;   // required (ctor asserts >= 0)
-        gdd_params.initial_chunk = 0;   // hwtest: outputs are zero-based
+        gdd_params.g2h_stream = cuda_stream_pool->g2h_stream;
+        gdd_params.dd_h2g_stream = cuda_stream_pool->low_priority_h2g_stream;
+        gdd_params.et_h2g_stream = cuda_stream_pool->high_priority_h2g_stream;
 
         {
             // Publish 'gpu_dedisperser' under Worker::lock, so that worker_stop()
@@ -735,11 +745,24 @@ struct ChimeWorker : public Hwtest::Worker
         BumpAllocator host_allocator(host_aflags, -1);
         BumpAllocator gpu_allocator(af_gpu | af_zero, -1);
         gpu_dedisperser->allocate(gpu_allocator, host_allocator);
+
+        const long nstreams = gpu_dedisperser->nstreams;
+        const long beams_per_batch = gpu_dedisperser->beams_per_batch;
+
+        // The input and the weights are zero throughout the test.
+        dd_input = gpu_allocator.allocate_array<void>(gpu_dedisperser->dtype, {nstreams, beams_per_batch, gpu_dedisperser->nfreq, gpu_dedisperser->nt_in});
+        dd_weights = gpu_dedisperser->allocate_weights(gpu_allocator);
+        dd_output = FrbSnrMap::make_unallocated(*dedispersion_plan, nstreams * beams_per_batch);
+        dd_output.allocate(gpu_allocator);
+
+        // Wait until the GPU has finished zeroing the arrays.
+        CUDA_CALL(cudaDeviceSynchronize());
     }
 
     virtual Stats worker_body() override
     {
         const long nstreams = gpu_dedisperser->nstreams;
+        const long nbatches = gpu_dedisperser->nbatches;
         const long beams_per_batch = gpu_dedisperser->beams_per_batch;
         const long nouter = max(32/beams_per_batch, 1L);
 
@@ -748,12 +771,10 @@ struct ChimeWorker : public Hwtest::Worker
             long istream = sid % nstreams;
             
             cudaStream_t compute_stream = cuda_stream_pool->compute_streams.at(istream);
+            FrbSnrMap output = dd_output.slice(istream * beams_per_batch, (istream+1) * beams_per_batch);
 
-            gpu_dedisperser->acquire_input(sid, compute_stream);
-            gpu_dedisperser->release_input_and_launch_dd_kernels(sid, compute_stream);
-            
-            gpu_dedisperser->acquire_output(0, sid, compute_stream, /*sync=*/false, /*noreturn=*/true);
-            gpu_dedisperser->release_output(0, sid, compute_stream);
+            gpu_dedisperser->launch(dd_input.slice(0,istream), dd_weights, output.coarse_snr, output.argmax_token,
+                                    sid / nbatches, sid % nbatches, compute_stream);
         }
 
         // Reminder: ResourceTracker counts are "per batch".
@@ -770,7 +791,7 @@ struct ChimeWorker : public Hwtest::Worker
     }
 
     // Cascade Hwtest::stop() into the GpuDedisperser, so that a worker thread
-    // blocked in acquire_*()/release_*() exits promptly instead of finishing
+    // blocked in GpuDedisperser::launch() exits promptly instead of finishing
     // its full worker_body() iteration. (The GpuDedisperser is created on the
     // worker thread, so it may not exist yet when stop() is called.)
     virtual void worker_stop(std::exception_ptr e) override

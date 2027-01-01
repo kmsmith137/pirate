@@ -233,6 +233,34 @@ void safe_memcpy_g2h_async(void *dst, const void *src, long nbytes,
 
 // -------------------------------------------------------------------------------------------------
 //
+// GpuSyncGuard. See utils.hpp for discussion.
+
+
+GpuSyncGuard::GpuSyncGuard(int cuda_device_id_) :
+    cuda_device_id(cuda_device_id_)
+{
+    int num_devices = 0;
+    CUDA_CALL(cudaGetDeviceCount(&num_devices));
+
+    if ((cuda_device_id < 0) || (cuda_device_id >= num_devices)) {
+        stringstream ss;
+        ss << "GpuSyncGuard constructor: cuda_device_id=" << cuda_device_id
+           << " must be >= 0 and < " << num_devices << " (the number of cuda devices)";
+        throw runtime_error(ss.str());
+    }
+}
+
+
+GpuSyncGuard::~GpuSyncGuard()
+{
+    // No CUDA_CALL, since a destructor must not throw.
+    CudaSetDevice set_device(cuda_device_id);
+    cudaDeviceSynchronize();
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
 // revisit_512gb_inner(): diagnostic for the 'pirate_frb dev revisit_512gb'
 // subcommand. mmap nbytes, prefault if 4 KiB pages, attempt a single
 // cudaHostRegister(), report. Returns true if the register call

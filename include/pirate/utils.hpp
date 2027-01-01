@@ -142,6 +142,32 @@ extern void safe_memcpy_g2h_async(void *dst, const void *src, long nbytes,
                                    cudaStream_t stream);
 
 
+// GpuSyncGuard: waits at the end of a scope, until all GPU work on one cuda device has finished.
+//
+// A function which launches kernels on local arrays, and then returns or throws an exception,
+// would free the arrays while the kernels are still using them. To avoid this, declare a
+// GpuSyncGuard AFTER the arrays, and after all other objects that own GPU memory. (C++ destroys
+// local variables in reverse order.)
+//
+//     Array<float> arr({m,n}, af_gpu);
+//     GpuSyncGuard guard(cuda_device_id);
+//     launch_kernel(arr, stream);
+//
+// The constructor throws if 'cuda_device_id' is not a valid device. The destructor never throws.
+
+struct GpuSyncGuard
+{
+    const int cuda_device_id;
+
+    explicit GpuSyncGuard(int cuda_device_id);
+    ~GpuSyncGuard();
+
+    // Noncopyable, nonmoveable.
+    GpuSyncGuard(const GpuSyncGuard &) = delete;
+    GpuSyncGuard &operator=(const GpuSyncGuard &) = delete;
+};
+
+
 // Diagnostic for 'pirate_frb dev revisit_512gb': mmap nbytes (with hugepages
 // iff use_hugepages), prefault (for 4 KiB pages only -- hugepages are
 // pre-committed by mmap), and attempt a single cudaHostRegister() on

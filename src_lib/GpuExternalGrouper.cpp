@@ -189,12 +189,12 @@ void GpuExternalGrouper::_init_ring(const FrbSnrMap &r)
     }
 
     // The ring must be the first thing in the exported allocation. I don't know if this is
-    // really necessary, but it's true in our current implementation (GpuDedisperser allocates
-    // snrmap_ringbuf first). This assert flags any change, so that we can revisit (most likely,
+    // really necessary, but it's true in our current implementation (FrbServer allocates
+    // the ring first). This assert flags any change, so that we can revisit (most likely,
     // the change is unintentional, and reordering a few lines of code will fix it).
     xassert(r.coarse_snr.at(0).data == alloc_base.get());
 
-    // max_size of evrb_produced. GpuDedisperser calls wait_until_released(q - nslots) before
+    // max_size of evrb_produced. FrbServer calls wait_until_released(q - nslots) before
     // process_batch(q), and that wait returns only after the grouper process has acked batch
     // q - nslots, which it can't do before the send thread has consumed batch q - nslots from
     // evrb_produced. So at most nslots seq_ids are in the ring when process_batch(q) records,
