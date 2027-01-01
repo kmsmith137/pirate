@@ -32,7 +32,7 @@
 #include "../include/pirate/Dedisperser.hpp"
 #include "../include/pirate/DedispersionConfig.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"
-#include "../include/pirate/PeakFindingKernel.hpp"     // ReferenceDedisperser.pf_kernels, GpuDedisperser.pf_weight_layouts
+#include "../include/pirate/PeakFindingKernel.hpp"     // ReferenceDedisperser.pf_kernels
 
 using namespace std;
 using namespace ksgpu;
@@ -512,7 +512,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "        FOOTGUN: this flag describes the input array only. Everything else which is\n"
                "        indexed by frequency channel is ordered from lowest to highest, whether or\n"
                "        not the flag is set (e.g. the ``freq_variances`` argument to\n"
-               "        ``GpuDedisperser.fill_analytic_weights()``).")
+               "        ``fast_varmap.compute_detrender_free_weights()``).")
           // A copy, since python could modify a reference.
           .def_property_readonly("config", [](const DedispersionPlan &self) { return DedispersionConfig(self.config); },
                "A copy of the DedispersionConfig used to create this plan")
@@ -831,15 +831,6 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def_readonly("variance_nbytes", &GpuDedisperser::variance_nbytes,
                "GPU memory (bytes) of the optional output arrays unweighted_dd_variance (all trees)\n"
                "for one beam batch. 0, if the constructor argument ``unweighted_dd_variance`` is False.")
-          .def_property_readonly("pf_weight_layouts",
-               [](const GpuDedisperser &self) {
-                   std::vector<GpuPfWeightLayout> ret;
-                   for (const auto &kernel: self.cdd2_kernels)
-                       ret.push_back(kernel->pf_weight_layout);
-                   return ret;
-               },
-               "List of GpuPfWeightLayout (length ntrees), the GPU memory layout of the peak-finding\n"
-               "weights.")
           .def_readonly("Dcores", &GpuDedisperser::Dcores,
                "Per-tree internal time-downsampling factors of the GPU peak-finding kernels\n"
                "(length ntrees). Compiled into the cdd2 kernels, so they cannot be predicted\n"
@@ -859,7 +850,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def("_launch",
                [](GpuDedisperser &self,
                   const Array<void> &input,
-                  const std::vector<Array<void>> &weights,
+                  const std::vector<Array<float>> &weights,
                   const std::vector<Array<void>> &coarse_snr,
                   const std::vector<Array<uint>> &argmax_token,
                   long ichunk, long ibatch, uintptr_t stream_ptr,
@@ -870,42 +861,6 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                py::arg("input"), py::arg("weights"), py::arg("coarse_snr"), py::arg("argmax_token"),
                py::arg("ichunk"), py::arg("ibatch"), py::arg("stream_ptr"), py::arg("unweighted_dd_variance"),
                py::call_guard<py::gil_scoped_release>())
-          .def("allocate_weights", &GpuDedisperser::allocate_weights,
-               py::arg("gpu_allocator"),
-               py::call_guard<py::gil_scoped_release>(),
-               "Allocate peak-finding weights for one beam batch, in the memory layout that\n"
-               "``launch()`` expects. Can be called before ``allocate()``.\n\n"
-               "Returns a list of cupy arrays (length ntrees), to be filled by the caller, e.g. with\n"
-               "``fill_analytic_weights()``.\n\n"
-               "Args:\n"
-               "    gpu_allocator: BumpAllocator for GPU memory")
-          .def("fill_analytic_weights", &GpuDedisperser::fill_analytic_weights,
-               py::arg("weights"), py::arg("freq_variances"),
-               py::call_guard<py::gil_scoped_release>(),   // CPU loops + GPU copies + synchronize
-               "Fill the peak-finding weights with NON-random analytic weights, derived from the\n"
-               "per-channel noise variances. All beams get identical weights. This is the\n"
-               "weighting a real search uses, so peak-finding coarse_snr values come out as SNRs.\n\n"
-               "Returns after the weights have been copied to the GPU. Doesn't wait for previous\n"
-               "launches which use the same weights: the caller must do this first.\n\n"
-               "Args:\n"
-               "    weights: list of cupy arrays, from ``allocate_weights()``.\n"
-               "    freq_variances: host numpy array, float64, length nfreq (all positive).\n"
-               "        Typically XEngineMetadata.get_channel_variances(). Ordered from lowest to\n"
-               "        highest frequency, even if the input array is not (i.e. if the plan was\n"
-               "        built with ``input_freq_descending=True``).")
-          .def("fill_weights", &GpuDedisperser::fill_weights,
-               py::arg("weights"), py::arg("itree"), py::arg("host_weights"),
-               py::call_guard<py::gil_scoped_release>(),   // heavy CPU permute + blocking H2D copy
-               "Fill the peak-finding weights for one tree, from an array on the host. (Slow,\n"
-               "intended for tests.)\n\n"
-               "Returns after the weights have been copied to the GPU. Doesn't wait for previous\n"
-               "launches which use the same weights: the caller must do this first.\n\n"
-               "Args:\n"
-               "    weights: list of cupy arrays, from ``allocate_weights()``. Only ``weights[itree]``\n"
-               "        is modified.\n"
-               "    itree: tree index, in [0, ntrees)\n"
-               "    host_weights: host numpy array, float32, shape (beams_per_batch, t.ndm_wt,\n"
-               "        t.nt_wt, t.frequency_subbands.N, t.nprofiles) with t = plan.trees[itree].")
           .def_static("test_random", &GpuDedisperser::test_random,
                py::call_guard<py::gil_scoped_release>())
           .def_static("test_one", &GpuDedisperser::test_one,

@@ -167,8 +167,7 @@ class CautiousSnrmapWeights(PythonTransform):
         self._plan = self.map.response.plan
         self._trees = self._plan.trees             # plan.trees builds a new list on each access
         self.ntrees = len(self._trees)
-        self.wt_shapes = [(1, int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles))
-                          for t in self._trees]
+        self.wt_shapes = [t.wt_shape(1) for t in self._trees]
         self.first_step = [self._find_first_step(i) for i in range(self.ntrees)]
 
         # How long before the middle of a step do its outputs see each group of channels, and each subband? In steps. (The

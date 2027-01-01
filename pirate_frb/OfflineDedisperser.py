@@ -7,6 +7,7 @@ import numpy as np
 import ksgpu
 from .pirate_pybind11 import DedispersionPlan, GpuDedisperser
 from .core import BumpAllocator, FrbSnrMap
+from .fast_varmap import compute_detrender_free_weights
 from .kernels import GpuDequantizationKernel
 
 
@@ -99,6 +100,8 @@ class OfflineDedisperser:
         The metadata is authoritative for the frequency-zone structure and time
         sampling, so those config fields are overwritten before the plan is built.
         """
+        import cupy as cp
+
         self.config = self.original_config.clone()
         self.config.beams_per_gpu = 1
         self.config.beams_per_batch = 1
@@ -125,22 +128,22 @@ class OfflineDedisperser:
 
         # One copy of each array is enough, since all chunks are on the same stream.
         self._input = gpu_alloc.allocate_array(self.dtype, (1, self.nfreq, self.nt_in))
-        self._weights = self.dd.allocate_weights(gpu_alloc)
-        self._snrmap = FrbSnrMap.make_unallocated(self.plan, 1)
-        self._snrmap.allocate(gpu_alloc)
-
-        # Must come after the arrays above, since it waits until the GPU has zeroed them too.
-        # (Otherwise they could be zeroed after the first chunk has written them.)
-        self.dd.allocate(gpu_alloc, host_alloc)
-
-        # int4 -> float16 dequantizer (single beam).
-        self.dqk = GpuDequantizationKernel(self.dtype, 1, self.nfreq, self.nt_in)
 
         # Analytic peak-finding weights from the per-channel noise variances, so
         # coarse_snr comes out as an SNR.
         fv = np.ascontiguousarray(md.get_channel_variances(), dtype=np.float64)
         assert fv.shape == (self.nfreq,), (fv.shape, self.nfreq)
-        self.dd.fill_analytic_weights(self._weights, fv)
+        self._weights = [cp.asarray(w) for w in compute_detrender_free_weights(self.plan, fv)]
+
+        self._snrmap = FrbSnrMap.make_unallocated(self.plan, 1)
+        self._snrmap.allocate(gpu_alloc)
+
+        # Must come after the arrays above, since it waits until the GPU has zeroed them too, and until
+        # the weights have been copied. (Otherwise, this could happen after the first chunk was launched.)
+        self.dd.allocate(gpu_alloc, host_alloc)
+
+        # int4 -> float16 dequantizer (single beam).
+        self.dqk = GpuDequantizationKernel(self.dtype, 1, self.nfreq, self.nt_in)
 
         # Capture the metadata that later frames must match.
         self.zone_nfreq = list(md.zone_nfreq)

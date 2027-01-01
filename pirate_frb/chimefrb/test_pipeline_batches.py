@@ -55,7 +55,7 @@ class _ToyWeights(PythonTransform):
     def initialize_checked(self, ctx):
         (self.pa_weights, self.pa_variance) = ([], [])
         for (i, t) in enumerate(self.dedispersion_plan.trees):
-            shape = (int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles))
+            shape = t.wt_shape(1)[1:]
             self.pa_weights.append(self.create_array(ctx, f'snrmap_weights_{i}', shape, 'float32', is_global=True, persistent=False))
             self.pa_variance.append(self.attach_global(ctx, f'unweighted_dd_variance_{i}', shape, 'float32', persistent=True))
 

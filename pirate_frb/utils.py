@@ -992,7 +992,7 @@ def time_cupy_dedisperser(dedisperser, stream_pool, gpu_allocator, cpu_allocator
     # The dedisperser's input and outputs: one copy per compute stream. All batches share one
     # set of weights, which stay zero (the kernels take the same time as with real weights).
     multi_dd_input = gpu_allocator.allocate_array(dtype, (S, B, F, T))
-    weights = dedisperser.allocate_weights(gpu_allocator)
+    weights = [gpu_allocator.allocate_array(np.float32, t.wt_shape(dedisperser.beams_per_batch)) for t in dedisperser.trees]
     snrmaps = [FrbSnrMap.make_unallocated(plan, B) for _ in range(S)]
     for snrmap in snrmaps:
         snrmap.allocate(gpu_allocator)

@@ -287,7 +287,7 @@ The conventions:
     negative weight, which bonsai's extrapolation below the first bin's centre can give when
     the first bin's weight is under a third of the second's, becomes 0: the peak finder needs
     weights >= 0. Converged on constant noise at CHIME's size, these weights are within 0.5%
-    of the exact analytic ones (`fill_host_weights()`'s, from each cell's largest variance) in
+    of the exact analytic ones (`compute_detrender_free_weights()`, from each cell's largest variance) in
     98% of the cells, and at most 2.3% low; with half-bands, within 0.7%, and at most 4.4% low.
   - A `coarse_snr` row is masked if any (subband, profile) of any DM bin its DM indices
     interpolate from has weight 0: `coarse_snr` is a max over subbands and profiles. As in bonsai,
@@ -421,7 +421,7 @@ say what they can't report for lack of data.
 
 On the 12 beams of B0458+46, the running weights normalize the output (the
 variance of the SNR is 0.99-1.01 at every DM and profile, where exact weights from a per-channel
-variance, the rule of `fill_analytic_weights()`, give 0.78 for the widest profile, since they
+variance, the rule of `compute_detrender_free_weights()`, give 0.78 for the widest profile, since they
 ignore the detrenders), the pulsar remains the global maximum of beams 2121 and 3121, and
 all DMs are searched from the first chunk on (without the prelude, they start after 260-590 s,
 against bonsai's 93-592 s). The strongest broadband RFI event

@@ -1362,4 +1362,38 @@ compute_detrender_free_varcoarse(const DedispersionPlan &plan, const Array<doubl
     return out;
 }
 
+
+std::vector<Array<float>>
+compute_detrender_free_weights(const DedispersionPlan &plan, const Array<double> &freq_variances)
+{
+    std::vector<Array<double>> variances = compute_detrender_free_varcoarse(plan, freq_variances);
+    std::vector<Array<float>> out;
+
+    for (long itree = 0; itree < plan.ntrees; itree++) {
+        const DedispersionTree &tree = plan.trees.at(itree);
+        const Array<double> &var = variances.at(itree);   // contiguous, shape (ndm_wt, N, P)
+        const long NP = tree.frequency_subbands.N * tree.nprofiles;
+
+        Array<float> weights(tree.wt_shape(plan.beams_per_batch), af_uhost);
+        float *wp = weights.data;
+
+        for (long b = 0; b < plan.beams_per_batch; b++) {
+            for (long d = 0; d < tree.ndm_wt; d++) {
+                for (long t = 0; t < tree.nt_wt; t++) {
+                    for (long i = 0; i < NP; i++) {
+                        double v = var.data[d*NP + i];
+                        xassert(v > 0.0);
+                        *wp++ = 1.0 / sqrt(v);
+                    }
+                }
+            }
+        }
+
+        out.push_back(weights);
+    }
+
+    return out;
+}
+
+
 }  // namespace pirate

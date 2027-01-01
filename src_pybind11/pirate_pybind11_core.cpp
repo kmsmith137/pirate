@@ -1141,8 +1141,7 @@ void register_core_bindings(pybind11::module &m)
         "  ``1 + 3*log2(primary_tree.max_width)``.\n"
         "- ``ndm_out``, ``nt_out`` (int) -- this tree's ``coarse_snr`` and ``argmax_token`` arrays\n"
         "  have shape ``(beams_per_batch, ndm_out, nt_out)``.\n"
-        "- ``ndm_wt``, ``nt_wt`` (int) -- this tree's weights array has shape\n"
-        "  ``(beams_per_batch, ndm_wt, nt_wt, frequency_subbands.N, nprofiles)``.\n"
+        "- ``ndm_wt``, ``nt_wt`` (int) -- DM and time axes of this tree's weights array, see wt_shape().\n"
         "- ``dm_min``, ``dm_max`` (float) -- DM range searched by this tree, in pc/cm^3.\n"
         "- ``trigger_frequency`` (float) -- trigger frequency in MHz, for early-trigger trees.\n"
         "\n"
@@ -1199,6 +1198,10 @@ void register_core_bindings(pybind11::module &m)
           .def_readonly("ndm_wt", &DedispersionTree::ndm_wt)
           .def_readonly("nt_out", &DedispersionTree::nt_out)
           .def_readonly("nt_wt", &DedispersionTree::nt_wt)
+          .def("wt_shape", [](const DedispersionTree &self, long nbeams) { return py::tuple(py::cast(self.wt_shape(nbeams))); },
+               py::arg("nbeams"),
+               "Shape of this tree's peak-finding weights, for 'nbeams' beams. This is the tuple\n"
+               "(nbeams, ndm_wt, nt_wt, frequency_subbands.N, nprofiles).")
           .def_readonly("dm_min", &DedispersionTree::dm_min)
           .def_readonly("dm_max", &DedispersionTree::dm_max)
           .def_readonly("trigger_frequency", &DedispersionTree::trigger_frequency)
@@ -2134,8 +2137,8 @@ void register_core_bindings(pybind11::module &m)
           }, "The peak-finding weights, built together with .dedisperser: a list of cupy\n"
              "arrays, one per tree, which all batches read. Empty if not yet constructed.\n\n"
              "The server fills them with analytic weights. A unit test can overwrite them\n"
-             "with ``server.dedisperser.fill_weights(server.pf_weights, itree, w)``, but\n"
-             "only before the first frame is assembled.")
+             "(``server.pf_weights[itree][...] = w``, then wait for the GPU), but only before\n"
+             "the first frame is assembled.")
           .def_property_readonly("is_stopped", [](FrbServer &self) {
                std::lock_guard<std::mutex> lock(self.mutex);
                return self.is_stopped;

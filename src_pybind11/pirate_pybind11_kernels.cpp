@@ -620,22 +620,21 @@ void register_kernel_bindings(pybind11::module &m)
     // No page in docs/source/python_class_reference.md, on purpose: a python caller gets one
     // from GpuPeakFindingKernel.pf_weight_layout and never names the type.
     py::class_<GpuPfWeightLayout>(m, "GpuPfWeightLayout",
-        "The GPU memory layout of a peak-finding kernel's weights.\n\n"
+        "The memory layout in which a peak-finding kernel reads its weights.\n\n"
         "Not constructible from python: obtain one from GpuPeakFindingKernel.pf_weight_layout.\n\n"
-        "Weights are logically a float array of shape (nbeams, ndm_wt, nt_wt, N, P). On the GPU\n"
-        "they are a strided 7-d array of the kernel's dtype, with shape::\n\n"
-        "    (nbeams, ndm_wt, Touter, Pouter, N, Tinner, Pinner)    where Touter = nt_wt / Tinner\n\n"
-        "and profile p = pouter*Pinner + pinner, padded to Pouter*Pinner profiles by repeating\n"
-        "profile P-1. The Touter stride is padded to a multiple of 128 bytes, so the array is\n"
-        "not contiguous. The easy way to make one is to_gpu(); get_shape() and get_strides()\n"
-        "say what the kernel will accept, for a caller that builds the array itself (e.g.\n"
-        "with cupy).\n\n"
+        "Peak-finding weights are logically a float32 array of shape (nbeams, ndm_wt, nt_wt, N, P).\n"
+        "The kernel reads them in a different order, and in its own dtype. Use\n"
+        "launch_reordering_kernel() to make this \"reordered\" array, and treat it as an opaque\n"
+        "one-dimensional block of memory. (For the curious: it has nbeams * ndm_wt * Touter blocks,\n"
+        "where Touter = nt_wt / Tinner. Each block starts at a multiple of ``touter_byte_stride``, and\n"
+        "contains an array of shape (Pouter, N, Tinner, Pinner). The profile is p = pouter*Pinner + pinner,\n"
+        "where profile P-1 is repeated if P is not a multiple of Pinner.)\n\n"
         "Attributes (read-only):\n\n"
         "- ``dtype`` (numpy.dtype) -- the kernel's dtype.\n"
         "- ``N`` (int) -- number of frequency subbands.\n"
         "- ``P`` (int) -- number of peak-finding profiles.\n"
         "- ``Pouter``, ``Pinner``, ``Tinner`` (int) -- see the layout above.\n"
-        "- ``touter_byte_stride`` (int) -- stride of the Touter axis, in bytes.\n")
+        "- ``touter_byte_stride`` (int) -- size of a block in bytes, including padding.\n")
           .def_readonly("dtype", &GpuPfWeightLayout::dtype)
           .def_readonly("N", &GpuPfWeightLayout::N)
           .def_readonly("P", &GpuPfWeightLayout::P)
@@ -643,45 +642,26 @@ void register_kernel_bindings(pybind11::module &m)
           .def_readonly("Pinner", &GpuPfWeightLayout::Pinner)
           .def_readonly("Tinner", &GpuPfWeightLayout::Tinner)
           .def_readonly("touter_byte_stride", &GpuPfWeightLayout::touter_byte_stride)
-          .def("get_shape", &GpuPfWeightLayout::get_shape,
+          .def("get_nelts_reordered", &GpuPfWeightLayout::get_nelts_reordered,
                py::arg("nbeams"), py::arg("ndm_wt"), py::arg("nt_wt"),
-               "The 7-d GPU shape (see the class docstring). Raises unless Tinner divides nt_wt.")
-          .def("get_strides", &GpuPfWeightLayout::get_strides,
-               py::arg("nbeams"), py::arg("ndm_wt"), py::arg("nt_wt"),
-               "The 7-d GPU strides, in ELEMENTS of ``dtype`` (ksgpu's convention), not in\n"
-               "bytes like a numpy or cupy ``.strides``: multiply by ``dtype.itemsize`` to\n"
-               "compare.")
-          .def("to_gpu",
-               [](const GpuPfWeightLayout &self, const Array<float> &src) {
-                   return self.to_gpu(src);
+               "Number of elements in the reordered array, including padding. Raises unless Tinner\n"
+               "divides nt_wt.")
+          .def("launch_reordering_kernel",
+               [](const GpuPfWeightLayout &self, Array<void> &dst_reordered, const Array<float> &src, uintptr_t stream_ptr) {
+                   self.launch_reordering_kernel(dst_reordered, src, reinterpret_cast<cudaStream_t> (stream_ptr));
                },
-               py::arg("src"),
-               py::call_guard<py::gil_scoped_release>(),   // host loop + cudaMemcpy, pure C++
-               "Copy host weights to a new GPU array in this layout (converting to ``dtype``).\n\n"
-               "An element-by-element host loop, then a cudaMemcpy on the default stream, so\n"
-               "it is synchronous, and its cost grows with the array: 1-5 ms per tree for one\n"
-               "CHIME beam, but ~100 ms per beam at CHORD scale.\n\n"
+               py::arg("dst_reordered"), py::arg("src"), py::arg("stream_ptr"),
+               py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
+               "GPU kernel launch (async, does not sync stream), which reorders weights.\n\n"
                "Parameters\n"
                "----------\n"
-               "src : numpy.ndarray\n"
-               "    float32, on the host, logical shape (nbeams, ndm_wt, nt_wt, N, P).\n\n"
-               "Returns\n"
-               "-------\n"
-               "cupy.ndarray\n"
-               "    Shape get_shape(nbeams, ndm_wt, nt_wt), with the strides of get_strides().")
-          .def("to_gpu",
-               [](const GpuPfWeightLayout &self, Array<void> &dst, const Array<float> &src) {
-                   self.to_gpu(dst, src);
-               },
-               py::arg("dst"), py::arg("src"),
-               py::call_guard<py::gil_scoped_release>(),   // host loop + cudaMemcpy, pure C++
-               "As to_gpu(src), but writes into an existing GPU array 'dst', which must have\n"
-               "exactly the shape, strides and dtype the one-argument version returns.\n\n"
-               "FOOTGUN: the copy runs on CUDA's legacy default stream. It waits for earlier\n"
-               "work on ordinary (blocking) streams, such as pirate's CudaStreamPool and cupy's\n"
-               "default stream, and later work on them waits for it. It is NOT ordered with\n"
-               "non-blocking streams (``cupy.cuda.Stream(non_blocking=True)``): if a kernel queued\n"
-               "on one may still be reading 'dst', synchronize that stream first.")
+               "dst_reordered : cupy.ndarray\n"
+               "    Shape (get_nelts_reordered(nbeams, ndm_wt, nt_wt),), with this layout's ``dtype``.\n"
+               "    The padding is not written.\n"
+               "src : cupy.ndarray\n"
+               "    float32, shape (nbeams, ndm_wt, nt_wt, N, P), fully contiguous.\n"
+               "stream_ptr : int\n"
+               "    CUDA stream pointer (e.g. from cupy stream.ptr).")
     ;
 
     // No page in docs/source/python_class_reference.md, on purpose: this kernel exists for
@@ -695,10 +675,9 @@ void register_kernel_bindings(pybind11::module &m)
         "peak-finding half, compiled on its own::\n\n"
         "    k = GpuPeakFindingKernel(plan.stage2_pf_params[itree])\n"
         "    k.allocate(bump_allocator)\n"
-        "    wt = k.pf_weight_layout.to_gpu(host_wt)    # host_wt: (B, ndm_wt, nt_wt, N, P)\n"
-        "    k.launch(coarse_snr, argmax_token, sb_out, wt, ibatch, stream_ptr)\n\n"
-        "The weights are NOT a plain array: the kernel wants the strided layout described by\n"
-        "GpuPfWeightLayout, and launch() rejects anything else. to_gpu() makes one.\n\n"
+        "    wt_reordered = cp.empty(k.wt_reordered_nelts, k.params.dtype)\n"
+        "    k.pf_weight_layout.launch_reordering_kernel(wt_reordered, wt, stream_ptr)   # wt: (B, ndm_wt, nt_wt, N, P)\n"
+        "    k.launch(coarse_snr, argmax_token, sb_out, wt_reordered, ibatch, stream_ptr)\n\n"
         "The constructor raises RuntimeError if no kernel is compiled for the params' registry\n"
         "key (dtype, subband_counts, K, Tinner, Dout, Wmax). Standalone peak-finders are\n"
         "compiled as by-products of the cdd2 rows in autogenerated_cdd2_kernels() in\n"
@@ -706,9 +685,8 @@ void register_kernel_bindings(pybind11::module &m)
         "Attributes (read-only):\n\n"
         "- ``params`` (PeakFindingKernelParams) -- the constructor argument.\n"
         "- ``fs`` (FrequencySubbands) -- from ``params.subband_counts``.\n"
-        "- ``pf_weight_layout`` (GpuPfWeightLayout) -- the weights layout this kernel reads.\n"
-        "- ``expected_wt_shape``, ``expected_wt_strides`` (list of int) -- what launch()\n"
-        "  checks ``wt`` against; strides in elements, not bytes.\n"
+        "- ``pf_weight_layout`` (GpuPfWeightLayout) -- makes the reordered weights that this kernel reads.\n"
+        "- ``wt_reordered_nelts`` (int) -- length of the reordered weights.\n"
         "- ``Dcore`` (int) -- internal time downsampling, which sets the time granularity of\n"
         "  the argmax tokens and is recorded in every token (a property of the compiled\n"
         "  kernel, not of the params).\n"
@@ -726,11 +704,11 @@ void register_kernel_bindings(pybind11::module &m)
                "contain af_gpu and af_zero. Must be called before launch().")
           .def("launch",
                [](GpuPeakFindingKernel &self, Array<void> &coarse_snr, Array<uint> &argmax_token,
-                  const Array<void> &in_, const Array<void> &wt, long ibatch, uintptr_t stream_ptr) {
-                   self.launch(coarse_snr, argmax_token, in_, wt, ibatch,
+                  const Array<void> &in_, const Array<void> &wt_reordered, long ibatch, uintptr_t stream_ptr) {
+                   self.launch(coarse_snr, argmax_token, in_, wt_reordered, ibatch,
                                reinterpret_cast<cudaStream_t> (stream_ptr));
                },
-               py::arg("coarse_snr"), py::arg("argmax_token"), py::arg("in_"), py::arg("wt"),
+               py::arg("coarse_snr"), py::arg("argmax_token"), py::arg("in_"), py::arg("wt_reordered"),
                py::arg("ibatch"), py::arg("stream_ptr"),
                py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
                "GPU kernel launch (async, does not sync stream).\n\n"
@@ -745,10 +723,9 @@ void register_kernel_bindings(pybind11::module &m)
                "in_ : cupy.ndarray\n"
                "    Shape (B, ndm_out << K, M, nt_out * Dout), the kernel's dtype, fully\n"
                "    contiguous. This is GpuSbDedispersionKernel's 'sb_out' as it stands.\n"
-               "wt : cupy.ndarray\n"
-               "    Weights in the layout of ``pf_weight_layout``, with shape\n"
-               "    ``expected_wt_shape`` and strides ``expected_wt_strides`` (see\n"
-               "    GpuPfWeightLayout.to_gpu()).\n"
+               "wt_reordered : cupy.ndarray\n"
+               "    Shape (wt_reordered_nelts,), the kernel's dtype. Made by\n"
+               "    pf_weight_layout.launch_reordering_kernel().\n"
                "ibatch : int\n"
                "    0 <= ibatch < nbatches. Calls must run 0, 1, ..., nbatches-1, 0, ... --\n"
                "    checked, since the kernel carries per-beam input history across chunks.\n"
@@ -757,8 +734,7 @@ void register_kernel_bindings(pybind11::module &m)
           .def_readonly("params", &GpuPeakFindingKernel::params)
           .def_readonly("fs", &GpuPeakFindingKernel::fs)
           .def_readonly("pf_weight_layout", &GpuPeakFindingKernel::pf_weight_layout)
-          .def_readonly("expected_wt_shape", &GpuPeakFindingKernel::expected_wt_shape)
-          .def_readonly("expected_wt_strides", &GpuPeakFindingKernel::expected_wt_strides)
+          .def_readonly("wt_reordered_nelts", &GpuPeakFindingKernel::wt_reordered_nelts)
           .def_readonly("Dcore", &GpuPeakFindingKernel::Dcore)
           .def_readonly("Dout", &GpuPeakFindingKernel::Dout)
           .def_readonly("K", &GpuPeakFindingKernel::K)

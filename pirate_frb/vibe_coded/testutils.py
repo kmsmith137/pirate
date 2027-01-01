@@ -336,7 +336,7 @@ class ToyGlobalSource(PythonTransform):
 
 def weight_arrays(plan):
     """The globals ``snrmap_weights_{i}`` that a ChimeDedisperser reads, for a :class:`ToyGlobalSource`."""
-    shapes = [(int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in plan.trees]
+    shapes = [t.wt_shape(1)[1:] for t in plan.trees]
     return {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(shapes)}
 
 

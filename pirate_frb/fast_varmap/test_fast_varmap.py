@@ -15,7 +15,7 @@ next to the python they guard:
 
 BOTH SIDES OF EVERY COMPARISON HERE ARE LIVE CODE. The python primitives are what VarianceMap
 is built on; the C++ is what the real-time server runs via
-GpuDedisperser::fill_analytic_weights(). This is not an old-vs-new comparison.
+compute_detrender_free_weights(). This is not an old-vs-new comparison.
 
 Tolerances: cross-language float results are NOT bit-exact (numpy uses pairwise/vectorized
 summation, and BLAS for matmuls; the C++ uses sequential loops), so we use np.allclose tolerances

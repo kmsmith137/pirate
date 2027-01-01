@@ -35,13 +35,13 @@ class GpuDedisperserInjections:
 
         # The caller's arrays. With one stream, one copy of each is enough.
         x = gpu_allocator.allocate_array(dd.dtype, (dd.beams_per_batch, dd.nfreq, dd.nt_in))
-        weights = dd.allocate_weights(gpu_allocator)
+        weights = compute_detrender_free_weights(plan, freq_variances)     # so coarse_snr comes out as an SNR
+        weights = [cp.asarray(w) for w in weights]
         snrmap = FrbSnrMap.make_unallocated(plan, dd.beams_per_batch)
         snrmap.allocate(gpu_allocator)
 
-        # After the arrays above, since it waits until the GPU has zeroed them too.
+        # After the arrays above, since it waits until the GPU has zeroed or copied them too.
         dd.allocate(gpu_allocator, host_allocator)
-        dd.fill_analytic_weights(weights, freq_variances)    # so coarse_snr comes out as an SNR
 
         nlaunches = nchunks * dd.nbatches
         snr_max = cp.zeros(nlaunches)
@@ -175,8 +175,9 @@ class GpuDedisperserInjections:
             or the highest if the plan was made with ``input_freq_descending=True``. The frequency axis can have a
             stride (even, for float16), so the first ``nt_in`` samples of a longer array are fine.
         weights : list of cupy.ndarray
-            Peak-finding weights, one array per tree, from :meth:`allocate_weights` (or in the same layout, see
-            ``pf_weight_layouts``).
+            Peak-finding weights, one array per tree, shape ``trees[i].wt_shape(beams_per_batch)``, dtype float32 (also if
+            ``dtype`` is float16). For example, see ``pirate_frb.fast_varmap.compute_detrender_free_weights()``. If you copy
+            weights from the host on another stream, then wait for the copy before the launch.
         coarse_snr : list of cupy.ndarray
             Output, one array per tree, shape ``(beams_per_batch, ndm_out, nt_out)``, dtype ``dtype``.
             Overwritten. See :class:`~pirate_frb.core.FrbSnrMap`, which can allocate the outputs.

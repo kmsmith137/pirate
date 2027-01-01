@@ -35,7 +35,7 @@ namespace pirate {
 // compute_detrender_free_varfine() / compute_detrender_free_varcoarse() give the analytic,
 // detrender-free variance vector of every tree of a config, ported from pirate_frb/varmap/ for
 // speed (roughly 15.9 seconds -> under a second at chord_sb2_et.yml). varcoarse() is what the
-// real-time server runs, from GpuDedisperser::fill_analytic_weights().
+// real-time server runs, from compute_detrender_free_weights().
 //
 // THE PYTHON IS THE REFERENCE, AND STAYS SO. pirate_frb.varmap keeps the python implementation,
 // which also does more than this port (it keeps the map itself, for VarianceMap's column(),
@@ -428,6 +428,22 @@ compute_detrender_free_varfine(const DedispersionPlan &plan,
 extern std::vector<ksgpu::Array<double>>
 compute_detrender_free_varcoarse(const DedispersionPlan &plan,
                                  const ksgpu::Array<double> &freq_variances);
+
+
+// Peak-finding weights for which the dedisperser's output is an SNR, if the input is noise with the
+// given variance in each frequency channel, and there is no detrender:
+//
+//    weight = 1 / sqrt(variance)        where variance = compute_detrender_free_varcoarse()
+//
+// Returns a length-ntrees vector of host arrays, with shapes trees[i].wt_shape(plan.beams_per_batch).
+// The weights are the same for all beams and times. To use them in GpuDedisperser::launch(), copy
+// them to the GPU.
+//
+// FOOTGUN: 'freq_variances' (length nfreq, on the host) is ordered from lowest to highest
+// frequency, even if DedispersionPlan::Params::input_freq_descending is set.
+extern std::vector<ksgpu::Array<float>>
+compute_detrender_free_weights(const DedispersionPlan &plan,
+                               const ksgpu::Array<double> &freq_variances);
 
 
 }  // namespace pirate

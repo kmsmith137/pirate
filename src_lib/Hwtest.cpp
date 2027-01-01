@@ -662,7 +662,7 @@ struct ChimeWorker : public Hwtest::Worker
     // Arguments to GpuDedisperser::launch(). All batches use the same peak-finding weights. The
     // other arrays have one "slot" per compute stream (i.e. nstreams * beams_per_batch beams).
     Array<void> dd_input;              // shape (nstreams, beams_per_batch, nfreq, nt_in)
-    vector<Array<void>> dd_weights;    // length ntrees
+    vector<Array<float>> dd_weights;   // length ntrees
     FrbSnrMap dd_output;               // nbeams = nstreams * beams_per_batch
     
     int device = -1;
@@ -751,7 +751,8 @@ struct ChimeWorker : public Hwtest::Worker
 
         // The input and the weights are zero throughout the test.
         dd_input = gpu_allocator.allocate_array<void>(gpu_dedisperser->dtype, {nstreams, beams_per_batch, gpu_dedisperser->nfreq, gpu_dedisperser->nt_in});
-        dd_weights = gpu_dedisperser->allocate_weights(gpu_allocator);
+        for (const DedispersionTree &t: gpu_dedisperser->trees)
+            dd_weights.push_back(gpu_allocator.allocate_array<float>(t.wt_shape(beams_per_batch)));
         dd_output = FrbSnrMap::make_unallocated(*dedispersion_plan, nstreams * beams_per_batch);
         dd_output.allocate(gpu_allocator);
 

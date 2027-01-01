@@ -364,9 +364,9 @@ struct FrbServer
     // The dedisperser's peak-finding weights, one GPU array per tree (see
     // GpuDedisperser::launch()). One set, which all batches read. Published together
     // with 'dedisperser', filled with analytic weights, and not changed by FrbServer
-    // afterwards. A unit test can overwrite them (GpuDedisperser::fill_weights()), but
-    // only before the first frame is assembled. Protected by 'mutex'.
-    std::vector<ksgpu::Array<void>> pf_weights;
+    // afterwards. A unit test can overwrite them, but only before the first frame is
+    // assembled. Protected by 'mutex'.
+    std::vector<ksgpu::Array<float>> pf_weights;
 
     // The next two members are also published together with 'dedisperser', and
     // protected by 'mutex'.

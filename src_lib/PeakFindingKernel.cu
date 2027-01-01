@@ -127,105 +127,86 @@ void GpuPfWeightLayout::validate() const
     xassert(Pouter == (P+Pinner-1)/Pinner);   // round up
     xassert(touter_byte_stride >= Pouter * N * Tinner * xdiv(dtype.nbits,8));
     xassert_divisible(touter_byte_stride, constants::bytes_per_gpu_cache_line);
+
+    // Assumed by launch_reordering_kernel(): 'Pinner' elements fill one 32-bit word.
+    xassert_eq(Pinner, xdiv(32, dtype.nbits));
 }
 
 
-vector<long> GpuPfWeightLayout::get_shape(long nbeams, long ndm_wt, long nt_wt) const
+long GpuPfWeightLayout::get_nelts_reordered(long nbeams, long ndm_wt, long nt_wt) const
 {
     long Touter = xdiv(nt_wt, Tinner);   // must divide evenly
-    return { nbeams, ndm_wt, Touter, Pouter, N, Tinner, Pinner };
+    return nbeams * ndm_wt * Touter * xdiv(touter_byte_stride * 8, dtype.nbits);
 }
 
-vector<long> GpuPfWeightLayout::get_strides(long nbeams, long ndm_wt, long nt_wt) const
+
+// The reordered array consists of 'nblocks' = (nbeams * ndm_wt * Touter) blocks. One block contains
+// the weights for 'Tinner' consecutive time samples, with shape (Pouter, N, Tinner, Pinner), followed
+// by padding. The profile index is p = (pouter*Pinner + pinner), and the last profile is repeated if
+// P isn't a multiple of Pinner.
+//
+// Each thread writes one 32-bit word: one float32, or a pair of float16.
+
+template<bool FP16>
+__global__ void pf_weight_reordering_kernel(
+    uint *dst_reordered, // 'nblocks' blocks, with stride 'dst_stride'
+    const float *src,    // shape (nblocks, Tinner, N, P)
+    long nblocks,
+    int N, int P, int Pouter, int Tinner,
+    int dst_stride)      // = touter_byte_stride / 4
 {
-    long Touter = xdiv(nt_wt, Tinner);   // must divide evenly
-    long S = xdiv(touter_byte_stride * 8, dtype.nbits);
-    return { ndm_wt*Touter*S, Touter*S, S, N*Tinner*Pinner, Tinner*Pinner, Pinner, 1 };
+    const int nwords = Pouter * N * Tinner;      // per block, without the padding at its end
+    const long i = 32 * (long(blockIdx.x) * blockDim.y + threadIdx.y) + threadIdx.x;
+    const long iblock = i / nwords;
+    const int j = int(i - iblock * nwords);      // word within the block
+
+    if (iblock >= nblocks)
+        return;
+
+    const int tinner = j % Tinner;
+    const int n = (j / Tinner) % N;
+    const int pouter = (j / Tinner) / N;
+    const float *s = src + ((iblock * Tinner + tinner) * N + n) * P;    // P profiles
+
+    if constexpr (FP16)
+        reinterpret_cast<__half2 *>(dst_reordered)[iblock * dst_stride + j] = __floats2half2_rn(s[2*pouter], s[min(2*pouter+1, P-1)]);
+    else
+        reinterpret_cast<float *>(dst_reordered)[iblock * dst_stride + j] = s[pouter];
 }
 
-void GpuPfWeightLayout::to_gpu(Array<void> &dst, const Array<float> &src) const
+
+void GpuPfWeightLayout::launch_reordering_kernel(Array<void> &dst_reordered, const Array<float> &src, cudaStream_t stream) const
 {
+    const char *where = "GpuPfWeightLayout::launch_reordering_kernel()";
+
     this->validate();
 
-    if (src.ndim != 5) {
-        stringstream ss;
-        ss << "GpuPfWeightLayout::to_gpu(): expected shape (nbeams, ndm_wt, nt_wt, N, P), got " << src.shape_str();
-        throw runtime_error(ss.str());
-    }
+    if (src.ndim != 5)
+        throw runtime_error(string(where) + ": expected src.shape = (nbeams, ndm_wt, nt_wt, N, P), got " + src.shape_str());
 
-    xassert_eq(src.shape[3], N);
-    xassert_eq(src.shape[4], P);
-    xassert(src.on_host());   // read element by element below
+    const long nbeams = src.shape[0];
+    const long ndm_wt = src.shape[1];
+    const long nt_wt = src.shape[2];
 
-    long nbeams = src.shape[0];
-    long ndm_wt = src.shape[1];
-    long nt_wt = src.shape[2];
-    long Touter = xdiv(nt_wt, Tinner);   // must divide evenly
+    check_gpu_array(src, {nbeams, ndm_wt, nt_wt, N, P}, "src", where);
+    check_gpu_array(dst_reordered, dtype, {get_nelts_reordered(nbeams, ndm_wt, nt_wt)}, "dst_reordered", where);
 
-    vector<long> shape = this->get_shape(nbeams, ndm_wt, nt_wt);
-    vector<long> strides = this->get_strides(nbeams, ndm_wt, nt_wt);
+    if (src.size == 0)
+        return;
 
-    // Assert that 'dst' is on the GPU with the expected shape and strides.
-    xassert(dst.on_gpu());
-    xassert(dst.dtype == dtype);
-    xassert(dst.shape_equals(shape));
-    xassert(dst.strides_equal(strides));
+    const long nblocks = nbeams * ndm_wt * xdiv(nt_wt, Tinner);
+    const long nthreads = nblocks * Pouter * N * Tinner;    // see kernel above
+    const long W = 8;                                       // warps per threadblock
 
-    // Note: code below is poorly optimized! (Intended for unit tests.)
+    const dim3 grid_dims = { uint((nthreads + 32*W - 1) / (32*W)), 1, 1 };
+    const dim3 block_dims = { 32, uint(W), 1 };
 
-    // On host, dtype=float32, GPU shape, contiguous strides.
-    Array<float> tmp(shape, af_rhost | af_zero);
+    auto kernel = (dtype == Dtype::native<__half>()) ? pf_weight_reordering_kernel<true> : pf_weight_reordering_kernel<false>;
 
-    for (long b = 0; b < nbeams; b++) {
-        for (long dm_wt = 0; dm_wt < ndm_wt; dm_wt++) {
-            for (long touter = 0; touter < Touter; touter++) {
-                for (long pouter = 0; pouter < Pouter; pouter++) {
-                    for (long n = 0; n < N; n++) {
-                        for (long tinner = 0; tinner < Tinner; tinner++) {
-                            for (long pinner = 0; pinner < Pinner; pinner++) {
-                                long tw = touter*Tinner + tinner;
-                                long p = min(pouter*Pinner + pinner, P-1);
+    kernel <<< grid_dims, block_dims, 0, stream >>>
+        (reinterpret_cast<uint *>(dst_reordered.data), src.data, nblocks, N, P, Pouter, Tinner, xdiv(touter_byte_stride, 4));
 
-                                float w = src.at({b,dm_wt,tw,n,p});
-                                tmp.at({b,dm_wt,touter,pouter,n,tinner,pinner}) = w;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Array<void> tmp2 = tmp.convert(dtype);
-    dst.fill(tmp2);  // copy CPU->GPU
-}
-
-
-Array<void> GpuPfWeightLayout::to_gpu(const Array<float> &src) const
-{
-    this->validate();
-
-    if (src.ndim != 5) {
-        stringstream ss;
-        ss << "GpuPfWeightLayout::to_gpu(): expected shape (nbeams, ndm_wt, nt_wt, N, P), got " << src.shape_str();
-        throw runtime_error(ss.str());
-    }
-
-    xassert_eq(src.shape[3], N);
-    xassert_eq(src.shape[4], P);
-
-    long nbeams = src.shape[0];
-    long ndm_wt = src.shape[1];
-    long nt_wt = src.shape[2];
-
-    vector<long> shape = this->get_shape(nbeams, ndm_wt, nt_wt);
-    vector<long> strides = this->get_strides(nbeams, ndm_wt, nt_wt);
-
-    // Allocate GPU array with non-contiguous touter-stride.
-    Array<void> dst(dtype, shape, strides, af_gpu | af_zero);
-
-    this->to_gpu(dst, src);
-    return dst;
+    CUDA_PEEK("pf_weight_reordering_kernel launch");
 }
 
 
@@ -612,8 +593,8 @@ Array<float> ReferencePeakFindingKernel::make_random_input_array()
 }
 
 
-// fill_host_weights(): build peak-finding weights. The per-(subband, dm, profile) base_weights
-// are set one of two ways:
+// fill_random_weights(): makes random peak-finding weights, for testing. The per-(subband, dm, profile)
+// base_weights are set one of two ways:
 //   - 'variances' non-empty, shape (ndm_wt, N, nprofiles) (double):
 //         base_weights[d,n,p] = 1/sqrt(variances[d,n,p])
 //   - 'variances' empty: "bare-kernel" weights for unit-variance input. Feed a single unit
@@ -624,13 +605,11 @@ Array<float> ReferencePeakFindingKernel::make_random_input_array()
 //
 //   out shape = (beams_per_batch, ndm_wt, nt_wt, N, nprofiles)   (float)
 //
-// Then fill 'out':
-//   randomize=true:  out[b,d,t,n,p] = x * base_weights[d,n,p], where 'x' is a sparse random
-//                    value -- per (b,d,t) we draw an "occupancy" p0, then for each (n,p) the
-//                    weight is zero with probability ~(1-p0), else uniform in [0,1).
-//   randomize=false: out[b,d,t,n,p] = base_weights[d,n,p] (no random multiplier).
+// Then out[b,d,t,n,p] = x * base_weights[d,n,p], where 'x' is a sparse random value -- per (b,d,t)
+// we draw an "occupancy" p0, then for each (n,p) the weight is zero with probability ~(1-p0), else
+// uniform in [0,1).
 
-void PeakFindingKernelParams::fill_host_weights(Array<float> &out, const Array<double> &variances, bool randomize) const
+void PeakFindingKernelParams::fill_random_weights(Array<float> &out, const Array<double> &variances) const
 {
     const long B = beams_per_batch;
     const long D = ndm_wt;
@@ -688,18 +667,11 @@ void PeakFindingKernelParams::fill_host_weights(Array<float> &out, const Array<d
         for (long d = 0; d < D; d++) {
             const float *bw_d = bw + d*N*P;            // base_weights[d], layout [n][p]
             for (long t = 0; t < T; t++) {
-                // 'randomize' is loop-invariant; branch here rather than per element.
-                if (randomize) {
-                    float p0 = rand_uniform(0.01f, 1.1f, rng);
-                    for (long i = 0; i < N*P; i++) {
-                        float r = rand_uniform(0.0f, 1.0f, rng);
-                        float x = (r < p0) ? rand_uniform(0.0f, 1.0f, rng) : 0.0f;
-                        *op++ = x * bw_d[i];
-                    }
-                }
-                else {
-                    for (long i = 0; i < N*P; i++)
-                        *op++ = bw_d[i];
+                float p0 = rand_uniform(0.01f, 1.1f, rng);
+                for (long i = 0; i < N*P; i++) {
+                    float r = rand_uniform(0.0f, 1.0f, rng);
+                    float x = (r < p0) ? rand_uniform(0.0f, 1.0f, rng) : 0.0f;
+                    *op++ = x * bw_d[i];
                 }
             }
         }
@@ -748,8 +720,7 @@ GpuPeakFindingKernel::GpuPeakFindingKernel(const PeakFindingKernelParams &params
     K = registry_key.K;
 
     pf_weight_layout = registry_value.pf_weight_layout;
-    expected_wt_shape = pf_weight_layout.get_shape(params.beams_per_batch, params.ndm_wt, params.nt_wt);
-    expected_wt_strides = pf_weight_layout.get_strides(params.beams_per_batch, params.ndm_wt, params.nt_wt);
+    wt_reordered_nelts = pf_weight_layout.get_nelts_reordered(params.beams_per_batch, params.ndm_wt, params.nt_wt);
     Dcore = registry_value.Dcore;
     validate_dcore(Dcore, params.time_downsampling);   // compiled-in; every argmax token records it
     dtype = params.dtype;
@@ -795,47 +766,21 @@ void GpuPeakFindingKernel::launch(
     ksgpu::Array<void> &coarse_snr,     // shape (beams_per_batch, ndm_out, nt_out)
     ksgpu::Array<uint> &argmax_token,   // shape (beams_per_batch, ndm_out, nt_out)
     const ksgpu::Array<void> &in,       // shape (beams_per_batch, ndm_out << K, M, nt_in)
-    const ksgpu::Array<void> &wt,       // from GpuPfWeightLayout::to_gpu()
+    const ksgpu::Array<void> &wt_reordered,   // from GpuPfWeightLayout::launch_reordering_kernel()
     long ibatch,                        // 0 <= ibatch < nbatches
     cudaStream_t stream)                // NULL stream is allowed, but is not the default);
 {
     const PeakFindingKernelParams &p = params;
 
+    const char *where = "GpuPeakFindingKernel::launch()";
+
     xassert(this->is_allocated);
-    xassert(coarse_snr.dtype == dtype);
-    xassert(in.dtype == dtype);
-    xassert(wt.dtype == dtype);
 
     long nt_in = p.nt_out * p.time_downsampling;
-    xassert_shape_eq(coarse_snr, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
-    xassert_shape_eq(argmax_token, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
-    xassert_shape_eq(in, ({p.beams_per_batch, p.ndm_out << K, fs.M, nt_in}));
-
-    // Validate 'wt' array. These checks will pass if 'wt' is the output of GpuPfWeightLayout::to_gpu().
-
-    if (!wt.shape_equals(expected_wt_shape)) {
-        stringstream ss;
-        ss << "GpuPeakFindingKernel::launch(): wt.shape=" << wt.shape_str()
-           << ", expected_wt_shape=" << ksgpu::tuple_str(expected_wt_shape);
-        throw runtime_error(ss.str());
-    }
-
-    if (!wt.strides_equal(expected_wt_strides)) {
-        stringstream ss;
-        ss << "GpuPeakFindingKernel::launch(): wt.strides=" << wt.stride_str()
-           << ", expected_wt_strides=" << ksgpu::tuple_str(expected_wt_strides);
-        throw runtime_error(ss.str());
-    }
-
-    xassert(coarse_snr.is_fully_contiguous());
-    xassert(argmax_token.is_fully_contiguous());
-    xassert(in.is_fully_contiguous());
-    // Weights array is not fully contiguous -- see above.
-
-    xassert(coarse_snr.on_gpu());
-    xassert(argmax_token.on_gpu());
-    xassert(in.on_gpu());
-    xassert(wt.on_gpu());
+    check_gpu_array(coarse_snr, dtype, {p.beams_per_batch, p.ndm_out, p.nt_out}, "coarse_snr", where);
+    check_gpu_array(argmax_token, {p.beams_per_batch, p.ndm_out, p.nt_out}, "argmax_token", where);
+    check_gpu_array(in, dtype, {p.beams_per_batch, p.ndm_out << K, fs.M, nt_in}, "in", where);
+    check_gpu_array(wt_reordered, dtype, {wt_reordered_nelts}, "wt_reordered", where);
 
     xassert(ibatch == expected_ibatch);
     expected_ibatch = (ibatch + 1) % nbatches;
@@ -851,9 +796,9 @@ void GpuPeakFindingKernel::launch(
     long ndm_out_per_wt = xdiv(p.ndm_out, p.ndm_wt);
     long nt_in_per_wt = xdiv(nt_in, p.nt_wt);
 
-    // cuda_kernel(const void *in, void *coarse_snr, uint *argmax_token, const void *wt, void *pstate, uint nt_in, uint ndm_out_per_wt, uint nt_in_per_wt)
+    // cuda_kernel(const void *in, void *coarse_snr, uint *argmax_token, const void *wt_reordered, void *pstate, uint nt_in, uint ndm_out_per_wt, uint nt_in_per_wt)
     registry_value.cuda_kernel <<< nblocks, nthreads, 0, stream >>>
-       (in.data, coarse_snr.data, argmax_token.data, wt.data, pstate, nt_in, ndm_out_per_wt, nt_in_per_wt);
+       (in.data, coarse_snr.data, argmax_token.data, wt_reordered.data, pstate, nt_in, ndm_out_per_wt, nt_in_per_wt);
 
     CUDA_PEEK("pf kernel launch");
 }
@@ -961,7 +906,7 @@ void GpuPeakFindingKernel::test_random(bool short_circuit)
     xassert_shape_eq(cpu_in_large, ({total_beams, ndm_out << K, M, nchunks * nt_in_per_chunk}));
 
     Array<float> cpu_wt_large({total_beams, ndm_wt, nchunks * nt_wt_per_chunk, N, P}, af_uhost | af_zero);
-    params_large.fill_host_weights(cpu_wt_large, Array<double>(), /*randomize=*/true);
+    params_large.fill_random_weights(cpu_wt_large, Array<double>());
 
     Array<float> cpu_out_large({total_beams, ndm_out, nchunks * nt_out_per_chunk}, af_uhost | af_zero);
     Array<uint> cpu_argmax_token_large({total_beams, ndm_out, nchunks * nt_out_per_chunk}, af_uhost | af_zero);
@@ -1018,11 +963,13 @@ void GpuPeakFindingKernel::test_random(bool short_circuit)
             Array<void> gpu_in = cpu_in_small.convert(key.dtype);
             gpu_in = gpu_in.to_gpu();
 
-            Array<void> gpu_wt = gpu_kernel.pf_weight_layout.to_gpu(cpu_wt_small);
+            Array<float> gpu_wt = cpu_wt_small.to_gpu();
+            Array<void> gpu_wt_reordered(key.dtype, {gpu_kernel.wt_reordered_nelts}, af_gpu);
+            gpu_kernel.pf_weight_layout.launch_reordering_kernel(gpu_wt_reordered, gpu_wt, nullptr);
 
             Array<void> gpu_out(key.dtype, {beams_per_batch, ndm_out, nt_out_per_chunk}, af_gpu | af_zero);
             Array<uint> gpu_argmax_token({beams_per_batch, ndm_out, nt_out_per_chunk}, af_gpu | af_zero);
-            gpu_kernel.launch(gpu_out, gpu_argmax_token, gpu_in, gpu_wt, ibatch, NULL);
+            gpu_kernel.launch(gpu_out, gpu_argmax_token, gpu_in, gpu_wt_reordered, ibatch, NULL);
 
             // Now we can test the GPU peak-finder, by comparing to the reference peak-finder.
             // The coarse SNR arrays can be compared directly.
@@ -1279,13 +1226,15 @@ void PfWeightReaderMicrokernel::test_random()
         }
     }
 
-    // Send input array to GPU, using GpuPfWeightLayout::to_gpu().
-    Array<void> in_gpu = val.pf_weight_layout.to_gpu(in_cpu);
+    // Send input array to GPU, and reorder.
+    Array<float> in_gpu = in_cpu.to_gpu();
+    Array<void> in_reordered(dtype, {wl.get_nelts_reordered(1,1,nt_wt)}, af_gpu);
+    wl.launch_reordering_kernel(in_reordered, in_gpu, nullptr);
 
     // Run kernel on GPU.
-    // cuda_kernel(void *out, const void *in, uint nt_in, uint nt_in_per_wt)
+    // cuda_kernel(void *out, const void *in_reordered, uint nt_in, uint nt_in_per_wt)
     Array<void> out_gpu(dtype, {nt_out,Mpad,Ppad}, af_gpu | af_zero | af_guard);
-    val.cuda_kernel <<<1,32>>> (out_gpu.data, in_gpu.data, nt_in, nt_in_per_wt);
+    val.cuda_kernel <<<1,32>>> (out_gpu.data, in_reordered.data, nt_in, nt_in_per_wt);
     CUDA_PEEK("pf_weight_reader");
 
     // Compare.

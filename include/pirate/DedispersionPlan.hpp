@@ -53,7 +53,7 @@ struct DedispersionPlan
         // FOOTGUN: this flag describes the input array only. Everything else which is indexed
         // by frequency channel is ordered from lowest to highest, whether or not the flag is
         // set. In particular, a caller whose per-channel variances are ordered from highest to
-        // lowest must reverse them before calling GpuDedisperser::fill_analytic_weights().
+        // lowest must reverse them before calling compute_detrender_free_weights().
         // The flag also does not apply to:
         //
         //   - DedispersionConfig::zone_nfreq, zone_freq_edges, frequency_to_index(), and

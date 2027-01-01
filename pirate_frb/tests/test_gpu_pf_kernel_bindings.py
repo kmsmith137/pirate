@@ -6,7 +6,7 @@ GpuPeakFindingKernel.test_random() (C++) already checks the kernel against
 ReferencePeakFindingKernel. This test exists to catch BINDING mistakes -- shapes, strides,
 dtypes, the stream pointer, the ibatch sequence, and the documented weights layout -- so it
 drives the kernel the way a python caller would: from a plan's stage2_pf_params, with weights
-put on the GPU by GpuPfWeightLayout.to_gpu(), on a cupy stream. It is small on purpose.
+reordered by GpuPfWeightLayout.launch_reordering_kernel(), on a cupy stream. It is small on purpose.
 """
 
 import random
@@ -21,23 +21,28 @@ from ..kernels import GpuPeakFindingKernel
 from ..utils import atomic_print
 
 
-def _expand_weights(wt, layout):
-    """Numpy version of GpuPfWeightLayout.to_gpu(), following its docstring.
+def _check_reordered_weights(wt_reordered, wt, layout):
+    """Checks the output of GpuPfWeightLayout.launch_reordering_kernel(), following the docstring of GpuPfWeightLayout.
 
-    Maps logical weights (nbeams, ndm_wt, nt_wt, N, P) to the 7-d GPU shape
-    (nbeams, ndm_wt, Touter, Pouter, N, Tinner, Pinner), padding the profile axis by
-    repeating profile P-1. Returns a contiguous host array (no Touter padding).
+    The array 'wt' has shape (B, D, T, N, P), and 'wt_reordered' is one-dimensional. Both are on the host.
     """
 
     B, D, T, N, P = wt.shape
-    Pi, Ti = layout.Pinner, layout.Tinner
-    Po = layout.Pouter
+    Pi, Po, Ti = layout.Pinner, layout.Pouter, layout.Tinner
     assert (N, P) == (layout.N, layout.P)
 
-    p = np.minimum(np.arange(Po * Pi), P-1)
-    x = wt[..., p]                                     # (B, D, T, N, Po*Pi)
-    x = x.reshape(B, D, T // Ti, Ti, N, Po, Pi)        # (B, D, To, Ti, N, Po, Pi)
-    return x.transpose(0, 1, 2, 5, 4, 3, 6).copy()     # (B, D, To, Po, N, Ti, Pi)
+    nblocks = B * D * (T // Ti)
+    S = layout.touter_byte_stride // wt_reordered.itemsize
+    assert wt_reordered.shape == (nblocks * S,)
+
+    x = wt.astype(wt_reordered.dtype)
+    x = x[..., np.minimum(np.arange(Po * Pi), P-1)]     # (B, D, T, N, Po*Pi), repeats profile P-1
+    x = x.reshape(nblocks, Ti, N, Po, Pi)
+    x = x.transpose(0, 3, 2, 1, 4)                      # (nblocks, Po, N, Ti, Pi)
+
+    # Ignores the padding at the end of each block.
+    y = wt_reordered.reshape(nblocks, S)[:, :(Po*N*Ti*Pi)]
+    assert np.array_equal(x.reshape(nblocks, -1), y)
 
 
 def _random_weights(shape):
@@ -93,8 +98,7 @@ def test_gpu_pf_kernel_bindings():
     assert (kernel.nprofiles, fs.M, fs.N, kernel.K) == (ref.P, ref.M, ref.N, ref.xdm_rank)
     assert (layout.N, layout.P) == (fs.N, kernel.nprofiles)
     assert list(kernel.params.subband_counts) == list(pf.subband_counts)
-    assert kernel.expected_wt_shape == layout.get_shape(B, pf.ndm_wt, pf.nt_wt)
-    assert kernel.expected_wt_strides == layout.get_strides(B, pf.ndm_wt, pf.nt_wt)
+    assert kernel.wt_reordered_nelts == layout.get_nelts_reordered(B, pf.ndm_wt, pf.nt_wt)
     assert not kernel.is_allocated
 
     kernel.allocate(BumpAllocator('af_gpu | af_zero', -1))
@@ -110,17 +114,15 @@ def test_gpu_pf_kernel_bindings():
             x = np.random.uniform(-1.0, 1.0, size=in_shape).astype(dtype)
             wt = _random_weights(wt_shape)
 
-            wt_gpu = layout.to_gpu(wt)
-            assert wt_gpu.dtype == dtype
-            assert wt_gpu.shape == tuple(kernel.expected_wt_shape)
-            assert wt_gpu.strides == tuple(s * dtype.itemsize for s in kernel.expected_wt_strides)
-            assert np.array_equal(wt_gpu.get(), _expand_weights(wt, layout).astype(dtype))
-
             with stream:
+                wt_reordered = cp.empty(kernel.wt_reordered_nelts, dtype=dtype)
+                layout.launch_reordering_kernel(wt_reordered, cp.asarray(wt), stream.ptr)
+                _check_reordered_weights(wt_reordered.get(), wt, layout)
+
                 x_gpu = cp.asarray(x)
                 coarse_snr_gpu = cp.zeros(out_shape, dtype=dtype)
                 argmax_token_gpu = cp.zeros(out_shape, dtype=np.uint32)
-                kernel.launch(coarse_snr_gpu, argmax_token_gpu, x_gpu, wt_gpu, ibatch, stream.ptr)
+                kernel.launch(coarse_snr_gpu, argmax_token_gpu, x_gpu, wt_reordered, ibatch, stream.ptr)
                 coarse_snr_gpu, argmax_token_gpu = coarse_snr_gpu.get(), argmax_token_gpu.get()
 
             coarse_snr_ref = np.zeros(out_shape, dtype=np.float32)

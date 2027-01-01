@@ -4,7 +4,7 @@ Some notes/caveats:
 
   - This repo contains real-time server code (network receive, ring buffering,
     file-writing RPCs) and GPU dedispersion code. Peak-finding output is
-    normalized to an SNR: the server calls `GpuDedisperser::fill_analytic_weights()`
+    normalized to an SNR: the server calls `compute_detrender_free_weights()`
     with per-channel noise variances derived from the X-engine metadata.
     Real-time RFI masking is still not implemented (see below), so SNRs from
     real data won't be trustworthy until it is.

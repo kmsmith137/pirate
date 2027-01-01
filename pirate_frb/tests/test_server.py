@@ -659,6 +659,8 @@ class ServerTester:
         In bowtie mode, there is no reference: this checks the sifter's
         configuration instead, and keeps the analytic weights.
         """
+        import cupy as cp
+
         p = self.p
         dd = self._wait_for_dedisperser()
 
@@ -683,17 +685,17 @@ class ServerTester:
 
         # Random weights, which all batches use. (They do differ between the beams of a batch.)
         # Pre-round to fp16-representable values: for fp16 configs the GPU
-        # weight layout stores fp16, while the reference uses fp32 -- rounding
+        # kernels round the weights to fp16, while the reference uses fp32 -- rounding
         # here makes both sides use bit-identical weight values. (Harmless for
         # fp32 configs: both sides then use the same fp32 values either way.)
         rng = np.random.default_rng(np.random.randint(1 << 31))   # from the master seed, so that a failure replays
         for t, tree in enumerate(trees):
-            shape = (self.B, tree.ndm_wt, tree.nt_wt,
-                     tree.frequency_subbands.N, tree.nprofiles)
+            shape = tree.wt_shape(self.B)
             w = rng.random(size=shape, dtype=np.float32)
             w = w.astype(np.float16).astype(np.float32)
-            dd.fill_weights(self.server.pf_weights, t, w)
+            self.server.pf_weights[t][...] = cp.asarray(w)
             np.asarray(self.rdd.wt_arrays[t])[...] = w
+        cp.cuda.Device().synchronize()     # wait until the weights are on the GPU
 
         # Comparison threshold. The formula lives in C++ (peak_finding_test_tolerance(),
         # declared in include/pirate/Dedisperser.hpp), shared with

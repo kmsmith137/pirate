@@ -251,7 +251,7 @@ class AspirationalSnrmapWeights(PythonTransform):
 
         trees = self.dedispersion_plan.trees
         self.ntrees = len(trees)
-        self.wt_shapes = [(1, int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in trees]
+        self.wt_shapes = [t.wt_shape(1) for t in trees]
 
 
     def initialize_checked(self, ctx):

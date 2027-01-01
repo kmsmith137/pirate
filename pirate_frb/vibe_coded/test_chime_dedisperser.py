@@ -4,7 +4,7 @@ Dispatched from ``python -m pirate_frb test --vibe``. ChimeDedisperser is a thin
 test against ReferenceDedisperser (``test --dd``).
 
 test_chime_dedisperser_random() runs the wrapper in a pipeline, and compares it with a GpuDedisperser that is called directly, on a small
-random config, with random numbers of beams, batches and streams. The outputs must agree bit for bit. It also checks expand_pf_weights(), and what the initialization
+random config, with random numbers of beams, batches and streams. The outputs must agree bit for bit. It also checks what the initialization
 refuses. The same body, test_chime_dedisperser(), can be run by hand on the CHIME configs::
 
     from pirate_frb.vibe_coded.test_chime_dedisperser import test_chime_configs
@@ -24,7 +24,6 @@ MEASURED, by mutating the code: the iterations out of 20 (seed 137) that fail.
 
   - In ChimeDedisperser, test_chime_dedisperser_random(): the weights of the last launch: 18; the weights of the last launch of the same batch: 16; the
     weights of the first beam for all beams: 10; the last samples of the array passed on, with the postpadding, instead of the first ones: 12.
-  - Two profiles swapped in expand_pf_weights(), test_chime_dedisperser_random(): 20.
   - In the global unweighted_dd_variance_{i}, test_unweighted_dd_variance(): the time cells shifted by one, or in reverse order: 17 each (in the
     other draws, a chunk is one cell); the DM cells shifted by one: 18; the subbands in reverse order: 13; 0 where the weight is 0: 19.
   - The same wrong order in the global and in _row_cells(), test_unweighted_dd_variance(), by the SNR maps with a single weight: DM cells: 13;
@@ -39,10 +38,9 @@ from . import Pipeline, PipelineContext
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, ReferenceDedisperser
 from ..GpuDedisperser import GpuDedisperser
 from ..core import BumpAllocator
-from ..kernels import GpuPeakFindingKernel
 from ..tests.utils import SlowKernels, free_stream_memory, random_streams
 from ..utils import atomic_print
-from .ChimeDedisperser import ChimeDedisperser, expand_pf_weights, normalized_mean_square, strided_pf_weights
+from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
 from .testutils import (ToyGlobalSource, default_rng as _default_rng, draw_within_budget, make_context, make_params, make_plan, merge_zones,
                         random_nt_postpadding, weight_arrays)
 
@@ -74,7 +72,6 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     - Both dedispersers get the same launches, on the same random streams (tests/utils.py: random_streams()). There are slow kernels at random
       places, and the test doesn't wait for the GPU before the end. So if the wrapper used the arrays of another launch, then the results would be wrong.
     - There are a few random sets of weights, and every launch uses a random one. So a weight change must take effect in exactly this launch.
-      The direct call gets its weights from GpuDedisperser.fill_weights().
     - If the config can have the output unweighted_dd_variance, then the GpuDedisperser computes it, and the ChimeDedisperser in most runs. The
       other outputs must not depend on this.
     - Sometimes, a launch with a wrong ``ctx.ichunk`` comes first. It must be refused, and change nothing.
@@ -113,14 +110,8 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     gdd = GpuDedisperser(plan, cuda_device_id=cp.cuda.Device().id, unweighted_dd_variance=gdd_has_variance)
     gdd.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))
 
-    # The sets of weights: for the toy, and in the GPU layout.
     nsets = int(rng.integers(1, 6))
-    wt_sets = [[_random_weights(rng, shape) for shape in cd.wt_shapes] for _ in range(nsets)]
-    gdd_weights = [gdd.allocate_weights(BumpAllocator('af_gpu | af_zero', -1)) for _ in range(nsets)]
-    for k in range(nsets):
-        for itree in range(cd.ntrees):
-            gdd.fill_weights(gdd_weights[k], itree, wt_sets[k][itree])
-    wt_sets = [{f'snrmap_weights_{i}': cp.asarray(wt) for (i, wt) in enumerate(wts)} for wts in wt_sets]
+    wt_sets = [[cp.asarray(_random_weights(rng, shape)) for shape in cd.wt_shapes] for _ in range(nsets)]
 
     nlaunches = nchunks * nbatches
     (streams, stream_names) = random_streams(rng, S)
@@ -148,7 +139,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
             slow.maybe()
             x[...] = cp.nan
             x[:, :, :nt_in] = inputs[n % ninputs]
-            source.values = wt_sets[k]
+            source.values = {f'snrmap_weights_{i}': wt for (i, wt) in enumerate(wt_sets[k])}
             ctx.poison_for_test()
             if rng.uniform() < 0.1:
                 (ctx.ichunk, ctx.ibatch) = (ichunk + int(rng.choice([-1, 1])), ibatch)
@@ -160,7 +151,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
             want = {'coarse_snr': [cp.empty((B, t.ndm_out, t.nt_out), dtype=cp.float32) for t in trees],
                     'argmax_token': [cp.empty((B, t.ndm_out, t.nt_out), dtype=cp.uint32) for t in trees]}
             variance = [cp.empty(shape, dtype=cp.float32) for shape in cd.wt_shapes] if gdd_has_variance else None
-            gdd.launch(x[:, :, :nt_in], gdd_weights[k], want['coarse_snr'], want['argmax_token'], ichunk, ibatch, unweighted_dd_variance=variance)
+            gdd.launch(x[:, :, :nt_in], wt_sets[k], want['coarse_snr'], want['argmax_token'], ichunk, ibatch, unweighted_dd_variance=variance)
 
             if cd_has_variance and (nbatches % S == 0):           # otherwise, the context doesn't allow to read this array
                 want['unweighted_dd_variance'] = variance
@@ -230,46 +221,6 @@ def _draw_config(rng, tspc_multiple=32):
     return config, int(rng.integers(min_nchunks, max_nchunks + 1))
 
 
-def _test_weight_expansion(rng):
-    """Checks expand_pf_weights() against GpuPfWeightLayout.to_gpu(), exactly.
-
-    This is on one random tree of a random config.
-
-    The config may be float16, whose layouts have Tinner and Pinner > 1 (and so padded
-    profiles), which no float32 layout has. ChimeDedisperser only uses float32, but the
-    padding path of expand_pf_weights() would otherwise never run. The layout is the one of GpuPeakFindingKernel, which is the same
-    as GpuDedisperser's. (test_gpu_pf_kernel_bindings() draws its layouts the same way.)
-    """
-
-    import cupy as cp
-
-    config = DedispersionConfig.make_random()
-    plan = DedispersionPlan(config)
-    itree = int(rng.integers(plan.ntrees))
-    pfp = plan.stage2_pf_params[itree]
-    layout = GpuPeakFindingKernel(pfp).pf_weight_layout
-
-    B = int(pfp.beams_per_batch)
-    wt = _random_weights(rng, (B, int(pfp.ndm_wt), int(pfp.nt_wt), int(layout.N), int(layout.P)))
-    want = layout.to_gpu(wt)
-
-    # Into memory full of NaNs, which checks that every element of the view is written.
-    nelts = B * int(layout.get_strides(*wt.shape[:3])[0])
-    got = strided_pf_weights(layout, cp.full(nelts, np.nan, dtype=np.dtype(layout.dtype)), *wt.shape[:3])
-    expand_pf_weights(layout, cp.asarray(wt), out=got)
-
-    # The strides are compared too, since the kernel's launch() checks them exactly (and they
-    # are padded, so they are not those of a contiguous array).
-    assert (got.shape, got.strides, got.dtype) == (want.shape, want.strides, want.dtype), \
-        ((got.shape, got.strides, got.dtype), (want.shape, want.strides, want.dtype))
-    assert bool(cp.array_equal(got, want))
-
-    atomic_print(f'test_chime_dedisperser: expand_pf_weights() = to_gpu() for'
-                 f' {np.dtype(layout.dtype)}, P={layout.P}, N={layout.N},'
-                 f' (Pouter, Pinner, Tinner)=({layout.Pouter}, {layout.Pinner}, {layout.Tinner}),'
-                 f' shape {want.shape}')
-
-
 def _geometry(config):
     return (1, int(config.get_total_nfreq()), 1, int(config.time_samples_per_chunk), 0)
 
@@ -309,13 +260,9 @@ def _test_rejects(config, rng):
 
 
 def test_chime_dedisperser_random(iteration=0, rng=None):
-    """The wired test: test_chime_dedisperser() on a random small config, and a few more checks.
-
-    The others are the weight expansion against to_gpu(), and what the constructor and the initialization refuse."""
+    """The wired test: test_chime_dedisperser() on a random small config. Also checks what the constructor and the initialization refuse."""
 
     rng = _default_rng(rng)
-    _test_weight_expansion(rng)
-
     (config, nchunks) = _draw_config(rng)
     _test_rejects(config, rng)
     test_chime_dedisperser(config, nchunks, batches=_random_num_beams(rng, config, nchunks), rng=rng)
@@ -476,7 +423,7 @@ def test_unweighted_dd_variance(iteration=0, rng=None):
     for k in range(nchunks):
         (weights, single) = ([], {})
         for (i, tree) in enumerate(cd.trees):
-            shape = (int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N), int(tree.nprofiles))
+            shape = tree.wt_shape(1)[1:]
             w = _random_weights(rng, shape)
             if rng.uniform() < 0.3:
                 single[i] = tuple(int(rng.integers(n)) for n in shape)

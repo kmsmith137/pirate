@@ -1,6 +1,8 @@
 #ifndef _PIRATE_DEDISPERSION_TREE_HPP
 #define _PIRATE_DEDISPERSION_TREE_HPP
 
+#include <vector>
+
 #include "DedispersionConfig.hpp"
 #include "FrequencySubbands.hpp"
 
@@ -44,13 +46,16 @@ struct DedispersionTree
     long time_downsampling = 0;     // = 2^ceil(dd_rank/2), mirroring GPU kernel
 
     // Array shapes for peak-finding and related kernels.
-    // 'wt' array shape is (beams_per_batch, ndm_wt, nt_wt, frequency_subbands.N, nprofiles).
+    // For the shape of the peak-finding weights, see wt_shape() below.
     // 'coarse_snr', 'argmax_token' shapes are (beams_per_batch, ndm_out, nt_out).
     long nprofiles = 0;             // = 1 + 3*log2(primary_tree.max_width)
     long ndm_out = 0;               // = pow2(tree_rank) / dm_downsampling
     long ndm_wt = 0;                // = pow2(tree_rank) / primary_tree.wt_dm_downsampling
     long nt_out = 0;                // = nt_ds / time_downsampling
     long nt_wt = 0;                 // = nt_ds / primary_tree.wt_time_downsampling
+
+    // Shape of the tree's peak-finding weights, for 'nbeams' beams.
+    std::vector<long> wt_shape(long nbeams) const { return { nbeams, ndm_wt, nt_wt, frequency_subbands.N, nprofiles }; }
 
     // Currently, these informational members are just used in print-statements.
     double dm_min = 0.0;

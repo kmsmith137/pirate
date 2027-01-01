@@ -13,6 +13,7 @@
 #include "../include/pirate/CudaEventRingbuf.hpp"
 #include "../include/pirate/GpuDequantizationKernel.hpp"
 #include "../include/pirate/inlines.hpp"             // align_up
+#include "../include/pirate/varmap.hpp"              // compute_detrender_free_weights()
 #include "../include/pirate/utils.hpp"               // safe_memcpy_h2g_async, GpuSyncGuard
 #include "../include/pirate/network_utils.hpp"       // parse_ip_address, is_loopback_address, silence_grpc_info
 
@@ -1011,7 +1012,7 @@ void FrbServer::_processing_thread_main()
     // but ~GpuDedisperser waits for it.)
     FrbSnrMap snrmap_ring;                   // dedispersion output, for nout batches
     Array<void> dd_input;                    // dedispersion input, shape (S,B,F,T)
-    vector<Array<void>> weights;             // one set of peak-finding weights, read by all batches
+    vector<Array<float>> weights;            // one set of peak-finding weights, read by all batches
     vector<Array<ulong>> grouper_scratch;    // length S (empty arrays, if the grouper needs no scratch)
     Array<void> int4_data_gpu;               // raw data, shape (S,B,F,T)
     Array<__half> scales_offsets_gpu;        // raw data, shape (S,B,F,T/256,2)
@@ -1125,7 +1126,8 @@ void FrbServer::_processing_thread_main()
     dedisperser_p->allocate(*params.gpu_allocator, *params.host_allocator);
 
     dd_input = params.gpu_allocator->allocate_array<void> (dtype, {S, B, F, T});
-    weights = dedisperser_p->allocate_weights(*params.gpu_allocator);
+    for (const DedispersionTree &t: plan_p->trees)
+        weights.push_back(params.gpu_allocator->allocate_array<float> (t.wt_shape(B)));
 
     grouper_scratch.resize(S);
     if (grouper_p)
@@ -1166,9 +1168,15 @@ void FrbServer::_processing_thread_main()
                 freq_variances.data[ifreq++] = m->noise_variance[z];
         xassert_eq(ifreq, nfreq);
 
-        AtomicPrint() << "FrbServer: calling fill_analytic_weights() ...";
+        AtomicPrint() << "FrbServer: computing analytic dedisperser weights ...";
         auto t0 = std::chrono::steady_clock::now();
-        dedisperser_p->fill_analytic_weights(weights, freq_variances);
+        vector<Array<float>> host_weights = compute_detrender_free_weights(*plan_p, freq_variances);
+
+        for (long i = 0; i < plan_p->ntrees; i++)
+            weights.at(i).fill(host_weights.at(i));
+
+        // The copies may still be running.
+        CUDA_CALL(cudaDeviceSynchronize());
         auto t1 = std::chrono::steady_clock::now();
         double dt = std::chrono::duration<double>(t1 - t0).count();
         AtomicPrint() << "FrbServer: filled analytic dedisperser weights in " << dt << " sec";

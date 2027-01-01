@@ -317,8 +317,7 @@ server. What the wrapper does:
   - It passes the chunk to `GpuDedisperser.launch()`, without the postpadding, in place (`GpuTreeGriddingKernel` takes a frequency stride).
     The input is highest frequency first, as the mask filler writes it. Neither the intensity nor the mask is changed.
   - It takes the peak-finding weights from the globals `snrmap_weights_{i}`, and doesn't care which transform has created them: another
-    way to compute weights is another transform. The weights are copied into the kernel's strided layout with cupy, on the launch stream
-    (`expand_pf_weights()`; `GpuPfWeightLayout.to_gpu()`, a synchronous host loop, is only the test's reference).
+    way to compute weights is another transform.
   - The outputs are the globals `coarse_snr_{i}` and `argmax_token_{i}`, and optionally the variance of the output (see "The variance of the output" below).
 
 The config must be float32, like the pipeline's intensity. A part of the ring buffer can be on the host (a small `max_gpu_clag`), but one

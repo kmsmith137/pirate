@@ -135,8 +135,7 @@ class ChimeTreeAdapter:
             self._kwargs.append(dict(ndm=ndm, nt_iter=int(tree.nt_ds), t_pad=4 * int(tree.primary_tree.max_width),
                                      dsfac=float(1 << g), nclip=nclip, dm_offset=(ndm if (g > 0) else 0)))
             self.nclip.append(nclip)
-            self.wt_shapes.append((1, int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N),
-                                   int(tree.nprofiles)))
+            self.wt_shapes.append(tree.wt_shape(1))
             self.ndm_out.append(int(tree.ndm_out))
 
         self.max_delay = max(int((kw['t_pad'] + kw['dm_offset'] + kw['ndm']) * kw['dsfac']) for kw in self._kwargs)

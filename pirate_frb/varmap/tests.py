@@ -657,7 +657,7 @@ def test_varmap_vs_sweep(device='gpu', nrandom=5, verbose=True):
         stored rows by a lift that only writes where a channel's group serves the row's
         subband, so a nonzero there is a misdirected write, not roundoff.
       - VARFINE: the C++ compute_detrender_free_varfine(), which is what production runs
-        (GpuDedisperser::fill_analytic_weights() calls its varcoarse sibling), against the
+        (compute_detrender_free_weights() calls its varcoarse sibling), against the
         sweep's ``A v``, every tree. Same exact-zero bar off-support.
       - PROPOSITION 1, sweep against sweep; see below.
 

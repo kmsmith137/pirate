@@ -187,8 +187,11 @@ struct GpuDedisperser
     //                  Frequency channel 0 is the lowest frequency, or the highest if
     //                  DedispersionPlan::Params::input_freq_descending is set.
     //
-    //   weights        peak-finding weights, length ntrees. These arrays have a complicated memory
-    //                  layout (GpuPfWeightLayout), see the helper functions below.
+    //   weights        peak-finding weights, length ntrees, dtype float32 (also if the dedisperser's
+    //                  dtype is float16). Array shapes are trees[i].wt_shape(beams_per_batch), i.e.
+    //                  (beams_per_batch, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles)
+    //                  with t = trees[i], contiguous. For example, see compute_detrender_free_weights()
+    //                  in varmap.hpp.
     //
     //   coarse_snr     length ntrees. Array shapes are (beams_per_batch, trees[i].ndm_out,
     //                  trees[i].nt_out), contiguous.
@@ -196,14 +199,13 @@ struct GpuDedisperser
     //   argmax_token   same lengths and shapes as 'coarse_snr'.
     //
     //   unweighted_dd_variance   optional output. Must be specified if Params::unweighted_dd_variance
-    //                  is set, and not otherwise. Length ntrees. With t = trees[i], the array shapes
-    //                  are (beams_per_batch, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles),
-    //                  contiguous. There is one element for each peak-finding weight: the mean of x^2
+    //                  is set, and not otherwise. Same lengths, shapes and dtype as 'weights'.
+    //                  There is one element for each peak-finding weight: the mean of x^2
     //                  over all trials that are multiplied by this weight, where x is the trial's value
     //                  before the weight is applied. The mean is over all time samples, although the
     //                  peak-finder skips some of them if the profile is wide.
     //
-    // All arrays except 'argmax_token' have the dedisperser's dtype, and all arrays are on the GPU.
+    // The arrays 'input' and 'coarse_snr' have the dedisperser's dtype. All arrays are on the GPU.
     //
     // launch() must be called for (ichunk, ibatch) = (0,0), (0,1), ..., (0,nbatches-1), (1,0), ...,
     // by one thread at a time.
@@ -217,48 +219,19 @@ struct GpuDedisperser
     // it, except if it's blocked inside a cuda call (e.g. if too much work is queued on a stream).
 
     void launch(const ksgpu::Array<void> &input,
-                const std::vector<ksgpu::Array<void>> &weights,
+                const std::vector<ksgpu::Array<float>> &weights,
                 const std::vector<ksgpu::Array<void>> &coarse_snr,
                 const std::vector<ksgpu::Array<uint>> &argmax_token,
                 long ichunk, long ibatch, cudaStream_t stream,
                 const std::vector<ksgpu::Array<float>> &unweighted_dd_variance = {});
 
-    // ---------------  Helper functions for peak-finding weights  ---------------
-    //
-    // These functions don't change the state of the dedisperser. They can be called at any time
-    // (e.g. before allocate()), from any thread, and they don't stop the dedisperser if they throw.
-    //
-    // The fill_*() functions return after the weights have been copied to the GPU. They don't wait
-    // for previous launches which use the same weights. The caller must do this before calling them.
-
-    // Returns weight arrays for one beam batch (length ntrees), to be filled by the caller.
-    // The allocator must have af_gpu.
-    std::vector<ksgpu::Array<void>> allocate_weights(BumpAllocator &gpu_allocator) const;
-
-    // Fills the weights for all trees with NON-random analytic weights, which are the same for all
-    // beams. They are derived from compute_detrender_free_varcoarse(*plan, freq_variances), which
-    // assumes NO DETRENDER (see varmap.hpp).
-    //
-    // FOOTGUN: 'freq_variances' (length nfreq, on the host) is ordered from lowest to highest
-    // frequency, even if the input array is not (i.e. if DedispersionPlan::Params::input_freq_descending
-    // is set).
-    void fill_analytic_weights(const std::vector<ksgpu::Array<void>> &weights,
-                               const ksgpu::Array<double> &freq_variances) const;
-
-    // Fills the weights for one tree from an array on the host, with shape (beams_per_batch, t.ndm_wt,
-    // t.nt_wt, t.frequency_subbands.N, t.nprofiles), where t = trees[itree]. Slow, see GpuPfWeightLayout.
-    void fill_weights(const std::vector<ksgpu::Array<void>> &weights, long itree,
-                      const ksgpu::Array<float> &host_weights) const;
-
     // GPU memory needed for the arrays which the caller passes to launch(), in bytes, for one beam
     // batch. They are not included in 'resource_tracker'. Each array is rounded up to a multiple of
     // BumpAllocator::nalign, so N slots fit into N times these numbers.
     long input_nbytes = 0;     // 'input' (contiguous)
-    long weights_nbytes = 0;   // 'weights', i.e. allocate_weights()
+    long weights_nbytes = 0;   // 'weights'
     long snrmap_nbytes = 0;    // 'coarse_snr' and 'argmax_token', e.g. FrbSnrMap::make_unallocated() and allocate()
     long variance_nbytes = 0;  // 'unweighted_dd_variance' (zero, if Params::unweighted_dd_variance is not set)
-
-    // ----------------------------------------------------------------------
 
     // Thread-backed class pattern: stop the worker thread and put the object
     // into a "stopped" state. The first caller sets 'error'. If e is null,
@@ -311,9 +284,12 @@ public:
     ksgpu::Array<void> gpu_ringbuf;
     ksgpu::Array<void> host_ringbuf;
 
-    // Length ntrees. The layout of the peak-finding weights for one beam batch is described by
-    // cdd2_kernels[itree]->{pf_weight_layout, expected_wt_shape, expected_wt_strides}.
-    std::vector<std::shared_ptr<CoalescedDdKernel2>> cdd2_kernels;
+    std::vector<std::shared_ptr<CoalescedDdKernel2>> cdd2_kernels;   // length ntrees
+
+    // Scratch memory for reordered peak-finding weights (see GpuPfWeightLayout), which are made by
+    // launch() and read by the cdd2 kernels. Shape (nstreams, N), where N is large enough for any one tree.
+    long wt_scratch_nelts = 0;    // per stream
+    ksgpu::Array<void> wt_scratch_reordered;
 
     // Per-tree peak-finder core factors, = cdd2_kernels[i]->Dcore (length ntrees). These are
     // compiled into the cdd2 kernels and cannot be predicted from the plan. Pass them to
@@ -355,7 +331,7 @@ public:
     void _launch_et_g2g(long ichunk, long ibatch, cudaStream_t stream);
     void _launch_g2h(long ichunk, long ibatch, cudaStream_t stream);
     void _launch_h2g(long ichunk, long ibatch, cudaStream_t stream);
-    void _launch_cdd2(const std::vector<ksgpu::Array<void>> &weights,
+    void _launch_cdd2(const std::vector<ksgpu::Array<float>> &weights,
                       const std::vector<ksgpu::Array<void>> &coarse_snr,
                       const std::vector<ksgpu::Array<uint>> &argmax_token,
                       long ichunk, long ibatch, cudaStream_t stream);
@@ -367,7 +343,7 @@ public:
 
     // These methods contain the difficult code :)
     void _launch(const ksgpu::Array<void> &input,
-                 const std::vector<ksgpu::Array<void>> &weights,
+                 const std::vector<ksgpu::Array<float>> &weights,
                  const std::vector<ksgpu::Array<void>> &coarse_snr,
                  const std::vector<ksgpu::Array<uint>> &argmax_token,
                  const std::vector<ksgpu::Array<float>> &unweighted_dd_variance,
@@ -384,12 +360,13 @@ public:
     void _allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator);
     void _time(const CudaStreamPool &stream_pool, BumpAllocator &gpu_allocator, BumpAllocator &cpu_allocator, long niterations);
 
-    // Argument checking. These don't look at the dedisperser's state, and 'method_name' is only used
-    // in error messages.
-    void _check_input(const ksgpu::Array<void> &input, const char *method_name) const;
-    void _check_weights(const std::vector<ksgpu::Array<void>> &weights, const char *method_name) const;
-    void _check_outputs(const std::vector<ksgpu::Array<void>> &coarse_snr, const std::vector<ksgpu::Array<uint>> &argmax_token, const char *method_name) const;
-    void _check_variance(const std::vector<ksgpu::Array<float>> &unweighted_dd_variance, const char *method_name) const;
+    // Argument checking, called by launch() before any GPU work is queued.
+    void _check_input(const ksgpu::Array<void> &input) const;
+    void _check_arrays(const ksgpu::Array<void> &input,
+                       const std::vector<ksgpu::Array<float>> &weights,
+                       const std::vector<ksgpu::Array<void>> &coarse_snr,
+                       const std::vector<ksgpu::Array<uint>> &argmax_token,
+                       const std::vector<ksgpu::Array<float>> &unweighted_dd_variance) const;
 
     // Called by launch(), before any GPU work is queued. Checks that the call is allowed (e.g. not
     // stopped, and in the right order), and sets 'launch_in_progress'.

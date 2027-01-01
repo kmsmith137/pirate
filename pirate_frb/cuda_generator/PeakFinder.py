@@ -198,7 +198,7 @@ class PeakFinder:
         k.emit('// in: shape (B*W, 2^K, M, nt_in), i.e. one (mu, m) block of M_ext rows per warp')
         k.emit('// coarse_snr: shape (B*W, nt_in/Dout)')
         k.emit('// argmax_token: shape (B*W, nt_in/Dout)')
-        k.emit('// wt: complicated format (from class PfWeightLayout, see below)')
+        k.emit('// wt_reordered: peak-finding weights, in the layout of class PfWeightLayout (see below)')
         k.emit('// pstate: (B*W, PW32) where PW32 = pstate 32-bit registers per warp')
         k.emit('// nt_in: number of input time samples')
         k.emit('// ndm_out_per_wt: dm downsampling factor for weight array (relative to *output*)')
@@ -222,7 +222,7 @@ class PeakFinder:
         k.emit()
 
         k.emit('__global__ void __launch_bounds__(32,16)')
-        k.emit(f'{self.kernel_name}(const void *in_, void *coarse_snr_, uint *argmax_token, const void *wt_, void *pstate_, uint nt_in, uint ndm_out_per_wt, uint nt_in_per_wt)')
+        k.emit(f'{self.kernel_name}(const void *in_, void *coarse_snr_, uint *argmax_token, const void *wt_reordered_, void *pstate_, uint nt_in, uint ndm_out_per_wt, uint nt_in_per_wt)')
         k.emit('{')
         k.emit(f'constexpr int M_ext = {self.M_ext};')
         k.emit(f'constexpr int Dout = {self.Dout};')
@@ -236,7 +236,7 @@ class PeakFinder:
 
         k.emit()
         k.emit(f'const {dt32} *in = (const {dt32} *) in_;')
-        k.emit(f'const {dt32} *wt = (const {dt32} *) wt_;')
+        k.emit(f'const {dt32} *wt_reordered = (const {dt32} *) wt_reordered_;')
         k.emit(f'{dt32} *coarse_snr = ({dt32} *) coarse_snr_;')
         k.emit(f'{dt32} *pstate = ({dt32} *) pstate_;')
         k.emit()
@@ -255,14 +255,14 @@ class PeakFinder:
         k.emit(f'in += warp * M_ext * {nt_in32};                // shape (B*W, M_ext, nt_in)')
         k.emit(f'coarse_snr += warp * {nt_out32};               // shape (B*W, nt_in/Dout)')
         k.emit(f'argmax_token += warp * {nt_out};               // shape (B*W, nt_in/Dout)')
-        k.emit(f'wt += dm_w * Touter * wt_touter_stride32;  // shape (ndm_wt,Touter,...)')
+        k.emit(f'wt_reordered += dm_w * Touter * wt_touter_stride32;  // shape (ndm_wt,Touter,...)')
         k.emit(f'pstate += warp * PW32;                       // shape (B*W, PW32)')    
         k.emit()
 
         self._emit_pf_constants(k)
 
         # PfWeightReader.top() is currently a placeholder that does not emit any code.
-        self.weight_reader.top(k, 'wt')
+        self.weight_reader.top(k, 'wt_reordered')
         
         # Code to load ring buffer pstate will be spliced in here.
         self.kps = k.splice()
@@ -875,7 +875,8 @@ class PfWeightLayout:
         
         (**) Pinner is an "innermost width" used for weights in the peak-finding kernel. Currently,
              it is always equal to the simd_width SW. However, in a future update, I may implement
-             a shared-memory code path (see FIXME below) in which Pinner = 2*SW.
+             a shared-memory code path (see FIXME below) in which Pinner = 2*SW. (Then the C++
+             function GpuPfWeightLayout::launch_reordering_kernel() must be changed too.)
         
         Constructor args
         ----------------

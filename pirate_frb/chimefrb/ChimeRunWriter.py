@@ -163,7 +163,7 @@ class ChimeRunWriter:
             if ctx.has_global('trigger_mask_0'):
                 want[f'trigger_mask_{itree}'] = ((1, ndm_out), np.dtype(np.uint8))
             if ctx.has_global('unweighted_dd_variance_0'):
-                shape = (1, int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N), int(tree.nprofiles))
+                shape = tree.wt_shape(1)
                 want[f'unweighted_dd_variance_{itree}'] = want[f'snrmap_weights_{itree}'] = (shape, np.dtype(np.float32))
             check(want)
 

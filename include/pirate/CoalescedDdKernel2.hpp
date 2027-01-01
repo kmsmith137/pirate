@@ -61,9 +61,8 @@ struct CoalescedDdKernel2
 
     void allocate(BumpAllocator &allocator);
 
-    // The 'weights' array has logical shape (beams_per_batch, ndm_wt, nt_wt, N, P),
-    // but is passed to the gpu kernel in a complicated, non-contiguous layout. To put
-    // an array into the proper layout, call GpuPfWeightLayout::to_gpu().
+    // The 'wt_reordered' array has length 'wt_reordered_nelts', and is made from weights with shape
+    // (beams_per_batch, ndm_wt, nt_wt, N, P) by pf_weight_layout.launch_reordering_kernel().
     //
     // Reminder: a "chunk" is a range of time indices, and a "batch" is a range of beam indices.
 
@@ -71,7 +70,7 @@ struct CoalescedDdKernel2
         ksgpu::Array<void> &coarse_snr,     // shape (beams_per_batch, ndm_out, nt_out)
         ksgpu::Array<uint> &argmax_token,   // shape (beams_per_batch, ndm_out, nt_out)
         const ksgpu::Array<void> &in,       // shape (mega_ringbuf->gpu_global_nseg * nt_per_segment * nspec,)
-        const ksgpu::Array<void> &wt,       // see comment above
+        const ksgpu::Array<void> &wt_reordered,   // see comment above
         long ichunk,                        // time-chunk index 0, 1, ...
         long ibatch,                        // 0 <= ibatch < nbatches
         cudaStream_t stream                 // NULL stream is allowed, but is not the default);
@@ -98,9 +97,8 @@ struct CoalescedDdKernel2
     bool is_allocated = false;
 
     // Derived parameters chosen by the kernel.
-    GpuPfWeightLayout pf_weight_layout;     // layout of peak-finding weights in GPU memory
-    std::vector<long> expected_wt_shape;    // from pf_weight_layout.get_shape()
-    std::vector<long> expected_wt_strides;  // from pf_weight_layout.get_strides()
+    GpuPfWeightLayout pf_weight_layout;     // memory layout of 'wt_reordered'
+    long wt_reordered_nelts = 0;            // from pf_weight_layout.get_nelts_reordered()
     long Dcore = 0;                         // internal downsampling factor
 
     // Derived parameters, computed in constructor.
@@ -138,7 +136,8 @@ struct CoalescedDdKernel2
     {
         // cuda_kernel(
         //     void *grb_base_, uint *grb_quads_, long grb_frame0,      // dedisperser input (ring buffer)
-        //     void *coarse_snr_, uint *argmax_token, const void *wt_,  // peak-finder output
+        //     void *coarse_snr_, uint *argmax_token,                   // peak-finder output
+        //     const void *wt_reordered_,                               // peak-finding weights
         //     void *pstate_, int ntime,                                // shared between dedisperser and peak-finder
         //     ulong nt_cumul, bool is_downsampled_tree,                // dedisperser
         //     uint ndm_out_per_wt, uint nt_in_per_wt                   // peak-finder

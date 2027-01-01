@@ -561,7 +561,7 @@ def show_chime_tables(rng=None):
 
     The converged weights are ad.weights() from an estimator fed a constant record V = 1 and
     m = T V, run until every Omega has settled (then Omega = (T V)^(-1/2)). The exact ones are
-    fill_host_weights()'s, 1/sqrt(variance), with the variance from
+    compute_detrender_free_weights()'s, 1/sqrt(variance), with the variance from
     compute_detrender_free_varcoarse() at unit variance in every channel: the largest variance
     in each weight cell. Prints the distribution of their ratio per tree. Takes a minute or so.
     """

@@ -137,8 +137,7 @@ CoalescedDdKernel2::CoalescedDdKernel2(const DedispersionKernelParams &dd_params
 
     // Derived parameters chosen by the kernel.
     this->pf_weight_layout = registry_value.pf_weight_layout;
-    this->expected_wt_shape = pf_weight_layout.get_shape(pf_params.beams_per_batch, pf_params.ndm_wt, pf_params.nt_wt);
-    this->expected_wt_strides = pf_weight_layout.get_strides(pf_params.beams_per_batch, pf_params.ndm_wt, pf_params.nt_wt);
+    this->wt_reordered_nelts = pf_weight_layout.get_nelts_reordered(pf_params.beams_per_batch, pf_params.ndm_wt, pf_params.nt_wt);
     this->Dcore = registry_value.Dcore;
     validate_dcore(Dcore, pf_params.time_downsampling);   // compiled-in; every argmax token records it
 
@@ -164,7 +163,7 @@ CoalescedDdKernel2::CoalescedDdKernel2(const DedispersionKernelParams &dd_params
     resource_tracker.add_kernel("cdd2", bw_in + bw_coarse_snr + bw_argmax_token);
     resource_tracker.add_gmem_bw("cdd2_quads", B * quads_nbytes);
     resource_tracker.add_gmem_bw("cdd2_pstate", 2 * B * pstate_nbytes_per_beam);
-    resource_tracker.add_gmem_bw("cdd2_weights", expected_wt_shape[0] * expected_wt_strides[0] * S);
+    resource_tracker.add_gmem_bw("cdd2_weights", wt_reordered_nelts * S);
  
     resource_tracker.add_gmem_footprint("persistent_state", dd_params.total_beams * pstate_nbytes_per_beam, true);
     resource_tracker.add_gmem_footprint("quadruples", quads_nbytes, true);
@@ -210,7 +209,7 @@ void CoalescedDdKernel2::launch(
     ksgpu::Array<void> &coarse_snr,     // shape (beams_per_batch, ndm_out, nt_out)
     ksgpu::Array<uint> &argmax_token,   // shape (beams_per_batch, ndm_out, nt_out)
     const ksgpu::Array<void> &in,       // shape (mega_ringbuf->gpu_global_nseg * nt_per_segment * nspec,)
-    const ksgpu::Array<void> &wt,       // from GpuPfWeightLayout::to_gpu()
+    const ksgpu::Array<void> &wt_reordered,   // from GpuPfWeightLayout::launch_reordering_kernel()
     long ichunk,                        // time-chunk index 0, 1, ...
     long ibatch,                        // 0 <= ibatch < nbatches
     cudaStream_t stream)                // NULL stream is allowed, but is not the default);
@@ -219,44 +218,12 @@ void CoalescedDdKernel2::launch(
     xassert((ibatch >= 0) && (ibatch < nbatches));
     xassert(ichunk >= 0);
 
-    xassert(coarse_snr.dtype == dtype);
-    xassert(in.dtype == dtype);
-    xassert(wt.dtype == dtype);
-
-    // Validate 'in' array: shape (mega_ringbuf->gpu_global_nseg * nt_per_segment * nspec,)
+    const char *where = "CoalescedDdKernel2::launch()";
     long global_nseg = dd_params.mega_ringbuf->gpu_global_nseg;
-    xassert_shape_eq(in, ({ global_nseg * dd_params.nt_per_segment * dd_params.nspec }));
-
-    // Validate 'coarse_snr' and 'argmax_token' arrays: shape (beams_per_batch, ndm_out, nt_out)
-    xassert_shape_eq(coarse_snr, ({ pf_params.beams_per_batch, pf_params.ndm_out, pf_params.nt_out }));
-    xassert_shape_eq(argmax_token, ({ pf_params.beams_per_batch, pf_params.ndm_out, pf_params.nt_out }));
-
-    // Validate 'wt' array. These checks will pass if 'wt' is the output of GpuPfWeightLayout::to_gpu().
-
-    if (!wt.shape_equals(expected_wt_shape)) {
-        stringstream ss;
-        ss << "CoalescedDdKernel2::launch(): wt.shape=" << wt.shape_str()
-           << ", expected_wt_shape=" << ksgpu::tuple_str(expected_wt_shape);
-        throw runtime_error(ss.str());
-    }
-
-    if (!wt.strides_equal(expected_wt_strides)) {
-        stringstream ss;
-        ss << "CoalescedDdKernel2::launch(): wt.strides=" << wt.stride_str()
-           << ", expected_wt_strides=" << ksgpu::tuple_str(expected_wt_strides);
-        throw runtime_error(ss.str());
-    }
-
-
-    xassert(coarse_snr.is_fully_contiguous());
-    xassert(argmax_token.is_fully_contiguous());
-    xassert(in.is_fully_contiguous());
-    // Weights array is not fully contiguous -- see above.
-
-    xassert(coarse_snr.on_gpu());
-    xassert(argmax_token.on_gpu());
-    xassert(in.on_gpu());
-    xassert(wt.on_gpu());
+    check_gpu_array(in, dtype, {global_nseg * dd_params.nt_per_segment * dd_params.nspec}, "in", where);
+    check_gpu_array(coarse_snr, dtype, {pf_params.beams_per_batch, pf_params.ndm_out, pf_params.nt_out}, "coarse_snr", where);
+    check_gpu_array(argmax_token, {pf_params.beams_per_batch, pf_params.ndm_out, pf_params.nt_out}, "argmax_token", where);
+    check_gpu_array(wt_reordered, dtype, {wt_reordered_nelts}, "wt_reordered", where);
 
     // The global persistent_state array has shape { total_beams, pow2(params.amb_rank), ninner }.
     // We want to select a "slice"" of beams corresponding to the current batch.
@@ -275,7 +242,8 @@ void CoalescedDdKernel2::launch(
 
     registry_value.cuda_kernel<<< grid_dims, block_dims, registry_value.shmem_nbytes, stream >>>
         (in.data, gpu_ringbuf_quadruples.data, rb_frame0,     // void *grb_base_, uint *grb_quads_, long grb_frame0,
-         coarse_snr.data, argmax_token.data, wt.data,         // void *coarse_snr_, uint *argmax_token, const void *wt_,
+         coarse_snr.data, argmax_token.data,                  // void *coarse_snr_, uint *argmax_token,
+         wt_reordered.data,                                   // const void *wt_reordered_,
          pstate.data, dd_params.ntime,                        // void *pstate_, int ntime,
          nt_cumul, dd_params.input_is_downsampled_tree,       // ulong nt_cumul, bool input_is_downsampled_tree,
          ndm_out_per_wt, nt_in_per_wt);                       // uint ndm_out_per_wt, uint nt_in_per_wt
@@ -466,13 +434,15 @@ void CoalescedDdKernel2::test_random()
     for (long ichunk = 0; ichunk < nchunks; ichunk++) {
         for (long ibatch = 0; ibatch < num_batches; ibatch++) {                
             ref_dd_kernel.apply(in_cpu, dd_cpu, sb_cpu, ichunk, ibatch);
-            pf_params.fill_host_weights(wt_cpu, Array<double>(), /*randomize=*/true);
+            pf_params.fill_random_weights(wt_cpu, Array<double>());
 
             ref_pf_kernel.apply(coarse_snr_cpu, argmax_token_cpu, sb_cpu, wt_cpu, ibatch);
 
             // CPU kernel done! Now run the GPU kernel.
-            Array<void> wt_gpu = wl.to_gpu(wt_cpu);
-            cdd2_kernel.launch(coarse_snr_gpu, argmax_token_gpu, in_gpu, wt_gpu, ichunk, ibatch, NULL);
+            Array<float> wt_gpu = wt_cpu.to_gpu();
+            Array<void> wt_reordered(dtype, {cdd2_kernel.wt_reordered_nelts}, af_gpu);
+            wl.launch_reordering_kernel(wt_reordered, wt_gpu, nullptr);
+            cdd2_kernel.launch(coarse_snr_gpu, argmax_token_gpu, in_gpu, wt_reordered, ichunk, ibatch, NULL);
 
             // The coarse SNR arrays can be compared straightforwardly.
             assert_arrays_equal(coarse_snr_cpu, coarse_snr_gpu, "coarse_snr_cpu", "coarse_snr_gpu", {"b","d","tout"});
@@ -531,13 +501,6 @@ void CoalescedDdKernel2::time_one(const vector<long> &subband_counts, const stri
         long nt_out = pf_params.nt_out;
         long rb_nelts = plan->mega_ringbuf->gpu_global_nseg * plan->nelts_per_segment;
 
-        vector<long> wt_shape = cdd2_kernel->pf_weight_layout.get_shape(B, pf_params.ndm_wt, pf_params.nt_wt);
-        vector<long> wt_strides = cdd2_kernel->pf_weight_layout.get_strides(B, pf_params.ndm_wt, pf_params.nt_wt);
-
-        // Prepend number of streams to 'wt_shape' and 'wt_stride'.
-        wt_shape.insert(wt_shape.begin(), S);
-        wt_strides.insert(wt_strides.begin(), wt_shape[1] * wt_strides[0]);
-
         // All streams share ONE input ringbuf. It is read-only in the kernel, and in
         // production there is a single MegaRingbuf shared by all streams -- so the
         // per-stream copies this used to allocate were both unnecessary and unrealistic.
@@ -545,7 +508,7 @@ void CoalescedDdKernel2::time_one(const vector<long> &subband_counts, const stri
         // copy, see make_mini_chord().) The other arrays below ARE per-stream, since
         // concurrent launches write to them.
         Array<void> in_gpu(dtype, {rb_nelts}, af_gpu | af_zero);
-        Array<void> wt_gpu(dtype, wt_shape, wt_strides, af_gpu | af_zero);
+        Array<void> wt_reordered(dtype, {S,cdd2_kernel->wt_reordered_nelts}, af_gpu | af_zero);
         Array<void> coarse_snr_gpu(dtype, {S,B,ndm_out,nt_out}, af_gpu | af_zero);
         Array<uint> argmax_token_gpu({S,B,ndm_out,nt_out}, af_gpu | af_zero);
 
@@ -555,7 +518,7 @@ void CoalescedDdKernel2::time_one(const vector<long> &subband_counts, const stri
         while (kt.next()) {
             Array<void> coarse_snr_gpu_slice = coarse_snr_gpu.slice(0, kt.istream);
             Array<uint> argmax_token_gpu_slice = argmax_token_gpu.slice(0, kt.istream);
-            Array<void> wt_gpu_slice = wt_gpu.slice(0, kt.istream);
+            Array<void> wt_reordered_slice = wt_reordered.slice(0, kt.istream);
             long ichunk = kt.curr_iteration / nbatches;
             long ibatch = kt.curr_iteration % nbatches;
 
@@ -563,7 +526,7 @@ void CoalescedDdKernel2::time_one(const vector<long> &subband_counts, const stri
                 coarse_snr_gpu_slice,
                 argmax_token_gpu_slice,
                 in_gpu,
-                wt_gpu_slice,
+                wt_reordered_slice,
                 ichunk,
                 ibatch,
                 kt.stream);

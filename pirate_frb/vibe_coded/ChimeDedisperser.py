@@ -1,7 +1,6 @@
 """ChimeDedisperser: a transform that dedisperses CHIME data, by means of pirate's GpuDedisperser.
 
-Also strided_pf_weights() and expand_pf_weights(), which put peak-finding weights into the GPU layout of the
-dedispersion kernels, and normalized_mean_square(), which checks the weights. The test is test_chime_dedisperser.py.
+Also normalized_mean_square(), which checks the peak-finding weights. The test is test_chime_dedisperser.py.
 """
 
 import numpy as np
@@ -10,84 +9,6 @@ from ..GpuDedisperser import GpuDedisperser
 from ..core import BumpAllocator
 from .PythonTransform import PythonTransform
 from .utils import register_transform
-
-
-def strided_pf_weights(layout, mem, nbeams, ndm_wt, nt_wt):
-    """An array in the GPU layout that the peak finder reads its weights from.
-
-    It is a view of a block of memory.
-
-    Parameters
-    ----------
-    layout : GpuPfWeightLayout
-        An element of ``GpuDedisperser.pf_weight_layouts``.
-    mem : cupy.ndarray
-        One-dimensional and contiguous, of the layout's dtype, with ``nbeams *
-        layout.get_strides(nbeams, ndm_wt, nt_wt)[0]`` elements.
-    nbeams, ndm_wt, nt_wt : int
-        The first three axes of the weights.
-
-    Returns
-    -------
-    cupy.ndarray
-        Shape ``layout.get_shape(nbeams, ndm_wt, nt_wt)``. The strides are ``layout.get_strides()``,
-        which are padded, so the array is not contiguous.
-
-    """
-
-    import cupy as cp
-
-    dtype = np.dtype(layout.dtype)
-    shape = tuple(layout.get_shape(nbeams, ndm_wt, nt_wt))      # raises unless Tinner divides nt_wt
-    strides = tuple(int(s) for s in layout.get_strides(nbeams, ndm_wt, nt_wt))      # in elements
-    if (mem.dtype != dtype) or (mem.shape != (nbeams * strides[0],)):
-        raise ValueError(f'strided_pf_weights: expected a {dtype} array of shape ({nbeams * strides[0]},),'
-                         f' got {mem.dtype} {mem.shape}')
-    return cp.ndarray(shape, dtype=dtype, memptr=mem.data, strides=tuple(s * dtype.itemsize for s in strides))
-
-
-def expand_pf_weights(layout, wt, out):
-    """Expand logical peak-finding weights into the GPU layout that the peak finder reads.
-
-    This is what ``GpuPfWeightLayout.to_gpu()`` does, but done by cupy on the current stream,
-    with no host loop and no synchronization: the copy is queued behind whatever the stream is
-    already doing.
-
-    Parameters
-    ----------
-    layout : GpuPfWeightLayout
-        An element of ``GpuDedisperser.pf_weight_layouts``.
-    wt : cupy.ndarray
-        float32, logical shape ``(nbeams, ndm_wt, nt_wt, N, P)``, with ``(N, P)`` the
-        layout's.
-    out : cupy.ndarray
-        Where to write: an array made by :func:`strided_pf_weights`. Every element is
-        overwritten. Profiles past P-1, if the layout has any, repeat profile P-1, and float32 is
-        rounded to the layout's dtype, as in ``to_gpu()``.
-    """
-
-    import cupy as cp
-
-    if wt.dtype != np.float32:
-        raise ValueError(f'expand_pf_weights: expected float32 weights, got {wt.dtype}')
-    if (wt.ndim != 5) or (wt.shape[3:] != (layout.N, layout.P)):
-        raise ValueError(f'expand_pf_weights: expected weights of shape (nbeams, ndm_wt, nt_wt,'
-                         f' N={layout.N}, P={layout.P}), got {wt.shape}')
-
-    (B, D, T, N, P) = wt.shape
-    shape = tuple(layout.get_shape(B, D, T))        # raises unless Tinner divides nt_wt
-    (Touter, Pouter, Tinner, Pinner) = (shape[2], shape[3], shape[5], shape[6])
-    if (out.shape != shape) or (out.dtype != np.dtype(layout.dtype)):
-        raise ValueError(f'expand_pf_weights: expected out.shape={shape}, out.dtype={np.dtype(layout.dtype)},'
-                         f' got {out.shape}, {out.dtype}')
-
-    # out[b, d, to, po, n, ti, pi] = wt[b, d, to*Tinner + ti, n, min(po*Pinner + pi, P-1)].
-    # The profile axis is padded first, then both axes are split and moved into place. The
-    # assignment converts to the layout's dtype.
-    pidx = cp.minimum(cp.arange(Pouter * Pinner), P-1)
-    w = wt[..., pidx]                                           # (B, D, T, N, Pouter*Pinner)
-    w = w.reshape(B, D, Touter, Tinner, N, Pouter, Pinner)
-    out[...] = w.transpose(0, 1, 2, 5, 4, 3, 6)                 # (B, D, Touter, Pouter, N, Tinner, Pinner)
 
 
 def normalized_mean_square(variance, weights):
@@ -220,21 +141,16 @@ class ChimeDedisperser(PythonTransform):
 
         self.trees = self.dedispersion_plan.trees     # builds a new list on each access
         self.ntrees = len(self.trees)
-        self.wt_shapes = [(self.nbeams, int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in self.trees]
+        self.wt_shapes = [t.wt_shape(self.nbeams) for t in self.trees]
         self.dd = GpuDedisperser(self.dedispersion_plan, self.cuda_device_id, unweighted_dd_variance=self.unweighted_dd_variance)
 
-        (self.pa_weights, self.pa_kernel_weights) = ([], [])
-        (self.pa_coarse_snr, self.pa_argmax_token, self.pa_unweighted_dd_variance) = ([], [], [])
+        (self.pa_weights, self.pa_coarse_snr, self.pa_argmax_token, self.pa_unweighted_dd_variance) = ([], [], [], [])
 
-        for (i, (tree, layout)) in enumerate(zip(self.trees, self.dd.pf_weight_layouts)):
+        for (i, tree) in enumerate(self.trees):
             (wt_shape, out_shape) = (self.wt_shapes[i][1:], (int(tree.ndm_out), int(tree.nt_out)))      # per beam
             self.pa_weights.append(self.attach_global(ctx, f'snrmap_weights_{i}', wt_shape, 'float32'))
             self.pa_coarse_snr.append(self.create_array(ctx, f'coarse_snr_{i}', out_shape, 'float32', is_global=True, persistent=False))
             self.pa_argmax_token.append(self.create_array(ctx, f'argmax_token_{i}', out_shape, 'uint32', is_global=True, persistent=False))
-
-            # The weights in the GPU layout, for strided_pf_weights(). The first stride is the number of elements for one beam.
-            nelts = int(layout.get_strides(*self.wt_shapes[i][:3])[0])
-            self.pa_kernel_weights.append(self.create_array(ctx, f'kernel_weights_{i}', (nelts,), 'float32', is_global=False, persistent=False))
 
             if self.unweighted_dd_variance:
                 # Persistent, since BonsaiSnrmapWeights, an earlier transform, reads it in the next chunk.
@@ -254,11 +170,6 @@ class ChimeDedisperser(PythonTransform):
         return cls(params, unweighted_dd_variance=d['unweighted_dd_variance'])
 
     def launch_checked(self, intensity, rfi_mask, ctx):
-        weights = []
-        for (i, layout) in enumerate(self.dd.pf_weight_layouts):
-            weights.append(strided_pf_weights(layout, ctx[self.pa_kernel_weights[i]].reshape(-1), *self.wt_shapes[i][:3]))
-            expand_pf_weights(layout, ctx[self.pa_weights[i]], out=weights[i])
-
         arrays = lambda pas: [ctx[pa] for pa in pas]
-        self.dd.launch(intensity[:, :, :self.nt_unpadded], weights, arrays(self.pa_coarse_snr), arrays(self.pa_argmax_token),
+        self.dd.launch(intensity[:, :, :self.nt_unpadded], arrays(self.pa_weights), arrays(self.pa_coarse_snr), arrays(self.pa_argmax_token),
                        ctx.ichunk, ctx.ibatch, unweighted_dd_variance=arrays(self.pa_unweighted_dd_variance))     # an empty list if it isn't wanted

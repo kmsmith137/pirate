@@ -4,7 +4,7 @@
 // A DELIBERATELY THIN SURFACE. Only what pirate_frb/fast_varmap/test_fast_varmap.py and
 // pirate_frb/__main__.py actually call is bound: SparseTile::predict_dbits (a static, so the
 // class is bound as its holder and nothing else), the SparseTileTriple gridding+iterate
-// sweep, all of PfVarianceConvolver, and the two compute_detrender_free_* functions. The
+// sweep, all of PfVarianceConvolver, and the three compute_detrender_free_* functions. The
 // SparseTile constructor / accessors / unpack() and SparseTileTriple::get_singleton() were
 // bound for tests that no longer exist, and are not bound any more -- add them back if a
 // python caller needs them, rather than keeping unreachable bindings alive.
@@ -108,6 +108,22 @@ void register_varmap_bindings(pybind11::module &m)
               return compute_detrender_free_varcoarse(plan, freq_variances);
           }, py::arg("plan"), py::arg("freq_variances"),
              py::call_guard<py::gil_scoped_release>());
+
+    m.def("compute_detrender_free_weights",
+          [](const DedispersionPlan &plan, const Array<double> &freq_variances) {
+              xassert(freq_variances.on_host());
+              xassert(freq_variances.is_fully_contiguous());
+              return compute_detrender_free_weights(plan, freq_variances);
+          }, py::arg("plan"), py::arg("freq_variances"),
+             py::call_guard<py::gil_scoped_release>(),
+             "Peak-finding weights for which the dedisperser's output is an SNR, if the input is noise\n"
+             "with the given variance in each frequency channel, and there is no detrender::\n\n"
+             "    weight = 1 / sqrt(variance)    where variance = compute_detrender_free_varcoarse()\n\n"
+             "Returns a list of float32 numpy arrays, with shapes ``plan.trees[i].wt_shape(plan.beams_per_batch)``.\n"
+             "The weights are the same for all beams and times. To use them in GpuDedisperser.launch(), copy\n"
+             "them to the GPU.\n\n"
+             "FOOTGUN: 'freq_variances' (length nfreq, float64) is ordered from lowest to highest frequency,\n"
+             "even if the plan has input_freq_descending=True.");
 }
 
 }  // namespace pirate

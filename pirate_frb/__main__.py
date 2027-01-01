@@ -1437,7 +1437,7 @@ def show_dedisperser(args):
     if args.time:
         atomic_print(f'# DedispersionPlan construction took {plan_dt:.3f} seconds\n\n')
         # Also time the C++ compute_detrender_free_varcoarse(). This is what the real-time
-        # server pays on every weight update: GpuDedisperser::fill_analytic_weights() calls
+        # server pays on every weight update: compute_detrender_free_weights() calls
         # it, so the number below is the one that matters operationally. (Uses unit input
         # variances -- the running time does not depend on the values.)
         import numpy as np

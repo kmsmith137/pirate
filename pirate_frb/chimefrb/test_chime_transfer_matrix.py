@@ -505,7 +505,7 @@ def _check_bad_arguments(config, ctm):
         raise AssertionError(f'expected a ValueError from {args}, {kwds}')
 
     tree = _minimal_trees(config)[0]
-    x = np.zeros((1, int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N), int(tree.nprofiles)))
+    x = np.zeros(tree.wt_shape(1))
     ndm = ctm.ndm[0]
 
     expect_raise(ChimeTransferMatrix, config, nfreq_bins=0)
