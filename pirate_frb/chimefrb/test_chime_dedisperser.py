@@ -236,7 +236,7 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
     for (itree, tree) in enumerate(trees):
         (Dpf, M, nt_ds) = sb_shapes[itree]
         P = int(tree.nprofiles)
-        ref_pfsq.append(ReferencePfSquare(int(tree.primary_tree.max_width), 1, 1, Dpf * M, nt_ds))
+        ref_pfsq.append(ReferencePfSquare(int(tree.primary_tree.max_width), 1, 1, Dpf * M, nt_ds, nt_out=1))
         acc_ref.append(np.zeros((1, Dpf * M, P)))
 
     # Weight changes happen at a rate drawn per run.
@@ -295,7 +295,7 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             ref_coarse_snr = np.asarray(rdd.coarse_snr[itree])
             ref_sb = np.ascontiguousarray(rdd.out_sb[itree])
             wt_ref = np.asarray(rdd.wt_arrays[itree])
-            ref_pfsq[itree].apply(acc_ref[itree], ref_sb.reshape(1, Dpf * M, nt_ds), 0,
+            ref_pfsq[itree].apply(acc_ref[itree].reshape(1, Dpf * M, 1, -1), ref_sb.reshape(1, Dpf * M, nt_ds), 0,
                                   accumulate=False)
 
             # coarse_snr: the tolerance of GpuDedisperser::test_one(), whose reasons are stated at

@@ -640,6 +640,9 @@ extern std::ostream &operator<<(std::ostream &os, const PfOutputMicrokernel::Reg
 // The "PfSquare" kernels (ReferencePfSquare, GpuPfSquare): convolve with the peak-finding
 // kernels h_p and accumulate sum_t (h_p * y)^2.
 //
+// The sum can be split in time: a chunk of 'nt_in' samples is divided into 'nt_out' equal parts,
+// and there is one output for each part. With nt_out=1, it is the sum over the whole chunk.
+//
 // These are for variance calculations
 // (see notes/tex_sections/variance_map_brute_force.tex), not for the real-time search. Two differences from the
 // peak-finders above are essential rather than incidental:
@@ -666,11 +669,11 @@ extern std::ostream &operator<<(std::ostream &os, const PfOutputMicrokernel::Reg
 // span several chunks, if the chunks are short.)
 //
 // The 'acc' array is float64. With accumulate=true (the default) each call ADDS this chunk's
-// sum of squares to it (+=), and the caller zeroes it to start a new accumulation; with
-// accumulate=false each call OVERWRITES it with this chunk's sum. Float64 matters: a sweep
+// sums of squares to it (+=), and the caller zeroes it to start a new accumulation; with
+// accumulate=false each call OVERWRITES it with this chunk's sums. Float64 matters: a sweep
 // accumulates ~10^5 terms per element, which float32 could not hold. The GPU kernel does not
-// pay for it, since the float64 add happens once per row per chunk (see the accumulation
-// comment in the .cu).
+// pay for it, since the float64 add happens once per output element, not once per sample (see
+// the accumulation comment in the .cu).
 
 
 // The CPU reference implementation, with the same conventions as GpuPfSquare below: same
@@ -679,7 +682,7 @@ extern std::ostream &operator<<(std::ostream &os, const PfOutputMicrokernel::Reg
 //
 //   - Persistent state is allocated in the constructor, so there is no allocate().
 //
-//   - There is NO "nt_in is a multiple of 32" requirement. That is a GPU blocking
+//   - There is NO "nt_in/nt_out is a multiple of 32" requirement. That is a GPU blocking
 //     constraint, not a property of the quantity being computed, and leaving it out keeps
 //     test_vs_peak_finder() free to choose its shapes. The two classes remain comparable
 //     wherever the GPU kernel will run at all, which is the only place they are compared.
@@ -693,19 +696,20 @@ extern std::ostream &operator<<(std::ostream &os, const PfOutputMicrokernel::Reg
 struct ReferencePfSquare
 {
     // 'ndm' is the number of independent time series per beam: any positive value, and not a
-    // DM axis -- it need not be a power of two.
+    // DM axis -- it need not be a power of two. 'nt_out' is the number of equal parts that each
+    // chunk is divided into (any divisor of nt_in).
     ReferencePfSquare(long max_kernel_width, long total_beams, long beams_per_batch,
-                      long ndm, long nt_in);
+                      long ndm, long nt_in, long nt_out);
 
-    // acc += sum_t (h_p * in)[t]^2, summed over this chunk's time samples. With
-    // accumulate=false, acc = (the same sum) instead.
+    // acc += sum_t (h_p * in)[t]^2, with one sum for each of the 'nt_out' parts of the chunk. With
+    // accumulate=false, acc = (the same sums) instead.
     //
     // Reminder: a "chunk" is a range of time indices, and a "batch" is a range of beam
     // indices. Since 'persistent_state' carries the inter-chunk history, calls must be
     // ordered ibatch = 0, 1, ..., nbatches-1, 0, 1, ... (checked, and the same convention as
     // GpuPfSquare::launch() and ReferencePeakFindingKernel::apply()).
 
-    void apply(ksgpu::Array<double> &acc,       // shape (beams_per_batch, ndm, nprofiles)
+    void apply(ksgpu::Array<double> &acc,       // shape (beams_per_batch, ndm, nt_out, nprofiles)
                const ksgpu::Array<float> &in,   // shape (beams_per_batch, ndm, nt_in)
                long ibatch,                     // 0 <= ibatch < nbatches
                bool accumulate = true);         // false: overwrite 'acc' instead of adding
@@ -723,6 +727,7 @@ struct ReferencePfSquare
     long beams_per_batch = 0;
     long ndm = 0;
     long nt_in = 0;
+    long nt_out = 0;
 
     long nprofiles = 0;   // = (3 * log2(max_kernel_width) + 1)
     long nbatches = 0;    // = (total_beams / beams_per_batch)
@@ -747,9 +752,11 @@ struct ReferencePfSquare
 struct GpuPfSquare
 {
     // 'ndm' is the number of independent time series per beam (any positive value; it need
-    // not be a power of two). 'nt_in' must be a multiple of 32, and may be less than 'tpad'.
+    // not be a power of two). 'nt_out' is the number of equal parts that each chunk is divided
+    // into. The length (nt_in/nt_out) of a part must be a multiple of 32. 'nt_in' may be less
+    // than 'tpad'.
     GpuPfSquare(long max_kernel_width, long total_beams, long beams_per_batch,
-                long ndm, long nt_in);
+                long ndm, long nt_in, long nt_out);
 
     // Note: allocate() initializes or zeroes all arrays (i.e. no array is left uninitialized).
     void allocate(BumpAllocator &allocator);
@@ -761,7 +768,7 @@ struct GpuPfSquare
     // ordered ibatch = 0, 1, ..., nbatches-1, 0, 1, ... (checked, and the same convention
     // as ReferencePeakFindingKernel::apply()).
 
-    void launch(ksgpu::Array<double> &acc,   // shape (beams_per_batch, ndm, nprofiles)
+    void launch(ksgpu::Array<double> &acc,   // shape (beams_per_batch, ndm, nt_out, nprofiles), fully contiguous
                 const ksgpu::Array<float> &in,  // shape (beams_per_batch, ndm, nt_in)
                 long ibatch,                 // 0 <= ibatch < nbatches
                 cudaStream_t stream,         // NULL stream is allowed, but is not the default
@@ -779,6 +786,7 @@ struct GpuPfSquare
     long beams_per_batch = 0;
     long ndm = 0;
     long nt_in = 0;
+    long nt_out = 0;
 
     long nprofiles = 0;   // = (3 * log2(max_kernel_width) + 1)
     long nbatches = 0;    // = (total_beams / beams_per_batch)

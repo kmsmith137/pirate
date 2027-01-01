@@ -284,7 +284,7 @@ class _CpuChain:
         # does with sb_out.
         self.pf_squares = [
             ReferencePfSquare(int(g.plan.trees[i].primary_tree.max_width), 1, 1,
-                              g.tree_D[i] * g.tree_M[i], g.tree_nt_ds[i])
+                              g.tree_D[i] * g.tree_M[i], g.tree_nt_ds[i], nt_out=1)
             for i in range(g.ntrees)]
 
     @property
@@ -307,7 +307,7 @@ class _CpuChain:
 
         for itree in range(g.ntrees):
             D, M, P = g.tree_D[itree], g.tree_M[itree], g.tree_P[itree]
-            acc = np.zeros((1, D*M, P))
+            acc = np.zeros((1, D*M, 1, P))
             sb = np.asarray(self.rdd.out_sb[itree])
             self.pf_squares[itree].apply(acc, sb.reshape(1, D*M, g.tree_nt_ds[itree]), 0)
             out.append(acc[0].reshape(D, M, P))
@@ -486,7 +486,7 @@ class _GpuPipeline:
             self.pf_kernels.append(GpuPfSquare(int(plan.trees[itree].primary_tree.max_width),
                                                geom.nbeams, geom.nbeams,
                                                geom.tree_D[itree] * geom.tree_M[itree],
-                                               geom.tree_nt_ds[itree]))
+                                               geom.tree_nt_ds[itree], nt_out=1))
 
         self.is_allocated = False
 
@@ -578,10 +578,10 @@ class _GpuPipeline:
 
         for itree in range(g.ntrees):
             self.sb_kernels[itree].launch(self.sb_out[itree], self.ringbuf, ichunk, 0, sptr)
+            nrows = g.tree_D[itree] * g.tree_M[itree]
             self.pf_kernels[itree].launch(
-                self.acc[itree],
-                self.sb_out[itree].reshape(B, g.tree_D[itree]*g.tree_M[itree],
-                                           g.tree_nt_ds[itree]),
+                self.acc[itree].reshape(B, nrows, 1, g.tree_P[itree]),       # nt_out=1
+                self.sb_out[itree].reshape(B, nrows, g.tree_nt_ds[itree]),
                 0, sptr)
 
 

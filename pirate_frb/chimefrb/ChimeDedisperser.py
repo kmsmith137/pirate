@@ -388,10 +388,10 @@ class ChimeDedisperser(PythonTransform):
             # its (Dpf, M) pair flattened into one row axis.
             if self.output_variance:
                 self.pfsq_kernels.append(GpuPfSquare(int(tree.primary_tree.max_width), 1, 1,
-                                                     Dpf * M, nt_ds))
+                                                     Dpf * M, nt_ds, nt_out=1))
             if self.normalized_mean_square:
                 self.piece_kernels.append(GpuPfSquare(int(tree.primary_tree.max_width), 1, 1, Dpf * M,
-                                                      PIECE_NT >> int(tree.primary_tree_index)))
+                                                      PIECE_NT >> int(tree.primary_tree_index), nt_out=1))
             self.sb_kernels.append(sb)
             self.pf_kernels.append(pf)
             self.wt_shapes.append((1, int(pfp.ndm_wt), int(pfp.nt_wt), int(fs.N),
@@ -525,7 +525,7 @@ class ChimeDedisperser(PythonTransform):
             if self.output_variance:
                 # The kernel writes the sum of squares over the chunk.
                 var = ctx[self.pa_output_variance[i]]
-                self.pfsq_kernels[i].launch(var, sb_out.reshape(1, Dpf*M, nt_ds), 0, sptr, accumulate=False)
+                self.pfsq_kernels[i].launch(var.reshape(1, Dpf*M, 1, -1), sb_out.reshape(1, Dpf*M, nt_ds), 0, sptr, accumulate=False)
                 cp.divide(var, nt_ds, out=var)
             if self.normalized_mean_square:
                 self._launch_normalized_mean_square(i, sb_out, ctx, sptr)
@@ -546,7 +546,7 @@ class ChimeDedisperser(PythonTransform):
         x = sb_out.reshape(1, Dpf*M, nt_ds)
         sums = ctx[self.pa_piece_sums][:(npieces * Dpf*M * P)].reshape(npieces, Dpf*M, P)
         for k in range(npieces):
-            self.piece_kernels[i].launch(sums[k:k+1], x[:, :, k*nt:(k+1)*nt], 0, sptr, accumulate=False)
+            self.piece_kernels[i].launch(sums[k].reshape(1, Dpf*M, 1, P), x[:, :, k*nt:(k+1)*nt], 0, sptr, accumulate=False)
         var = _average_rows(self.trees[i], sums) / nt                       # (npieces, ndm_wt, N, P), float64
 
         # The weights in each piece, shape (ndm_wt, npieces, N, P).

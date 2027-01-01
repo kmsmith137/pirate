@@ -220,7 +220,7 @@ class _CpuRunner:
             # the row count.
             self.pf_squares.append(
                 ReferencePfSquare(int(geom.plan.trees[itree].primary_tree.max_width), 1, 1,
-                                  D * M, geom.tree_nt_ds[itree]))
+                                  D * M, geom.tree_nt_ds[itree], nt_out=1))
             self.acc.append(np.zeros((1, D * M, P)))
 
         # Peak-finding weights are irrelevant here (out_sb is upstream of them), but setting
@@ -240,7 +240,9 @@ class _CpuRunner:
             sb = np.asarray(self.rdd.out_sb[itree])        # (1, Dpf, M, nt_ds)
             nt_ds = sb.shape[3]
             self.acc[itree][...] = 0.0
-            self.pf_squares[itree].apply(self.acc[itree], sb.reshape(1, -1, nt_ds), 0)
+            (_, nrows, P) = self.acc[itree].shape
+            self.pf_squares[itree].apply(self.acc[itree].reshape(1, nrows, 1, P),       # nt_out=1
+                                         sb.reshape(1, nrows, nt_ds), 0)
             out.append(self.acc[itree].reshape(-1) / nt_ds)
         return out
 

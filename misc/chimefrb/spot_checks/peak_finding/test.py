@@ -202,10 +202,10 @@ def check_quadratic_form(t, rng, applied):
     # Pirate's streaming path: the float32 convolver that GpuPfSquare mirrors. One chunk,
     # zero history, so the zero pad is genuinely zero on both sides.
     ker = ReferencePfSquare(max_kernel_width=MAX_KERNEL_WIDTH, total_beams=1,
-                            beams_per_batch=1, ndm=1, nt_in=len(z))
-    acc = np.zeros((1, 1, P), dtype=np.float64)
+                            beams_per_batch=1, ndm=1, nt_in=len(z), nt_out=1)
+    acc = np.zeros((1, 1, 1, P), dtype=np.float64)
     ker.apply(acc, z.reshape(1, 1, len(z)), 0)
-    new_streaming = acc[0, 0]
+    new_streaming = acc[0, 0, 0]
 
     t.note("sum_i (h_p * x)[i]^2: bonsai %s" % np.array2string(old, precision=6))
 

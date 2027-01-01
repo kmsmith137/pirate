@@ -113,7 +113,7 @@ def _check_config(tag):
 
         sq = _construct(tag, f'GpuPfSquare, {what}', GpuPfSquare,
                         tree.primary_tree.max_width, plan.beams_per_gpu, B,
-                        sb.Dpf * M, tree.nt_ds)
+                        sb.Dpf * M, tree.nt_ds, 1)          # nt_out=1
 
         kernels += [sb, pf, sq]
 

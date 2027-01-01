@@ -1447,12 +1447,13 @@ void PfOutputMicrokernel::test_random()
 
 
 ReferencePfSquare::ReferencePfSquare(long max_kernel_width_, long total_beams_, long beams_per_batch_,
-                                     long ndm_, long nt_in_) :
+                                     long ndm_, long nt_in_, long nt_out_) :
     max_kernel_width(max_kernel_width_),
     total_beams(total_beams_),
     beams_per_batch(beams_per_batch_),
     ndm(ndm_),
-    nt_in(nt_in_)
+    nt_in(nt_in_),
+    nt_out(nt_out_)
 {
     xassert(max_kernel_width > 0);
     xassert(is_power_of_two(max_kernel_width));
@@ -1462,8 +1463,10 @@ ReferencePfSquare::ReferencePfSquare(long max_kernel_width_, long total_beams_, 
     xassert_divisible(total_beams, beams_per_batch);
     xassert(ndm > 0);
     xassert(nt_in > 0);
+    xassert(nt_out > 0);
+    xassert_divisible(nt_in, nt_out);
 
-    // Note: unlike GpuPfSquare, there is no constraint relating nt_in to 32.
+    // Note: unlike GpuPfSquare, there is no constraint relating nt_in or nt_out to 32.
     // See the class comment in PeakFindingKernel.hpp.
 
     this->nprofiles = 3 * integer_log2(max_kernel_width) + 1;
@@ -1484,7 +1487,7 @@ void ReferencePfSquare::apply(Array<double> &acc, const Array<float> &in, long i
     xassert((ibatch >= 0) && (ibatch < nbatches));
     xassert_eq(ibatch, expected_ibatch);
 
-    xassert_shape_eq(acc, ({ beams_per_batch, ndm, nprofiles }));
+    xassert_shape_eq(acc, ({ beams_per_batch, ndm, nt_out, nprofiles }));
     xassert_shape_eq(in, ({ beams_per_batch, ndm, nt_in }));
     xassert(acc.on_host());
     xassert(in.on_host());
@@ -1500,6 +1503,7 @@ void ReferencePfSquare::apply(Array<double> &acc, const Array<float> &in, long i
 
     const long L = num_levels;
     const long nt = tpad + nt_in;
+    const long nt_per_out = xdiv(nt_in, nt_out);
     const long b0 = ibatch * beams_per_batch;
     float *bcar0 = &boxcars.at({0,0});   // level 0 of the cascade, length nt
 
@@ -1550,32 +1554,36 @@ void ReferencePfSquare::apply(Array<double> &acc, const Array<float> &in, long i
             // (3*lam+3 < nprofiles) is false only in the degenerate case max_kernel_width==1,
             // where nprofiles==1 and p=0 is the only profile.
 
-            double *a = &acc.at({b,d,0});   // length nprofiles
+            for (long tout = 0; tout < nt_out; tout++) {
+                double *a = &acc.at({b,d,tout,0});   // length nprofiles
+                long t0 = tpad + tout * nt_per_out;
+                long t1 = t0 + nt_per_out;
 
-            if (!accumulate) {
-                for (long p = 0; p < nprofiles; p++)
-                    a[p] = 0.0;
-            }
+                if (!accumulate) {
+                    for (long p = 0; p < nprofiles; p++)
+                        a[p] = 0.0;
+                }
 
-            for (long lam = 0; lam < L; lam++) {
-                const float *bs = &boxcars.at({lam,0});
-                const float *bl = &boxcars.at({lam+1,0});
-                long S = pow2(lam);
+                for (long lam = 0; lam < L; lam++) {
+                    const float *bs = &boxcars.at({lam,0});
+                    const float *bl = &boxcars.at({lam+1,0});
+                    long S = pow2(lam);
 
-                for (long t = tpad; t < nt; t++) {
-                    if (lam == 0) {
-                        float y0 = bcar0[t];
-                        a[0] += double(y0) * y0;
-                    }
+                    for (long t = t0; t < t1; t++) {
+                        if (lam == 0) {
+                            float y0 = bcar0[t];
+                            a[0] += double(y0) * y0;
+                        }
 
-                    if (3*lam + 3 < nprofiles) {
-                        float y1 = bl[t];
-                        float y2 = xi3*bs[t] + (1.0f-xi3)*bs[t-S] + xi3*bl[t-S];
-                        float y3 = xi4*bl[t] + (1.0f-xi4)*bl[t-S] + xi4*bl[t-2*S];
+                        if (3*lam + 3 < nprofiles) {
+                            float y1 = bl[t];
+                            float y2 = xi3*bs[t] + (1.0f-xi3)*bs[t-S] + xi3*bl[t-S];
+                            float y3 = xi4*bl[t] + (1.0f-xi4)*bl[t-S] + xi4*bl[t-2*S];
 
-                        a[3*lam+1] += double(y1) * y1;
-                        a[3*lam+2] += double(y2) * y2;
-                        a[3*lam+3] += double(y3) * y3;
+                            a[3*lam+1] += double(y1) * y1;
+                            a[3*lam+2] += double(y2) * y2;
+                            a[3*lam+3] += double(y3) * y3;
+                        }
                     }
                 }
             }
@@ -1591,15 +1599,30 @@ void ReferencePfSquare::apply(Array<double> &acc, const Array<float> &in, long i
 }
 
 
+// Helper for the unit tests: a random divisor of n, all divisors with equal probability.
+static long random_divisor(long n)
+{
+    xassert(n > 0);
+
+    vector<long> divisors;
+    for (long d = 1; d <= n; d++)
+        if (n % d == 0)
+            divisors.push_back(d);
+
+    return divisors.at(rand_int(0, divisors.size()));
+}
+
+
 // Static member function: the cross-family test.
 //
 // With weights = 1, Dcore = 1 and Dout = 1, the peak-finder's eval_tokens() at the argmax
 // token (m, p, t=0) returns the LINEAR response y_{m,p}(tout) = (h_p * x_m)(tout), while a
 // PfSquare returns sum_t y_{m,p}(t)^2 over the same time grid. So the two agree iff
 //
-//   sum_tout eval_tokens(m,p)[b,d,tout]^2  ==  acc[b, d*M+m, p]
+//   sum_{tout in part i} eval_tokens(m,p)[b,d,tout]^2  ==  acc[b, d*M+m, i, p]
 //
-// for every (b,d,m,p). The identity is exact; the tolerance below is for float summation
+// for every (b,d,m,p), and every part i of the chunk (the PfSquare divides the chunk into
+// 'nt_out' equal parts). The identity is exact; the tolerance below is for float summation
 // order only.
 //
 // This is the ONLY test linking the peak-finding kernels to the squaring kernels. Together
@@ -1650,6 +1673,10 @@ void ReferencePfSquare::test_vs_peak_finder()
     // PeakFindingKernelParams::validate() requires nt_in to be a multiple of 32 (for float32).
     long nt_in = want_short_chunk ? 32L : (32 * rand_int(1, 5));
 
+    // Number of parts that the PfSquare divides the chunk into (its 'nt_out' argument): any
+    // divisor of nt_in.
+    long nparts = random_divisor(nt_in);
+
     // We take nt_wt = nt_in rather than 1, which lets nt_in be any multiple of 32 (the
     // reference requires the ratio nt_out/nt_wt to be a power of two).
 
@@ -1671,7 +1698,7 @@ void ReferencePfSquare::test_vs_peak_finder()
 
     // One PfSquare row per (coarse dm, multiplet) pair of the peak-finder's input array, in
     // the input's own (dpf, m) order.
-    ReferencePfSquare sq(Wmax, total_beams, beams_per_batch, Dpf*M, nt_in);
+    ReferencePfSquare sq(Wmax, total_beams, beams_per_batch, Dpf*M, nt_in, nparts);
 
     long P = pf.nprofiles;
     long N = fs.N;
@@ -1694,6 +1721,7 @@ void ReferencePfSquare::test_vs_peak_finder()
          << "    beams_per_batch = " << beams_per_batch << "\n"
          << "    total_beams = " << total_beams << "\n"
          << "    nt_in = " << nt_in << "\n"
+         << "    nparts = " << nparts << "\n"
          << "    nchunks = " << nchunks << endl;
 
     // Weights = 1, so the peak-finder's (w*y) is the raw linear response y.
@@ -1702,8 +1730,9 @@ void ReferencePfSquare::test_vs_peak_finder()
         wt.data[i] = 1.0f;
 
     // One accumulator per beam, so that batches don't overwrite each other.
-    Array<double> acc_sq({total_beams, Dpf*M, P}, af_uhost | af_zero);
-    Array<double> acc_pf({total_beams, Dpf*M, P}, af_uhost | af_zero);
+    Array<double> acc_sq({total_beams, Dpf*M, nparts, P}, af_uhost | af_zero);
+    Array<double> acc_pf({total_beams, Dpf*M, nparts, P}, af_uhost | af_zero);
+    long nt_per_part = xdiv(nt_in, nparts);
 
     Array<float> coarse_snr({beams_per_batch, D, nt_in}, af_uhost | af_zero);
     Array<uint> argmax_token({beams_per_batch, D, nt_in}, af_uhost | af_zero);
@@ -1736,14 +1765,13 @@ void ReferencePfSquare::test_vs_peak_finder()
 
                         for (long b = 0; b < beams_per_batch; b++) {
                             for (long d = 0; d < D; d++) {
-                                double s = 0.0;
-                                for (long tout = 0; tout < nt_in; tout++) {
-                                    float y = out_tok.at({b,d,tout});
-                                    s += double(y) * y;
-                                }
                                 // Peak-finder output DM 'd' and argmax token fields (m, mu) read
                                 // input DM row ((d << K) | mu), multiplet m.
-                                acc_pf.at({b0+b, ((d << K) | mu)*M + m, p}) += s;
+                                long row = ((d << K) | mu)*M + m;
+                                for (long tout = 0; tout < nt_in; tout++) {
+                                    float y = out_tok.at({b,d,tout});
+                                    acc_pf.at({b0+b, row, tout / nt_per_part, p}) += double(y) * y;
+                                }
                             }
                         }
                     }
@@ -1759,7 +1787,7 @@ void ReferencePfSquare::test_vs_peak_finder()
     // Tolerance: the two sides sum the same non-negative terms, but in different orders and
     // through different (algebraically equivalent) float32 expressions for y.
     double eps = 1.0e-5;
-    assert_arrays_equal(acc_pf, acc_sq, "acc_pf", "acc_sq", {"b","dm","p"}, eps, eps);
+    assert_arrays_equal(acc_pf, acc_sq, "acc_pf", "acc_sq", {"b","dm","part","p"}, eps, eps);
 }
 
 
@@ -1805,7 +1833,7 @@ static constexpr int pfsq_warps_per_block = 4;
 template<int W>
 __global__ void __launch_bounds__(32 * pfsq_warps_per_block, 1)
 gpu_pf_square_kernel(
-    double *acc,        // shape (nrows, P), accumulated into (or overwritten, if !accumulate)
+    double *acc,        // shape (nrows, nt_out, P), accumulated into (or overwritten, if !accumulate)
     const float *in,    // shape (nrows/ndm, ndm, nt_in), strides (in_bstride, in_dstride, 1)
     float *pstate,      // shape (nrows, tpad), already sliced to this batch
     long nrows,
@@ -1813,6 +1841,7 @@ gpu_pf_square_kernel(
     long in_bstride,
     long in_dstride,
     int nt_in,
+    int nt_out,         // nt_in/nt_out is a multiple of 32
     int tpad,
     bool accumulate)
 {
@@ -1832,20 +1861,14 @@ gpu_pf_square_kernel(
         return;
 
     // Apply per-warp offsets.
-    //   acc:     before shape (nrows,P) contiguous;      after: length P, contiguous
+    //   acc:     before shape (nrows, nt_out, P) contiguous;   after: shape (nt_out, P), contiguous
     //   in:      before shape (nrows/ndm, ndm, nt_in), strides (in_bstride, in_dstride, 1);
     //            after: length nt_in, contiguous
     //   pstate:  before shape (nrows,tpad) contiguous;   after: length tpad, contiguous
 
-    acc += row * P;
+    acc += row * nt_out * P;
     in += (row / ndm) * in_bstride + (row % ndm) * in_dstride;
     pstate += row * long(tpad);
-
-    float accum[P];
-
-    #pragma unroll
-    for (int p = 0; p < P; p++)
-        accum[p] = 0.0f;
 
     // prev[j] = b_j at time (u0 - 32 + lane), i.e. the previous loop iteration's value.
     // Zeroing it is harmless: the first 'tpad' samples are warm-up (see below).
@@ -1856,14 +1879,24 @@ gpu_pf_square_kernel(
     for (int j = 0; j < NB; j++)
         prev[j] = 0.0f;
 
-    // Pass 0 replays the 'tpad' samples preceding the chunk. The boxcar cascade is wrong
-    // until it has seen 2*max_kernel_width samples, so pass 0 accumulates nothing; it exists
-    // only to bring the cascade into a correct state at the start of the chunk. Pass 1 is
-    // the chunk itself.
+    // Loop over the 'nt_out' parts of the chunk, preceded by a warm-up (part = -1), which replays
+    // the 'tpad' samples preceding the chunk. The boxcar cascade is wrong until it has seen
+    // 2*max_kernel_width samples, so the warm-up accumulates nothing; it exists only to bring
+    // the cascade into a correct state at the start of the chunk. The cascade then runs through
+    // the whole chunk, whatever nt_out is: only the sums start again in each part.
 
-    for (int pass = 0; pass < 2; pass++) {
-        const float *src = pass ? in : pstate;
-        int nsamp = pass ? nt_in : tpad;
+    const int nt_per_out = nt_in / nt_out;
+
+    for (int part = -1; part < nt_out; part++) {
+        const float *src = (part >= 0) ? (in + part * nt_per_out) : pstate;
+        int nsamp = (part >= 0) ? nt_per_out : tpad;
+
+        // The sums of squares over this part. Each lane sums over its own samples.
+        float accum[P];
+
+        #pragma unroll
+        for (int p = 0; p < P; p++)
+            accum[p] = 0.0f;
 
         for (int u0 = 0; u0 < nsamp; u0 += 32) {
             float cur[NB];
@@ -1884,7 +1917,7 @@ gpu_pf_square_kernel(
 
             sh[L] = _pfsq_shift(cur[L], prev[L], 1 << L, lane);
 
-            if (pass) {
+            if (part >= 0) {
                 // Profiles at level 'lam' (S = 2^lam), from the "Peak-finding kernels"
                 // section of notes/tex_sections/dedispersion_theory.tex:
                 //
@@ -1930,38 +1963,43 @@ gpu_pf_square_kernel(
             for (int j = 0; j < NB; j++)
                 prev[j] = cur[j];
         }
-    }
 
-    // Warp-reduce each accumulator, and fold the result into the float64 output.
-    //
-    // This is the kernel's only float64 arithmetic, and it runs once per row per chunk
-    // rather than once per sample. That is deliberate: float64 runs at 1/64 of float32 on
-    // the consumer GPUs we target, so P float64 adds in the inner loop would cost ~1000
-    // float32-equivalent flops per sample and make the kernel compute bound by a factor of
-    // a few, where it is otherwise comfortably memory-bandwidth bound.
-    //
-    // No float32 compensation is needed below the float64 level: each lane's partial holds
-    // only (nt_in/32) terms, all non-negative (they are squares, so there is no
-    // cancellation), and the tree reduction adds only log2(32) further levels.
-    //
-    // The store below is single-lane and therefore not cache-friendly, unlike every other
-    // global access in this kernel. That is deliberate: it moves P*8 bytes once per row per
-    // chunk, against nt_in*4 bytes of input read, so at nt_in=2048, P=16 it is under 2% of
-    // the traffic -- not worth a transpose to coalesce.
-    //
-    // 'accumulate' is the same on every thread of the launch, so the branch costs nothing.
-    // With accumulate=false, 'acc' is never read.
+        if (part < 0)
+            continue;
 
-    #pragma unroll
-    for (int p = 0; p < P; p++) {
-        float s = accum[p];
+        // Warp-reduce each accumulator, and fold the result into the float64 output.
+        //
+        // This is the kernel's only float64 arithmetic, and it runs once per row and part
+        // rather than once per sample. That is deliberate: float64 runs at 1/64 of float32 on
+        // the consumer GPUs we target, so P float64 adds in the inner loop would cost ~1000
+        // float32-equivalent flops per sample and make the kernel compute bound by a factor of
+        // a few, where it is otherwise comfortably memory-bandwidth bound.
+        //
+        // No float32 compensation is needed below the float64 level: each lane's partial holds
+        // only (nt_per_out/32) terms, all non-negative (they are squares, so there is no
+        // cancellation), and the tree reduction adds only log2(32) further levels.
+        //
+        // The store below is single-lane and therefore not cache-friendly, unlike every other
+        // global access in this kernel. That is deliberate: it moves P*8 bytes per row and part,
+        // against nt_per_out*4 bytes of input read. At P=16, this is under 2% of the input for
+        // nt_per_out=2048, and 25% for nt_per_out=128 -- not worth a transpose to coalesce.
+        //
+        // 'accumulate' is the same on every thread of the launch, so the branch costs nothing.
+        // With accumulate=false, 'acc' is never read.
 
         #pragma unroll
-        for (int d = 16; d > 0; d >>= 1)
-            s += __shfl_down_sync(0xffffffffU, s, d);
+        for (int p = 0; p < P; p++) {
+            float s = accum[p];
 
-        if (lane == 0)
-            acc[p] = accumulate ? (acc[p] + double(s)) : double(s);
+            #pragma unroll
+            for (int d = 16; d > 0; d >>= 1)
+                s += __shfl_down_sync(0xffffffffU, s, d);
+
+            if (lane == 0)
+                acc[p] = accumulate ? (acc[p] + double(s)) : double(s);
+        }
+
+        acc += P;
     }
 
     // Save the 'tpad' samples preceding the next chunk, for its warm-up pass: the last 'tpad'
@@ -1996,12 +2034,13 @@ gpu_pf_square_kernel(
 
 
 GpuPfSquare::GpuPfSquare(long max_kernel_width_, long total_beams_, long beams_per_batch_,
-                         long ndm_, long nt_in_) :
+                         long ndm_, long nt_in_, long nt_out_) :
     max_kernel_width(max_kernel_width_),
     total_beams(total_beams_),
     beams_per_batch(beams_per_batch_),
     ndm(ndm_),
-    nt_in(nt_in_)
+    nt_in(nt_in_),
+    nt_out(nt_out_)
 {
     xassert(max_kernel_width > 0);
     xassert(is_power_of_two(max_kernel_width));
@@ -2011,10 +2050,13 @@ GpuPfSquare::GpuPfSquare(long max_kernel_width_, long total_beams_, long beams_p
     xassert_divisible(total_beams, beams_per_batch);
     xassert(ndm > 0);
     xassert(nt_in > 0);
+    xassert(nt_out > 0);
+    xassert_divisible(nt_in, nt_out);
 
-    // The kernel processes 32 time samples per warp-wide iteration. Note that nt_in may be
-    // smaller than tpad: the history carried to the next chunk then spans several chunks.
-    xassert_divisible(nt_in, 32);
+    // The kernel processes 32 time samples per warp-wide iteration, and writes its output between
+    // iterations. Note that nt_in may be smaller than tpad: the history carried to the next chunk
+    // then spans several chunks.
+    xassert_divisible(nt_in / nt_out, 32);
 
     this->nprofiles = 3 * integer_log2(max_kernel_width) + 1;
     this->nbatches = xdiv(total_beams, beams_per_batch);
@@ -2028,7 +2070,7 @@ GpuPfSquare::GpuPfSquare(long max_kernel_width_, long total_beams_, long beams_p
     // samples and the read+write of the persistent state, plus the float64 accumulator's
     // read-modify-write (only a write with accumulate=false; counted as both).
 
-    long nbytes = nrows * ((nt_in + 3*tpad) * 4L + nprofiles * 16L);
+    long nbytes = nrows * ((nt_in + 3*tpad) * 4L + nt_out * nprofiles * 16L);
     resource_tracker.add_kernel("pf_square", nbytes);
     resource_tracker.add_gmem_footprint("pf_square_pstate", total_beams * ndm * tpad * 4L, true);
 }
@@ -2063,10 +2105,10 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
     xassert((ibatch >= 0) && (ibatch < nbatches));
     xassert_eq(ibatch, expected_ibatch);
 
-    xassert_shape_eq(acc, ({ beams_per_batch, ndm, nprofiles }));
+    xassert_shape_eq(acc, ({ beams_per_batch, ndm, nt_out, nprofiles }));
     xassert_shape_eq(in, ({ beams_per_batch, ndm, nt_in }));
 
-    // The kernel derives the strides of 'acc' and 'pstate' from (nprofiles, tpad).
+    // The kernel derives the strides of 'acc' and 'pstate' from (nt_out, nprofiles, tpad).
     xassert(acc.is_fully_contiguous());
     xassert(in.get_ncontig() >= 1);    // time axis must be contiguous
     xassert(acc.on_gpu());
@@ -2085,7 +2127,7 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
     // only (1 + log2(constants::max_pf_width)) possible values, so a switch is enough -- no
     // KernelRegistry is needed, unlike the peak-finding kernels above.
 
-    void (*kernel)(double *, const float *, float *, long, long, long, long, int, int, bool) = nullptr;
+    void (*kernel)(double *, const float *, float *, long, long, long, long, int, int, int, bool) = nullptr;
 
     switch (integer_log2(max_kernel_width)) {
         case 0: kernel = gpu_pf_square_kernel<0>; break;
@@ -2104,9 +2146,27 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
     expected_ibatch = (ibatch + 1) % nbatches;
 
     kernel <<< grid_dims, block_dims, 0, stream >>>
-        (acc.data, in.data, pstate.data, nrows, ndm, in.strides[0], in.strides[1], int(nt_in), int(tpad), accumulate);
+        (acc.data, in.data, pstate.data, nrows, ndm, in.strides[0], in.strides[1],
+         int(nt_in), int(nt_out), int(tpad), accumulate);
 
     CUDA_PEEK("GpuPfSquare::launch");
+}
+
+
+// Helper for test_random(). Sums a PfSquare accumulator over the parts of the chunk:
+// (beams, ndm, nt_out, nprofiles) -> (beams, ndm, 1, nprofiles). The array must be on the host.
+static Array<double> sum_over_time(const Array<double> &acc)
+{
+    xassert_eq(acc.ndim, 4);
+    Array<double> ret({acc.shape[0], acc.shape[1], 1, acc.shape[3]}, af_uhost | af_zero);
+
+    for (long b = 0; b < acc.shape[0]; b++)
+        for (long d = 0; d < acc.shape[1]; d++)
+            for (long tout = 0; tout < acc.shape[2]; tout++)
+                for (long p = 0; p < acc.shape[3]; p++)
+                    ret.at({b,d,0,p}) += acc.at({b,d,tout,p});
+
+    return ret;
 }
 
 
@@ -2121,7 +2181,8 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
 // PfSquare kernel bank h_{lambda,q} agrees with the one the peak-finders use; that is
 // ReferencePfSquare::test_vs_peak_finder().
 //
-// It also tests the 'accumulate' flag, both values, in both classes.
+// It also tests the 'accumulate' flag, both values, in both classes, and that the outputs for the
+// 'nt_out' parts of the chunk add up to the output of a kernel with nt_out=1.
 
 void GpuPfSquare::test_random()
 {
@@ -2146,8 +2207,11 @@ void GpuPfSquare::test_random()
     // nt_in >= tpad (often equal), which is a multiple of 32 too.
     long nt_in = short_chunk ? 32L : std::max(32 * v[2], std::max(2*Wmax, 32L));
 
-    GpuPfSquare gpu_kernel(Wmax, total_beams, beams_per_batch, ndm, nt_in);
-    ReferencePfSquare ref_kernel(Wmax, total_beams, beams_per_batch, ndm, nt_in);
+    // Each part of the chunk must be a multiple of 32 samples.
+    long nt_out = random_divisor(nt_in / 32);
+
+    GpuPfSquare gpu_kernel(Wmax, total_beams, beams_per_batch, ndm, nt_in, nt_out);
+    ReferencePfSquare ref_kernel(Wmax, total_beams, beams_per_batch, ndm, nt_in, nt_out);
 
     long P = gpu_kernel.nprofiles;
     xassert_eq(ref_kernel.nprofiles, P);
@@ -2161,6 +2225,7 @@ void GpuPfSquare::test_random()
          << "    beams_per_batch = " << beams_per_batch << "\n"
          << "    total_beams = " << total_beams << "\n"
          << "    nt_in = " << nt_in << "\n"
+         << "    nt_out = " << nt_out << "\n"
          << "    nchunks = " << nchunks << endl;
 
     BumpAllocator allocator(af_gpu | af_zero, -1);  // dummy allocator
@@ -2173,19 +2238,25 @@ void GpuPfSquare::test_random()
     // (acc + S) or S. Comparing the two kernels only with each other would miss a flag that
     // both ignore.
     //
-    // The accumulators start out random, on the scale of one chunk's sum, so that an
+    // The accumulators start out random, on the scale of one call's sum, so that an
     // overwrite has something to overwrite and an add has something to add to.
 
-    ReferencePfSquare ref_sum(Wmax, total_beams, beams_per_batch, ndm, nt_in);
+    ReferencePfSquare ref_sum(Wmax, total_beams, beams_per_batch, ndm, nt_in, nt_out);
 
     // One accumulator per beam, so that batches don't overwrite each other.
-    Array<double> acc_expected({total_beams, ndm, P}, af_uhost | af_random);
+    Array<double> acc_expected({total_beams, ndm, nt_out, P}, af_uhost | af_random);
     for (long i = 0; i < acc_expected.size; i++)
-        acc_expected.data[i] *= nt_in;
+        acc_expected.data[i] *= xdiv(nt_in, nt_out);
 
     Array<double> acc_ref = acc_expected.clone();
     Array<double> acc_gpu = acc_expected.to_gpu();
     long naccumulate = 0;
+
+    // A second GPU kernel, with nt_out=1, gets the same calls. Its accumulator starts as the sum of
+    // the first kernel's over the time axis, and must stay equal to it.
+    GpuPfSquare gpu_kernel1(Wmax, total_beams, beams_per_batch, ndm, nt_in, /*nt_out=*/ 1);
+    gpu_kernel1.allocate(allocator);
+    Array<double> acc_gpu1 = sum_over_time(acc_expected).to_gpu();
 
     for (long ichunk = 0; ichunk < nchunks; ichunk++) {
         for (long ibatch = 0; ibatch < nbatches; ibatch++) {
@@ -2204,10 +2275,13 @@ void GpuPfSquare::test_random()
             Array<double> gpu_slice = acc_gpu.slice(0, b0, b0 + beams_per_batch);
             gpu_kernel.launch(gpu_slice, in_gpu, ibatch, nullptr, accumulate);   // null stream
 
+            Array<double> gpu_slice1 = acc_gpu1.slice(0, b0, b0 + beams_per_batch);
+            gpu_kernel1.launch(gpu_slice1, in_gpu, ibatch, nullptr, accumulate);
+
             Array<double> ref_slice = acc_ref.slice(0, b0, b0 + beams_per_batch);
             ref_kernel.apply(ref_slice, in_cpu, ibatch, accumulate);
 
-            Array<double> s({beams_per_batch, ndm, P}, af_uhost | af_zero);
+            Array<double> s({beams_per_batch, ndm, nt_out, P}, af_uhost | af_zero);
             ref_sum.apply(s, in_cpu, ibatch, /*accumulate=*/ true);
 
             // The slice of a fully contiguous array along its outermost axis is contiguous,
@@ -2221,9 +2295,11 @@ void GpuPfSquare::test_random()
         // orders and in float32 arithmetic, so the error is set by float32 roundoff over the
         // number of accumulated terms -- not by the float64 accumulators. Reference: the same
         // float32 terms, summed into float64 starting from 'acc' rather than from zero, so
-        // only float64 roundoff separates it from the expected value.
-        assert_arrays_equal(acc_expected, acc_gpu, "acc_expected", "acc_gpu", {"b","d","p"}, 1.0e-4, 1.0e-4);
-        assert_arrays_equal(acc_expected, acc_ref, "acc_expected", "acc_ref", {"b","d","p"}, 1.0e-10, 1.0e-10);
+        // only float64 roundoff separates it from the expected value. The two GPU kernels compute
+        // the same float32 terms, and add them in different orders.
+        assert_arrays_equal(acc_expected, acc_gpu, "acc_expected", "acc_gpu", {"b","d","tout","p"}, 1.0e-4, 1.0e-4);
+        assert_arrays_equal(acc_expected, acc_ref, "acc_expected", "acc_ref", {"b","d","tout","p"}, 1.0e-10, 1.0e-10);
+        assert_arrays_equal(sum_over_time(acc_gpu.to_host()), acc_gpu1, "acc_gpu (summed over tout)", "acc_gpu1", {"b","d","tout","p"}, 1.0e-4, 1.0e-4);
     }
 
     cout << "    calls with accumulate=true: " << naccumulate << " of " << (nchunks * nbatches) << endl;

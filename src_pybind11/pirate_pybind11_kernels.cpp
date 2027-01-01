@@ -790,16 +790,16 @@ void register_kernel_bindings(pybind11::module &m)
     py::class_<GpuPfSquare>(m, "GpuPfSquare",
         "Convolves the peak-finding profiles with an input array, and sums the squares over\n"
         "time into a float64 accumulator: added to it, or overwriting it (launch()'s\n"
-        "'accumulate').\n\n"
+        "'accumulate'). Each chunk is divided into 'nt_out' equal parts, with one sum per part.\n\n"
         "This is what a peak-finding kernel does NOT give you: coarse_snr is a max over trials\n"
         "and a coarse-grained one at that, whereas the variance map is a sum over every\n"
         "output time. Every axis except time is a spectator, so 'ndm' is just a row count::\n\n"
-        "    k = GpuPfSquare(max_kernel_width, total_beams, beams_per_batch, ndm, nt_in)\n"
+        "    k = GpuPfSquare(max_kernel_width, total_beams, beams_per_batch, ndm, nt_in, nt_out)\n"
         "    k.allocate(bump_allocator)\n"
         "    k.launch(acc, in_, ibatch, stream_ptr)   # acc += sum_t (h_p * in)[t]^2\n")
-          .def(py::init<long, long, long, long, long>(),
+          .def(py::init<long, long, long, long, long, long>(),
                py::arg("max_kernel_width"), py::arg("total_beams"), py::arg("beams_per_batch"),
-               py::arg("ndm"), py::arg("nt_in"),
+               py::arg("ndm"), py::arg("nt_in"), py::arg("nt_out"),
                py::call_guard<py::gil_scoped_release>(),
                "Create a GpuPfSquare.\n\n"
                "Args:\n"
@@ -809,8 +809,11 @@ void register_kernel_bindings(pybind11::module &m)
                "        multiple of beams_per_batch)\n"
                "    ndm: independent time series per beam. Any positive value -- it need not\n"
                "        be a power of two, so a (Dpf, M) pair can simply be flattened.\n"
-               "    nt_in: time samples per chunk; a multiple of 32. It may be less than\n"
-               "        tpad, in which case the history carried between chunks spans several.")
+               "    nt_in: time samples per chunk. It may be less than tpad, in which case\n"
+               "        the history carried between chunks spans several.\n"
+               "    nt_out: number of equal parts that each chunk is divided into, with one\n"
+               "        output per part. The length nt_in/nt_out of a part must be a multiple\n"
+               "        of 32. For the sum over the whole chunk, use 1.")
           .def("allocate", &GpuPfSquare::allocate, py::arg("allocator"),
                py::call_guard<py::gil_scoped_release>(),
                "Allocate (and zero) persistent state from a BumpAllocator. Must be called\n"
@@ -825,8 +828,8 @@ void register_kernel_bindings(pybind11::module &m)
                py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
                "GPU kernel launch (async, does not sync stream).\n\n"
                "Args:\n"
-               "    acc: cupy array, shape (beams_per_batch, ndm, nprofiles), float64, fully\n"
-               "        contiguous, on GPU. See 'accumulate'.\n"
+               "    acc: cupy array, shape (beams_per_batch, ndm, nt_out, nprofiles), float64,\n"
+               "        fully contiguous, on GPU. See 'accumulate'.\n"
                "    in_: cupy array, shape (beams_per_batch, ndm, nt_in), float32, on GPU. The\n"
                "        time axis must be contiguous, and the other two can have any strides, so\n"
                "        it can be a time slice of a longer array.\n"
@@ -834,14 +837,15 @@ void register_kernel_bindings(pybind11::module &m)
                "        ... -- the kernel checks, since it carries per-beam input history\n"
                "        across chunks.\n"
                "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
-               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
+               "    accumulate: if True (the default), this chunk's sums are ADDED to 'acc'\n"
                "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
-               "        False, 'acc' is overwritten with this chunk's sum.")
+               "        False, 'acc' is overwritten with this chunk's sums.")
           .def_readonly("max_kernel_width", &GpuPfSquare::max_kernel_width)
           .def_readonly("total_beams", &GpuPfSquare::total_beams)
           .def_readonly("beams_per_batch", &GpuPfSquare::beams_per_batch)
           .def_readonly("ndm", &GpuPfSquare::ndm)
           .def_readonly("nt_in", &GpuPfSquare::nt_in)
+          .def_readonly("nt_out", &GpuPfSquare::nt_out)
           .def_readonly("nprofiles", &GpuPfSquare::nprofiles,
                "= 1 + 3*log2(max_kernel_width)")
           .def_readonly("nbatches", &GpuPfSquare::nbatches)
@@ -856,13 +860,13 @@ void register_kernel_bindings(pybind11::module &m)
     // CPU-vs-GPU tests and variance studies, not for use by a typical python caller.
     py::class_<ReferencePfSquare>(m, "ReferencePfSquare",
         "Reference (CPU) implementation of GpuPfSquare, with the same conventions::\n\n"
-        "    k = ReferencePfSquare(max_kernel_width, total_beams, beams_per_batch, ndm, nt_in)\n"
+        "    k = ReferencePfSquare(max_kernel_width, total_beams, beams_per_batch, ndm, nt_in, nt_out)\n"
         "    k.apply(acc, in_, ibatch)          # acc += sum_t (h_p * in)[t]^2\n\n"
         "Unlike GpuPfSquare there is no allocate() (persistent state is allocated by the\n"
-        "constructor) and 'nt_in' need not be a multiple of 32.")
-          .def(py::init<long, long, long, long, long>(),
+        "constructor) and 'nt_in/nt_out' need not be a multiple of 32.")
+          .def(py::init<long, long, long, long, long, long>(),
                py::arg("max_kernel_width"), py::arg("total_beams"), py::arg("beams_per_batch"),
-               py::arg("ndm"), py::arg("nt_in"),
+               py::arg("ndm"), py::arg("nt_in"), py::arg("nt_out"),
                py::call_guard<py::gil_scoped_release>(),
                "Create a ReferencePfSquare.\n\n"
                "Args:\n"
@@ -872,27 +876,30 @@ void register_kernel_bindings(pybind11::module &m)
                "        multiple of beams_per_batch)\n"
                "    ndm: independent time series per beam. Any positive value -- it need not\n"
                "        be a power of two, so a (Dpf, M) pair can simply be flattened.\n"
-               "    nt_in: time samples per chunk")
+               "    nt_in: time samples per chunk\n"
+               "    nt_out: number of equal parts that each chunk is divided into, with one\n"
+               "        output per part. Any divisor of nt_in.")
           .def("apply", &ReferencePfSquare::apply,
                py::arg("acc"), py::arg("in_"), py::arg("ibatch"), py::arg("accumulate") = true,
                py::call_guard<py::gil_scoped_release>(),   // heavy CPU loop, no python objects
-               "acc += sum_t (h_p * in_)[t]^2, over this chunk's time samples (or acc = the\n"
-               "same sum, if accumulate=False).\n\n"
+               "acc += sum_t (h_p * in_)[t]^2, with one sum for each of the 'nt_out' parts of the\n"
+               "chunk (or acc = the same sums, if accumulate=False).\n\n"
                "Args:\n"
-               "    acc: numpy array, shape (beams_per_batch, ndm, nprofiles), float64, on host.\n"
-               "        See 'accumulate'.\n"
+               "    acc: numpy array, shape (beams_per_batch, ndm, nt_out, nprofiles), float64,\n"
+               "        on host. See 'accumulate'.\n"
                "    in_: numpy array, shape (beams_per_batch, ndm, nt_in), float32, on host.\n"
                "    ibatch: 0 <= ibatch < nbatches. Calls must run 0, 1, ..., nbatches-1, 0,\n"
                "        ... -- checked, since the kernel carries per-beam input history\n"
                "        across chunks.\n"
-               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
+               "    accumulate: if True (the default), this chunk's sums are ADDED to 'acc'\n"
                "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
-               "        False, 'acc' is overwritten with this chunk's sum.")
+               "        False, 'acc' is overwritten with this chunk's sums.")
           .def_readonly("max_kernel_width", &ReferencePfSquare::max_kernel_width)
           .def_readonly("total_beams", &ReferencePfSquare::total_beams)
           .def_readonly("beams_per_batch", &ReferencePfSquare::beams_per_batch)
           .def_readonly("ndm", &ReferencePfSquare::ndm)
           .def_readonly("nt_in", &ReferencePfSquare::nt_in)
+          .def_readonly("nt_out", &ReferencePfSquare::nt_out)
           .def_readonly("nprofiles", &ReferencePfSquare::nprofiles,
                "= 1 + 3*log2(max_kernel_width)")
           .def_readonly("nbatches", &ReferencePfSquare::nbatches)
