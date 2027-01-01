@@ -119,7 +119,7 @@ class ChimeRunReader:
 
     - ``v_nout.npy`` -- ``(nchunks, 2, nfreq)`` float32: the noise variance V of every channel, and the variance N_out to which
       the channel was scaled (the globals ``V`` and ``N_out``, at the last vbin (32 samples) of the chunk), highest
-      frequency first.
+      frequency first. V = 0 means that the channel was not used there, see :meth:`v_nout`.
     - ``group_sums.npy`` -- ``(nchunks, nq, 256, nsteps)`` float32: what the weights are computed from. These are nq (2 or 3)
       sums over each of 256 groups of channels, for every step of 512 samples:
       :meth:`DetrendedVarianceMap.noise_state() <pirate_frb.vibe_coded.DetrendedVarianceMap.noise_state>`.
@@ -583,8 +583,9 @@ class ChimeRunReader:
     def v_nout(self):
         """The noise variances V [:, 0] and N_out [:, 1] at the end of each chunk.
 
-        ``(nchunks, 2, nfreq)`` float32, memory-mapped, highest frequency first. V = 0 means that there is
-        no estimate yet."""
+        ``(nchunks, 2, nfreq)`` float32, memory-mapped, highest frequency first. V = 0 means that the channel was not used in the last 32
+        samples of the chunk: they were masked, or V was too uncertain, or the channel is dead
+        (:class:`~pirate_frb.vibe_coded.IntensityVarianceEstimator`)."""
         return self._load_or_raise('v_nout.npy', self.has_group_sums, 'CautiousSnrmapWeights')
 
     def group_sums(self):

@@ -16,7 +16,7 @@ class_name: Pipeline
 nt_unpadded: 4096
 nt_postpadding: 1024
 
-# The splines that the detrenders subtract, those below and the one in the rfi file. The variance estimates and the weights
+# The splines that the detrenders subtract, those below and the one in the rfi file. The peak finder's weights
 # depend on them too.
 detrender_nt_node: 512                  # samples between the nodes of the splines in time
 detrender_nfreq_intervals: 6            # intervals of the splines in frequency
@@ -28,13 +28,16 @@ transforms:
 # Finds the bad samples, and masks them. This file has an RfiMaskPipeline with a long list of transforms.
 - include: rfi_21_03_07_nested_box.yml
 
-# Estimates the noise variance V of every channel, every 32 samples. Changes neither the data nor the mask. Creates V.
-- class_name: CautiousVarianceEstimator
-  variance_timescale: 200.0             # in bonsai's convention, in seconds. (V is averaged over 3.4 s, see README.md)
-  variance_correction: 1.0044           # makes up for the noise that the fit removes. Measured for the splines above
+# Estimates the noise variance V of every channel, every 32 samples. V = 0 means: don't use these data. Changes neither the data
+# nor the mask. Creates V.
+- class_name: IntensityVarianceEstimator
+  max_drift: 0.5                        # fastest change of the noise by a source in the beam, as a fraction per second
+  max_sigma: 0.15                       # V = 0 if its relative error is this large
+  min_V_local: 0.1                      # V = 0 if it is less than this times the median within 12.5 MHz (dead channels)
+  min_V_band: 0.0003                    # the same, for the median of the whole band
 
-# Subtracts smooth splines in time and in frequency, replaces masked samples by noise, scales every channel to the
-# variance N_out, and subtracts splines again, with equal weights in all channels. Creates N_out.
+# Subtracts smooth splines in time and in frequency, replaces masked samples (and those with V = 0) by noise, scales every channel
+# to the variance N_out, and subtracts splines again, with equal weights in all channels. Creates N_out.
 - class_name: CautiousDetrender
   n_out_timescale: 8.0                  # N_out follows the noise and the mask with this time constant, in seconds
   mask_fill_variance_floor: 0.02        # smallest variance that a fit believes, relative to the median over channels

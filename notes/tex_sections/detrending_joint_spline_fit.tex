@@ -65,6 +65,7 @@ class & fit & weights $X$ & noise in the fit & output \\
 \bottomrule
 \end{tabular}
 \end{center}
+(Where $V=0$, {\tt CautiousDetrender} has $s = N_{\rm out}^{1/2}$ and $V^{\rm fill} = 1$.)
 
 {\bf Differences from the exact projection.} The theory of \S\ref{sec:proj} is about exact fits. The kernels leave out splines that the
 good samples hardly constrain (\S\ref{sec:jd_dropped}), most of the arithmetic is float32 (\S\ref{sec:jd_numerics}), and the solver stops at a finite
@@ -524,7 +525,7 @@ class & channels & ms \\
 {\tt JointDetrender}, no weights & 1024 & 1.06 \\
 {\tt JointDetrender}, with weights & 16384 & 3.04 \\
 {\tt CautiousVarianceEstimator} & 16384 & 2.05 \\
-{\tt CautiousDetrender} & 16384 & 5.03 \\
+{\tt CautiousDetrender} & 16384 & 5.15 \\
 {\tt MaskFillingJointDetrender} & 16384 & 8.01 \\
 \bottomrule
 \end{tabular}

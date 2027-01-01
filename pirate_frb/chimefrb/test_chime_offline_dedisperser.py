@@ -53,7 +53,7 @@ prelude_timescale, which is the filler's reweighting timescale), and data shorte
 prelude, data shorter than tau run.
 The refusals of a chain with BonsaiSnrmapWeights but without
 a filler, and of one without a dedisperser, which leave no run directory; and of globals with a wrong shape or dtype
-(_test_check_globals()). The
+(_test_check_globals()). And v_nout.npy, if the global V starts before the chunk (_test_noise_variances()). The
 chain is freed at the end of the run. With postpadding, the run directory covers the N-1 processed chunks (files.txt, rfimask.npy, the
 manifest's nchunks), and the manifest records nt_postpadding and the last chunk's files, which
 ChimeRunReader reads back (and its label() names the postpadding). The metadata of snrmap.asdf
@@ -614,6 +614,55 @@ def _expected_fits(fits, nprelude, nproc, nfreq):
     return ret
 
 
+class _ToyNoise(ToyGlobalSource):
+    """A ToyGlobalSource that looks to ChimeRunWriter like a pipeline with a CautiousSnrmapWeights."""
+
+    def to_yaml_dict(self):
+        return {'class_name': '_ToyNoise'}
+
+    def group_sums(self, ctx):
+        import cupy as cp
+        return cp.zeros((2, 256, self.nt_unpadded // 512), dtype=cp.float32)
+
+
+def _test_noise_variances(rng, config):
+    """ChimeRunWriter: v_nout.npy has V and N_out at the last vbin (32 samples) of the chunk.
+
+    V can start before the chunk, as that of IntensityVarianceEstimator does, and both have values for the postpadding. A V that is too short is refused."""
+    import tempfile
+    from .ChimeRunWriter import ChimeRunWriter
+    from .test_msgpack_file import _SCRATCH_DIR
+
+    (F, C, U) = (config.zone_nfreq[0], config.zone_nfreq_coarse[0], int(config.time_samples_per_chunk))
+    (look, post, nu) = (int(rng.integers(0, 17)), int(rng.integers(0, U//32 + 1)), U // 32)          # lengths in vbins
+    plan = make_plan(1, F, C, U, config=config)
+    arrays = {'V': ((F, look + nu + post), 'float32'), 'N_out': ((F, nu + post), 'float32')}
+    for (i, tree) in enumerate(plan.trees):
+        shape = (int(tree.ndm_out), int(tree.nt_out))             # per beam
+        arrays.update({f'coarse_snr_{i}': (shape, 'float32'), f'argmax_token_{i}': (shape, 'uint32')})
+    source = _ToyNoise(make_params(U, 32*post), arrays)
+    source.values = {name: np.zeros(1, dtype=dtype) for (name, (_, dtype)) in arrays.items()}
+    source.values.update({name: rng.uniform(size=(1, *arrays[name][0])).astype(np.float32) for name in ('V', 'N_out')})
+    chain = Pipeline([source])
+    ctx = make_context(chain, plan)
+    ChimeRunWriter.check_globals(chain, ctx)
+
+    with (tempfile.TemporaryDirectory(dir=_SCRATCH_DIR) as rundir,
+          run_batch(ctx, np.zeros((1, F, U + 32*post), dtype=np.float32), np.zeros((1, C, nu + post), dtype=np.uint32), ichunk=0)):
+        chain.launch(ctx)
+        writer = ChimeRunWriter(rundir, 1, chain, ctx, beam_id=0, ichunk_first=0, ichunk_producer_start=0, seq_per_frb_time_sample=384, dt_ns_per_seq=2560,
+                                unix_ns_at_seq_0=0, input_path='/none')
+        writer.write_chunk(0, ctx)
+        writer.close()
+        got = np.load(os.path.join(rundir, 'v_nout.npy'))
+    want = np.stack([source.values['V'][0, :, look + nu - 1], source.values['N_out'][0, :, nu - 1]])
+    assert np.array_equal(got, want[None]), f'ChimeRunWriter: v_nout is not from the last vbin of the chunk, {(F, U, look, post)=}'
+
+    arrays['V'] = ((F, nu + post - 1), 'float32')
+    chain = Pipeline([_ToyNoise(make_params(U, 32*post), arrays)])
+    _expect_raise(ValueError, ChimeRunWriter.check_globals, chain, make_context(chain, plan), match="'V'")
+
+
 def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     """One random case of the comparison in the module docstring."""
 
@@ -645,6 +694,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     nbins = random_search_nbins(rng, config)
     save_rfimask = (rng.uniform() < 0.8)
     _test_check_globals(rng, config)
+    _test_noise_variances(rng, config)
     # Two thirds of the draws have a ToySnrmapWeights or a ToyCautiousWeights in place of BonsaiSnrmapWeights.
     toy = None
     toy_class = [None, ToySnrmapWeights, ToyCautiousWeights][int(rng.integers(3))]

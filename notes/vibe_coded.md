@@ -233,7 +233,7 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 |---|---|---|---|
 | `extracted_rfi_mask` | (1, nfreq_coarse, nt_unpadded/32) | `RfiMaskExtractor` (exported) | `chimefrb.get_file_masks()` |
 | `V`, `W` | (1, nfreq, nt_padded/32) | the mask filler | `BonsaiSnrmapWeights`, `ChimeRunWriter` |
-| `V` (cautious) | (1, nfreq, nt_padded/32) | `CautiousVarianceEstimator` | `CautiousDetrender`, `ChimeRunWriter` |
+| `V` (cautious) | (1, nfreq, (nt_lookback + nt_padded)/32) | `IntensityVarianceEstimator` | `CautiousDetrender`, `ChimeRunWriter` |
 | `N_out` (cautious) | (1, nfreq, nt_padded/32) | `CautiousDetrender` | `CautiousSnrmapWeights`, `ChimeRunWriter` |
 | `V` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `IntensityVarianceEstimator` | `AspirationalDataWeights`, `AspirationalSnrmapWeights` |
 | `W` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalDataWeights` | `JointDetrender`, `AspirationalSnrmapWeights` |
@@ -380,12 +380,14 @@ no `BonsaiSnrmapWeights`. In place of them, it has three transforms that are not
 ports. The theory is in `notes/tex_sections/introduction.tex` and
 `notes/tex_sections/cautious_variance_map.tex`.
 
-  - `CautiousVarianceEstimator` (C++) estimates the noise variance V of every channel, over 3.4 s of good samples. It leaves the
-    intensity and the mask alone. It is in `chimefrb`, since it runs bonsai's variance estimator, and [notes/chimefrb.md](chimefrb.md) describes it.
-  - `CautiousDetrender` (C++) starts again from the raw intensity. A second joint fit removes the baseline, masked samples are
-    filled with noise of variance V, and every channel is scaled to a variance `N_out` that we choose, and that changes over
-    about 8 s. At last, it detrends with equal weights in all channels. This step is the same linear operation in every
-    chunk. So the variance of every dedispersed output is a fixed function of the global `N_out`.
+  - `IntensityVarianceEstimator` (C++) estimates the noise variance V of every channel, every 32 samples, from the raw data
+    within 0.8 s. V = 0 means "don't use these data": they are masked, or V is not reliable, or the channel is dead. It leaves the
+    intensity and the mask alone. The global `V` starts `nt_lookback` = `detrender_nt_node` = 512 samples BEFORE the chunk, since a detrender's fit
+    does. (A detrender that expects another start refuses it.)
+  - `CautiousDetrender` (C++) starts again from the raw intensity. A joint fit removes the baseline, masked samples are
+    filled with noise, and every channel is scaled to a variance `N_out` that we choose, and that changes over
+    about 8 s. Data with V = 0 are treated as masked, so a dead channel fades out. At last, it detrends with equal weights in all channels. This step is the
+    same linear operation in every chunk. So the variance of every dedispersed output is a fixed function of the global `N_out`.
   - `CautiousSnrmapWeights` (python, one beam per batch) evaluates this function, with `pirate_frb.vibe_coded.DetrendedVarianceMap`. A pulse can
     take 4 minutes to cross the band, and each channel must contribute the `N_out` of the time when the pulse was there. So
     the transform keeps the last 4.4 minutes of `N_out`, as sums over 256 groups of channels, in steps of 512 samples. The
@@ -394,20 +396,18 @@ ports. The theory is in `notes/tex_sections/introduction.tex` and
 What differs from the fake-bonsai pipelines, for a driver: the weights don't depend on the output of the chunk before, so
 nothing has to be finished after the last chunk. There is no trigger mask. Where a weight can't be trusted (at
 the start of a run, below DM 13, in a subband with little noise), it is 0, and so is the SNR. Early triggers are
-allowed. The two fits can fail independently: then the estimator keeps its V (and doesn't touch the RFI mask), or the detrender
-treats the chunk and its postpadding as fully masked, and clears the RFI mask.
+allowed. If the detrender's fit fails, then it treats the chunk and its postpadding as fully masked, and clears the RFI mask.
 
 ### The aspirational pipeline
 
 The pipeline [`configs/chimefrb/pipeline_aspirational.yml`](../configs/chimefrb/pipeline_aspirational.yml) also predicts the
 weights, but it doesn't bring the channels to a variance of its own choice. Each channel is weighted by the inverse of its noise
-variance, which may jump from one moment to the next, and masked samples are 0. There are four transforms that are not
-ports. The theory is in `notes/tex_sections/introduction.tex` and `notes/tex_sections/aspirational_snrmap_weights.tex`.
+variance, which may jump from one moment to the next, and masked samples are 0. It has four transforms that are not
+ports, the first one shared with the cautious pipeline. The theory is in `notes/tex_sections/introduction.tex` and `notes/tex_sections/aspirational_snrmap_weights.tex`.
 
-  - `IntensityVarianceEstimator` (C++) estimates the noise variance V of every channel, every 32 samples, from the raw data
-    within 0.8 s. V = 0 means "don't use these data": they are masked, or V is not reliable, or the channel is dead. It leaves the
-    intensity and the mask alone.
-  - `AspirationalDataWeights` (python) computes the weight W, which is 1/V times a power of the frequency, or 0 where V = 0.
+  - `IntensityVarianceEstimator` (C++) estimates the noise variance V, as in the cautious pipeline.
+  - `AspirationalDataWeights` (python) computes the weight W, which is 1/V times a power of the frequency, or 0 where V = 0. The global `W`
+    starts before the chunk, like `V`.
   - `JointDetrender` (C++), with weights, subtracts a joint spline fit, in which every good sample counts with weight W, and
     multiplies the result by W. It works for any weights, and knows nothing about variances.
   - `AspirationalSnrmapWeights` (python, one beam per batch) predicts the variance of every dedispersed output from the RFI mask, `V` and
@@ -418,7 +418,6 @@ ports. The theory is in `notes/tex_sections/introduction.tex` and `notes/tex_sec
     `pirate_frb/vibe_coded/data/`. `DetrenderLossTable` is approximate, and small corrections make it exact for that beam.
 
 For a driver, it is like the cautious pipeline: nothing has to be finished after the last chunk, there is no trigger mask, early
-triggers are allowed, and where a weight can't be trusted, it is 0. Three things are different. The globals `V` and `W` start `nt_lookback` = `detrender_nt_node` = 512
-samples BEFORE the chunk, since the detrender's fit does. (A detrender that expects another start refuses them.) If the fit
+triggers are allowed, and where a weight can't be trusted, it is 0. Two things are different. If the fit
 fails, then the output is 0, also in the postpadding, and the RFI mask is cleared, so that the weights know about it. And no transform draws
 random numbers, so the pipeline file has no seed.

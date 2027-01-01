@@ -130,7 +130,7 @@ class ChimeOfflineDedisperser:
     THE PRELUDE. Some transforms need time to settle, since they start from a zero state. For example, a mask filler's
     weight W_f takes up to the reweighting timescale (400 s), during which the variance of the
     dedisperser's input grows, and the running estimator's stability test fails. (The running averages of
-    :class:`CautiousVarianceEstimator` and :class:`~pirate_frb.vibe_coded.CautiousDetrender` settle within a minute.) So before the
+    :class:`~pirate_frb.vibe_coded.CautiousDetrender` settle within a minute.) So before the
     data, :meth:`run` feeds the chain a prelude, sized by the chain's
     ``prelude_timescale`` (the largest of its transforms', see :class:`~pirate_frb.vibe_coded.PipelineTransform`):
     the first files of the data, played backwards (the files in reverse order, each reversed

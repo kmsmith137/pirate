@@ -172,7 +172,7 @@ def _check_fail_fast():
     refused(cautious, 'nt_postpadding: 1024', 'nt_postpadding: 1000', 'nt_postpadding')
     refused(cautious, 'nt_postpadding: 1024', 'nt_postpadding: 0', 'nt_postpadding')
     refused(cautious, 'seed: 137', '', "'seed' is missing")
-    refused(cautious, 'variance_correction: 1.0044', 'variance_correction: -1.0', 'variance_correction')
+    refused(cautious, 'max_sigma: 0.15', 'max_sigma: -0.15', 'max_sigma')
     refused(cautious, 'n_out_timescale: 8.0', 'n_out_timescal: 8.0', 'n_out_timescal')
     refused(cautious, 'guard: true', 'guard: 1', 'guard')
     refused(cautious, 'channel_correlation: [0.187,', 'channel_correlation: [', 'channel_correlation')

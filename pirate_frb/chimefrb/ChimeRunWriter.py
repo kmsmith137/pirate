@@ -76,7 +76,7 @@ class ChimeRunWriter:
         self.rundir = rundir
         self.nchunks = int(nchunks)
         dd_config = chain.dedispersion_plan.config
-        self._nt_chunk = chain.nt_unpadded
+        self._nt_postpadding = chain.nt_postpadding
         self.trees = chain.dedispersion_plan.trees
         bonsai = [t for t in chain.transforms if isinstance(t, BonsaiSnrmapWeights)]
         self.bonsai = bonsai[0] if bonsai else None             # (two would create the same globals, which is an error)
@@ -142,7 +142,7 @@ class ChimeRunWriter:
         :class:`~pirate_frb.vibe_coded.ChimeDedisperser` creates them. For every tree or for none: ``trigger_mask_{i}``, as
         :class:`BonsaiSnrmapWeights` creates it, and ``unweighted_dd_variance_{i}``
         (ChimeDedisperser), which also needs ``snrmap_weights_{i}``. And ``V`` and ``N_out``, if a
-        transform has a method ``group_sums()``."""
+        transform has a method ``group_sums()``. These two end with the postpadding, and ``V`` can start before the chunk."""
         def check(want):
             for (name, (shape, dtype)) in want.items():
                 if not ctx.has_global(name):
@@ -154,7 +154,9 @@ class ChimeRunWriter:
                                      f' {shape} and {dtype}')
 
         if ChimeRunWriter._find_cautious(chain) is not None:
-            check({name: ((1, chain.nfreq, chain.nt_padded // 32), np.dtype(np.float32)) for name in ('V', 'N_out')})
+            nvbin = chain.nt_padded // 32
+            nvbin_V = max(nvbin, ctx.find_global('V').shape_per_beam[-1] if ctx.has_global('V') else 0)          # a longer V is all right
+            check({'V': ((1, chain.nfreq, nvbin_V), np.dtype(np.float32)), 'N_out': ((1, chain.nfreq, nvbin), np.dtype(np.float32))})
 
         plan = chain.dedispersion_plan
         for (itree, tree) in enumerate(plan.trees):
@@ -200,8 +202,9 @@ class ChimeRunWriter:
             for (itree, mask) in enumerate(get('trigger_mask')):
                 a[f'mask_tree{itree}'][ichunk] = mask[0].get()
 
-        # The last vbin of the chunk, in the globals with a value for every vbin (32 samples).
-        s = self._nt_chunk // 32 - 1
+        # The last vbin of the chunk, in the globals with a value for every vbin (32 samples). We count from the end, where all of them have the
+        # postpadding. (V can start before the chunk.)
+        s = -(self._nt_postpadding // 32) - 1
 
         if self.cautious is not None:
             a['v_nout'][ichunk] = cp.stack([ctx.get_global('V')[0, :, s], ctx.get_global('N_out')[0, :, s]]).get()

@@ -35,12 +35,16 @@ void mf_launch_median(const float *V, long beam_stride, long channel_stride, lon
 //   w2      vbar / Nhat, the weights of the fit
 //   amp     sqrt(3 (2 Nhat - V)), the amplitude of the added noise
 //
-// (These are the arguments of FitWindow::fit().) Where V = 0 (no estimate yet), Nhat = vbar. In a beam with vbar = 0, w2 and
-// amp are 0. Then the fit has nothing to do, and every sample counts as masked.
+// (These are the arguments of FitWindow::fit().) Where V = 0, there are two possibilities:
+//
+//   zero_V_is_masked = true     w2 = amp = 0. Then all samples of the vbin count as masked.
+//   zero_V_is_masked = false    There is no estimate yet, but the data are used: Nhat = vbar, a typical value.
+//
+// In a beam with vbar = 0, w2 and amp are 0. Then the fit has nothing to do, and every sample counts as masked.
 //
 // V, w2 and amp have shape (nbeams, nfreq, nvbin_window), and vbar has shape (nbeams,).
-void mf_launch_noise_model(const FitGeometry &g, const float *V, const float *vbar, float variance_floor, float *w2, float *amp,
-                           cudaStream_t stream);
+void mf_launch_noise_model(const FitGeometry &g, const float *V, const float *vbar, float variance_floor, bool zero_V_is_masked,
+                           float *w2, float *amp, cudaStream_t stream);
 
 
 // Copies the first n elements of every row of 'src' to the row of 'dst'. There is a row for every beam and channel. The rows have

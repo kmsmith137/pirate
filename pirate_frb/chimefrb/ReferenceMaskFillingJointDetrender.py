@@ -67,7 +67,7 @@ class ReferenceMaskFillingJointDetrender(ReferenceJointFitTransform):
         w.keep_data('r')
 
         (V, W, state) = (w.keep(name, x) for (name, x) in zip(('V', 'W', 'state'), self.estimate(w, pstate)))
-        (vbar, w2, amplitude) = noise_model(V, state[0], self.variance_floor)
+        (vbar, w2, amplitude) = noise_model(V, state[0], self.variance_floor, zero_V_is_masked=False)
         vbar = w.keep('vbar', vbar)
         w2 = w.keep('w2', w2)
 

@@ -202,8 +202,8 @@ It is a subclass of `JointFitTransform`, so what [notes/vibe_coded.md](vibe_code
 `CautiousVarianceEstimator` (`include/pirate/chimefrb/CautiousVarianceEstimator.hpp`) is a C++ transform that is not a port, but runs
 bonsai's variance estimator. It estimates the noise variance of every channel: a joint spline fit removes the baseline,
 and bonsai's running mean averages the squares of what is left, over 3.4 s of good samples. It leaves the
-intensity and the mask alone. If its fit fails, then it keeps its V, and doesn't touch the RFI mask. It is
-used in the cautious pipeline, which [notes/vibe_coded.md](vibe_coded.md) describes, and is a subclass of `JointFitTransform`, too.
+intensity and the mask alone. If its fit fails, then it keeps its V, and doesn't touch the RFI mask.
+No pipeline file uses it. It is a subclass of `JointFitTransform`, too.
 
 ## Bonsai's normalization of the dedispersed output
 

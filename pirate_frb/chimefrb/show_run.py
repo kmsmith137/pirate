@@ -86,11 +86,11 @@ def _frontend(run):
 def _noise(run):
     """The noise variances of a run over time, from v_nout.npy.
 
-    Returns the percentage of channels without a variance estimate (V = 0) in each chunk, and N_out,
+    Returns the percentage of channels with V = 0 (they are not used: masked, dead, or V is too uncertain) at the end of each chunk, and N_out,
     averaged over channels, in each chunk, relative to its median over the chunks."""
     (V, N_out) = np.moveaxis(np.asarray(run.v_nout(), dtype=np.float64), 1, 0)          # (nchunks, nfreq) each
     x = N_out.mean(axis=1)
-    return dict(no_estimate=100.0 * np.mean(V == 0, axis=1), n_out=x / max(float(np.median(x)), 1e-300))
+    return dict(v_zero=100.0 * np.mean(V == 0, axis=1), n_out=x / max(float(np.median(x)), 1e-300))
 
 
 def _estimator_geometry(run, itree):
@@ -503,12 +503,12 @@ def _report_frontend(say, res, verbose):
         say(f'    {r["beam"]}: ' + '; '.join(parts))
     _report_fits(say, res)
     if res[0]['frontend']['noise'] is not None:
-        say('  Noise variance (v_nout.npy), at the end of each chunk: the percentage of channels without an estimate (V = 0), median and'
-            ' maximum over chunks; and N_out, the mean over channels, relative to its median over the chunks:')
+        say('  Noise variance (v_nout.npy), at the end of each chunk: the percentage of channels that are not used (V = 0: masked, dead, or too'
+            ' few good samples), median and maximum over chunks; and N_out, the mean over channels, relative to its median over the chunks:')
         for r in res:
             x = r['frontend']['noise']
             q = np.percentile(x['n_out'], [0, 5, 95, 100])
-            say(f'    {r["beam"]}: no estimate {np.median(x["no_estimate"]):.2f}%, {x["no_estimate"].max():.2f}%; N_out from {q[0]:.3f} to'
+            say(f'    {r["beam"]}: V = 0 in {np.median(x["v_zero"]):.1f}%, {x["v_zero"].max():.1f}%; N_out from {q[0]:.3f} to'
                 f' {q[3]:.3f} (5th and 95th percentile {q[1]:.3f}, {q[2]:.3f})')
 
 

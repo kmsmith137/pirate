@@ -68,7 +68,7 @@ into signal-to-noise ratios:
 | `pipeline_fake_bonsai.yml` | one transform, `MaskFillingJointDetrender` | `rfi_21_03_07_nested_box.yml` |
 | `pipeline_fake_bonsai_joint_detrender.yml` | `JointDetrender`, then `BonsaiMaskFiller` | `rfi_21_03_07_nested_box.yml` |
 | `pipeline_fake_bonsai_original.yml` | as in the old CHIME search | `rfi_21_03_07_original.yml` |
-| `pipeline_cautious.yml` | `CautiousVarianceEstimator`, then `CautiousDetrender` | `rfi_21_03_07_nested_box.yml` |
+| `pipeline_cautious.yml` | `IntensityVarianceEstimator`, then `CautiousDetrender` | `rfi_21_03_07_nested_box.yml` |
 | `pipeline_aspirational.yml` | `IntensityVarianceEstimator`, `AspirationalDataWeights`, then `JointDetrender` with weights. No mask filling | `rfi_21_03_07_nested_box.yml` |
 
 ## The files, one by one
@@ -209,9 +209,10 @@ The old json file has no mask filler and no weights, since these were steps of b
 **What it is.** A pipeline whose weights are predicted, not measured. `notes/tex_sections/introduction.tex` and
 `notes/tex_sections/cautious_variance_map.tex` have the theory. After the RFI removal:
 
-1. `CautiousVarianceEstimator` estimates the noise variance V of every channel.
-2. `CautiousDetrender` subtracts a smooth baseline, fills masked samples with noise, and scales every channel to a variance `N_out` that
-   changes slowly in time, over about 8 seconds. Then it detrends once more, with equal weights in all channels.
+1. `IntensityVarianceEstimator` estimates the noise variance V of every channel from the data within 0.8 seconds, so that V can follow a
+   sudden change. V = 0 means that the data should not be used: they are masked, or V can't be trusted, or the channel is dead.
+2. `CautiousDetrender` subtracts a smooth baseline, fills masked samples and dead channels with noise, and scales every channel to a
+   variance `N_out` that changes slowly in time, over about 8 seconds. Then it detrends once more, with equal weights in all channels.
 3. `CautiousSnrmapWeights` computes the variance of each dedispersed output from `N_out`. This is possible since the last detrender is always
    the same linear operation.
 
@@ -223,10 +224,13 @@ whether the weights are right: it is the measured variance divided by the predic
 In 12 beams with 13 to 17 minutes of data each, and 16 subbands, the averages per DM range are within about 1% of 1 above DM 50. At DM 26 to 53, the
 prediction is 2 to 3% too high, and at DM 13 to 26 about 5%, which costs a little sensitivity.
 
-**What to know about it.** (1) In 41 pulses of the pulsar B0458+46, the SNR is 2% lower than with `pipeline_fake_bonsai.yml` (median, with 4
-subbands). This is the only comparison of bursts so far. (2) A channel with a low gain looks like a channel with little noise, and gets a large weight, although
-it contributes little signal. The limit `mask_fill_variance_floor` only helps in extreme cases. (3) RFI that the clippers don't find, and that lasts
-for less than a few seconds, is not in V. Then the weights are too large for a moment.
+**What to know about it.** (1) In one beam with pulses of the pulsar B0458+46, the SNR is the same as with `pipeline_fake_bonsai.yml`, within 1% (median).
+But the rms of the noise differs a little between the two pipelines. If the SNRs are divided by it, the cautious one is 2 to 3% lower. This is the only comparison of bursts with fake-bonsai so far. (2) A channel with a low gain looks like a channel with little noise, and gets a large weight, although
+it contributes little signal. If its noise variance is less than 1/10 of its neighbors', then it counts as dead. Above this, the weight is only limited by
+`mask_fill_variance_floor`. (3) V follows the noise within about 0.8 seconds. RFI that the clippers don't find, and that is shorter,
+is not completely in V. Then the weights are too large for a moment. (4) A very bright burst is noise, too: it raises V, and lowers its own weight.
+In simulations with a width of 1 ms, 96% of the SNR are left at SNR 1000, and 77% at 3000. (If the burst only fills 100 MHz, 90% and 56%.) There is no loss up to
+SNR 100.
 
 **How to create it.** Start from `pipeline_fake_bonsai.yml`, and replace the transforms after the RFI removal. The numbers come from the
 following places.
@@ -234,10 +238,11 @@ following places.
 | entry | parameter | where the value comes from |
 |---|---|---|
 | root | everything | as in `pipeline_fake_bonsai.yml` |
-| `CautiousVarianceEstimator` | `variance_timescale: 200.0` | as in `pipeline_fake_bonsai.yml`. V is averaged over 3.4 seconds |
-| | `variance_correction: 1.0044` | the baseline fit removes a little noise, so that V would be too low. Measured in 12 beams, with these two spline parameters |
+| `IntensityVarianceEstimator` | `max_drift: 0.5` | a very bright source (10^4 K), in a null of the telescope's beam, changes the noise by at most this fraction per second |
+| | `max_sigma: 0.15` | a compromise between data that are not used and errors of V |
+| | `min_V_local: 0.1`, `min_V_band: 0.0003` | our choice. A channel with much less noise than its neighbors is dead. Healthy channels are not affected |
 | `CautiousDetrender` | `n_out_timescale: 8.0` | our choice. `N_out` then falls by at most 22% in a second, however fast the mask changes |
-| | `mask_fill_variance_floor: 0.02` | as in `pipeline_fake_bonsai.yml`. Also limits `N_out` in nearly dead channels, to 50 times the typical value |
+| | `mask_fill_variance_floor: 0.02` | as in `pipeline_fake_bonsai.yml`. Limits `N_out` to 50 times the typical value, in channels with little noise. Without it, a block of dead channels that is wider than 12.5 MHz would get a large weight |
 | | `spectral_index: -1.0` | our choice, in favor of bursts that are brighter at low frequencies. 0 is no assumption about the spectrum |
 | `CautiousSnrmapWeights` | `guard: true` | raises the predicted variance if few channels have most of the noise, since the approximation could then be too low |
 | | `dm_min: 13.0` | at lower DMs, the prediction is inaccurate, and most of what is found is RFI |
@@ -249,8 +254,7 @@ following places.
 **What it is.** A pipeline that gives every channel the weight 1/(noise variance), at every moment, and predicts the peak finder's weights
 from the same variances. After the RFI removal:
 
-1. `IntensityVarianceEstimator` estimates the noise variance V of every channel from the data within 0.8 seconds, so that V can follow a
-   sudden change. V = 0 means that the data should not be used: they are masked, or V can't be trusted, or the channel is dead.
+1. `IntensityVarianceEstimator` estimates the noise variance V of every channel, as in the cautious pipeline.
 2. `AspirationalDataWeights` computes the weight W = 1/V, times a power of the frequency. Where V = 0, W is 0.
 3. `JointDetrender` subtracts a smooth baseline, fitted with the weights W, and multiplies by W (`weights: W`). Masked samples become 0.
 4. `AspirationalSnrmapWeights` adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed.
@@ -264,15 +268,13 @@ DM 26 to 52. At DM 0 to 26, they are 6 to 8% below 1: the predicted noise is too
 In tests with artificial masks, which removed half of the data in gaps of up to a few seconds and in many channels at once, the measured rms was
 9 to 39% below the predicted one.
 
-**How to create it.** Start from `pipeline_cautious.yml`, and replace the transforms between the RFI removal and the dedisperser. The
-numbers come from the following places.
+**How to create it.** Start from `pipeline_cautious.yml`, and replace the two transforms before the dedisperser
+by three others. The numbers come from the following places.
 
 | entry | parameter | where the value comes from |
 |---|---|---|
 | root | everything | as in `pipeline_fake_bonsai.yml`, but no `seed` |
-| `IntensityVarianceEstimator` | `max_drift: 0.5` | a very bright source (10^4 K), in a null of the telescope's beam, changes the noise by at most this fraction per second |
-| | `max_sigma: 0.15` | a compromise between data that are not used and errors of V |
-| | `min_V_local: 0.1`, `min_V_band: 0.0003` | our choice. A channel with much less noise than its neighbors is dead. Healthy channels are not affected |
+| `IntensityVarianceEstimator` | everything | as in `pipeline_cautious.yml` |
 | `AspirationalDataWeights` | `spectral_index: -1.0` | our choice, as in the cautious pipeline |
 | `AspirationalSnrmapWeights` | `min_neff: 0.1` | our choice. If the noise of an output comes from very few channels, then it is not searched |
 | | `channel_correlation` | as in `pipeline_cautious.yml` |
@@ -337,8 +339,7 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
   one cell of the peak finder's weights (this is checked).
 - **`detrender_nt_node` and `detrender_nfreq_intervals`** are given once, at the root of the pipeline file, and all transforms get them,
   also the detrender in the rfi file. So another value changes the RFI removal too.
-  And `variance_correction` in `pipeline_cautious.yml` was measured for one choice of these numbers. With other values, it must be measured again.
-- **`channel_correlation`** is the same in `pipeline_cautious.yml` and `pipeline_aspirational.yml`.
+- **`channel_correlation`** and the parameters of `IntensityVarianceEstimator` are the same in `pipeline_cautious.yml` and `pipeline_aspirational.yml`.
 - **The three fake-bonsai pipelines** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
   three.
 - **If a transform depends on a parameter of another one,** then it should be a key at the root of the pipeline file, like the splines and the

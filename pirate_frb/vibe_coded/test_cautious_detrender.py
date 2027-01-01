@@ -10,7 +10,7 @@ The numpy reference, ReferenceCautiousDetrender, is checked against the theory, 
   - check_linearity(): what is linear in the data, and what depends on the unit of the data;
   - check_output_variance(): N_out in cases with a simple answer: a constant mask, and the spectral index.
 
-CautiousVarianceEstimator and CautiousDetrender together do the same mask fill as MaskFillingJointDetrender. This is tested in
+With the same V, CautiousDetrender does the same mask fill as MaskFillingJointDetrender. This is tested in
 chimefrb/test_mask_filling_joint_detrender.py.
 
 check_kernels() compares the CUDA kernels with the reference, step by step, on a random stream (check_stream() in joint_fit_testutils.py).
@@ -68,6 +68,26 @@ def random_variances(rng, nfreq, nvbin):
     return level * np.exp(rng.uniform(0, np.log(2), size=(nfreq, nvbin)))
 
 
+def random_used(rng, nfreq, nvbin):
+    """Which vbins of a stream have V > 0: bool, shape (nfreq, nvbin). The others have V = 0, so the detrender must treat them as masked.
+
+    The patterns are mixed at random: single vbins; runs of vbins; dead channels; channels that come or go at some time; and
+    the whole band, in a run of vbins. In about a quarter of the draws, all are True, and in a few percent, nearly all are False."""
+    used = np.ones((nfreq, nvbin), dtype=bool)
+    if rng.uniform() < 0.15:
+        return used
+    s = np.arange(nvbin)
+    if rng.uniform() < 0.5:
+        used &= rng.uniform(size=used.shape) >= rng.choice([0.05, 0.3, 0.95], p=[0.45, 0.45, 0.1])
+    for f in np.flatnonzero(rng.uniform(size=nfreq) < rng.choice([0.0, 0.2, 0.6])):
+        (kind, change) = (str(rng.choice(['run', 'dead', 'late', 'lost'])), int(rng.integers(0, nvbin)))
+        used[f] &= {'run': (s < change) | (s >= change + rng.integers(1, nvbin + 1)), 'dead': False, 'late': (s >= change), 'lost': (s < change)}[kind]
+    if rng.uniform() < 0.3:
+        change = int(rng.integers(-nvbin // 4, nvbin))
+        used &= (s < change) | (s >= change + rng.integers(1, nvbin + 1))
+    return used
+
+
 def fixed_detrender(y, nt_node, nfreq_intervals):
     """The final detrend on a window y (..., nfreq, nt), independently of the reference.
 
@@ -91,12 +111,13 @@ def check_covariance(rng, measure=None):
     The data are noise of variance V, with a random mask and a random state. The matrix is computed by
     applying the reference to every unit vector.
 
-      - Among samples of the chunk and its postpadding whose V is above the floor, it is diag(N_out), whatever the mask is.
-      - In general it is A (N + M Delta P^T + P Delta M) A, with N = diag(V), A = diag(a) the factors, M the mask, Delta =
+      - Among samples of the chunk and its postpadding whose V is above the floor, or 0, it is diag(N_out), whatever the mask is. Where V = 0,
+        all samples count as masked.
+      - In general, for V > 0, it is A (N + M Delta P^T + P Delta M) A, with N = diag(V), A = diag(a) the factors, M the mask, Delta =
         diag(Nhat - V), and P the matrix of the masked fit (notes/tex_sections/detrending_projection.tex, Proposition R).
         So the variance is N_out (V/Nhat + 2 P_ii (1 - V/Nhat)) at an unmasked sample of the chunk or its postpadding,
         N_out V/Nhat at a masked one, and at most 2 N_out.
-      - If the fit has failed, it is diag(a^2 V).
+      - If the fit has failed, it is diag(a^2 V), with 1 in place of V where V = 0.
       - The covariance of the output is D C D^T, with C that of the scaled data, and D the matrix of fixed_detrender(), which
         does not depend on the mask, V or N_out."""
     ref = random_reference(rng, COVARIANCE_MAX_SAMPLES)
@@ -106,11 +127,18 @@ def check_covariance(rng, measure=None):
     V = random_variances(rng, F, T // 32)
     failed = (rng.uniform() < 0.1)
     r = rng.uniform(0.2, 1, size=(3, F))                                                    # a state of the size that it has in a chain
-    state = dict(m=m[:, :h], V=V[:, :hs], scale=r[0, :, None] / V[:, :hs], averages=np.stack([r[1], r[2] / V[:, hs]]))
+    (scale, averages) = (r[0, :, None] / V[:, :hs], np.stack([r[1], r[2] / V[:, hs]]))
+    V *= random_used(rng, F, T // 32)
+    state = dict(m=m[:, :h], V=V[:, :hs], scale=scale, averages=averages)
 
-    V_end = np.sort(V[:, hs + ref.nvbin_unpadded - 1])
-    vbar = V_end[(F - 1) // 2]
-    nhat = np.maximum(V, ref.variance_floor * vbar)
+    # The typical V: the median of each channel's last V > 0 in the chunk.
+    last = [v[v > 0][-1] for v in V[:, hs:hs + ref.nvbin_unpadded] if (v > 0).any()]
+    vbar = np.sort(last)[(len(last) - 1) // 2] if last else 0.0
+    used = (V > 0) & (vbar > 0)
+    (good, m) = (m[:, h:], m & per_sample(used))                                           # m is now the mask that the fit must use
+    # If V = 0 in the whole chunk, then V is not used in the postpadding either. In the lookback, the noise is that of the chunk before.
+    N = np.where(used | ((V > 0) & (np.arange(T // 32) < hs)), V, 1.0)                      # the variance of the noise, before the factor
+    nhat = np.where(used, np.maximum(V, ref.variance_floor * vbar), N)
     x = np.where(m, per_sample(1 / nhat), 0.0)
     tol = exact_tolerance(joint_detrend(np.zeros((F, T)), x, h, nf)[1])
     if tol is None:
@@ -119,11 +147,11 @@ def check_covariance(rng, measure=None):
     # The response of the scaled data and of the output to each sample of the data, and to each random number (whose variance is 1/3).
     def run(d, u):
         kept = {}
-        out = ref.apply(d[:, :, h:], m[:, h:], dict(state, d=d[:, :, :h]), u, [failed], keep=keep_into(kept), V=V[:, hs:])
+        out = ref.apply(d[:, :, h:], good, dict(state, d=d[:, :, :h]), u, [failed], keep=keep_into(kept), V=V)
         return (kept['scaled'], out['x'], per_sample(kept['scale']).ravel(), per_sample(out['N_out']).ravel())
     (e, zero) = (np.eye(n).reshape(n, F, T), np.zeros((n, F, T)))
     ((yd, xd, a, nout), (yu, xu, _, _)) = (run(e, zero), run(zero, e))
-    (v, nh) = (per_sample(V).ravel(), per_sample(nhat).ravel())
+    (v, nh) = (per_sample(N).ravel(), per_sample(nhat).ravel())
     cov = lambda a, b: (a.reshape(n, -1).T * v) @ a.reshape(n, -1) + b.reshape(n, -1).T @ b.reshape(n, -1) / 3
     got = cov(yd, yu)
 
@@ -140,7 +168,7 @@ def check_covariance(rng, measure=None):
     want_var = ratio + 2 * np.diag(P)[in_chunk] * (1 - ratio)
     where = f'(nfreq={F}, nt_window={T}, {failed=})'
     assert (var <= 2 * (1 + tol)).all(), f'ReferenceCautiousDetrender: a variance above 2 N_out {where}'
-    above = (ratio == 1)
+    above = (ratio == 1)                         # V is above the floor, or not used
     corr = got[np.ix_(in_chunk, in_chunk)][np.ix_(above, above)] / np.sqrt(nout[above][:, None] * nout[above][None, :])
     fixed = lambda b: fixed_detrender(b.reshape(-1, F, T), h, nf)[:, :, chunk].reshape(len(b), -1)      # acts on the second axis
     checks = [('covariance', err(got, want)),
@@ -152,32 +180,27 @@ def check_covariance(rng, measure=None):
             measure.setdefault(name, []).append((e, tol))
         else:
             assert e <= tol, f'ReferenceCautiousDetrender: {name}: error {e:.3g} > {tol:.3g} {where}'
+    if measure is not None:
+        measure.setdefault('V = 0', []).append(float(np.mean(V[:, hs:] == 0)))
 
 
 def random_reference_chain(rng, ref, nchunks):
     """A random stream for check_chain(), as a list of chunks.
 
     Each chunk is a dict: ``intensity``, ``good`` (per mask channel), ``V`` and ``failed``. The arrays include the
-    postpadding. The chunks are independent draws, so that a wrong lookback shows.
+    postpadding, and ``V`` also the lookback. The chunks are independent draws, so that a wrong lookback shows.
 
-    Special channels: dead ones, always masked, in half of the draws; and one with V = 0, until some vbin of the stream (in
-    40% of the draws) or from then on (20%). In a quarter of the draws, no channel has an estimate in the first chunk. A chunk
+    V = 0 in some vbins, see random_used(). Some channels are always masked, in half of the draws. A chunk
     whose fit is to be treated as failed (15%) has a NaN or an infinity at an unmasked sample, if there is one."""
-    (F, T, Us, Ts) = (ref.nfreq, ref.nt_padded, ref.nvbin_unpadded, ref.nvbin_padded)
+    (F, T, hs, Us, Ts) = (ref.nfreq, ref.nt_padded, ref.nvbin_look, ref.nvbin_unpadded, ref.nvbin_padded)
     C = F // int(rng.choice([r for r in (1, 2, 4) if F % r == 0]))
     dead = (rng.uniform(size=C) < 0.2) & (rng.uniform() < 0.5)
-    (special, change, kind) = (int(rng.integers(0, F)), int(rng.integers(0, nchunks * Us)), str(rng.choice(['late', 'lost', 'none'], p=[0.4, 0.2, 0.4])))
-    first_all = Us if (rng.uniform() < 0.25) else 0
+    used = random_used(rng, F, hs + nchunks * Us + Ts - Us)
     level = random_variances(rng, F, 1)
 
     chunks = []
     for k in range(nchunks):
-        s = k*Us + np.minimum(np.arange(Ts), Us - 1)           # the vbin of the stream whose V is used
-        V = level * np.exp(rng.uniform(0, np.log(2), size=(F, Ts)))
-        if kind != 'none':
-            V[special, (s < change) if (kind == 'late') else (s >= change)] = 0.0
-        V[:, s < first_all] = 0.0
-        V[:, Us:] = V[:, Us-1:Us]                              # held in the postpadding
+        V = level * np.exp(rng.uniform(0, np.log(2), size=(F, hs + Ts))) * used[:, k*Us:k*Us + hs + Ts]
         good = random_good_samples(rng, 1, C, T)[0] if (rng.uniform() < 0.4) else (rng.uniform(size=(C, T)) > rng.uniform(0, 0.5))
         good = good & ~dead[:, None]
         fine = np.repeat(good, F // C, axis=0)
@@ -196,9 +219,9 @@ def check_chain(rng, measure=None):
     Checked in each chunk:
 
       - N_out is a product of two weighted sums over the history of the stream, with weights kappa (1-kappa)^age;
-      - the scaled data are 0 where V = 0, and a = sqrt(N_out/Nhat) times the noise at masked samples. At unmasked samples,
-        they are a times the data minus a fit, computed with an SVD of all splines. In the lookback, a is made with the Nhat
-        of the chunk before;
+      - the scaled data are noise of variance N_out where V = 0, and a = sqrt(N_out/Nhat) times noise of variance V at other masked samples. At
+        unmasked samples, they are a times the data minus a fit, computed with an SVD of all splines. In the lookback, a is made with the
+        Nhat of the chunk before;
       - in the overlap of two windows, samples that are masked in both are the same;
       - the output is fixed_detrender() of the scaled data: dead channels are part of the fit;
       - a failed chunk: only noise, a cleared mask, and no lookback for the next chunk."""
@@ -209,10 +232,11 @@ def check_chain(rng, measure=None):
     chunks = random_reference_chain(rng, ref, nchunks)
     (seed, beam_id, t0) = (int(rng.integers(0, 2**63)), int(rng.integers(0, 2**32)), 128 * int(rng.integers(1, 2**30)))
 
-    # The stream, from h samples before the first chunk: data d, mask m, V, the factor a, g and g/Nhat (gn). And the weights K of
-    # the two averages: row = vbin of N_out, column = vbin of the history. (A chunk overwrites the postpadding of the one before.)
+    # The stream, from h samples before the first chunk: data d, mask m, V, the factor a, the variance n of the noise before the factor, g and
+    # g/Nhat (gn). And the weights K of the two averages: row = vbin of N_out, column = vbin of the history. (A chunk overwrites the
+    # postpadding of the one before.)
     (ntot, nvbin) = (h + nchunks*U + P, hs + nchunks*Us + P // 32)
-    (Vs, As, g, gn) = (np.zeros((F, nvbin)) for _ in range(4))
+    (Vs, As, ns, g, gn) = (np.zeros((F, nvbin)) for _ in range(5))
     (ds, ms) = (np.zeros((F, ntot)), np.zeros((F, ntot), dtype=bool))
     age = np.arange(nvbin)[:, None] - np.arange(nvbin)[None, :]
     K = np.where(age >= 0, ref.kappa * (1 - ref.kappa)**np.maximum(age, 0), 0.0)
@@ -236,28 +260,30 @@ def check_chain(rng, measure=None):
         fine = np.repeat(b['good'], F // b['good'].shape[0], axis=0)
         ds[:, h + k*U:h + k*U + U + P] = np.where(fine, b['intensity'], 0.0)
         ms[:, h + k*U:h + k*U + U + P] = fine
-        Vs[:, hs + k*Us:hs + k*Us + Us + P//32] = b['V']
+        Vs[:, hs + k*Us:hs + k*Us + Us + P//32] = b['V'][:, hs:]          # (not the lookback: the chunk before has set it)
         new = slice(hs + k*Us, hs + k*Us + Us)
-        end = np.sort(b['V'][:, Us-1][b['V'][:, Us-1] > 0])
-        vbar = end[(len(end) - 1) // 2] if len(end) else 0.0
-        nhat_of = lambda V: np.where(V > 0, np.maximum(V, floor * vbar), vbar)
+        last = [v[v > 0][-1] for v in Vs[:, new] if (v > 0).any()]
+        vbar = np.sort(last)[(len(last) - 1) // 2] if last else 0.0
+        nhat_of = lambda V: np.where(V > 0, np.maximum(V, floor * vbar), 1.0)
         g[:, new] = fine[:, :U].reshape(F, Us, 32).mean(axis=2) * (Vs[:, new] > 0) * (not failed)
         gn[:, new] = g[:, new] / np.where(g[:, new] > 0, nhat_of(Vs[:, new]), 1.0)
         Ns = (g @ K.T) * (gn @ K.T) * ref.spectral_factor[:, None]
         Ns[:, new.stop:] = Ns[:, new.stop-1:new.stop]
 
         padded = slice(hs + k*Us, hs + k*Us + Us + P//32)
-        As[:, padded] = np.sqrt(Ns[:, padded] / np.maximum(nhat_of(Vs[:, padded]), 1.0e-300)) * (Vs[:, padded] > 0)
+        used = (Vs[:, padded] > 0) & (vbar > 0)
+        As[:, padded] = np.sqrt(Ns[:, padded] / np.where(used, nhat_of(Vs[:, padded]), 1.0))
+        ns[:, padded] = np.where(used, Vs[:, padded], 1.0)
         diff = np.abs(out['N_out'] - Ns[:, padded])
         check('N_out', (diff / np.maximum(Ns.max(axis=1), 1.0e-300)[:, None]).max(), 1.0e-12)
 
         # The scaled data.
         win = slice(k*U, k*U + T)
-        (V, a) = (per_sample(x[:, k*Us:k*Us + T//32]) for x in (Vs, As))
-        (d, m) = (ds[:, win], ms[:, win] & (not failed) & (vbar > 0))
+        (V, a, nv) = (per_sample(x[:, k*Us:k*Us + T//32]) for x in (Vs, As, ns))
+        (d, m) = (ds[:, win], ms[:, win] & (V > 0) & (not failed) & (vbar > 0))
         (y, nh) = (kept['scaled'], nhat_of(V))
-        assert np.isfinite(y).all() and (y[V == 0] == 0).all(), f'ReferenceCautiousDetrender: the scaled data where V = 0, {tag}'
-        noise = a * np.sqrt(3 * V) * u
+        assert np.isfinite(y).all(), f'ReferenceCautiousDetrender: the scaled data, {tag}'
+        noise = a * np.sqrt(3 * nv) * u
         ymax = max(np.abs(noise).max(), np.abs(y).max(), 1.0e-300)
         check('noise at masked samples', np.abs(y - noise)[~m].max(initial=0.0) / ymax, 1.0e-12)
         x = np.where(m, 1 / np.where(m, nh, 1.0), 0.0)
@@ -269,13 +295,13 @@ def check_chain(rng, measure=None):
             err = np.abs(y - a*z)[sel] / (a * np.sqrt(nh))[sel]            # in standard deviations, if the variance of the data were Nhat
             check('data minus the fit', err.max(initial=0.0) / (1 + np.abs(d[m] * np.sqrt(x[m])).max()), tol)
         if prev is not None:
-            both = ~ms[:, k*U:k*U + h]
-            assert np.allclose(y[:, :h][both], prev[:, U:U+h][both], rtol=1.0e-12, atol=0), \
+            both = ~m[:, :h] & ~prev[1][:, U:U+h]
+            assert np.allclose(y[:, :h][both], prev[0][:, U:U+h][both], rtol=1.0e-12, atol=0), \
                 f'ReferenceCautiousDetrender: a lookback sample is not what it was in the chunk before, {tag}'
-        prev = y
+        prev = (y, m)
 
         check('the final detrend', np.abs(out['x'] - fixed_detrender(y, h, nf)[:, h:]).max() / ymax, 1.0e-11)
-        assert V.any() or (out['x'] == 0).all(), f'ReferenceCautiousDetrender: the output is not 0 before the first estimates, {tag}'
+        assert g.any() or (out['x'] == 0).all(), f'ReferenceCautiousDetrender: the output is not 0 before the first data, {tag}'
         assert np.array_equal(out['good'], b['good'] & (not failed)), f'ReferenceCautiousDetrender: the mask, {tag}'
         if failed:
             ms[:, h + k*U:h + k*U + U + P] = False
@@ -318,7 +344,7 @@ def check_output_variance(rng):
 
       - a constant fraction f is unmasked, and V is constant: N_out rises from 0 as f^2/V (1 - exp(-t/tau))^2, where tau =
         n_out_timescale. (f^2/Nhat for a channel below the floor.)
-      - then everything is masked: N_out falls as exp(-2t/tau);
+      - then everything is masked, by the mask or since V = 0: N_out falls as exp(-2t/tau);
       - with a spectral index, N_out is multiplied by (nu/nu_mid)^(2 spectral_index), where nu is 799.99 MHz in channel 0 and
         400.01 MHz in channel 16383. In CHIME's data, the first channel has the HIGHEST frequency."""
     (F, tau) = (16384, rng.uniform(2.0, 20.0))
@@ -331,7 +357,7 @@ def check_output_variance(rng):
     m = np.argsort(np.argsort(rng.uniform(size=(F, 1, 32)), axis=2), axis=2) >= nbad[:, None, None]
     m = np.broadcast_to(m, (F, nvbin + 1, 32)).reshape(F, -1)
     V = np.broadcast_to(random_variances(rng, F, 1), (F, nvbin + 1))
-    (vbar, w2, _) = noise_model(V, V[:, 0], floor)
+    (vbar, w2, _) = noise_model(V, V[:, 0], floor, zero_V_is_masked=True)
     pstate = ref.initial_pstate()
 
     def check(name, got, want, rtol):
@@ -339,14 +365,22 @@ def check_output_variance(rng):
 
     t = 32 * CHIME_DT_SAMPLE * np.arange(1, nvbin + 1)
     steady = (1 - nbad / 32.0)**2 / np.maximum(V[:, 0], floor * np.sort(V[:, 0])[(F-1) // 2])
-    (N_out, a, averages) = ref.output_variance(m, V, vbar, w2, pstate)
+    (N_out, a, fill_variance, averages) = ref.output_variance(m, V, vbar, w2, pstate)
     check('N_out for a constant mask', N_out, steady[:, None] * (1 - np.exp(-t / tau))**2, 1.0e-10)
     check('the factor', a[:, 1:]**2 * np.maximum(V[:, 1:], floor * vbar), N_out, 1.0e-10)
 
-    (N_off, _, _) = ref.output_variance(np.zeros_like(m), V, vbar, w2, dict(scale=a[:, -1:], averages=averages))
-    check('N_out after everything is masked', N_off, N_out[:, -1:] * np.exp(-2 * t / tau), 1.0e-10)
+    assert np.array_equal(fill_variance, V), 'ReferenceCautiousDetrender: the variance of the noise at masked samples'
 
-    (N_alpha, _, _) = make(alpha).output_variance(m, V, vbar, w2, pstate)
+    # Everything is masked.
+    state = dict(scale=a[:, -1:], averages=averages)
+    (N_off, a, _, _) = ref.output_variance(np.zeros_like(m), V, vbar, w2, state)
+    check('N_out after everything is masked', N_off, N_out[:, -1:] * np.exp(-2 * t / tau), 1.0e-10)
+    check('the factor after everything is masked', a[:, 1:]**2 * np.maximum(V[:, 1:], floor * vbar), N_off, 1.0e-10)
+    (N_off2, a, fill_variance, _) = ref.output_variance(m, np.zeros_like(V), vbar, np.zeros_like(w2), state)
+    check('N_out after V = 0', N_off2, N_off, 1.0e-10)
+    check('the factor after V = 0', a[:, 1:]**2 * fill_variance[:, 1:], N_off, 1.0e-10)
+
+    (N_alpha, _, _, _) = make(alpha).output_variance(m, V, vbar, w2, pstate)
     F1 = int(rng.integers(0, F))
     for (f, nu) in ((0, 799.99), (16383, 400.01), (F1, 799.99 - F1 * 400 / 16384)):
         if nbad[f] < 32:
@@ -368,21 +402,19 @@ OWN_TOL = 1.0e-2
 def check_kernels(rng, large=False, measure=None):
     """A random stream, and made-up noise variances V: the true ones, times a random factor up to 2 per vbin.
 
-    In most beams, one channel has V = 0 until some vbin of the stream, or from then on. In a quarter of the draws, all V are 0 in the first chunk. In
-    40% of the draws, there are dead channels. The rate of the running averages is 2 to 50% per vbin in half of the draws, else 0.2 to 2%
+    In some vbins, V = 0, see random_used(). On the lookback, which the transform must ignore, V is unrelated to the values of the chunk before. In
+    40% of the draws, some channels are always masked. The rate of the running averages is 2 to 50% per vbin in half of the draws, else 0.2 to 2%
     (in production, it is 0.4%). They start from zero, or from random values."""
     s = random_stream(rng, noise=True, large=large, sigma_range=10.0**rng.uniform(3, 5), max_offset=10.0)
     (B, F, C, U, P, h, nf) = s.geometry
-    (Us, Ts, n) = (U // 32, (U + P) // 32, STREAM_NCHUNKS)
+    (hs, Us, Ts, n) = (h // 32, U // 32, (U + P) // 32, STREAM_NCHUNKS)
 
-    V = s.sigma[:, None, :, None]**2 * np.exp(rng.uniform(-0.35, 0.35, size=(B, n, F, Ts)))
-    vbin = np.minimum(np.arange(Ts), Us - 1) + Us * np.arange(n)[:, None]          # (nchunks, Ts): the vbin of the stream
+    V = s.sigma[:, None, :, None]**2 * np.exp(rng.uniform(-0.35, 0.35, size=(B, n, F, hs + Ts)))
     for b in range(B):
-        (f, change, kind) = (int(rng.integers(0, F)), int(rng.integers(0, n * Us)), rng.uniform())
-        V[b, :, f][(vbin < change) if (kind < 0.4) else ((vbin >= change) & (kind < 0.6))] = 0.0
-    if rng.uniform() < 0.25:
-        V[:, 0] = 0.0
-    V[..., Us:] = V[..., Us-1:Us]                                                  # held in the postpadding
+        used = random_used(rng, F, n * Us + Ts - Us)
+        for k in range(n):
+            V[b, k, :, hs:] *= used[:, k*Us:k*Us + Ts]
+    V[..., :hs] *= 10.0**rng.uniform(-1, 1, size=(B, n, F, hs)) * (rng.uniform(size=(B, n, F, hs)) < 0.5)
     dead = (rng.uniform(size=(B, C)) < 0.2) & (rng.uniform() < 0.4)
     for good in s.masks:
         good[dead] = False

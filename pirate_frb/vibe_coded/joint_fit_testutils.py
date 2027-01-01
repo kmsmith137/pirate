@@ -444,8 +444,8 @@ def _launch_chunk(rng, s, k, t, source, ctx, arrays, state):
 
     (B, F, C, U, P, h, nf) = s.geometry
     used = np.repeat(s.masks[k], F // C, axis=1)
-    if 'W' in arrays:
-        used = used & (per_sample(arrays['W'][k])[:, :, h:] > 0)          # a sample with weight 0 is a bad sample
+    for name in {'V', 'W'} & set(arrays):
+        used = used & (per_sample(arrays[name][k])[:, :, h:] > 0)         # a sample with weight W = 0, or noise variance V = 0, is a bad sample
     intensity = fill_masked_samples(rng, s.data[:, :, k*U:(k+1)*U + P].astype(np.float32), used)
     source.values.update({name: a[k] for (name, a) in arrays.items()})
     pa_state = None if (state is None) else getattr(t, state[0])
@@ -561,7 +561,8 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
 
             if measure is not None:
                 record.update(well=[fit.well for fit in exact.fits], finite=all(fit.finite for fit in exact.fits), lookback=had_lookback,
-                              must_converge=[fit.must_converge(limit) for fit in exact.fits], floored=int(r.counts.get('floored_counts', [0]*B)[b]))
+                              must_converge=[fit.must_converge(limit) for fit in exact.fits], floored=int(r.counts.get('floored_counts', [0]*B)[b]),
+                              v_zero=float(np.mean(arrays['V'][k][b][:, h//32:h//32 + U//32] == 0)) if ('V' in arrays) else None)
                 measure.append(record)
 
 

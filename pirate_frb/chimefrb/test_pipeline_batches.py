@@ -30,8 +30,7 @@ import tempfile
 
 import numpy as np
 
-from . import (BonsaiMaskFiller, CautiousVarianceEstimator, GpuIntensityClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
-               MaskFillingJointDetrender)
+from . import (BonsaiMaskFiller, GpuIntensityClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper, MaskFillingJointDetrender)
 from ..vibe_coded import (AspirationalDataWeights, AspirationalSnrmapWeights, CautiousDetrender, CautiousSnrmapWeights, ChimeDedisperser,
                           GpuNestedBoxClipper, IntensityVarianceEstimator, JointDetrender, Pipeline, PythonTransform, RfiMaskExtractor, RfiMaskPipeline)
 from ..GpuDedisperser import GpuDedisperser
@@ -190,7 +189,7 @@ class _Case:
         elif self.name == 'fake_bonsai':
             transforms += [MaskFillingJointDetrender(p, 2.0, 4.0, 0.02), _ToyWeights(p)]
         elif self.name == 'cautious':
-            transforms += [CautiousVarianceEstimator(p, 200.0, 1.0044), CautiousDetrender(p, 8.0, 0.02, -1.0),
+            transforms += [IntensityVarianceEstimator(p, 2.0, 0.3, 0.1, 0.0003), CautiousDetrender(p, 8.0, 0.02, -1.0),
                            CautiousSnrmapWeights(p, guard=True, dm_min=0.0, channel_correlation=None)]
         else:
             transforms += [IntensityVarianceEstimator(p, 2.0, 0.3, 0.1, 0.0003), AspirationalDataWeights(p, -1.0), JointDetrender(p, weights='W'),

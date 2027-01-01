@@ -715,6 +715,10 @@ def _joint_fit_kernels(rep, rng, nwin, nlarge, tests):
             rate('fit 2 alone really fails', lambda r: (r['failed'][0] == 0) and (r['failed'][1] > 0), (0.3, 10), 'after a good fit 1')
         if 'floored' in extra:
             rate('a channel at the variance floor', lambda r: r['floored'] > 0, (60, 98) if (name == 'CautiousDetrender') else (35, 75), 'the variances V and Nhat differ')
+        if 'V = 0' in extra:
+            rate('V > 0 in the whole chunk', lambda r: r['v_zero'] == 0, (10, 50), 'only the RFI mask matters')
+            rate('V = 0 in 1 to 50% of the chunk', lambda r: 0.01 <= r['v_zero'] <= 0.5, (25, 75), 'these vbins count as masked')
+            rate('V = 0 in the whole chunk', lambda r: r['v_zero'] == 1, (2, 25), 'there is no typical V, and the output is noise')
         if 'overflow' in extra:
             rate('a sum of squares that overflows', lambda r: r['overflow'], (1, 20), 'the vbin counts as masked')
         recs = []
@@ -1004,7 +1008,7 @@ def _sec_vibe_coded(rep, ndraw):
 
     nwin = max(1, ndraw // 5)
     nlarge = max(1, ndraw // 50)
-    _joint_fit_kernels(rep, rng, nwin, nlarge, ((jdt, 'JointDetrender', ('slow',)), (cdt, 'CautiousDetrender', ('floored',))))
+    _joint_fit_kernels(rep, rng, nwin, nlarge, ((jdt, 'JointDetrender', ('slow',)), (cdt, 'CautiousDetrender', ('floored', 'V = 0'))))
 
     rep.section('vibe_coded.test_joint_spline_fit: check_against_exact_fit(), check_hard_masks(), check_solver_info()',
                 subtitle=f'{nwin} draws with weights and {nwin} without; {nwin} hard masks; {nwin} fits that stop after 1 or 2 iterations',

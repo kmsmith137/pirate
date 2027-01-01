@@ -12,7 +12,7 @@ formulas for the choices that are not about fits. The following is the same for 
 \item The persistent state always includes the raw lookback, and the rule of \S\ref{sec:jd_stop} applies after a failed fit. Below, we say what comes in addition, and
  what the rule means for each class.
 \item ``Global arrays'' are shared by the transforms of a pipeline. They have one value per channel and vbin of 32 samples. In the postpadding,
- $V$, $N_{\rm out}$ and the $W$ of the mask filler repeat their last value in the chunk, since these samples come again.
+ $N_{\rm out}$, and the $V$ and $W$ of the mask filler, repeat their last value in the chunk, since these samples come again.
 \item For each class, there is a reference version in numpy (such as {\tt ReferenceCautiousDetrender}), which defines the operation, with exact fits.
 \end{itemize}
 
@@ -50,7 +50,7 @@ know that the chunk is empty. Inside the RFI removal, it means that all later tr
 \subsection{CautiousVarianceEstimator}
 \label{sec:det_cve}
 
-{\bf Purpose.} The first step of the {\tt cautious} pipeline (\S\ref{ssec:cautious}): it estimates the noise variance $V$ of every channel. It doesn't change the data.
+{\bf Purpose.} It estimates the noise variance $V$ of every channel, for a later detrender. It doesn't change the data.
 
 {\bf What it computes.} The running average of the squared residual, over the good samples of the past. If ${\cal S}_1, \ldots, {\cal S}_n$ are the vbins so far, then
 \begin{equation}
@@ -87,22 +87,25 @@ x = D_1^{(f)} D_1^{(t)}\, \left( \frac{N_{\rm out}}{\hat N} \right)^{\!1/2} \hat
 This is the mask fill of \S\ref{app:reg}: $\hat N$ is $V$ with a lower limit, Eq.\ (\ref{eq:proj_floor}), and the simulated noise has the variances ${\rm Var}(n') = V$ and
 ${\rm Var}(n'') = 2\hat N - V$. The formula for $N_{\rm out}$ is in \S\ref{ssec:cautious}.
 
+Where $V=0$, all samples count as masked ($M=0$), and then $V$ is not needed: the samples become noise of variance $N_{\rm out}$. In the code, ${\rm Var}(n') = 1$, and the
+factor is $N_{\rm out}^{1/2}$.
+
 {\bf Fits.} (1) A joint fit with weights $M \hat N^{-1}$ and the noise $n''$. The output has the scale $(N_{\rm out}/\hat N)^{1/2}$, and bad samples get noise of variance $V$. (2) A
 sequential fit with weights 1 to all samples.
 
-{\bf Global arrays.} It reads $V$, and creates $N_{\rm out}$.
+{\bf Global arrays.} It reads $V$, and creates $N_{\rm out}$. $V$ starts $N_h$ samples before the chunk, but this part is not used.
 
-{\bf Persistent state.} The two running averages in $N_{\rm out}$, for every channel. And on the lookback: $V$, and the factor $(N_{\rm out}/\hat N)^{1/2}$. The factor
-can't be computed again in the next launch, since $\hat N$ depends on the median over channels, which is different for every chunk. But a sample must be multiplied by the same factor in both
-launches that contain it.
+{\bf Persistent state.} The two running averages in $N_{\rm out}$, for every channel. And on the lookback: $V$, and the factor $(N_{\rm out}/\hat N)^{1/2}$. They
+can't be computed again in the next launch: $\hat N$ depends on the median over channels, which is different for every chunk, and the global array has new estimates of $V$. But a
+sample must have the same factor and the same noise in both launches that contain it.
 
 {\bf After a failed fit.} The output consists of simulated noise, detrended like the data, and the RFI mask is cleared. In the running averages, the good fraction $g$ is 0 for the whole chunk. So
 $N_{\rm out}$ decreases as if all channels had been masked, by a factor of 0.37 in a chunk of 4 seconds.
 
 {\bf What is special.}
 \begin{itemize}
-\item In the second fit, {\em every} sample must count, including the dead channels, which are 0 there. If they were left out, then the operation would depend on the mask, and
- the prediction of the variance would be wrong.
+\item In the second fit, {\em every} sample must count, including the dead channels, which are noise of a small variance there, or 0. If they were left out, then the operation would
+ depend on the mask, and the prediction of the variance would be wrong.
 \item In the few channels where $V < \hat N$, the variance after the scaling is not $N_{\rm out}$. It is $N_{\rm out} V/\hat N$ at bad samples, and $N_{\rm out} \big( V/\hat N + 2 P_{ii} (1 -
  V/\hat N) \big)$ at good ones (Proposition~R(b)). Here, $P_{ii}$ is the influence of a sample on its own fit: small in ordinary data, and never above 1. So the variance is never more than twice $N_{\rm out}$. With
  $V$ in place of $\hat N$ in the scale, there would be no such limit.

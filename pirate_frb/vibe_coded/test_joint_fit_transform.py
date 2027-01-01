@@ -35,8 +35,8 @@ from .utils import pack_rfi_mask, transform_from_yaml_dict, yaml_string
 #   args      what the constructor needs, besides the geometry, the splines and settings: its own arguments, and arguments of make_params()
 #   nfits     number of joint fits per launch
 #   limit     the default limit on the solver's iterations
-#   reads     the names of the globals that the transform reads. They have one value per channel and vbin (32 samples). (W starts nt_node samples
-#             before the chunk.)
+#   reads     the names of the globals that the transform reads. They have one value per channel and vbin (32 samples), and start nt_node samples
+#             before the chunk
 #   creates   the names of the globals that it creates
 #   prelude   its prelude_timescale (missing: 0)
 #   refused   (argument, value) for its own arguments: values that the constructor must refuse
@@ -61,11 +61,10 @@ def _make(spec, geometry, nt_node, nfreq_intervals, **kwargs):
 def _make_source(spec, geometry, nt_node):
     """A list with a transform that creates the globals which the transform reads, with the value 1. Empty if there are none."""
     (B, F, C, U, P) = geometry
-    shapes = {'V': (F, (U + P) // 32), 'W': (F, (nt_node + U + P) // 32)}
     inputs = spec['reads']
     if not inputs:
         return []
-    source = ToyGlobalSource(make_params(*geometry[3:]), {x: (shapes[x], 'float32') for x in inputs})
+    source = ToyGlobalSource(make_params(*geometry[3:]), {x: ((F, (nt_node + U + P) // 32), 'float32') for x in inputs})
     source.values.update({x: np.float32(1.0) for x in inputs})
     return [source]
 

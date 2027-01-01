@@ -238,7 +238,7 @@ list of events.
     lab/.style={font=\small, align=center, inner sep=3pt}
 ]
 \node (in) at (0,1.9) {\small raw intensity $I_{Ft}$, RFI mask $M_{\bar F t}$};
-\node[sbox] (var) at (0,0) {{\bf Variance estimation}\\[2pt] {\tt CautiousVarianceEstimator}\\[2pt] Computes noise variance $V_{F\bar t}$};
+\node[sbox] (var) at (0,0) {{\bf Variance estimation}\\[2pt] {\tt IntensityVarianceEstimator}\\[2pt] Computes noise variance $V_{F\bar t}$};
 \node[sbox] (det) at (-4.0,-3.6) {{\bf Final detrend}\\[2pt] {\tt CautiousDetrender}\\[2pt] Computes detrended intensity $x_{Ft}$,\\ channel variances $(N_{\rm out})_{F\bar t}$};
 \node[sbox] (wt) at (4.0,-3.6) {{\bf Snrmap weights}\\[2pt] {\tt CautiousSnrmapWeights}\\[2pt] Computes weights $w_{\beta\bar t}$};
 \node[sbox] (dd) at (0,-7.0) {{\bf Dedispersion}\\[2pt] Computes snrmap $S_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
@@ -260,29 +260,30 @@ intensity $x$ is written over $I$.}
 
 The stages of the {\tt cautious} pipeline are shown in Fig.\ \ref{fig:cautious}.
 
-{\bf Variance estimation.} {\tt CautiousVarianceEstimator} subtracts a joint fit with weights $M$, and averages the square of
-the residual over the last 3.4 seconds of good samples. This is $V$, one value per channel and vbin. (It is multiplied by 1.0044,
-since the fit removes a little noise together with the baseline.) The residual is then thrown away.
+{\bf Variance estimation.} {\tt IntensityVarianceEstimator} computes $V$, one value per channel and vbin, from the raw intensity
+within 0.8 seconds of the vbin. The {\tt aspirational} pipeline uses the same transform, and \S\ref{ssec:aspirational} has the formulas.
+$V = 0$ means that the vbin should not be used: it is masked, or there are too few good samples for an estimate, or the channel is dead.
 
-{\bf Final detrend.} {\tt CautiousDetrender} starts again from the raw intensity $I$. With a second joint fit, it computes the
+{\bf Final detrend.} {\tt CautiousDetrender} starts again from the raw intensity $I$. With a joint fit, it computes the
 data $z$ of Eq.\ (\ref{eq:pipeline_fill}), which have no baseline, and simulated noise in place of the masked samples. In this
 equation, $N$ is given by $V$. (More precisely by $\hat N$, which is $V$ with a lower limit of 0.02 times its median over channels.)
+Vbins with $V=0$ count as masked.
 Then it chooses $N_{\rm out}$, and applies the outer operator (\ref{eq:cautious_outer}): every channel is scaled to the variance
 $N_{\rm out}$, and detrended once more, with equal weights in all channels.
 
-The choice of $N_{\rm out}$ is as follows. Let $g$ be the good fraction of the 32 samples in a vbin, and let $\langle \cdot \rangle$ be a
+The choice of $N_{\rm out}$ is as follows. Let $g$ be the good fraction of the 32 samples in a vbin (0 if $V = 0$), and let $\langle \cdot \rangle$ be a
 running average with a time constant of 8 seconds, separately in every channel. Then
 \begin{equation}
 N_{\rm out} \;=\; \langle g \rangle \, \bigg\langle \frac{g}{\hat N} \bigg\rangle \, \left( \frac{\nu_F}{\nu_{\rm mid}} \right)^{2\alpha} .
 \end{equation}
 If a constant fraction $g$ of the samples is good, and $\alpha = 0$, this is $g^2/N$. In words: every channel gets the variance that it
 would have after weighting it with $g/N$, so that noisy channels, and channels that are often masked, contribute little. Since $N_{\rm
-out}$ is an average over the past, it changes slowly even if the mask jumps. A channel that gets masked fades out: in one second,
+out}$ is an average over the past, it changes slowly even if the mask jumps. A channel that gets masked, or dies, fades out: in one second,
 $N_{\rm out}$ can fall by at most 22\%. In the last factor, $\nu_F$ is the frequency of the channel, $\nu_{\rm mid}$ the
 geometric mean of the band's edges, and $\alpha$ a parameter, which favors bursts with this spectral index. (Currently $\alpha = -1$.)
 
 Note that $N_{\rm out}$ is a choice, not an estimate. Whatever its value is, the rescaled data have this variance, as long as
-$V$ is right.
+$V$ is right. (At masked samples, $V$ isn't even needed: they are filled with noise of variance $N_{\rm out}$.)
 
 {\bf Snrmap weights.} {\tt CautiousSnrmapWeights} predicts the variance of every dedispersed output from $N_{\rm out}$, and the weight
 is 1 over the square root. A pulse with a high DM can take minutes to cross the band. So each channel contributes the $N_{\rm out}$ of
@@ -345,17 +346,19 @@ The factor $e^{\sigma^2}$ is there because the data are multiplied by $1/V$, and
 the same error. Without the factor, the prediction would be too low by a factor $1+2\sigma^2$ for pulses of one vbin or longer, and right for
 much shorter ones. We take the middle.
 
-The weights are
-\begin{equation}
-W = \left( \frac{\nu_F}{\nu_{\rm mid}} \right)^{\!\alpha} \frac{1}{V} ,
-\end{equation}
-with $\nu_F$, $\nu_{\rm mid}$ and $\alpha = -1$ as in the {\tt cautious} pipeline. But a vbin is zero-weighted ($W=0$) in two cases:
+But we set $V=0$, which means that the vbin should not be used, in two cases:
 \begin{itemize}
 \item {\em We don't know $V$.} The vbin has less than two good samples, or $\sigma \ge 0.15$, i.e.\ there are too few good samples
  nearby. (Note that $\sigma$ only depends on the mask.)
 \item {\em The channel is dead.} $V$ is less than 0.1 times its median over the channels within 12.5 MHz, or less than 0.0003
- times its median over the band.
+ times its median over the band. (Both medians are over the values from Eq.\ (\ref{eq:asp_V}).)
 \end{itemize}
+
+{\bf Data weights.} {\tt AspirationalDataWeights} computes the weights
+\begin{equation}
+W = \left( \frac{\nu_F}{\nu_{\rm mid}} \right)^{\!\alpha} \frac{1}{V} ,
+\end{equation}
+with $\nu_F$, $\nu_{\rm mid}$ and $\alpha = -1$ as in the {\tt cautious} pipeline. Where $V=0$, the weight is 0.
 
 {\bf Final detrend.} {\tt JointDetrender} makes one joint fit (\S\ref{sec:jd}) with the weights $W$, and computes
 \begin{equation}

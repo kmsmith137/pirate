@@ -6,7 +6,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
   weights W, the test computes the exact covariance matrix of the filled data z and of the output x, by applying the reference to every
   unit vector, and compares it with what the theorems say. This checks every sign, weight and noise variance, to
   float64 precision and without a simulation.
-- check_same_as_cautious(): CautiousVarianceEstimator and CautiousDetrender together do the same mask fill.
+- check_same_as_cautious(): with the same V, CautiousDetrender does the same mask fill.
 - check_kernels(): the CUDA kernels against the reference, step by step, on a random stream (check_stream() in vibe_coded/joint_fit_testutils.py).
 - check_invisibility(): a Monte Carlo on the GPU, which shows that the mask is invisible in the output's variance.
 
@@ -21,7 +21,6 @@ from ..vibe_coded.joint_fit_testutils import (DOCUMENTED_RCOND, EPS32, LARGE_EVE
                                               check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask, random_stream,
                                               read_counters, unit_diagonal)
 from ..vibe_coded.ReferenceJointSplineFit import basis_matrix, gram_matrices, joint_detrend, per_sample
-from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 from .test_bonsai_mask_filling_kernel import TOL_VD, TOL_W, random_state
 from ..vibe_coded.test_cautious_detrender import COVARIANCE_MAX_SAMPLES, keep_into, random_reference, random_variances
@@ -169,11 +168,12 @@ def check_covariance(rng, measure=None):
 
 
 def check_same_as_cautious(rng, measure=None):
-    """The two cautious references together, against ReferenceMaskFillingJointDetrender on the same chain of chunks.
+    """ReferenceCautiousDetrender, with the mask filler's V, against ReferenceMaskFillingJointDetrender on the same chain of chunks.
 
-    V is the same, and the scaled data are the factor a = sqrt(N_out/Nhat) times the mask filler's data z. The mask filler makes the same fit, but
+    The scaled data are the factor a = sqrt(N_out/Nhat) times the mask filler's data z. The mask filler makes the same fit, but
     to the residual of an earlier fit. That makes no difference if all fits have the same splines ("Detrending twice" in
-    notes/tex_sections/detrending_projection.tex).
+    notes/tex_sections/detrending_projection.tex). V = 0 has another meaning in the two transforms, so chunks with V = 0 anywhere in the window are
+    not compared. (This is normal in the first chunk, whose lookback is before the start of the stream.)
 
     At least 70% of the samples are good. (With few channels and many masked samples, the first fit explains nearly all data, so V is tiny. Then
     the rounding of two fits in a row is much larger than exact_tolerance(). MEASURED: up to 8 times, in 2 of 3400 chunks with 50% good samples; at most
@@ -182,35 +182,33 @@ def check_same_as_cautious(rng, measure=None):
     (F, h, U, P, nf) = g = (ref.nfreq, ref.nt_node, ref.nt_unpadded, ref.nt_padded - ref.nt_unpadded, ref.nfreq_intervals)
     var_weight = float(rng.uniform(0.01, 0.19))
     filler = ReferenceMaskFillingJointDetrender(F, U, P, h, nf, var_weight, 0.1, ref.variance_floor)
-    estimator = ReferenceCautiousVarianceEstimator(F, U, P, h, nf, var_weight, 1.0)
-    (p_filler, p_estimator, p_ref) = (r.initial_pstate() for r in (filler, estimator, ref))
+    (p_filler, p_ref) = (r.initial_pstate() for r in (filler, ref))
     level = np.sqrt(random_variances(rng, F, 1))
     for k in range(3):
         d = level * (rng.normal(size=(F, U + P)) + rng.uniform(-10, 10, size=(F, 1)))
         good = rng.uniform(size=(F, U + P)) < rng.uniform(0.7, 1.0)
-        fail = [bool(rng.uniform() < 0.1)] * 2
+        fail = [bool((k > 0) and (rng.uniform() < 0.1))] * 2           # (after a failed fit in the first chunk, V would be 0)
         u = rng.uniform(-1, 1, size=(F, h + U + P))
         (k1, k2) = ({}, {})
         r1 = filler.apply(d, good, p_filler, u, fail, keep=keep_into(k1))
-        r2 = estimator.apply(d, good, p_estimator, fail=fail)
-        r3 = ref.apply(d, good, p_ref, u, fail, keep=keep_into(k2), V=r2['V'])
+        r2 = ref.apply(d, good, p_ref, u, fail, keep=keep_into(k2), V=k1['V'])
         m = np.concatenate([p_ref['m'], good], axis=1)
-        (p_filler, p_estimator, p_ref) = (r1['pstate'], r2['pstate'], r3['pstate'])
+        (p_filler, p_ref) = (r1['pstate'], r2['pstate'])
 
         x2 = np.where(m, per_sample(k2['w2']), 0.0)
         tol = exact_tolerance(*[joint_detrend(np.zeros(m.shape), x, h, nf)[1] for x in (m.astype(float), x2)])
         if tol is None:
-            return                                       # the fits may have different splines, and from here on so may V
-        err_V = float((np.abs(r2['V'] - r1['V']) / np.maximum(r1['V'], 1.0e-300)).max())
+            return                                       # the fits may have different splines
+        if not (k1['V'] > 0).all():
+            continue
         (a, w2) = (per_sample(k2['scale']), per_sample(k2['w2']))
-        sigma = np.sqrt(np.where(w2 > 0, k2['vbar'] / np.where(w2 > 0, w2, 1.0), 1.0))                  # the standard deviation, for a noise of variance Nhat
+        sigma = np.sqrt(k2['vbar'] / w2)                 # the standard deviation, for a noise of variance Nhat
         err_z = float((np.abs(k2['scaled'] - a * k1['z']) / np.where(a > 0, a * sigma, 1.0)).max() / (1 + np.abs(d / sigma[:, h:]).max()))
         if measure is not None:
-            measure.append((err_V, err_z, tol))
+            measure.append((err_z, tol))
             continue
         where = f'chunk {k}, (nfreq, nt_node, nt_unpadded, nt_postpadding, nfreq_intervals) = {g}, {fail=}'
-        assert err_V <= tol, f'the cautious references: V differs from that of the mask filler by a relative {err_V:.3g}, {where}'
-        assert err_z <= tol, f'the cautious references: the filled data differ from those of the mask filler by {err_z:.3g}, {where}'
+        assert err_z <= tol, f'ReferenceCautiousDetrender: the filled data differ from those of the mask filler by {err_z:.3g}, {where}'
 
 
 # ------------------------------------------------------------------------------------------------

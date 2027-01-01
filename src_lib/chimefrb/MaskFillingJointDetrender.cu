@@ -202,7 +202,7 @@ void MaskFillingJointDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) 
     CUDA_PEEK("mf_estimator");
     w.mark("estimator");
     mf_launch_median(state.data, 3*nfreq, 1, nbeams, nfreq, vbar.data, w.stream);       // the first row of 'state' is V
-    mf_launch_noise_model(g, V.data, vbar.data, float(mask_fill_variance_floor), w2.data, amp.data, w.stream);
+    mf_launch_noise_model(g, V.data, vbar.data, float(mask_fill_variance_floor), /*zero_V_is_masked=*/false, w2.data, amp.data, w.stream);
     w.mark("noise_model");
 
     // Fit 2, on the residual plus n''.

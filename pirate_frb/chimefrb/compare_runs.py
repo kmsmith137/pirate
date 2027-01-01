@@ -1001,7 +1001,7 @@ def _report_frontend(say, res, verbose):
                 h += r['frontend']['v_nout'][name]['hist']
             nz = sum(r['frontend']['v_nout'][name]['zero_one'] for r in res)
             say(f'    {name}: relative difference (where both are nonzero) median {h.percentile(50):.2g}, 99th percentile {h.percentile(99):.2g},'
-                f' max {h.max:.3g}, zero in one only {nz}')
+                f' max {h.max:.3g}, zero in one only {nz}' + (' (V = 0: the channel was not used)' if (name == 'V') else ''))
 
 
 def _report_startup(say, res, G):

@@ -16,7 +16,7 @@ class_name: Pipeline
 nt_unpadded: 4096
 nt_postpadding: 1024
 
-# The splines that the detrenders subtract, the one below and the one in the rfi file. The variance estimates and the weights
+# The splines that the detrenders subtract, the one below and the one in the rfi file. The peak finder's weights
 # depend on them too.
 detrender_nt_node: 512                  # samples between the nodes of the splines in time
 detrender_nfreq_intervals: 6            # intervals of the splines in frequency

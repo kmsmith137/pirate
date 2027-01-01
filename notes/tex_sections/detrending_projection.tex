@@ -342,24 +342,24 @@ by substitution. In (\ref{eq:proj_reg}), $(M\Delta\hat P^T)_{ij} = M_i \Delta_i 
 {\bf The lower limit in pirate.} {\tt CautiousDetrender} and {\tt MaskFillingJointDetrender} have an estimate $V_{Ft}$ of the noise variance, one
 value per channel and vbin, and use
 \begin{equation}
-\hat N_{Ft} = \max\!\big(V_{Ft},\ f_{\rm floor}\, \bar V\big) \quad \mbox{if } V_{Ft} > 0 , \qquad
-\hat N_{Ft} = \bar V \quad \mbox{if } V_{Ft} = 0 , \qquad f_{\rm floor} = 0.02 .
+\hat N_{Ft} = \max\!\big(V_{Ft},\ f_{\rm floor}\, \bar V\big) \quad \mbox{if } V_{Ft} > 0 , \qquad f_{\rm floor} = 0.02 .
 \label{eq:proj_floor}
 \end{equation}
-Here $\bar V$ is the median over channels of the estimates at the end of the chunk. (Only channels that have one, $V > 0$.) The parameter $f_{\rm
+Here $\bar V$ is a typical value: the median, over the channels that have an estimate, of the last one in the chunk. The parameter $f_{\rm
 floor}$ is called {\tt mask\_fill\_variance\_floor} in the pipeline files. The reasons:
 \begin{itemize}
 \item {\em Most samples keep $\hat N = V$}, so that ${\cal F}$ is small. In six CHIME beams, 0--41 of the 16384
-  channels were below the limit in a chunk (on average 26 in the worst beam, none in the best).
+  channels were below the limit in a chunk (on average 26 in the worst beam, none in the best). This was measured with {\tt MaskFillingJointDetrender}.
 \item {\em The weights stay in a range that float32 can handle.} No channel's weight is more than $1/f_{\rm floor} =
   50$ times that of a channel with the median variance. Factors of 30 and 100 were tested on real data, without new problems for the
   solver. With a factor of 300 or more, some fits of a heavily masked chunk need more than 16 iterations.
 \item {\em $\hat N \ge V$}, so $2\hat N - V$ is positive, and can be the variance of $n''$.
-\item {\em A channel without an estimate} ($V_{Ft} = 0$) can have good samples, if its first ones are in the
-  postpadding. It gets a typical weight. The lower limit would give this unknown channel the {\em largest} weight.
-\item {\em The median is robust}, and a single number per beam is simple. If no channel has an estimate yet (the start
-  of a stream), the output is 0.
+\item {\em The median is robust}, and a single number per beam is simple.
 \end{itemize}
+
+{\bf $V = 0$} has different meanings in the two classes. In {\tt CautiousDetrender}, it means that the samples should not be used, and they count as masked.
+In {\tt MaskFillingJointDetrender}, it means that there is no estimate yet. Such a channel can have good samples, if its first ones are in the
+postpadding. It gets a typical weight, $\hat N = \bar V$. (The lower limit would give this unknown channel the {\em largest} weight.)
 
 \subsection{Output variance above the noise variance}
 \label{sec:proj_excess}

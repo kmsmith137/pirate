@@ -933,8 +933,8 @@ def check_late_attributes(transforms, late_attributes):
         assert repr(t).startswith(f'{name}(nt_unpadded=1024, nt_postpadding=128, not initialized'), repr(t)
         d = t.to_yaml_dict()
 
-        if name == 'CautiousDetrender':                  # it needs a global 'V'
-            source = ToyGlobalSource(t.params, {'V': ((64, 36), 'float32')})
+        if name in ('CautiousDetrender', 'AspirationalDataWeights'):                  # they need a global 'V'
+            source = ToyGlobalSource(t.params, {'V': ((64, 40), 'float32')})
             init_context(Pipeline([source, t]), plan)
         else:
             init_context(t, plan)
@@ -952,6 +952,7 @@ def _check_late_attributes():
         JointDetrender(params),
         CautiousDetrender(params, 8.0, 0.02, 0.0),
         IntensityVarianceEstimator(params, 1.0, 0.2, 0.1, 0.0),
+        AspirationalDataWeights(params, -1.0),
         ExamplePythonTransform(params),
         Pipeline([_ToyAdd(params, 1.0)])]
     check_late_attributes(transforms, {'CautiousDetrender': ('kappa',), 'IntensityVarianceEstimator': ('line_halfwidth', 'nfreq_local')})

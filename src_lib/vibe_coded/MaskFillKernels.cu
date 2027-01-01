@@ -64,10 +64,10 @@ __global__ void __launch_bounds__(256) mf_median(const float *V, const long beam
 }
 
 
-// Elementwise over (beam, channel, vbin); 'n' is the number of (channel, vbin) pairs. A channel without an
-// estimate (V = 0) gets Nhat = vbar, not the floor, which would give it the largest weight in the fit.
+// Elementwise over (beam, channel, vbin); 'n' is the number of (channel, vbin) pairs. Where V = 0 and the data are used, Nhat is
+// vbar, not the floor, which would give them the largest weight in the fit.
 __global__ void __launch_bounds__(128) mf_noise_model(const long n, const float *V, const float *vbar_, const float variance_floor,
-                                                      float *w2, float *amp)
+                                                      const bool zero_V_is_masked, float *w2, float *amp)
 {
     const int ib = blockIdx.y;
     const float vbar = vbar_[ib];
@@ -79,8 +79,8 @@ __global__ void __launch_bounds__(128) mf_noise_model(const long n, const float 
 
     for (long i = blockIdx.x * 128L + threadIdx.x; i < n; i += gridDim.x * 128L) {
         float w = 0.0f, s = 0.0f;
-        if (vbar > 0.0f) {
-            const float v = V[i];
+        const float v = V[i];
+        if ((vbar > 0.0f) && ((v > 0.0f) || !zero_V_is_masked)) {
             const float nhat = (v > 0.0f) ? fmaxf(v, variance_floor * vbar) : vbar;
             w = vbar / nhat;
             s = sqrtf(3.0f * (2.0f * nhat - v));
@@ -104,12 +104,12 @@ void mf_launch_median(const float *V, long beam_stride, long channel_stride, lon
 }
 
 
-void mf_launch_noise_model(const FitGeometry &g, const float *V, const float *vbar, float variance_floor, float *w2, float *amp,
-                           cudaStream_t stream)
+void mf_launch_noise_model(const FitGeometry &g, const float *V, const float *vbar, float variance_floor, bool zero_V_is_masked,
+                           float *w2, float *amp, cudaStream_t stream)
 {
     const long n = (long)g.nfreq * g.nvbin_window;
     const int nblocks = int(std::min((n + 127) / 128, 65536L));
-    mf_noise_model<<< dim3(nblocks, g.nbeams), 128, 0, stream >>> (n, V, vbar, variance_floor, w2, amp);
+    mf_noise_model<<< dim3(nblocks, g.nbeams), 128, 0, stream >>> (n, V, vbar, variance_floor, zero_V_is_masked, w2, amp);
     CUDA_PEEK("mf_noise_model");
 }
 
