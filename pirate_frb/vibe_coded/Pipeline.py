@@ -10,7 +10,7 @@ test_pipeline.py and, for the files, chimefrb/test_pipeline_files.py and chimefr
 from ..pirate_pybind11 import DedispersionPlan
 from .PipelineContainerBase import PipelineContainerBase
 from .cpp_transforms import PipelineTransformParams
-from .utils import _checked_int, _checked_seed, read_transform_yaml, register_transform, write_yaml
+from .utils import _checked_int, _checked_seed, check_registered, read_transform_yaml, register_transform, write_yaml
 
 
 @register_transform
@@ -92,7 +92,9 @@ class Pipeline(PipelineContainerBase):
     def clone(self):
         """A new Pipeline with the same transforms and parameters. It is not initialized, even if this one is.
 
-        This goes through the yaml form, so all transforms must have the decorator :func:`~pirate_frb.vibe_coded.utils.register_transform`."""
+        This goes through the yaml form, so all transforms must have the decorator :func:`~pirate_frb.vibe_coded.utils.register_transform`.
+        Raises ValueError if one of them doesn't."""
+        check_registered(self)
         return self.from_yaml_dict(self.to_yaml_dict())
 
     def make_plan(self, dedispersion_config, *, input_freq_descending):

@@ -314,6 +314,18 @@ def register_transform(cls):
     return cls
 
 
+def check_registered(transform):
+    """Raises ValueError unless the class of ``transform``, and of every transform inside it, is the registered class of its name.
+
+    Otherwise a yaml file with this name gives another class, or none."""
+    cls = type(transform)
+    if _registered_transforms.get(cls.__name__) is not cls:
+        raise ValueError(f"the class of the transform {cls.__name__} in {cls.__module__} is not registered: please use the decorator @register_transform."
+                         " (If the class was defined again after the transform was constructed, then construct it again.)")
+    for t in getattr(transform, 'transforms', ()):
+        check_registered(t)
+
+
 def resolve_class(class_name):
     """The transform class named ``class_name``, as written by ``to_yaml_dict()``. See :func:`register_transform`.
 

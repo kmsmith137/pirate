@@ -451,7 +451,7 @@ PYFILES = \
   pirate_frb/chimefrb/__init__.py \
   pirate_frb/chimefrb/cpp_transforms.py \
   pirate_frb/chimefrb/testutils.py \
-  pirate_frb/chimefrb/test_joint_fit_transforms.py \
+  pirate_frb/chimefrb/test_bonsai_joint_fit_transforms.py \
   pirate_frb/chimefrb/test_real_pipelines.py \
   pirate_frb/chimefrb/MsgpackReader.py \
   pirate_frb/chimefrb/BonsaiMaskFillingKernel.py \

@@ -13,7 +13,6 @@ import yaml
 
 from ..pirate_pybind11 import DedispersionConfig
 from . import AspirationalVarianceEstimator, Pipeline, PipelineContext, ReferenceAspirationalVarianceEstimator
-from .ReferenceAspirationalVarianceEstimator import lower_median
 from .testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, make_context, make_params, make_plan,
                         make_transform)
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, channel_frequencies, pack_rfi_mask, transform_from_yaml_dict, yaml_string

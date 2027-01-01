@@ -17,53 +17,9 @@ import ksgpu
 from . import pirate_pybind11
 from . import casm
 from . import chime
-from .vibe_coded import test_wi_downsampling_kernel as vibe_wi_tests
-from .vibe_coded import test_detrended_varmap as vibe_dvm_tests
-from .vibe_coded import test_detrender_loss_table as vibe_dlt_tests
-from .vibe_coded import test_wrms_kernel as vibe_wrms_tests
-from .vibe_coded import test_nested_box_clipper as vibe_nb_tests
-from .vibe_coded import test_joint_detrender as vibe_jd_tests
-from .vibe_coded import test_joint_spline_fit as vibe_jsf_tests
-from .vibe_coded import test_joint_fit_transform as vibe_jft_tests
-from .vibe_coded import test_fit_cases as vibe_fc_tests
-from .vibe_coded import test_cautious_detrender as vibe_caud_tests
-from .vibe_coded import test_aspirational_variance_estimator as vibe_ave_tests
-from .vibe_coded import test_rfi_mask as vibe_rm_tests
-from .vibe_coded import test_pipeline_context as vibe_ctx_tests
-from .vibe_coded import test_pipeline as vibe_pipe_tests
-from .vibe_coded import test_rfi_mask_extractor as vibe_rme_tests
-from .vibe_coded import test_chime_dedisperser_kernels as vibe_cdk_tests
-from .vibe_coded import test_chime_dedisperser as vibe_cdd_tests
-from .vibe_coded import test_cautious_snrmap_weights as vibe_csw_tests
-from .vibe_coded import test_aspirational_snrmap_weights as vibe_asw_tests
-from .chimefrb import test_msgpack_file as chimefrb_tests
-from .chimefrb import test_msgpack_reader as chimefrb_mpr_tests
-from .chimefrb import test_intensity_clipper as chimefrb_ic_tests
-from .chimefrb import test_std_dev_clipper as chimefrb_sd_tests
-from .chimefrb import test_badchannel_mask as chimefrb_bcm_tests
-from .chimefrb import test_spline_detrender as chimefrb_spd_tests
-from .chimefrb import test_polynomial_detrender as chimefrb_pd_tests
-from .chimefrb import test_mask_filling_joint_detrender as chimefrb_mfjd_tests
-from .chimefrb import test_cautious_variance_estimator as chimefrb_cauve_tests
-from .chimefrb import test_chime_dequantization_kernel as chimefrb_cdq_tests
-from .chimefrb import test_bonsai_mask_filling_kernel as chimefrb_mf_tests
-from .chimefrb import test_bonsai_mask_filler as chimefrb_bmf_tests
-from .chimefrb import test_acquisition as chimefrb_acq_tests
-from .chimefrb import test_transform_geometry as chimefrb_geom_tests
-from .chimefrb import test_chime_pipeline_runner as chimefrb_cp_tests
-from .chimefrb import test_pipeline_files as chimefrb_pf_tests
-from .chimefrb import test_pipeline_yaml_from_legacy_json as chimefrb_pyflj_tests
-from .chimefrb import test_chime_variance_estimator as chimefrb_cve_tests
-from .chimefrb import test_chime_transfer_matrix as chimefrb_ctm_tests
-from .chimefrb import test_pipeline_batches as chimefrb_pb_tests
-from .chimefrb import test_chime_tree_adapter as chimefrb_cta_tests
-from .chimefrb import test_chime_offline_dedisperser as chimefrb_cod_tests
-from .chimefrb import test_bonsai_snrmap_weights as chimefrb_bsw_tests
-from .chimefrb import test_compare_runs as chimefrb_cmp_tests
-from .chimefrb import test_show_run as chimefrb_show_tests
-from .chimefrb import test_joint_fit_transforms as chimefrb_jfts_tests
-from .chimefrb import test_real_pipelines as chimefrb_real_tests
+from . import chimefrb
 from . import kernels
+from . import vibe_coded
 from . import loose_ends
 from . import core
 from . import tests
@@ -220,6 +176,54 @@ def rrange(registry_class):
 
 
 def test(args):
+    # Here, not at module level: the test modules register toy transforms, which a yaml file of another command shouldn't find.
+    from .vibe_coded import test_wi_downsampling_kernel as vibe_wi_tests
+    from .vibe_coded import test_detrended_varmap as vibe_dvm_tests
+    from .vibe_coded import test_detrender_loss_table as vibe_dlt_tests
+    from .vibe_coded import test_wrms_kernel as vibe_wrms_tests
+    from .vibe_coded import test_nested_box_clipper as vibe_nb_tests
+    from .vibe_coded import test_joint_detrender as vibe_jd_tests
+    from .vibe_coded import test_joint_spline_fit as vibe_jsf_tests
+    from .vibe_coded import test_joint_fit_transform as vibe_jft_tests
+    from .vibe_coded import test_fit_cases as vibe_fc_tests
+    from .vibe_coded import test_cautious_detrender as vibe_caud_tests
+    from .vibe_coded import test_aspirational_variance_estimator as vibe_ave_tests
+    from .vibe_coded import test_rfi_mask as vibe_rm_tests
+    from .vibe_coded import test_pipeline_context as vibe_ctx_tests
+    from .vibe_coded import test_pipeline as vibe_pipe_tests
+    from .vibe_coded import test_rfi_mask_extractor as vibe_rme_tests
+    from .vibe_coded import test_chime_dedisperser_kernels as vibe_cdk_tests
+    from .vibe_coded import test_chime_dedisperser as vibe_cdd_tests
+    from .vibe_coded import test_cautious_snrmap_weights as vibe_csw_tests
+    from .vibe_coded import test_aspirational_snrmap_weights as vibe_asw_tests
+    from .chimefrb import test_msgpack_file as chimefrb_tests
+    from .chimefrb import test_msgpack_reader as chimefrb_mpr_tests
+    from .chimefrb import test_intensity_clipper as chimefrb_ic_tests
+    from .chimefrb import test_std_dev_clipper as chimefrb_sd_tests
+    from .chimefrb import test_badchannel_mask as chimefrb_bcm_tests
+    from .chimefrb import test_spline_detrender as chimefrb_spd_tests
+    from .chimefrb import test_polynomial_detrender as chimefrb_pd_tests
+    from .chimefrb import test_mask_filling_joint_detrender as chimefrb_mfjd_tests
+    from .chimefrb import test_cautious_variance_estimator as chimefrb_cauve_tests
+    from .chimefrb import test_chime_dequantization_kernel as chimefrb_cdq_tests
+    from .chimefrb import test_bonsai_mask_filling_kernel as chimefrb_mf_tests
+    from .chimefrb import test_bonsai_mask_filler as chimefrb_bmf_tests
+    from .chimefrb import test_acquisition as chimefrb_acq_tests
+    from .chimefrb import test_transform_geometry as chimefrb_geom_tests
+    from .chimefrb import test_chime_pipeline_runner as chimefrb_cp_tests
+    from .chimefrb import test_pipeline_files as chimefrb_pf_tests
+    from .chimefrb import test_pipeline_yaml_from_legacy_json as chimefrb_pyflj_tests
+    from .chimefrb import test_chime_variance_estimator as chimefrb_cve_tests
+    from .chimefrb import test_chime_transfer_matrix as chimefrb_ctm_tests
+    from .chimefrb import test_pipeline_batches as chimefrb_pb_tests
+    from .chimefrb import test_chime_tree_adapter as chimefrb_cta_tests
+    from .chimefrb import test_chime_offline_dedisperser as chimefrb_cod_tests
+    from .chimefrb import test_bonsai_snrmap_weights as chimefrb_bsw_tests
+    from .chimefrb import test_compare_runs as chimefrb_cmp_tests
+    from .chimefrb import test_show_run as chimefrb_show_tests
+    from .chimefrb import test_bonsai_joint_fit_transforms as chimefrb_jfts_tests
+    from .chimefrb import test_real_pipelines as chimefrb_real_tests
+
     test_flags = [ 'rt', 'pfwr', 'pfom', 'pfsq', 'gldk', 'gddk', 'gpfk', 'grck', 'gbg', 'pyg', 'tsg', 'gtgk', 'gdqk', 'cdd2', 'sbdd', 'casm', 'chime', 'vibe', 'cfrb', 'zomb', 'dd', 'varmap', 'net', 'serv', 'sifter', 'sim', 'amax', 'snrmap', 'chord', 'sb', 'aout', 'util' ]
     run_all_tests = not any(getattr(args,x) for x in test_flags)
 
@@ -411,7 +415,7 @@ def test(args):
             chimefrb_cod_tests.test_chime_offline_dedisperser(i)
             chimefrb_cmp_tests.test_compare_runs(i)
             chimefrb_show_tests.test_show_run(i)
-            chimefrb_jfts_tests.test_joint_fit_transforms(i)
+            chimefrb_jfts_tests.test_bonsai_joint_fit_transforms(i)
             chimefrb_real_tests.test_real_pipelines(i)
 
         if run_all_tests or args.zomb:
@@ -894,20 +898,22 @@ def time_command(args):
     if run_all_timings or args.gbg:
         kernels.GpuBowtieGrouper.time_selected()
     if run_all_timings or args.vibe:
-        vibe_wi_tests.GpuWiDownsamplingKernel.time_selected()
-        vibe_wrms_tests.GpuWrmsKernel.time_selected()
-        vibe_nb_tests.GpuNestedBoxClipper.time_selected()
-        vibe_ave_tests.AspirationalVarianceEstimator.time_selected()
-        vibe_jft_tests.time_selected()      # the transforms with a joint spline fit
+        vibe_coded.GpuWiDownsamplingKernel.time_selected()
+        vibe_coded.GpuWrmsKernel.time_selected()
+        vibe_coded.GpuNestedBoxClipper.time_selected()
+        vibe_coded.AspirationalVarianceEstimator.time_selected()
+        from .vibe_coded import test_joint_fit_transform
+        test_joint_fit_transform.time_selected()      # the transforms with a joint spline fit
     if run_all_timings or args.cfrb:
-        chimefrb_ic_tests.GpuIntensityClipper.time_selected()
-        chimefrb_sd_tests.GpuStdDevClipper.time_selected()
-        chimefrb_bcm_tests.GpuBadChannelMask.time_selected()
-        chimefrb_spd_tests.GpuSplineDetrender.time_selected()
-        chimefrb_pd_tests.GpuPolynomialDetrender.time_selected()
-        chimefrb_cdq_tests.ChimeDequantizationKernel.time_selected()
-        chimefrb_mf_tests.BonsaiMaskFillingKernel.time_selected()
-        chimefrb_jfts_tests.time_selected()     # the transforms with a joint spline fit
+        chimefrb.GpuIntensityClipper.time_selected()
+        chimefrb.GpuStdDevClipper.time_selected()
+        chimefrb.GpuBadChannelMask.time_selected()
+        chimefrb.GpuSplineDetrender.time_selected()
+        chimefrb.GpuPolynomialDetrender.time_selected()
+        chimefrb.ChimeDequantizationKernel.time_selected()
+        chimefrb.BonsaiMaskFillingKernel.time_selected()
+        from .chimefrb import test_bonsai_joint_fit_transforms
+        test_bonsai_joint_fit_transforms.time_selected()     # the transforms with a joint spline fit
     if run_all_timings or args.sim:
         utils.time_avx2_simulate_4bit_noise(nthreads)
 

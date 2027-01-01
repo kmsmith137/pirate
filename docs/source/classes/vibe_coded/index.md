@@ -19,7 +19,7 @@ Every transform is a subclass of `PipelineTransform` (the module docstring of
 checks its arguments before running the transform's `launch_checked()`, and it reads and
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The arrays have the `nt_unpadded`
 samples of the chunk, followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
-transform normally treats them all alike. Most of the transforms above
+transform normally treats them all alike. Most of our transforms
 are C++. To write one in python, subclass `PythonTransform`: a constructor that calls
 `super().__init__(params)`, a
 `initialize_checked(ctx)` if it needs to know the shape of the data, or arrays of its own, a

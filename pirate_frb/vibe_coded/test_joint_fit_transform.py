@@ -3,7 +3,7 @@
 Dispatched from ``python -m pirate_frb test --vibe``.
 
 ``test_joint_fit_transform()`` runs the subclasses of JointFitTransform in pirate_frb.vibe_coded through the same checks. Those in
-pirate_frb.chimefrb go through them in chimefrb/test_joint_fit_transforms.py. The checks:
+pirate_frb.chimefrb go through them in chimefrb/test_bonsai_joint_fit_transforms.py. The checks:
 
   - the arguments: what the constructor refuses (_check_arguments());
   - the settings of the solver (_check_settings());

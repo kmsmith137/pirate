@@ -27,7 +27,7 @@ TRANSFORMS = {
 }
 
 
-def test_joint_fit_transforms(iteration=0, rng=None):
+def test_bonsai_joint_fit_transforms(iteration=0, rng=None):
     """All checks of vibe_coded/test_joint_fit_transform.py, for these two transforms."""
     check_transforms(iteration, default_rng(rng), TRANSFORMS)
 

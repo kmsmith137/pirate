@@ -767,8 +767,13 @@ def _check_register_transform():
     finally:
         del _registered_transforms['_ToyRegistered']
 
+    # Pipeline.clone() refuses a class without the decorator, also if there is a registered class of the same name.
+    for name in ('_ToyNotRegistered', '_ToyScale'):
+        for p in (Pipeline([define(name)(params, 1.0)]), Pipeline([RfiMaskPipeline([_ToyAdd(params, 1.0), define(name)(params, 1.0)])])):
+            expect_raise(ValueError, p.clone, match=f'{name} in {__name__} is not registered')
+
     # A name that exists already, of a C++ and of a python class.
-    for name in ('GpuSplineDetrender', 'RfiMaskExtractor'):
+    for name in ('GpuNestedBoxClipper', 'RfiMaskExtractor'):
         expect_raise(ValueError, register_transform, define(name), match=f'two transforms with the name {name!r}')
     for x in (_DuckTransform, int, None, t):
         expect_raise(TypeError, register_transform, x, match='expected a subclass of PipelineTransform')

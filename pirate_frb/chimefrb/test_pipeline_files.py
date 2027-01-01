@@ -28,7 +28,7 @@ from ..vibe_coded import ChimeDedisperser, Pipeline, PipelineContext, PythonTran
 from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
 from ..vibe_coded.testutils import default_rng as _default_rng, expect_raise
-from ..vibe_coded.utils import import_transform_file, register_transform, yaml_string
+from ..vibe_coded.utils import _registered_transforms, import_transform_file, register_transform, yaml_string
 
 
 @register_transform
@@ -352,6 +352,9 @@ def _check_module(rng, tmp):
             avg += (np.var(intensity, axis=2, dtype=np.float64) - avg) / tau
             f = os.path.join(tmp, f'running_variance_{(ifile0 + fpch*k) * nt}.npy')
             assert np.allclose(np.load(f), avg, rtol=1e-4, atol=0), f'test_pipeline_files: chunk {k}: the global on disk is wrong'
+
+    for c in ('RunningVariance', 'DumpGlobal'):       # so that the test can run again in this process
+        del _registered_transforms[c]
 
 
 def test_pipeline_files(iteration=0, rng=None):

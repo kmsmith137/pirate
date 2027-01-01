@@ -146,9 +146,9 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 * - &emsp;&#8627;&nbsp;[`ChimeVarianceEstimator`](ChimeVarianceEstimator.md)
   - *Helper, one per tree.* Bonsai's estimator: bin weights &Omega; from predicted and measured variance, interpolated to &omega;; and the trigger mask.
 * - [`CautiousSnrmapWeights`](../vibe_coded/CautiousSnrmapWeights.md)
-  - A transform (subclass of `PythonTransform`), before the dedisperser. Computes the weights from the global `N_out`, the noise variance of every channel of the dedisperser's input, which an earlier transform has chosen. It needs no feedback from the output. (`pirate_frb.varmap.DetrendedVarianceMap` does most of the work.)
+  - A transform (subclass of `PythonTransform`), before the dedisperser. Computes the weights from the global `N_out`, the noise variance of every channel of the dedisperser's input, which an earlier transform has chosen. It needs no feedback from the output. (`pirate_frb.vibe_coded.DetrendedVarianceMap` does most of the work.)
 * - [`AspirationalSnrmapWeights`](../vibe_coded/AspirationalSnrmapWeights.md)
-  - A transform (subclass of `PythonTransform`), before the dedisperser. Computes the weights from the RFI mask and the globals `V` and `W`, for data that were detrended with the weights `W`: it adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed. It needs no feedback from the output. (`pirate_frb.varmap.DetrenderLossTable` computes the part that the detrender removes.)
+  - A transform (subclass of `PythonTransform`), before the dedisperser. Computes the weights from the RFI mask and the globals `V` and `W`, for data that were detrended with the weights `W`: it adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed. It needs no feedback from the output. (`pirate_frb.vibe_coded.DetrenderLossTable` computes the part that the detrender removes.)
 ```
 
 ## Running the whole search on saved data

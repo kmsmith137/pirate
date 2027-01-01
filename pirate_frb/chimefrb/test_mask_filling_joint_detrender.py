@@ -10,7 +10,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 - check_kernels(): the CUDA kernels against the reference, step by step, on a random stream (check_stream() in vibe_coded/joint_fit_testutils.py).
 - check_invisibility(): a Monte Carlo on the GPU, which shows that the mask is invisible in the output's variance.
 
-The yaml form and the arguments are tested in test_joint_fit_transforms.py.
+The yaml form and the arguments are tested in test_bonsai_joint_fit_transforms.py.
 """
 
 import numpy as np
