@@ -584,10 +584,10 @@ def _test_check_globals(rng, config):
     plan = make_plan(*G, config=config)
     arrays = weight_arrays(plan)
     for (i, tree) in enumerate(plan.trees):
-        shape = (1, int(tree.ndm_out), int(tree.nt_out))
+        shape = (int(tree.ndm_out), int(tree.nt_out))             # per beam
         arrays.update({f'coarse_snr_{i}': (shape, 'float32'), f'argmax_token_{i}': (shape, 'uint32'),
                        f'unweighted_dd_variance_{i}': (arrays[f'snrmap_weights_{i}'][0], 'float32'),
-                       f'trigger_mask_{i}': (shape[:2], 'uint8')})
+                       f'trigger_mask_{i}': (shape[:1], 'uint8')})
 
     def check(arrays):
         chain = Pipeline([ToyGlobalSource(make_params(*G[3:]), arrays)])

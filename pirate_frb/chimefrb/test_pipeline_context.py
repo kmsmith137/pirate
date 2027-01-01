@@ -4,12 +4,12 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 
 The random test builds a tree of toy transforms, which declare random arrays, and predicts where each
 array is with a python model of the context (_Model). Some globals are exported from a sub-pipeline, and some
-are read before they are created, with previous_launch=True.
+are persistent, and are attached by transforms before and after their creator.
 
-The tree is launched a few times. In every launch, each global gets another value from its creator, and each
-reader checks that it sees the right one: this launch's, or the previous one's (zero in the first launch).
-After that, the test writes a different value to each array, and checks that arrays with different memory keep
-their values.
+The tree is launched a few times. In every launch, each array that isn't persistent gets another value from its
+creator. A persistent array gets another value from random transforms that have declared it, or from none. Each
+transform checks that it sees what was written last, or zero if nothing was. After that, the test writes a different
+value to each array, and checks that arrays with different memory keep their values.
 
 On iteration 0, also the errors: each mistake in declaring or using arrays, and the message that it should give.
 
@@ -23,8 +23,8 @@ from ..utils import atomic_print
 from .testutils import default_rng as _default_rng, make_params, make_plan
 
 
-# The geometry of every toy. It doesn't matter, since the arrays have random shapes.
-_GEOMETRY = (1, 32, 32, 32, 0)     # nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding
+# The geometry of every toy, without the number of beams. It doesn't matter, since the arrays have random shapes.
+_GEOMETRY = (32, 32, 32, 0)     # nfreq, nfreq_coarse, nt_unpadded, nt_postpadding
 
 _DTYPES = ('float32', 'float64', 'float16', 'uint32', 'int64', 'uint8', 'complex64')
 _ALIGNMENT = 128
@@ -35,47 +35,62 @@ _ALIGNMENT = 128
 # Toy transforms.
 
 
-def _global_value(name, ichunk):
-    """The test value of a global in one launch.
-
-    This is the value that the creator of a global 'g<n>' writes in launch 'ichunk' (>= 0), and what a
-    reader of the previous launch's values sees in the first launch (ichunk = -1). Every dtype can
-    represent it, and it differs between consecutive launches."""
-    return 0 if (ichunk < 0) else 1 + (int(name[1:]) + 7*ichunk) % 100
-
-
-def _new_context(t):
+def _new_context(t, nbeams=2):
     """A PipelineContext for the transform t, at the geometry of our toys."""
-    return PipelineContext(t, make_plan(*_GEOMETRY))
+    return PipelineContext(t, make_plan(nbeams, *_GEOMETRY))
+
+
+class _Values:
+    """What the arrays of a tree should contain: for each, the value that was written last.
+
+    All toys of the tree share one. An array is filled with one number. The key is the name of a global, or the pair
+    (toy, name) for a private array."""
+
+    def __init__(self, rng):
+        self.rng = rng
+        self.values = {}
+        self.count = 0
+
+    def new(self):
+        """Another value than last time. Every dtype can represent it."""
+        self.count = (self.count % 100) + 1
+        return self.count
 
 
 class _Toy(PythonTransform):
     """A transform that declares the arrays in 'decls'.
 
-    'decls' is a list of (method, name, shape, dtype, kwargs), where 'method' is the name of one of
-    PipelineTransform's four declaring methods. Keeps the PipelineArrays in 'pas', in the same order.
+    'decls' is a list of (method, name, shape_per_beam, dtype, kwargs), where 'method' is 'create_array' or
+    'attach_global'. Keeps the PipelineArrays in 'pas', in the same order.
 
-    A launch writes _global_value() to the globals that the toy has created, and checks the values of those that
-    it has attached."""
+    A launch checks the values of all arrays that are defined at this point, and writes new values to those that the
+    toy may write. 'values' is a _Values. The test sets it before the first launch."""
 
     def __init__(self, decls=()):
-        super().__init__(make_params(*_GEOMETRY[3:]))
+        super().__init__(make_params(*_GEOMETRY[2:]))
         self.decls = list(decls)
         self.pas = []
+        self.values = None
 
     def initialize_checked(self, ctx):
         for (method, name, shape, dtype, kwargs) in self.decls:
             self.pas.append(getattr(self, method)(ctx, name, shape, dtype, **kwargs))
 
     def launch_checked(self, intensity, rfi_mask, ctx):
+        v = self.values
         for ((method, name, _, _, kwargs), pa) in zip(self.decls, self.pas):
-            if method == 'create_global':
-                ctx[pa][...] = _global_value(name, ctx.ichunk)
-            elif method == 'attach_global':
-                previous = kwargs.get('previous_launch', False)
-                want = _global_value(name, ctx.ichunk - (1 if previous else 0))
+            creator = (method == 'create_array')
+            persistent = kwargs.get('persistent', False)
+            key = name if kwargs.get('is_global', True) else (self, name)
+
+            if persistent or not creator:
+                want = v.values.get(key, 0)
                 assert (ctx[pa] == want).all(), \
-                    f'test_pipeline_context: launch {ctx.ichunk}: global {name!r} ({kwargs}): expected {want}, got {ctx[pa]}'
+                    f'test_pipeline_context: launch {ctx.ichunk}: {method}({name!r}, {kwargs}): expected {want}, got {ctx[pa]}'
+
+            if (v.rng.uniform() < 0.5) if persistent else creator:
+                v.values[key] = v.new()
+                ctx[pa][...] = v.values[key]
 
 
 class _ToyContainer(_Toy):
@@ -117,39 +132,41 @@ class _Model:
     The method declare() has the arguments of the declaring methods, and returns the expected attributes
     of the PipelineArray."""
 
-    def __init__(self):
+    def __init__(self, nbeams):
+        self.nbeams = nbeams
         self.scratch_pos = 0
-        self.nbytes = {'scratch': 0, 'pstate': 0, 'global': 0}
+        self.nbytes = {'scratch': 0, 'persistent': 0, 'global': 0}
         self.globals = [{}]       # a stack of {name: attributes}
-        self.waiting = [{}]       # same, for the globals that were attached with previous_launch=True, and not created yet
+        self.waiting = [{}]       # same, for the globals that were attached with persistent=True, and not created yet
 
     def declare(self, method, name, shape, dtype, kwargs):
         level = 0 if kwargs.get('export', False) else -1
         (created, waiting) = (self.globals[level], self.waiting[level])
 
-        if (method == 'attach_global') and not kwargs.get('previous_launch', False):
+        creator = (method == 'create_array')
+        (is_global, persistent) = (kwargs.get('is_global', True), kwargs.get('persistent', False))
+
+        if (not creator) and (name in created):
             return created[name]
-        if (method == 'attach_global') and (name in waiting):
+        if (not creator) and (name in waiting):
             return waiting[name]
-        if (method == 'create_global') and (name in waiting):
+        if creator and is_global and (name in waiting):
             created[name] = waiting.pop(name)
             return created[name]
 
-        # An array that is read before it is created must be persistent.
-        kind = {'add_scratch': 'scratch', 'add_pstate': 'pstate', 'create_global': 'global', 'attach_global': 'pstate'}[method]
-        pos = self.scratch_pos if (kind == 'scratch') else self.nbytes[kind]
-        n = int(np.prod(shape)) * np.dtype(dtype).itemsize
+        block = 'persistent' if persistent else ('global' if is_global else 'scratch')
+        pos = self.scratch_pos if (block == 'scratch') else self.nbytes[block]
+        n = self.nbeams * int(np.prod(shape)) * np.dtype(dtype).itemsize
         end = pos + _ALIGNMENT * ((n + _ALIGNMENT - 1) // _ALIGNMENT)
 
-        if kind == 'scratch':
+        if block == 'scratch':
             self.scratch_pos = end
-        self.nbytes[kind] = max(self.nbytes[kind], end)
+        self.nbytes[block] = max(self.nbytes[block], end)
 
-        ret = dict(kind=kind, array_name=name, shape=tuple(shape), dtype=np.dtype(dtype), offset=pos)
-        if method == 'create_global':
-            created[name] = ret
-        elif method == 'attach_global':
-            waiting[name] = ret
+        ret = dict(is_global=is_global, persistent=persistent, array_name=name, shape_per_beam=tuple(shape), dtype=np.dtype(dtype),
+                   offset=pos)
+        if is_global:
+            (created if creator else waiting)[name] = ret
         return ret
 
 
@@ -162,49 +179,53 @@ def _random_decls(rng, model, counter):
     ret = []
     used = set()       # globals that this toy has created or attached
 
+    def new_name():
+        counter[0] += 1
+        return f'g{counter[0]}'
+
     for i in range(int(rng.integers(0, 5))):
-        method = str(rng.choice(['add_scratch', 'add_pstate', 'create_global', 'attach_global']))
-        shape = tuple(int(n) for n in rng.integers(1, 12, size=int(rng.integers(1, 5))))
+        what = str(rng.choice(['private', 'create', 'attach']))
+        persistent = bool(rng.uniform() < 0.5)
+        shape = tuple(int(n) for n in rng.integers(1, 12, size=int(rng.integers(0, 4))))
         if rng.uniform() < 0.1:
             shape = shape[:-1] + (0,)
         dtype = str(rng.choice(_DTYPES))
-        kwargs = {}
 
-        if (method == 'attach_global') and (rng.uniform() < 0.3):
-            # Reads a global that doesn't exist yet: a new one, or one that another toy already waits for.
-            kwargs = dict(previous_launch=True)
-            names = sorted(set(model.waiting[-1]) - used)
-            if names and (rng.uniform() < 0.5):
-                name = str(rng.choice(names))
-                (shape, dtype) = (model.waiting[-1][name][k] for k in ('shape', 'dtype'))
-            else:
-                counter[0] += 1
-                name = f'g{counter[0]}'
-        elif method == 'attach_global':
-            names = sorted(set(model.globals[-1]) - used)
-            if not names:
-                continue
-            name = str(rng.choice(names))
-            g = model.globals[-1][name]
-            # The shape and dtype can be omitted.
-            shape = g['shape'] if (rng.uniform() < 0.5) else None
-            dtype = g['dtype'] if (rng.uniform() < 0.5) else None
-        elif method == 'create_global':
+        if what == 'private':
+            name = f'a{i}'        # different toys use the same names for their private arrays
+            kwargs = dict(is_global=False, persistent=persistent)
+
+        elif what == 'create':
             kwargs = dict(export=True) if (rng.uniform() < 0.3) else {}
             waiting = model.waiting[0 if kwargs else -1]
             names = sorted(set(waiting) - used)
             if names and (rng.uniform() < 0.7):
                 name = str(rng.choice(names))
-                (shape, dtype) = (waiting[name][k] for k in ('shape', 'dtype'))
+                (shape, dtype, persistent) = (waiting[name][k] for k in ('shape_per_beam', 'dtype', 'persistent'))
             else:
-                counter[0] += 1
-                name = f'g{counter[0]}'
-        else:
-            name = f'a{i}'        # different toys use the same names for their private arrays
+                name = new_name()
+            kwargs.update(is_global=True, persistent=persistent)
 
-        if method in ('create_global', 'attach_global'):
+        elif persistent and (rng.uniform() < 0.5):
+            (name, kwargs) = (new_name(), dict(persistent=True))         # a later toy will create it
+
+        else:
+            # A global that exists already, or that another toy waits for.
+            known = {**model.globals[-1], **model.waiting[-1]}
+            names = sorted(set(known) - used)
+            if not names:
+                continue
+            name = str(rng.choice(names))
+            (shape, dtype) = (known[name]['shape_per_beam'], known[name]['dtype'])
+            kwargs = dict(persistent=True) if known[name]['persistent'] else {}
+            if not kwargs:
+                # The shape and dtype can be omitted.
+                shape = shape if (rng.uniform() < 0.5) else None
+                dtype = dtype if (rng.uniform() < 0.5) else None
+
+        if what != 'private':
             used.add(name)
-        d = (method, name, shape, dtype, kwargs)
+        d = ('attach_global' if (what == 'attach') else 'create_array', name, shape, dtype, kwargs)
         ret.append((d, model.declare(*d)))
 
     return ret
@@ -221,7 +242,8 @@ def _creators_of_waiting_globals(model):
     """A list with one toy, for the end of a pipeline: it creates the globals that still wait for their creator.
 
     If there are none, then the list is empty."""
-    decls = [('create_global', name, e['shape'], e['dtype'], {}) for (name, e) in model.waiting[-1].items()]
+    decls = [('create_array', name, e['shape_per_beam'], e['dtype'], dict(is_global=True, persistent=True))
+             for (name, e) in model.waiting[-1].items()]
     return [_toy_from_pairs([(d, model.declare(*d)) for d in decls])] if decls else []
 
 
@@ -264,11 +286,16 @@ def _walk(t):
         yield from _walk(e)
 
 
+def _is_scratch(pa):
+    return not (pa.is_global or pa.persistent)
+
+
 def _check_values(ctx, arrays, what):
     """'arrays' is a list of (PipelineArray, value): all elements of the array should have this value."""
     for (pa, value) in arrays:
         a = ctx[pa]
-        assert (a == value).all(), f'test_pipeline_context: {what}: {pa.kind} array {pa.array_name!r} was overwritten'
+        assert (a == value).all(), (f'test_pipeline_context: {what}: array {pa.array_name!r} (is_global={pa.is_global},'
+                                    f' persistent={pa.persistent}) was overwritten')
 
 
 def _check_scratch(ctx, t, parents, next_value):
@@ -278,7 +305,7 @@ def _check_scratch(ctx, t, parents, next_value):
     _check_values()) should have kept their values."""
     mine = []
     for pa in t.pas:
-        if pa.kind == 'scratch':
+        if _is_scratch(pa):
             mine.append((pa, next_value()))
             ctx[pa][...] = mine[-1][1]
     _check_values(ctx, parents + mine, 'scratch')
@@ -287,27 +314,32 @@ def _check_scratch(ctx, t, parents, next_value):
     _check_values(ctx, mine, 'scratch, after the elements')
 
 
-def _check_launches(cp, rng, ctx, root):
-    """Launches the tree a few times. The toys check the values of the globals that they read (_Toy)."""
-    (nbeams, nfreq, nfreq_coarse, nt, _) = _GEOMETRY
+def _check_launches(cp, rng, ctx, root, nbeams):
+    """Launches the tree a few times. The toys check the values of their arrays (_Toy)."""
+    (nfreq, nfreq_coarse, nt, _) = _GEOMETRY
     intensity = cp.zeros((nbeams, nfreq, nt), dtype=cp.float32)
     rfi_mask = cp.zeros((nbeams, nfreq_coarse, nt // 32), dtype=cp.uint32)
 
-    for i in range(int(rng.integers(1, 4))):
-        ctx.poison_for_test()        # must not touch the values of the previous launch
+    values = _Values(rng)
+    for t in _walk(root):
+        t.values = values
+
+    for i in range(int(rng.integers(1, 5))):
+        ctx.poison_for_test()        # must not touch the persistent arrays
         ctx.ichunk = i
         root.launch(intensity, rfi_mask, ctx)
 
 
 def _check_random_tree(cp, rng):
-    model = _Model()
+    nbeams = int(rng.integers(1, 5))
+    model = _Model(nbeams)
     root = random_toys(rng, model, [0], depth=3)
     creators = _creators_of_waiting_globals(model)
     if creators:
         root = _ToyContainer([], [root] + creators, own_globals=False)
         root.expected = []
     assert not model.waiting[0]
-    ctx = _new_context(root)
+    ctx = _new_context(root, nbeams)
 
     toys = list(_walk(root))
     pas = [pa for t in toys for pa in t.pas]
@@ -319,11 +351,11 @@ def _check_random_tree(cp, rng):
         assert got == e, f'test_pipeline_context: got {got}, expected {e}'
         assert pa.class_name in ('_Toy', '_ToyContainer')
 
-    sizes = {'scratch': ctx.scratch_nbytes, 'pstate': ctx.pstate_nbytes, 'global': ctx.global_nbytes}
+    sizes = {'scratch': ctx.scratch_nbytes, 'persistent': ctx.persistent_nbytes, 'global': ctx.global_nbytes}
     assert sizes == model.nbytes, f'test_pipeline_context: sizes {sizes}, expected {model.nbytes}'
 
     # The caller sees the globals of the outermost pipeline only, exported ones included.
-    names = {name for (method, name, *_) in decls if method == 'create_global'}
+    names = {name for (method, name, _, _, kwargs) in decls if (method == 'create_array') and kwargs['is_global']}
     assert {n for n in names if ctx.has_global(n)} == set(model.globals[0])
 
     assert not ctx.is_allocated
@@ -332,39 +364,34 @@ def _check_random_tree(cp, rng):
 
     for (pa, e) in zip(pas, expected):
         a = ctx[pa]
-        assert isinstance(a, cp.ndarray) and (a.shape == e['shape']) and (a.dtype == e['dtype'])
+        assert isinstance(a, cp.ndarray) and (a.shape == (nbeams,) + e['shape_per_beam']) and (a.dtype == e['dtype'])
         assert (a.size == 0) or (a.data.ptr % _ALIGNMENT == 0)
-    _check_values(ctx, [(pa, 0) for pa in pas if pa.kind == 'pstate'], 'after allocate()')
+    _check_values(ctx, [(pa, 0) for pa in pas if pa.persistent], 'after allocate()')
 
-    _check_launches(cp, rng, ctx, root)
+    _check_launches(cp, rng, ctx, root, nbeams)
 
-    # Values that every dtype can represent.
-    count = [0]
-    def next_value():
-        count[0] = (count[0] % 100) + 1
-        return count[0]
-
-    # Pstate arrays and globals each have memory of their own. An attached global is the creator's array.
-    owners = [pa for ((method, *_), pa) in zip(decls, pas) if method in ('add_pstate', 'create_global')]
+    # Every array has memory of its own, except the scratch arrays. An attached global is the creator's array.
+    next_value = _Values(rng).new
+    owners = [pa for ((method, *_), pa) in zip(decls, pas) if (method == 'create_array') and not _is_scratch(pa)]
     kept = [(pa, next_value()) for pa in owners]
     for (pa, value) in kept:
         ctx[pa][...] = value
     _check_scratch(ctx, root, [], next_value)
     _check_values(ctx, kept, 'after writing scratch')
 
-    value = {pa.array_name: v for (pa, v) in kept if pa.array_name in names}
+    value = {pa.array_name: v for (pa, v) in kept if pa.is_global}
     _check_values(ctx, [(pa, value[d[1]]) for (d, pa) in zip(decls, pas) if d[0] == 'attach_global'], 'an attached global')
     for name in model.globals[0]:
         a = ctx.get_global(name)
-        assert (a.shape == model.globals[0][name]['shape']) and (a == value[name]).all()
+        assert (a.shape == (nbeams,) + model.globals[0][name]['shape_per_beam']) and (a == value[name]).all()
 
-    # poison_for_test(): scratch and globals become NaN (or the largest unsigned integer), pstate is unchanged.
+    # poison_for_test(): all arrays that aren't persistent become NaN (or the largest unsigned integer).
     ctx.poison_for_test()
-    _check_values(ctx, [(pa, v) for (pa, v) in kept if pa.kind == 'pstate'], 'after poison_for_test()')
+    _check_values(ctx, [(pa, v) for (pa, v) in kept if pa.persistent], 'after poison_for_test()')
     for pa in pas:
-        if (pa.kind != 'pstate') and (pa.dtype.kind in 'fc'):
+        if (not pa.persistent) and (pa.dtype.kind in 'fc'):
             assert cp.isnan(ctx[pa]).all()
-        elif (pa.kind != 'pstate') and (pa.dtype.kind == 'u'):
+        elif (not pa.persistent) and (pa.dtype.kind == 'u'):
             assert (ctx[pa] == np.iinfo(pa.dtype).max).all()
 
 
@@ -381,11 +408,11 @@ class _B(_Toy):
     pass
 
 
-def _expect(f, *matches):
-    """f() must raise a RuntimeError, whose message contains all of 'matches'."""
+def _expect(f, *matches, exc=RuntimeError):
+    """f() must raise an exception of the type 'exc', whose message contains all of 'matches'."""
     try:
         f()
-    except RuntimeError as e:
+    except exc as e:
         for m in matches:
             assert m in str(e), f'test_pipeline_context: expected {m!r} in the message: {e}'
         return
@@ -393,21 +420,32 @@ def _expect(f, *matches):
 
 
 def _check_errors(cp):
-    S = (1, 4)
+    S = (4,)
     chain = lambda *elements: _ToyContainer([], elements, own_globals=False)
     sub = lambda *elements: _ToyContainer([], elements, own_globals=True)
-    create = lambda name='V', shape=S, dtype='float32', **kwargs: ('create_global', name, shape, dtype, kwargs)
+    array = lambda name='x', shape=S, dtype='float32', **flags: ('create_array', name, shape, dtype, flags)
+    create = lambda name='V', persistent=False, **kwargs: array(name, is_global=True, persistent=persistent, **kwargs)
     attach = lambda name='V', shape=S, dtype='float32', **kwargs: ('attach_global', name, shape, dtype, kwargs)
-    previous = lambda **kwargs: attach(previous_launch=True, **kwargs)
-    pstate = ('add_pstate', 'x', S, 'float32', {})
-    scratch = ('add_scratch', 'x', S, 'float32', {})
+    attachp = lambda **kwargs: attach(persistent=True, **kwargs)
+    pstate = array(is_global=False, persistent=True)
+    scratch = array(is_global=False, persistent=False)
     context = lambda t: (lambda: _new_context(t))
 
-    # A name that is declared twice by one transform, in each kind of array. (In different kinds it's fine.)
-    for method in ('add_scratch', 'add_pstate', 'create_global'):
-        _expect(context(_A([(method, 'x', S, 'float32', {})] * 2)), '_A', "'x'", 'declared twice')
+    # A flag that is missing. Two that are not given by name. An array that is exported, but not global.
+    class _Positional(_Toy):
+        def initialize_checked(self, ctx):
+            self.create_array(ctx, 'x', S, 'float32', False, True)
+    for t in [_A([array(**flags)]) for flags in ({}, dict(is_global=False), dict(persistent=True))] + [_Positional()]:
+        _expect(context(t), 'create_array', 'is_global: bool, persistent: bool', exc=TypeError)
+    _expect(context(_A([array(is_global=False, persistent=False, export=True)])), '_A', "'x'", 'export=True', 'is_global=False')
+
+    # A name that is declared twice by one transform: two private arrays, or two globals. (A private array and a global
+    # can have the same name.)
+    for decls in ([scratch]*2, [pstate]*2, [scratch, pstate], [create('x')]*2, [create('x'), create('x', persistent=True)]):
+        _expect(context(_A(decls)), '_A', "'x'", 'declared twice')
     _expect(context(chain(_B([create()]), _A([attach(), attach()]))), '_A', "'V'", 'declared twice')
-    _new_context(_A([scratch, pstate, create('x')]))
+    for a in (scratch, pstate):
+        _new_context(_A([a, create('x')]))
 
     # A transform in two contexts, or twice in one chain.
     for decls in ([pstate], []):
@@ -427,7 +465,8 @@ def _check_errors(cp):
     _expect(context(_B([attach()])), '_B', "'V'", 'The globals are: none')
     _expect(context(chain(_B([attach()]), _A([create()]))), '_B', "'V'", 'earlier transform')
     _expect(context(chain(_A([create('U'), create('W')]), _B([attach()]))), '_B', "'V'", "'U' (created by _A), 'W' (created by _A)")
-    _expect(context(chain(_A([create()]), _B([attach(shape=(1, 5))]))), '_A', '_B', "'V'", '{1,5}', '{1,4}')
+    _expect(context(chain(_A([create()]), _B([attach(shape=(5,))]))), '_A', '_B', "'V'", '{5}', '{4}')
+    _expect(context(chain(_A([create()]), _B([attach(shape=(2, 4))]))), '_A', '_B', "'V'", '{2,4}', '{4}')     # with the beam axis
     _expect(context(chain(_A([create()]), _B([attach(dtype='float64')]))), '_A', '_B', "'V'", 'float64', 'float32')
     _expect(context(chain(_A([create()]), _B([attach(shape=None, dtype='float64')]))), '_A', '_B', 'float64')
 
@@ -446,28 +485,29 @@ def _check_errors(cp):
     _expect(context(chain(_A([create()]), sub(_B([create(export=True)])))), '_A', '_B', "'V'", 'already created')
     _expect(context(chain(sub(_A([create(export=True)])), _B([create()]))), '_A', '_B', "'V'", 'already created')
 
-    # previous_launch=True. The creator comes earlier; another transform reads the array without the flag, before
-    # it is created; the shape or dtype is omitted, or differs, between two readers or between reader and creator.
-    _expect(context(chain(_A([create()]), _B([previous()]))), '_A', '_B', "'V'", 'already been created', 'previous_launch')
-    _expect(context(chain(_A([previous()]), _B([attach()]))), '_A', '_B', "'V'", 'not been created yet', 'previous_launch')
-    _expect(context(_A([previous(shape=None)])), '_A', "'V'", 'omitted')
-    _expect(context(_A([previous(dtype=None)])), '_A', "'V'", 'omitted')
-    for kwargs in (dict(shape=(1, 5)), dict(dtype='float64')):
-        _expect(context(chain(_A([previous()]), _B([previous(**kwargs)]))), '_A', '_B', "'V'", '{1,4}', 'float32')
-        _expect(context(chain(_A([previous()]), _B([create(**kwargs)]))), '_A', '_B', "'V'", '{1,4}', 'float32')
+    # Persistent globals. All who declare one must agree on the flag, the shape and the dtype, in any order. An attachp()
+    # can't omit the shape or the dtype.
+    for (a, b) in ((create(), attachp()), (create(persistent=True), attach()), (attachp(), attach()), (attachp(), create())):
+        _expect(context(chain(_A([a]), _B([b]))), '_A', '_B', "'V'", 'persistent=True', 'persistent=False')
+    for (i, kwargs) in enumerate((dict(shape=(5,)), dict(dtype='float64'))):
+        for (a, b) in ((create(persistent=True), attachp(**kwargs)), (attachp(), attachp(**kwargs)), (attachp(), create(persistent=True, **kwargs))):
+            _expect(context(chain(_A([a]), _B([b]))), '_A', '_B', "'V'", *[('{4}', '{5}'), ('float32', 'float64')][i])
+    for kwargs in (dict(shape=None), dict(dtype=None)):
+        _expect(context(_A([attachp(**kwargs)])), '_A', "'V'", 'omitted')
+        _expect(context(chain(_A([create(persistent=True)]), _B([attachp(**kwargs)]))), '_B', "'V'", 'omitted')
 
     # Nobody creates it: noticed at the end of the pipeline that the reader is in. A
     # reader inside a sub-pipeline and a creator outside don't match, exported or not. But a reader in the
     # outermost pipeline matches an exported global.
-    _expect(context(_A([previous()])), '_A', "'V'", 'nobody has created')
-    _expect(context(chain(sub(_A([previous()])), _B([create()]))), '_A', "'V'", 'nobody has created')
-    _expect(context(sub(_A([previous()]), _B([create(export=True)]))), '_A', "'V'", 'nobody has created')
-    _expect(context(chain(_A([previous()]), sub(_B([create()])))), '_A', "'V'", 'nobody has created')
-    _new_context(chain(_A([previous()]), sub(_B([create(export=True)]))))
+    _expect(context(_A([attachp()])), '_A', "'V'", 'nobody has created')
+    _expect(context(chain(sub(_A([attachp()])), _B([create(persistent=True)]))), '_A', "'V'", 'nobody has created')
+    _expect(context(sub(_A([attachp()]), _B([create(persistent=True, export=True)]))), '_A', "'V'", 'nobody has created')
+    _expect(context(chain(_A([attachp()]), sub(_B([create(persistent=True)])))), '_A', "'V'", 'nobody has created')
+    _new_context(chain(_A([attachp()]), sub(_B([create(persistent=True, export=True)]))))
 
     # Bad shapes and dtypes.
-    _expect(context(_A([create(shape=())])), '_A', "'V'", 'dimensions')
-    _expect(context(_A([create(shape=(1,) * 9)])), '_A', "'V'", 'dimensions')
+    _expect(context(_A([create(shape=(1,) * 8)])), '_A', "'V'", 'dimensions')
+    _new_context(_A([create(shape=(1,) * 7)]))
     _expect(context(_A([create(shape=(1, -1))])), '_A', "'V'", 'negative')
     _expect(context(_A([create(dtype=None)])), '_A', "'V'", 'dtype')
 
@@ -478,7 +518,7 @@ def _check_errors(cp):
             self.f = f
         def initialize_checked(self, ctx):
             self.f(ctx)
-            self.add_scratch(ctx, 'x', S, 'float32')
+            self.create_array(ctx, 'x', S, 'float32', is_global=False, persistent=False)
 
     def set_pos(pos):
         def f(ctx):
@@ -490,6 +530,7 @@ def _check_errors(cp):
     for pos in (-128, 64):
         _expect(context(_Bad(set_pos(pos))), '_Bad', "'x'", f'scratch_pos={pos}')
     _new_context(_Bad(set_pos(256)))
+    _expect(context(_Bad(lambda ctx: _B().initialize(make_plan(3, *_GEOMETRY), ctx))), '_B', 'beams_per_batch=2', 'beams_per_batch=3')
 
     # A python exception in initialize_checked() comes out unchanged.
     def fail(ctx):
@@ -504,9 +545,9 @@ def _check_errors(cp):
     # Declaring, and initializing, after the constructor.
     (a, b) = (_A([create(), scratch]), _B())
     ctx = _new_context(a)
-    for method in ('add_scratch', 'add_pstate', 'create_global', 'attach_global'):
-        _expect(lambda: getattr(b, method)(ctx, 'V', S, 'float32'), '_B', 'only initialized')
-    _expect(lambda: b.initialize(make_plan(*_GEOMETRY), ctx), '_B', 'only initialized')
+    for (method, name, shape, dtype, kwargs) in (scratch, pstate, create(), attach()):
+        _expect(lambda: getattr(b, method)(ctx, name, shape, dtype, **kwargs), '_B', 'only initialized')
+    _expect(lambda: b.initialize(make_plan(2, *_GEOMETRY), ctx), '_B', 'only initialized')
     _expect(ctx.push_globals, 'only initialized')
     _expect(ctx.pop_globals, 'only initialized')
 
@@ -529,10 +570,10 @@ def _check_errors(cp):
             _expect(ctx.allocate, f'device {ctx.cuda_device_id}')
 
     # A transform that declares nothing, and a context without memory.
-    ctx = _new_context(PythonTransform(make_params(*_GEOMETRY[3:])))
+    ctx = _new_context(PythonTransform(make_params(*_GEOMETRY[2:])))
     ctx.allocate()
     ctx.poison_for_test()
-    assert (ctx.scratch_nbytes, ctx.pstate_nbytes, ctx.global_nbytes) == (0, 0, 0)
+    assert (ctx.scratch_nbytes, ctx.persistent_nbytes, ctx.global_nbytes) == (0, 0, 0)
 
     # What the caller sets for each chunk.
     assert (ctx.t0, ctx.beam_ids) == (-1, [])

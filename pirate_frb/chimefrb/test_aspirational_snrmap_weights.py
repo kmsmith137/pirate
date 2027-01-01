@@ -93,7 +93,7 @@ class _Stream:
 
         (_, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = geometry
         self.shape = (nfreq, (kwargs['nt_node'] + nt_unpadded + nt_postpadding) // 32)
-        self.source = ToyGlobalSource(make_params(*geometry[3:]), {k: ((1,) + self.shape, 'float32') for k in 'VW'})
+        self.source = ToyGlobalSource(make_params(*geometry[3:]), {k: (self.shape, 'float32') for k in 'VW'})
         (self.weights, plan) = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
         self.chain = Pipeline([self.source, self.weights])
         self.ctx = make_context(self.chain, plan)
@@ -448,7 +448,7 @@ def _test_yaml(rng):
     def tables(d, **kw):
         t = transform_from_yaml_dict(d, make_params(*geometry[3:], **{**splines, **kw}))
         assert (t.to_yaml_dict() == d) and not hasattr(t, 'tables')  # they are not computed by the constructor
-        source = ToyGlobalSource(make_params(*geometry[3:]), {k: ((1,) + stream.shape, 'float32') for k in 'VW'})
+        source = ToyGlobalSource(make_params(*geometry[3:]), {k: (stream.shape, 'float32') for k in 'VW'})
         make_context(Pipeline([source, t]), make_plan(*geometry, config=config))
         assert t.to_yaml_dict() == d
         return t.tables
@@ -502,7 +502,7 @@ def _test_refusals(rng):
     refused_later('another band', config=other)
 
     # V and W that start at another time. No transform that creates them. A chunk that is left out.
-    source = ToyGlobalSource(make_params(*geometry[3:]), {k: ((1, 512, 44), 'float32') for k in 'VW'})       # 128 samples before the chunk
+    source = ToyGlobalSource(make_params(*geometry[3:]), {k: ((512, 44), 'float32') for k in 'VW'})       # 128 samples before the chunk
     (t, plan) = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
     d = t.to_yaml_dict()
     _expect_raise(RuntimeError, make_context, Pipeline([source, t]), plan, match='V')

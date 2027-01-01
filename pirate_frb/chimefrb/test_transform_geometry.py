@@ -196,7 +196,7 @@ def _check_keyword_construction(rng):
     contexts = [PipelineContext(chain=t, plan=plan) for t in made]
     for t in made:
         assert geometry(t) == want, f'{type(t).__name__} built by keyword: geometry {geometry(t)}, want {want}'
-    assert all(ctx.pstate_nbytes == 0 for ctx in contexts), 'every transform here keeps no state between chunks'
+    assert all(ctx.persistent_nbytes == 0 for ctx in contexts), 'every transform here keeps no state between chunks'
     assert made[5].nt_window == 64
 
 

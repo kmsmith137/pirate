@@ -435,7 +435,8 @@ GpuPolynomialDetrender::GpuPolynomialDetrender(const Params &params_, long polyd
 void GpuPolynomialDetrender::initialize_checked(PipelineContext &ctx)
 {
     // One factor record per row of the mask (see poly_gate_kernel).
-    pa_records = add_scratch<float> (ctx, "records", {nbeams, nfreq_coarse, nt_padded / nt_window, factor_record_size(int(polydeg) + 1)});
+    const long nrec = factor_record_size(int(polydeg) + 1);
+    pa_records = create_array<float> (ctx, "records", {nfreq_coarse, nt_padded / nt_window, nrec}, false, false);    // is_global=false, persistent=false
 }
 
 

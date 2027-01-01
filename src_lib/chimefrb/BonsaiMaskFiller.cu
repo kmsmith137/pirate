@@ -95,9 +95,9 @@ void BonsaiMaskFiller::initialize_checked(PipelineContext &ctx)
     w_clamp = w_clamp_from_timescale(dt_sample, reweighting_timescale);
     _kernel = make_unique<const BonsaiMaskFillingKernel> (nfreq, nfreq_coarse, nt_unpadded, var_weight, w_clamp, seed);
 
-    pa_state = add_pstate<float> (ctx, "state", {nbeams, 3, nfreq});
-    pa_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
-    pa_W = create_global<float> (ctx, "W", {nbeams, nfreq, nt_padded/32});
+    pa_state = create_array<float> (ctx, "state", {3, nfreq}, false, true);       // is_global=false, persistent=true
+    pa_V = create_array<float> (ctx, "V", {nfreq, nt_padded/32}, true, false);    // is_global=true, persistent=false
+    pa_W = create_array<float> (ctx, "W", {nfreq, nt_padded/32}, true, false);    // is_global=true, persistent=false
 }
 
 

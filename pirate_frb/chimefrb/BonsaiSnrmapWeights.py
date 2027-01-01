@@ -32,8 +32,8 @@ class BonsaiSnrmapWeights(PythonTransform):
 
     - Reads ``V`` and ``W``, the mask filler's variance and weight per channel, at the end of the chunk.
     - Reads ``unweighted_dd_variance_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32, of the PREVIOUS launch: the
-      measured variance of the peak finder's unweighted output. It is created by a later transform: a
-      :class:`ChimeDedisperser` with ``unweighted_dd_variance: true``.
+      measured variance of the peak finder's unweighted output. It is a persistent global, which a later transform
+      creates: a :class:`ChimeDedisperser` with ``unweighted_dd_variance: true``.
     - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the chunk's peak-finding weights, which
       :class:`ChimeDedisperser` reads. They are finite and nonnegative.
     - Creates ``trigger_mask_{i}``, shape (1, ndm_out), uint8: 1 where the weights of the chunk are not
@@ -118,16 +118,17 @@ class BonsaiSnrmapWeights(PythonTransform):
 
         (self.pa_unweighted_dd_variance, self.pa_weights, self.pa_trigger_mask) = ([], [], [])
 
-        shape = (1, self.nfreq, self.nt_padded // 32)
+        # This class is for one beam. The shapes of arrays are per beam.
+        shape = (self.nfreq, self.nt_padded // 32)
         self.pa_V = self.attach_global(ctx, 'V', shape, 'float32')
         self.pa_W = self.attach_global(ctx, 'W', shape, 'float32')
 
         for i in range(self.ntrees):
-            wt_shape = self.adapter.wt_shapes[i]        # (1, ndm_wt, nt_wt, N, P)
+            wt_shape = self.adapter.wt_shapes[i][1:]    # (ndm_wt, nt_wt, N, P)
             self.pa_unweighted_dd_variance.append(self.attach_global(ctx, f'unweighted_dd_variance_{i}', wt_shape, 'float32',
-                                                                     previous_launch=True))
-            self.pa_weights.append(self.create_global(ctx, f'snrmap_weights_{i}', wt_shape, 'float32'))
-            self.pa_trigger_mask.append(self.create_global(ctx, f'trigger_mask_{i}', (1, self.adapter.ndm_out[i]), 'uint8'))
+                                                                     persistent=True))
+            self.pa_weights.append(self.create_array(ctx, f'snrmap_weights_{i}', wt_shape, 'float32', is_global=True, persistent=False))
+            self.pa_trigger_mask.append(self.create_array(ctx, f'trigger_mask_{i}', (self.adapter.ndm_out[i],), 'uint8', is_global=True, persistent=False))
 
     def to_yaml_dict(self):
         return {'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': self.nfreq_bins, 'nbins': self.nbins}

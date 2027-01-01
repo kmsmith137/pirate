@@ -1,7 +1,6 @@
 #ifndef _PIRATE_CHIMEFRB_PIPELINE_TRANSFORM_HPP
 #define _PIRATE_CHIMEFRB_PIPELINE_TRANSFORM_HPP
 
-#include <map>
 #include <set>
 #include <memory>
 #include <string>
@@ -46,7 +45,7 @@ namespace chimefrb {
 // rfi_mask.hpp. It has nfreq_coarse channels, which can be fewer than nfreq. Each mask channel
 // then covers nfreq/nfreq_coarse consecutive channels of the intensity.
 //
-// All other arrays belong to a PipelineContext (PipelineContext.hpp, which describes the three kinds of
+// All other arrays belong to a PipelineContext (PipelineContext.hpp, which describes the kinds of
 // arrays: scratch, pstate and globals).
 //
 // A TRANSFORM IS INITIALIZED IN TWO STAGES. The reason is that a real-time server reads its yaml files when it starts, but learns
@@ -69,8 +68,9 @@ namespace chimefrb {
 //
 //   void VarianceEstimator::initialize_checked(PipelineContext &ctx)
 //   {
-//       pa_state = add_pstate<float> (ctx, "state", {nbeams, nfreq});
-//       pa_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
+//       // Shapes are per beam here. The arrays below have the beam axis.
+//       pa_state = create_array<float> (ctx, "state", {nfreq}, false, true);          // is_global=false, persistent=true
+//       pa_V = create_array<float> (ctx, "V", {nfreq, nt_padded/32}, true, false);    // is_global=true, persistent=false
 //   }
 //
 //   void VarianceEstimator::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
@@ -171,7 +171,7 @@ struct PipelineTransform
     // elements.
     //
     // The config of the plan defines the data that the transform receives, and the search. (So the transforms inside an RfiMaskPipeline
-    // get another plan than the others, with zone_nfreq = zone_nfreq_coarse.) If there is no search, use a plan for
+    // get another plan than the others, with zone_nfreq = zone_nfreq_coarse. But all plans of a chain have the same beams.) If there is no search, use a plan for
     // DedispersionConfig::make_placeholder_for_rfi(). A "minimal" plan (DedispersionPlan::Params::minimal()) is enough, and much
     // faster to construct, unless the transform has the flag uses_dedispersion_kernels.
     //
@@ -185,12 +185,12 @@ struct PipelineTransform
     //
     // The config doesn't say how the channels are ordered: in a chain, channel 0 has the highest frequency.
     //
-    // Throws std::runtime_error if there is no plan; if its config breaks one of these rules; if the plan doesn't have what the two
-    // flags say; or if the transform was initialized before. If it throws, then the transform can't be used any more.
+    // Throws std::runtime_error if there is no plan; if its config breaks one of these rules, or has another beams_per_batch than the
+    // plan of the context; if the plan doesn't have what the two flags say; or if the transform was initialized before. If it throws, then the transform can't be used any more.
     void initialize(const std::shared_ptr<DedispersionPlan> &plan, PipelineContext &ctx);
 
     // initialize_checked(): the subclass's part of the second stage. Computes what depends on the members below, and declares the
-    // arrays that the transform needs in 'ctx', by calling the methods add_scratch() etc., and keeps the PipelineArrays that they return.
+    // arrays that the transform needs in 'ctx', by calling create_array() and attach_global(), and keeps the PipelineArrays that they return.
     // It can allocate GPU memory, on the current device. The transforms of a chain are initialized in the order in which they are
     // launched. A transform that needs none of this doesn't override it.
     virtual void initialize_checked(PipelineContext &ctx);
@@ -214,7 +214,7 @@ struct PipelineTransform
     // std::runtime_error if nfreq != nfreq_coarse.
     void require_full_resolution_mask() const;
 
-    // How long the transform needs to settle, in seconds, if it starts with all pstate arrays zero. For example, the time constant
+    // How long the transform needs to settle, in seconds, if it starts with all persistent arrays zero. For example, the time constant
     // of its slowest running average. 0 if it settles within a chunk. A driver of saved data runs the chain for twice this time
     // before it uses the output, on a "prelude". (For the transforms, the prelude is data like any other, and its first chunk is
     // chunk 0.) A real-time driver ignores it.
@@ -258,59 +258,53 @@ struct PipelineTransform
     virtual void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                                 PipelineContext &ctx, cudaStream_t stream) const = 0;
 
-    // To be called from initialize_checked(), to declare the transform's arrays. Shapes include the beam axis, and dimensions can be zero.
-    // Within one transform and one kind of array, names must be unique. The versions with a 'dtype'
-    // argument are for a dtype that is only known at runtime.
+    // create_array(): declares an array of this transform in 'ctx'. To be called from initialize_checked(), like attach_global() below.
     //
-    // create_global(): with do_export=true, a transform inside an RfiMaskPipeline creates the global in the
-    // outermost pipeline. So the code that launches the chain can read it, and so can later transforms of the
-    // outermost pipeline, but not those inside the RfiMaskPipeline. (In python, the argument is 'export'.)
-    // FIXME: 'do_export' is a hack for RfiMaskExtractor, which is inside an RfiMaskPipeline, and whose mask is
-    // read by the code that launches the chain. It has no other user, except tests. To be revisited.
+    //   name             must be unique among the private arrays of the transform. (If is_global: among the globals of the pipeline.)
     //
-    // attach_global() is for a transform that reads a global. An earlier transform of the same pipeline must
-    // have created it, with the same shape and dtype. If the shape is omitted, then any shape is accepted (see
-    // the 'shape' member of the PipelineArray that is returned), and if also T=void, then any dtype.
+    //   shape_per_beam   the shape without the beam axis: ctx[a] has shape (nbeams, *shape_per_beam). An empty vector means one
+    //                    number per beam. Dimensions can be zero.
     //
-    // attach_global() with previous_launch=true: the transform gets the values that the global had after the
-    // previous launch, and zeros in the first launch. Then the creator must be a LATER transform of the same
-    // pipeline, and shape and dtype can't be omitted.
+    //   is_global        whether other transforms can attach the array by its name, and the code that launches the chain can read it.
+    //   persistent       whether the array keeps its contents from one launch to the next, and is zero before the first launch.
+    //                    See PipelineContext for the four combinations. The two flags have no default values, so that the choice is
+    //                    visible where the array is created. By convention, a comment says what they are:
+    //
+    //                        pa_avg = create_array<float> (ctx, "avg", {nfreq}, false, true);    // is_global=false, persistent=true
+    //
+    //   do_export        only for a global. If true, then a transform inside an RfiMaskPipeline creates the global in the outermost
+    //                    pipeline. So the code that launches the chain can read it, and so can later transforms of the outermost
+    //                    pipeline, but not those inside the RfiMaskPipeline. (In python, the argument is 'export'.)
+    //                    FIXME: this is a hack for RfiMaskExtractor, which is inside an RfiMaskPipeline, and whose mask is read by
+    //                    the code that launches the chain. It has no other user, except tests. To be revisited.
+    //
+    // The second version is for a dtype that is only known at runtime.
 
     template<typename T>
-    PipelineArray<T> add_scratch(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape)
-    { return _declare(ctx, PipelineArrayKind::scratch, name, ksgpu::Dtype::native<T>(), shape); }
+    PipelineArray<T> create_array(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape_per_beam,
+                                  bool is_global, bool persistent, bool do_export = false)
+    { return create_array(ctx, name, shape_per_beam, ksgpu::Dtype::native<T>(), is_global, persistent, do_export); }
 
-    PipelineArray<void> add_scratch(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
-    { return _declare(ctx, PipelineArrayKind::scratch, name, dtype, shape); }
+    PipelineArray<void> create_array(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape_per_beam,
+                                     ksgpu::Dtype dtype, bool is_global, bool persistent, bool do_export = false);
 
-    template<typename T>
-    PipelineArray<T> add_pstate(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape)
-    { return _declare(ctx, PipelineArrayKind::pstate, name, ksgpu::Dtype::native<T>(), shape); }
-
-    PipelineArray<void> add_pstate(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
-    { return _declare(ctx, PipelineArrayKind::pstate, name, dtype, shape); }
-
-    template<typename T>
-    PipelineArray<T> create_global(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, bool do_export = false)
-    { return _declare(ctx, PipelineArrayKind::global, name, ksgpu::Dtype::native<T>(), shape, do_export); }
-
-    PipelineArray<void> create_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape,
-                                      bool do_export = false)
-    { return _declare(ctx, PipelineArrayKind::global, name, dtype, shape, do_export); }
+    // attach_global(): gives this transform access to a global that another transform of the same pipeline creates.
+    //
+    // All arguments must agree with those of the creator. This includes 'persistent', so that it is visible in both transforms.
+    //
+    // With persistent=false, the creator must be an EARLIER transform, and this transform can only read the array. The shape can be
+    // omitted (nullopt). Then any shape is accepted, see PipelineArray::shape_per_beam. Likewise for an empty dtype.
+    //
+    // With persistent=true, the creator can be an earlier or a later transform, and this transform can read and write the array.
+    // (If no transform creates it, then the constructor of PipelineContext throws an exception.) Nothing can be omitted.
 
     template<typename T>
-    PipelineArray<T> attach_global(PipelineContext &ctx, const std::string &name, const std::optional<std::vector<long>> &shape = std::nullopt,
-                                   bool previous_launch = false)
-    {
-        if constexpr (std::is_void_v<T>)
-            return _attach(ctx, name, ksgpu::Dtype(), shape, previous_launch);
-        else
-            return _attach(ctx, name, ksgpu::Dtype::native<T>(), shape, previous_launch);
-    }
+    PipelineArray<T> attach_global(PipelineContext &ctx, const std::string &name,
+                                   const std::optional<std::vector<long>> &shape_per_beam = std::nullopt, bool persistent = false)
+    { return attach_global(ctx, name, shape_per_beam, ksgpu::Dtype::native<T>(), persistent); }
 
-    PipelineArray<void> attach_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype,
-                                      const std::optional<std::vector<long>> &shape, bool previous_launch = false)
-    { return _attach(ctx, name, dtype, shape, previous_launch); }
+    PipelineArray<void> attach_global(PipelineContext &ctx, const std::string &name, const std::optional<std::vector<long>> &shape_per_beam,
+                                      ksgpu::Dtype dtype, bool persistent = false);
 
 protected:
     // The checks that launch() makes, for a subclass with another entry point.
@@ -321,17 +315,11 @@ private:
     bool _initialize_called = false;
     bool _initialized = false;       // true after a successful initialize()
 
-    // The names of the declared arrays, for each kind. A name that comes twice is an error.
-    std::map<PipelineArrayKind, std::set<std::string>> _declared_names;
-    void _record_name(PipelineArrayKind kind, const std::string &name);
-
-    // 'do_export' is only used for a global.
-    PipelineArray<void> _declare(PipelineContext &ctx, PipelineArrayKind kind, const std::string &name,
-                                 ksgpu::Dtype dtype, const std::vector<long> &shape, bool do_export = false);
-
-    // An empty 'dtype' or 'shape' means "any".
-    PipelineArray<void> _attach(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype,
-                                const std::optional<std::vector<long>> &shape, bool previous_launch);
+    // The names of the arrays that were created or attached. A name that comes twice is an error, but a private array and a
+    // global can have the same name.
+    std::set<std::string> _private_names;
+    std::set<std::string> _global_names;
+    void _record_name(bool is_global, const std::string &name);
 };
 
 

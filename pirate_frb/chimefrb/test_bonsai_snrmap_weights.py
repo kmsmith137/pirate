@@ -107,7 +107,7 @@ def _first_good(ad, nbins):
 
 def toy_variance_source(params, nfreq):
     """In the place of a mask filler: a ToyGlobalSource for the globals V and W, for one beam."""
-    shape = (1, nfreq, (params.nt_unpadded + params.nt_postpadding) // 32)
+    shape = (nfreq, (params.nt_unpadded + params.nt_postpadding) // 32)
     return ToyGlobalSource(params, {'V': (shape, 'float32'), 'W': (shape, 'float32')})
 
 
@@ -116,7 +116,8 @@ def toy_measured_variances(t):
 
     't' is a BonsaiSnrmapWeights. It must come before the ToyGlobalSource in the chain, since its trees are only known after it was
     initialized."""
-    return ToyGlobalSource(t.params, lambda: {f'unweighted_dd_variance_{i}': (t.adapter.wt_shapes[i], 'float32') for i in range(t.ntrees)})
+    return ToyGlobalSource(t.params, lambda: {f'unweighted_dd_variance_{i}': (t.adapter.wt_shapes[i][1:], 'float32') for i in range(t.ntrees)},
+                           persistent=True)
 
 
 def random_config_and_kwargs(rng):
@@ -171,7 +172,7 @@ def _test_against_pieces(rng):
     measured = toy_measured_variances(t)
     chain = Pipeline([source, t, measured])
     ctx = PipelineContext(chain, make_plan(*G, config=config))
-    var_shapes = [shape for (shape, _) in measured.arrays.values()]
+    var_shapes = [(1,) + shape for (shape, _) in measured.arrays.values()]
     ctx.allocate()
     (intensity, rfi_mask) = (cp.zeros((1, nfreq, G[3] + G[4]), dtype=cp.float32), cp.zeros((1, 1, (G[3] + G[4])//32), dtype=cp.uint32))
     assert (t.ntrees, t.nfreq_bins, t.nbins, t.nchunks, t.record) == (ad.ntrees, nfb, kw['nbins'], 0, None)
@@ -287,12 +288,12 @@ def _check_errors(rng):
     _expect_raise(RuntimeError, PipelineContext, Pipeline([new()]), plan, match="'V'")
     source = toy_variance_source(make_params(*G[3:]), G[1])
     _expect_raise(RuntimeError, PipelineContext, Pipeline([source, new()]), plan, match="'unweighted_dd_variance_0'")
-    shape = ChimeTreeAdapter(config, nclip0=kw['nclip0']).wt_shapes[0]
-    axis = int(rng.integers(1, 5))
+    shape = ChimeTreeAdapter(config, nclip0=kw['nclip0']).wt_shapes[0][1:]
+    axis = int(rng.integers(0, 4))
     longer = shape[:axis] + (shape[axis] + 1,) + shape[axis+1:]
-    for bad in ((longer, 'float32'), (shape[:2] + shape[3:], 'float32'), (shape, 'float64')):
+    for bad in ((longer, 'float32'), (shape[:1] + shape[2:], 'float32'), (shape, 'float64')):
         source = toy_variance_source(make_params(*G[3:]), G[1])
-        measured = ToyGlobalSource(source.params, {'unweighted_dd_variance_0': bad})
+        measured = ToyGlobalSource(source.params, {'unweighted_dd_variance_0': bad}, persistent=True)
         _expect_raise(RuntimeError, PipelineContext, Pipeline([source, new(), measured]), plan, match="'unweighted_dd_variance_0'")
 
     (intensity, rfi_mask) = (cp.zeros((1, G[1], G[3]), dtype=cp.float32), cp.zeros((1, 1, G[3]//32), dtype=cp.uint32))

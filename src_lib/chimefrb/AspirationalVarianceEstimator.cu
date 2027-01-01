@@ -391,16 +391,16 @@ void AspirationalVarianceEstimator::initialize_checked(PipelineContext &ctx)
     }
     _spectral_factor = factor.to_gpu();
 
-    pa_saved_S = add_pstate<float> (ctx, "saved_S", {nbeams, nfreq, nvbin_saved});
-    pa_saved_nu = add_pstate<float> (ctx, "saved_nu", {nbeams, nfreq, nvbin_saved});
+    pa_saved_S = create_array<float> (ctx, "saved_S", {nfreq, nvbin_saved}, false, true);      // is_global=false, persistent=true
+    pa_saved_nu = create_array<float> (ctx, "saved_nu", {nfreq, nvbin_saved}, false, true);    // is_global=false, persistent=true
 
-    pa_V = create_global<float> (ctx, "V", {nbeams, nfreq, nvbin_out});
-    pa_W = create_global<float> (ctx, "W", {nbeams, nfreq, nvbin_out});
+    pa_V = create_array<float> (ctx, "V", {nfreq, nvbin_out}, true, false);    // is_global=true, persistent=false
+    pa_W = create_array<float> (ctx, "W", {nfreq, nvbin_out}, true, false);    // is_global=true, persistent=false
 
-    pa_S = add_scratch<float> (ctx, "S", {nbeams, nfreq, nvbin_saved + nt_padded/32});
-    pa_nu = add_scratch<float> (ctx, "nu", {nbeams, nfreq, nvbin_saved + nt_padded/32});
-    pa_local_median = add_scratch<float> (ctx, "local_median", {nbeams, nfreq/nfreq_per_group, nvbin_out});
-    pa_band_median = add_scratch<float> (ctx, "band_median", {nbeams, 1, nvbin_out});
+    pa_S = create_array<float> (ctx, "S", {nfreq, nvbin_saved + nt_padded/32}, false, false);                         // is_global=false, persistent=false
+    pa_nu = create_array<float> (ctx, "nu", {nfreq, nvbin_saved + nt_padded/32}, false, false);                       // is_global=false, persistent=false
+    pa_local_median = create_array<float> (ctx, "local_median", {nfreq/nfreq_per_group, nvbin_out}, false, false);    // is_global=false, persistent=false
+    pa_band_median = create_array<float> (ctx, "band_median", {1, nvbin_out}, false, false);                          // is_global=false, persistent=false
 }
 
 

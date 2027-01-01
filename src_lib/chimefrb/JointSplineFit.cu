@@ -338,11 +338,12 @@ long JointSplineFit::set_scratch(JdArgs &a, char *base) const
     const long nsb = (ntw + 127) / 128;
     long pos = 0;
 
-    // Assigns 'ptr' to the next n elements of the block.
+    // Assigns 'ptr' to the next n elements of the block, for an array with n/B elements per beam. The space for the array is B times
+    // a multiple of the cache line, so that the size of the whole block is B times a size per beam.
     auto next = [&](auto *&ptr, long n) {
         using T = remove_reference_t<decltype(*ptr)>;
         ptr = base ? reinterpret_cast<T *> (base + pos) : nullptr;
-        pos += align_up(n * long(sizeof(T)), constants::bytes_per_gpu_cache_line);
+        pos += B * align_up(xdiv(n, B) * long(sizeof(T)), constants::bytes_per_gpu_cache_line);
     };
 
     next(a.look, B*F*nt_node);

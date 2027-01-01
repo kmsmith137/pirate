@@ -166,18 +166,18 @@ void MaskFillingJointDetrender::initialize_checked(PipelineContext &ctx)
     w_clamp = BonsaiMaskFiller::w_clamp_from_timescale(dt_sample, reweighting_timescale);
     floored_counts = Array<long>({nbeams}, af_gpu | af_zero);
 
-    pa_state = add_pstate<float> (ctx, "state", {nbeams, 3, nfreq});
-    pa_saved_V = add_pstate<float> (ctx, "saved_V", {nbeams, nfreq, nt_node/32});
-    pa_saved_W = add_pstate<float> (ctx, "saved_W", {nbeams, nfreq, nt_node/32});
+    pa_state = create_array<float> (ctx, "state", {3, nfreq}, false, true);                 // is_global=false, persistent=true
+    pa_saved_V = create_array<float> (ctx, "saved_V", {nfreq, nt_node/32}, false, true);    // is_global=false, persistent=true
+    pa_saved_W = create_array<float> (ctx, "saved_W", {nfreq, nt_node/32}, false, true);    // is_global=false, persistent=true
 
-    pa_chunk_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
-    pa_chunk_W = create_global<float> (ctx, "W", {nbeams, nfreq, nt_padded/32});
+    pa_chunk_V = create_array<float> (ctx, "V", {nfreq, nt_padded/32}, true, false);    // is_global=true, persistent=false
+    pa_chunk_W = create_array<float> (ctx, "W", {nfreq, nt_padded/32}, true, false);    // is_global=true, persistent=false
 
-    pa_V = add_scratch<float> (ctx, "V", {nbeams, nfreq, nt_window/32});
-    pa_W = add_scratch<float> (ctx, "W", {nbeams, nfreq, nt_window/32});
-    pa_w2 = add_scratch<float> (ctx, "w2", {nbeams, nfreq, nt_window/32});
-    pa_amp = add_scratch<float> (ctx, "amp", {nbeams, nfreq, nt_window/32});
-    pa_vbar = add_scratch<float> (ctx, "vbar", {nbeams});
+    pa_V = create_array<float> (ctx, "V", {nfreq, nt_window/32}, false, false);        // is_global=false, persistent=false
+    pa_W = create_array<float> (ctx, "W", {nfreq, nt_window/32}, false, false);        // is_global=false, persistent=false
+    pa_w2 = create_array<float> (ctx, "w2", {nfreq, nt_window/32}, false, false);      // is_global=false, persistent=false
+    pa_amp = create_array<float> (ctx, "amp", {nfreq, nt_window/32}, false, false);    // is_global=false, persistent=false
+    pa_vbar = create_array<float> (ctx, "vbar", {}, false, false);                     // is_global=false, persistent=false
 }
 
 

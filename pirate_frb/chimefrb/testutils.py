@@ -326,20 +326,21 @@ def make_context(t, plan):
 class ToyGlobalSource(PythonTransform):
     """Takes the place of another transform in a test.
 
-    It creates globals with given names, and fills them at each launch with values that the test has
-    set.
+    It creates globals with given names (persistent ones if 'persistent' is True), and fills them at each launch with values
+    that the test has set.
 
-    'arrays' is a dict ``{name: (shape, dtype)}``, or a function that returns it, which is called when the transform is initialized. Before the first launch, the test sets ``values[name]`` for every name: a
-    numpy or cupy array that can be broadcast to the shape. It can change the values before any launch."""
+    'arrays' is a dict ``{name: (shape_per_beam, dtype)}``, or a function that returns it, which is called when the transform is initialized. Before the first launch, the test sets ``values[name]`` for every name: a
+    numpy or cupy array that can be broadcast to the shape (nbeams, *shape_per_beam). It can change the values before any launch."""
 
-    def __init__(self, params, arrays):
+    def __init__(self, params, arrays, persistent=False):
         super().__init__(params)
-        self.arrays = arrays
+        (self.arrays, self.persistent) = (arrays, persistent)
         self.values = {}
 
     def initialize_checked(self, ctx):
         self.arrays = dict(self.arrays() if callable(self.arrays) else self.arrays)
-        self.pa = {name: self.create_global(ctx, name, shape, dtype) for (name, (shape, dtype)) in self.arrays.items()}
+        self.pa = {name: self.create_array(ctx, name, shape, dtype, is_global=True, persistent=self.persistent)
+                   for (name, (shape, dtype)) in self.arrays.items()}
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
@@ -349,7 +350,7 @@ class ToyGlobalSource(PythonTransform):
 
 def weight_arrays(plan):
     """The globals ``snrmap_weights_{i}`` that a ChimeDedisperser reads, for a :class:`ToyGlobalSource`."""
-    shapes = [(1, int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in plan.trees]
+    shapes = [(int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in plan.trees]
     return {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(shapes)}
 
 
@@ -386,8 +387,9 @@ class ToySnrmapWeights(PythonTransform):
         adapter = ChimeTreeAdapter(self.dedispersion_plan.config)
         (self.wt_shapes, self.ndm_out) = (adapter.wt_shapes, adapter.ndm_out)
         ntrees = len(self.wt_shapes)
-        self.pa_weights = [self.create_global(ctx, f'snrmap_weights_{i}', self.wt_shapes[i], 'float32') for i in range(ntrees)]
-        self.pa_masks = [self.create_global(ctx, f'trigger_mask_{i}', (1, self.ndm_out[i]), 'uint8')
+        self.pa_weights = [self.create_array(ctx, f'snrmap_weights_{i}', self.wt_shapes[i][1:], 'float32', is_global=True, persistent=False)
+                           for i in range(ntrees)]
+        self.pa_masks = [self.create_array(ctx, f'trigger_mask_{i}', (self.ndm_out[i],), 'uint8', is_global=True, persistent=False)
                          for i in range(ntrees if self.trigger_mask else 0)]
 
     def launch_checked(self, intensity, rfi_mask, ctx):
@@ -426,7 +428,7 @@ class ToyCautiousWeights(ToySnrmapWeights):
 
     def initialize_checked(self, ctx):
         super().initialize_checked(ctx)
-        self.pa_N_out = self.create_global(ctx, 'N_out', (1, self.nfreq, self.nt_padded // 32), 'float32')
+        self.pa_N_out = self.create_array(ctx, 'N_out', (self.nfreq, self.nt_padded // 32), 'float32', is_global=True, persistent=False)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
@@ -473,7 +475,7 @@ class ToyStatefulTransform(PythonTransform):
         self.period = int(period)
 
     def initialize_checked(self, ctx):
-        self.pa_s = self.add_pstate(ctx, 's', (self.nbeams, self.nfreq), 'float32')
+        self.pa_s = self.create_array(ctx, 's', (self.nfreq,), 'float32', is_global=False, persistent=True)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp

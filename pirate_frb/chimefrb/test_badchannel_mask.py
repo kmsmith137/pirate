@@ -198,7 +198,7 @@ def _check_kernel(cp, rng, verbose):
                                     np.repeat(good, r, axis=1))
     i_gpu = cp.asarray(intensity)
     m_gpu = cp.asarray(pack_rfi_mask(good))
-    assert (ctx.scratch_nbytes, ctx.pstate_nbytes, ctx.global_nbytes) == (0, 0, 0)
+    assert (ctx.scratch_nbytes, ctx.persistent_nbytes, ctx.global_nbytes) == (0, 0, 0)
     g.launch(i_gpu, m_gpu, ctx)
 
     got = cp.asnumpy(m_gpu)

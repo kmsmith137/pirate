@@ -524,8 +524,8 @@ void GpuSplineDetrender::initialize_checked(PipelineContext &ctx)
         throw runtime_error(ss.str());
     }
 
-    pa_gu = add_scratch<float> (ctx, "gu", {nbeams, nfrange, NCOMP, nt_padded});
-    pa_acoef = add_scratch<float> (ctx, "acoef", {nbeams, N_phi, nt_padded});
+    pa_gu = create_array<float> (ctx, "gu", {nfrange, NCOMP, nt_padded}, false, false);    // is_global=false, persistent=false
+    pa_acoef = create_array<float> (ctx, "acoef", {N_phi, nt_padded}, false, false);       // is_global=false, persistent=false
 }
 
 

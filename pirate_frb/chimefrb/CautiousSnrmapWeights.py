@@ -181,14 +181,15 @@ class CautiousSnrmapWeights(PythonTransform):
         longest = int(np.ceil(max(delay.max() for delays in self._delays for delay in delays)))
         self.ring_length = self.nsteps * int(np.ceil((longest + self.nsteps) / self.nsteps))
 
-        self.pa_N_out = self.attach_global(ctx, 'N_out', (1, self.nfreq, self.nt_padded // 32), 'float32')
-        self.pa_weights = [self.create_global(ctx, f'snrmap_weights_{i}', shape, 'float32')
+        # This class is for one beam, and wt_shapes has the beam axis. The shapes of arrays are per beam.
+        self.pa_N_out = self.attach_global(ctx, 'N_out', (self.nfreq, self.nt_padded // 32), 'float32')
+        self.pa_weights = [self.create_array(ctx, f'snrmap_weights_{i}', shape[1:], 'float32', is_global=True, persistent=False)
                            for (i, shape) in enumerate(self.wt_shapes)]
 
         # A ring buffer of noise states, see DetrendedVarianceMap.noise_state(). The last axis is the step, modulo
         # ring_length.
         nq = 2 if (self.channel_correlation is None) else 3
-        self.pa_group_sums = self.add_pstate(ctx, 'group_sums', (1, nq, 256, self.ring_length), 'float32')
+        self.pa_group_sums = self.create_array(ctx, 'group_sums', (nq, 256, self.ring_length), 'float32', is_global=False, persistent=True)
 
         self._gpu_map = self.map.to_cupy()
         self._gpu_delays = [tuple(self._split_delay(delay) for delay in delays) for delays in self._delays]

@@ -213,10 +213,11 @@ class ChannelNormalizer(PythonTransform):
         chunk_seconds = self.nt_unpadded * self.dt_sample
         self.decay = float(np.exp(-chunk_seconds / self.tau))                # from one chunk to the next
 
-        shape = (self.nbeams, self.nfreq)
-        self.pa_sum_x2 = self.add_pstate(ctx, 'sum_x2', shape, 'float32')    # zero before the first chunk
-        self.pa_sum_n = self.add_pstate(ctx, 'sum_n', shape, 'float32')
-        self.pa_var = self.create_global(ctx, 'channel_var', shape, 'float32')
+        # The arrays that this transform needs: two that are kept from chunk to chunk, and one for later transforms.
+        shape = (self.nfreq,)                                                # per beam. The arrays have shape (nbeams, nfreq)
+        self.pa_sum_x2 = self.create_array(ctx, 'sum_x2', shape, 'float32', is_global=False, persistent=True)
+        self.pa_sum_n = self.create_array(ctx, 'sum_n', shape, 'float32', is_global=False, persistent=True)
+        self.pa_var = self.create_array(ctx, 'channel_var', shape, 'float32', is_global=True, persistent=False)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         # Without the postpadding, which comes again in the next chunk.
@@ -280,16 +281,21 @@ a transform that computes the peak finder's weights in a new way takes the place
 its files `nmsq_tree<i>.npy` still say whether the weights are right (see `ChimeRunReader`). The table of globals in
 [notes/chimefrb](../../notes/chimefrb.md) says who creates and who reads what.
 
-The three kinds of arrays are described in the `PipelineContext` docstring. A transform declares scratch arrays
-with `add_scratch()`; arrays that keep their contents from chunk to chunk with `add_pstate()`; an array for
-later transforms with `create_global()`; and an array that an earlier transform has created with
-`attach_global()`. Two flags are for special cases:
+A transform declares its arrays with `create_array()`, whose two flags say what kind of array it is. (The `PipelineContext`
+docstring has more.) Shapes are per beam.
 
-- `create_global(..., export=True)`: a transform inside an `RfiMaskPipeline` creates the global in the outermost
+| | `persistent=False` | `persistent=True` |
+|---|---|---|
+| `is_global=False` | workspace ("scratch"), undefined at the start of a launch | keeps its contents from chunk to chunk ("pstate"), and is zero before the first one |
+| `is_global=True` | for later transforms, and for the caller | the same, but kept from chunk to chunk, so an earlier transform can use it too |
+
+`attach_global()` gives a transform access to a global that another transform creates. Two special cases:
+
+- `create_array(..., is_global=True, export=True)`: a transform inside an `RfiMaskPipeline` creates the global in the outermost
   pipeline. The caller and later transforms outside can then read it. (Otherwise the elements of an
   `RfiMaskPipeline` have globals of their own.)
-- `attach_global(..., previous_launch=True)`: the transform reads a global that a *later* transform creates, and gets the
-  values of the previous launch, or zeros in the first launch.
+- `attach_global(..., persistent=True)`: for a global that was created with `persistent=True`. Its creator can be a *later* transform. Then
+  the transform sees the values of the previous launch, or zeros in the first launch.
 
 To run a chain by hand, construct its context, and allocate it. (`ChimePipelineRunner` does this for a stream of files.) The context
 needs a dedispersion plan, which also says what the data look like:

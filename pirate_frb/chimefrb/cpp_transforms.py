@@ -107,8 +107,7 @@ class PipelineTransformInjections:
     All other arrays belong to a :class:`PipelineContext`, ``ctx``: workspace (scratch), state that is
     kept from one chunk to the next (pstate), and named arrays that one transform passes to later ones
     (globals). A transform declares the arrays that it needs in :meth:`initialize_checked`, with the methods
-    :meth:`add_scratch`, :meth:`add_pstate`, :meth:`create_global` and :meth:`attach_global`. So a
-    transform belongs to the one context that is constructed from its chain.
+    :meth:`create_array` and :meth:`attach_global`. So a transform belongs to the one context that is constructed from its chain.
 
     The context also says which chunk it is: ``ctx.beam_ids``, and ``ctx.t0``, the absolute index
     (counted from FPGA count 0) of the time sample ``intensity[..., 0]``, the first of the chunk.
@@ -151,7 +150,7 @@ class PipelineTransformInjections:
     - ``uses_dedispersion_kernels`` (bool) -- True if the transform runs dedispersion kernels. So the dedispersion plan must have
       a ring buffer and the parameters of the kernels, for data with the highest frequency first. Then ``uses_dedispersion_weights`` must be True too. False by
       default; a container has the logical "or" of its elements.
-    - ``prelude_timescale`` (float, seconds) -- how long the transform needs to settle if it starts with all pstate arrays zero,
+    - ``prelude_timescale`` (float, seconds) -- how long the transform needs to settle if it starts with all persistent arrays zero,
       e.g. the time constant of its slowest running average. 0 (the default) if it settles within a chunk. A
       container has the maximum of its elements'. :class:`ChimeOfflineDedisperser` runs the chain for twice this time before it uses
       the output (the "prelude"). A real-time driver ignores it.
@@ -256,9 +255,9 @@ class PipelineContextInjections:
     _cpp_poison_for_test = PipelineContext.poison_for_test
 
     def poison_for_test(self, stream=None):
-        """For tests: fills scratch and globals with bytes 0xff, i.e. NaN for floating-point arrays.
+        """For tests: fills all arrays that aren't persistent with bytes 0xff, i.e. NaN for floating-point arrays.
 
-        This is to detect a transform that reads what it hasn't written. The pstate arrays are not touched.
+        This is to detect a transform that reads what it hasn't written.
         Asynchronous on ``stream`` (default: the current cupy stream)."""
         import cupy as cp
 

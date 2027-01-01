@@ -29,7 +29,7 @@ class PipelineContainerBase(PythonTransform):
 
         def initialize_checked(self, ctx):
             # The container's own arrays come first, so that the elements' scratch arrays come after them.
-            self.pa_x = self.add_scratch(ctx, 'x', ...)
+            self.pa_x = self.create_array(ctx, 'x', ...)
             self.initialize_transforms(self.dedispersion_plan, ctx)
 
     With ``ctx.push_globals()`` before the elements and ``ctx.pop_globals()`` after them, the elements have

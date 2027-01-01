@@ -111,7 +111,7 @@ class ChimeDedisperser(PythonTransform):
       peak-finder output, maximized over each coarse cell's trials.
     - Creates ``argmax_token_{i}``, shape (1, ndm_out, nt_out), uint32: which trial that was; see
       ``plan.decode_argmax()``.
-    - Creates ``unweighted_dd_variance_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32, if the constructor's
+    - Creates ``unweighted_dd_variance_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32, persistent, if the constructor's
       ``unweighted_dd_variance`` is True: the measured variance of the peak finder's output BEFORE weights are
       applied, with one element for each weight. See below.
 
@@ -308,30 +308,33 @@ class ChimeDedisperser(PythonTransform):
 
     def _declare_arrays(self, ctx):
         rb_nelts = int(self.plan.mega_ringbuf.gpu_global_nseg) * int(self.plan.nelts_per_segment)
-        self.pa_ringbuf = self.add_pstate(ctx, 'ringbuf', (rb_nelts,), 'float32')
+        self.pa_ringbuf = self.create_array(ctx, 'ringbuf', (rb_nelts,), 'float32', is_global=False, persistent=True)
 
         (self.pa_sb_out, self.pa_kernel_weights, self.pa_weights) = ([], [], [])
         (self.pa_coarse_snr, self.pa_argmax_token, self.pa_unweighted_dd_variance) = ([], [], [])
 
         for (i, tree) in enumerate(self.trees):
             (Dpf, M, nt_ds) = self._sb_shapes[i]
-            out_shape = (1, int(tree.ndm_out), int(tree.nt_out))
-            self.pa_sb_out.append(self.add_scratch(ctx, f'sb_out_{i}', (1, Dpf, M, nt_ds), 'float32'))
+            (wt_shape, out_shape) = (self.wt_shapes[i][1:], (int(tree.ndm_out), int(tree.nt_out)))     # per beam, like all shapes below
+            self.pa_sb_out.append(self.create_array(ctx, f'sb_out_{i}', (Dpf, M, nt_ds), 'float32', is_global=False, persistent=False))
 
             # The weights in the peak finder's layout, for strided_pf_weights().
             nelts = int(self.pf_kernels[i].pf_weight_layout.get_strides(*self.wt_shapes[i][:3])[0])     # one beam
-            self.pa_kernel_weights.append(self.add_scratch(ctx, f'kernel_weights_{i}', (nelts,), 'float32'))
+            self.pa_kernel_weights.append(self.create_array(ctx, f'kernel_weights_{i}', (nelts,), 'float32', is_global=False, persistent=False))
 
-            self.pa_weights.append(self.attach_global(ctx, f'snrmap_weights_{i}', self.wt_shapes[i], 'float32'))
-            self.pa_coarse_snr.append(self.create_global(ctx, f'coarse_snr_{i}', out_shape, 'float32'))
-            self.pa_argmax_token.append(self.create_global(ctx, f'argmax_token_{i}', out_shape, 'uint32'))
+            self.pa_weights.append(self.attach_global(ctx, f'snrmap_weights_{i}', wt_shape, 'float32'))
+            self.pa_coarse_snr.append(self.create_array(ctx, f'coarse_snr_{i}', out_shape, 'float32', is_global=True, persistent=False))
+            self.pa_argmax_token.append(self.create_array(ctx, f'argmax_token_{i}', out_shape, 'uint32', is_global=True, persistent=False))
             if self.unweighted_dd_variance:
-                self.pa_unweighted_dd_variance.append(self.create_global(ctx, f'unweighted_dd_variance_{i}', self.wt_shapes[i], 'float32'))
+                # Persistent, since BonsaiSnrmapWeights, an earlier transform, reads it in the next launch.
+                self.pa_unweighted_dd_variance.append(self.create_array(ctx, f'unweighted_dd_variance_{i}', wt_shape, 'float32',
+                                                                        is_global=True, persistent=True))
 
         if self.unweighted_dd_variance:
             # GpuPfSquare's output for one tree, (1, Dpf*M, nt_wt, P). The trees use the same memory, one after the other.
             self._sums_shapes = [(1, Dpf*M, nt_wt, P) for ((Dpf, M, _), (_, _, nt_wt, _, P)) in zip(self._sb_shapes, self.wt_shapes)]
-            self.pa_sums = self.add_scratch(ctx, 'sums', (max(math.prod(s) for s in self._sums_shapes),), 'float64')
+            nsums = max(math.prod(s) for s in self._sums_shapes)
+            self.pa_sums = self.create_array(ctx, 'sums', (nsums,), 'float64', is_global=False, persistent=False)
 
     def _allocate_kernels(self):
         """Allocates the memory that is not in the PipelineContext.
@@ -382,7 +385,7 @@ class ChimeDedisperser(PythonTransform):
 
         ichunk = self.nchunks
         sptr = cp.cuda.get_current_stream().ptr
-        ringbuf = ctx[self.pa_ringbuf]
+        ringbuf = ctx[self.pa_ringbuf][0]
 
         # The gridding kernel's output, (1, nchan, nt_unpadded), is primary tree 0's stage-1 input. Its
         # input can have strided rows.
@@ -402,7 +405,7 @@ class ChimeDedisperser(PythonTransform):
             self.sb_kernels[i].launch(sb_out, ringbuf, ichunk, 0, sptr)
 
             layout = self.pf_kernels[i].pf_weight_layout
-            wt = strided_pf_weights(layout, ctx[self.pa_kernel_weights[i]], *self.wt_shapes[i][:3])
+            wt = strided_pf_weights(layout, ctx[self.pa_kernel_weights[i]][0], *self.wt_shapes[i][:3])
             expand_pf_weights(layout, ctx[self.pa_weights[i]], out=wt)
             self.pf_kernels[i].launch(ctx[self.pa_coarse_snr[i]], ctx[self.pa_argmax_token[i]], sb_out, wt, 0, sptr)
 
@@ -410,7 +413,7 @@ class ChimeDedisperser(PythonTransform):
                 # For every row of sb_out: the sum of x^2 over each time cell of the weights, where x is the
                 # row convolved with a profile.
                 shape = self._sums_shapes[i]
-                sums = ctx[self.pa_sums][:math.prod(shape)].reshape(shape)
+                sums = ctx[self.pa_sums][0, :math.prod(shape)].reshape(shape)
                 self.pfsq_kernels[i].launch(sums, sb_out.reshape(1, Dpf*M, nt_ds), 0, sptr, accumulate=False)
                 var = average_rows(self.trees[i], sums[0]) / (nt_ds // shape[2])        # (ndm_wt, nt_wt, N, P)
                 ctx[self.pa_unweighted_dd_variance[i]][0] = var                         # rounded to float32

@@ -1,5 +1,6 @@
 #include "../../include/pirate/chimefrb/PipelineContext.hpp"
 #include "../../include/pirate/chimefrb/PipelineTransform.hpp"
+#include "../../include/pirate/DedispersionPlan.hpp"
 #include "../../include/pirate/constants.hpp"
 #include "../../include/pirate/inlines.hpp"   // align_up()
 
@@ -29,18 +30,6 @@ static long _new_context_id()
 }
 
 
-const char *kind_to_string(PipelineArrayKind kind)
-{
-    switch (kind) {
-        case PipelineArrayKind::unset: return "unset";
-        case PipelineArrayKind::global: return "global";
-        case PipelineArrayKind::pstate: return "pstate";
-        case PipelineArrayKind::scratch: return "scratch";
-    }
-    throw runtime_error("kind_to_string(): bad PipelineArrayKind");
-}
-
-
 static int _current_device()
 {
     int dev = -1;
@@ -52,6 +41,7 @@ static int _current_device()
 PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<DedispersionPlan> &plan) :
     cuda_device_id(_current_device()),
     _context_id(_new_context_id()),
+    _nbeams(plan ? plan->config.beams_per_batch : 0),     // (without a plan, initialize() throws an exception)
     _globals(1)
 {
     _declaring = true;
@@ -89,37 +79,47 @@ void PipelineContext::pop_globals()
 }
 
 
-PipelineArray<void> PipelineContext::_new_array(PipelineArrayKind kind, const string &class_name, const string &name,
-                                                Dtype dtype, const vector<long> &shape)
+PipelineArray<void> PipelineContext::_new_array(const string &class_name, const string &name, const vector<long> &shape_per_beam,
+                                                Dtype dtype, bool is_global, bool persistent)
 {
     const string what = class_name + ": array '" + name + "'";
+    const string shape_str = _tuple_str(shape_per_beam.size(), shape_per_beam.data());
 
     if (!dtype.is_valid())
         throw runtime_error(what + ": invalid dtype " + dtype.str());
 
-    // A ksgpu::Array with ndim=0 is empty, unlike in numpy, so it can't be used for a single number.
-    if ((shape.size() < 1) || (shape.size() > size_t(ArrayMaxDim)))
-        throw runtime_error(what + ": expected 1 to " + to_string(ArrayMaxDim) + " dimensions, got shape "
-                            + _tuple_str(shape.size(), shape.data()));
+    // One dimension is for the beam axis.
+    if (shape_per_beam.size() > size_t(ArrayMaxDim - 1))
+        throw runtime_error(what + ": expected at most " + to_string(ArrayMaxDim - 1) + " dimensions, besides the beam axis, got"
+                            " shape_per_beam=" + shape_str);
 
-    long nelts = 1;
-    for (long n: shape) {
+    long nelts = _nbeams;
+    for (long n: shape_per_beam) {
         if (n < 0)
-            throw runtime_error(what + ": negative dimension in shape " + _tuple_str(shape.size(), shape.data()));
+            throw runtime_error(what + ": negative dimension in shape_per_beam=" + shape_str);
         nelts *= n;
     }
 
     PipelineArray<void> a;
-    a.kind = kind;
+    a.is_global = is_global;
+    a.persistent = persistent;
     a.dtype = dtype;
-    a.shape = shape;
+    a.shape_per_beam = shape_per_beam;
     a.array_name = name;
     a.class_name = class_name;
     a.context_id = _context_id;
 
     const long nbytes = align_up((nelts * dtype.nbits + 7) / 8, nalign);
 
-    if (kind == PipelineArrayKind::scratch) {
+    if (persistent) {
+        a.offset = _persistent_nbytes;
+        _persistent_nbytes += nbytes;
+    }
+    else if (is_global) {
+        a.offset = _global_nbytes;
+        _global_nbytes += nbytes;
+    }
+    else {
         if ((scratch_pos < 0) || (scratch_pos % nalign))
             throw runtime_error(what + ": PipelineContext.scratch_pos=" + to_string(scratch_pos) + ", but it must"
                                 " be a nonnegative multiple of " + to_string(nalign) + " (a container that sets it"
@@ -128,48 +128,51 @@ PipelineArray<void> PipelineContext::_new_array(PipelineArrayKind kind, const st
         scratch_pos += nbytes;
         _scratch_nbytes = max(_scratch_nbytes, scratch_pos);
     }
-    else if (kind == PipelineArrayKind::pstate) {
-        a.offset = _pstate_nbytes;
-        _pstate_nbytes += nbytes;
-    }
-    else {
-        xassert(kind == PipelineArrayKind::global);
-        a.offset = _global_nbytes;
-        _global_nbytes += nbytes;
-    }
 
     return a;
 }
 
 
-// For messages: "dtype float32 and shape {1,4}".
-static string _dtype_and_shape(Dtype dtype, const vector<long> &shape)
+// True if a global has these attributes. An empty shape or dtype matches any.
+static bool _matches(const PipelineArray<void> &a, const optional<vector<long>> &shape_per_beam, Dtype dtype, bool persistent)
 {
-    return "dtype " + dtype.str() + " and shape " + _tuple_str(shape.size(), shape.data());
+    return (!shape_per_beam || (*shape_per_beam == a.shape_per_beam)) && (dtype.is_empty() || (dtype == a.dtype)) && (persistent == a.persistent);
 }
 
 
-PipelineArray<void> PipelineContext::_create_global(const string &class_name, const string &name, Dtype dtype,
-                                                    const vector<long> &shape, bool do_export)
+// For messages: "shape_per_beam={4}, dtype=float32 and persistent=False".
+static string _attrs_str(const optional<vector<long>> &shape_per_beam, Dtype dtype, bool persistent)
+{
+    stringstream ss;
+    if (shape_per_beam)
+        ss << "shape_per_beam=" << _tuple_str(shape_per_beam->size(), shape_per_beam->data()) << (dtype.is_empty() ? "" : ", ");
+    if (!dtype.is_empty())
+        ss << "dtype=" << dtype;
+    ss << ((shape_per_beam || !dtype.is_empty()) ? " and " : "") << "persistent=" << (persistent ? "True" : "False");
+    return ss.str();
+}
+
+
+PipelineArray<void> PipelineContext::_create_global(const string &class_name, const string &name, const vector<long> &shape_per_beam,
+                                                    Dtype dtype, bool persistent, bool do_export)
 {
     GlobalMaps &g = do_export ? _globals.front() : _globals.back();
+    const string what = class_name + ": can't create global '" + name + "'";
 
     auto c = g.created.find(name);
     if (c != g.created.end())
-        throw runtime_error(class_name + ": can't create global '" + name + "', since " + c->second.class_name
-                            + " has already created one with this name");
+        throw runtime_error(what + ", since " + c->second.class_name + " has already created one with this name");
 
     PipelineArray<void> a;
     auto w = g.waiting.find(name);
 
     if (w == g.waiting.end())
-        a = _new_array(PipelineArrayKind::global, class_name, name, dtype, shape);
+        a = _new_array(class_name, name, shape_per_beam, dtype, /*is_global=*/true, persistent);
     else {
         a = w->second;
-        if ((dtype != a.dtype) || (shape != a.shape))
-            throw runtime_error(class_name + ": can't create global '" + name + "' with " + _dtype_and_shape(dtype, shape)
-                                + ", since " + a.class_name + " has attached it (with previous_launch=True) with "
-                                + _dtype_and_shape(a.dtype, a.shape));
+        if (!_matches(a, shape_per_beam, dtype, persistent))
+            throw runtime_error(what + " with " + _attrs_str(shape_per_beam, dtype, persistent) + ", since " + a.class_name
+                                + " has attached it with " + _attrs_str(a.shape_per_beam, a.dtype, a.persistent));
         a.class_name = class_name;
         g.waiting.erase(w);
     }
@@ -179,29 +182,32 @@ PipelineArray<void> PipelineContext::_create_global(const string &class_name, co
 }
 
 
-PipelineArray<void> PipelineContext::_attach_previous(const string &class_name, const string &name, Dtype dtype,
-                                                      const vector<long> &shape)
+PipelineArray<void> PipelineContext::_attach_global(const string &class_name, const string &name, const optional<vector<long>> &shape_per_beam,
+                                                    Dtype dtype, bool persistent)
 {
     GlobalMaps &g = _globals.back();
-    const string what = class_name + ".attach_global(): global '" + name + "'";
+    const string what = class_name + ".attach_global()";
+
+    if (persistent && (!shape_per_beam || dtype.is_empty()))
+        throw runtime_error(what + ": global '" + name + "': with persistent=True, the shape and the dtype can't be omitted");
 
     auto c = g.created.find(name);
-    if (c != g.created.end())
-        throw runtime_error(what + " has already been created, by " + c->second.class_name + ", an earlier transform, so"
-                            " this transform would get the values of the same launch. The flag previous_launch=True"
-                            " is for a global that a later transform creates");
-
-    // Two readers can wait for the same global.
     auto w = g.waiting.find(name);
-    if (w != g.waiting.end()) {
-        const PipelineArray<void> &a = w->second;
-        if ((dtype != a.dtype) || (shape != a.shape))
-            throw runtime_error(what + ": expected " + _dtype_and_shape(dtype, shape) + ", but " + a.class_name
-                                + " has attached it (with previous_launch=True) with " + _dtype_and_shape(a.dtype, a.shape));
+    const bool created = (c != g.created.end());
+
+    if (created || (w != g.waiting.end())) {
+        const PipelineArray<void> &a = created ? c->second : w->second;
+        if (!_matches(a, shape_per_beam, dtype, persistent))
+            throw runtime_error(what + ": expected global '" + name + "' with " + _attrs_str(shape_per_beam, dtype, persistent) + ", but "
+                                + a.class_name + " has " + (created ? "created" : "attached") + " it with "
+                                + _attrs_str(a.shape_per_beam, a.dtype, a.persistent));
         return a;
     }
 
-    PipelineArray<void> a = _new_array(PipelineArrayKind::pstate, class_name, name, dtype, shape);
+    if (!persistent)
+        return _find_global(what, name);     // throws an exception, since nobody has created it
+
+    PipelineArray<void> a = _new_array(class_name, name, *shape_per_beam, dtype, /*is_global=*/true, persistent);
     g.waiting[name] = a;
     return a;
 }
@@ -211,8 +217,7 @@ void PipelineContext::_check_none_waiting(const string &caller) const
 {
     for (const auto &p: _globals.back().waiting)
         throw runtime_error(caller + ": nobody has created global '" + p.first + "', which " + p.second.class_name
-                            + " has attached with previous_launch=True (the creator must be a later transform of the same"
-                            " pipeline)");
+                            + " has attached with persistent=True (the creator must be a transform of the same pipeline)");
 }
 
 
@@ -234,10 +239,6 @@ const PipelineArray<void> &PipelineContext::_find_global(const string &caller, c
     if (_declaring)
         ss << " at this point (a transform can only use globals that an earlier transform of the same pipeline"
            << " has created)";
-
-    auto w = _globals.back().waiting.find(name);
-    if (w != _globals.back().waiting.end())
-        ss << ". " << w->second.class_name << " has attached it with previous_launch=True, but it has not been created yet";
 
     ss << ". The globals are: ";
     if (m.empty())
@@ -263,7 +264,7 @@ void PipelineContext::allocate()
     }
 
     _scratch_mem = Array<char> ({_scratch_nbytes}, af_gpu);
-    _pstate_mem = Array<char> ({_pstate_nbytes}, af_gpu | af_zero);
+    _persistent_mem = Array<char> ({_persistent_nbytes}, af_gpu | af_zero);
     _global_mem = Array<char> ({_global_nbytes}, af_gpu);
 
     // The 'af_zero' flag is an asynchronous memset on the default stream. A stream created with
@@ -274,28 +275,29 @@ void PipelineContext::allocate()
 }
 
 
-Array<void> PipelineContext::_view(PipelineArrayKind kind, Dtype dtype, const vector<long> &shape, long offset,
-                                   const string &name, const string &class_name, long context_id) const
+Array<void> PipelineContext::_view(const PipelineArray<void> &a) const
 {
-    if (kind == PipelineArrayKind::unset)
-        throw runtime_error("PipelineContext: got a PipelineArray that was never declared (it should be assigned"
+    if (a.context_id == 0)
+        throw runtime_error("PipelineContext: got a PipelineArray that was never created (it should be assigned"
                             " in the transform's initialize_checked())");
 
-    const string what = "PipelineContext: array '" + name + "' of " + class_name;
-    if (context_id != _context_id)
+    const string what = "PipelineContext: array '" + a.array_name + "' of " + a.class_name;
+    if (a.context_id != _context_id)
         throw runtime_error(what + " was declared in another PipelineContext");
     if (!_allocated)
         throw runtime_error(what + " has no memory yet, call PipelineContext.allocate() first");
 
-    const Array<char> &mem = (kind == PipelineArrayKind::scratch) ? _scratch_mem
-                           : (kind == PipelineArrayKind::pstate) ? _pstate_mem : _global_mem;
+    const Array<char> &mem = a.persistent ? _persistent_mem : (a.is_global ? _global_mem : _scratch_mem);
+
+    vector<long> shape = { _nbeams };
+    shape.insert(shape.end(), a.shape_per_beam.begin(), a.shape_per_beam.end());
 
     // An array of size zero must have null pointers.
     Array<void> ret;
-    _array_init_dchecked(ret, dtype, shape.size(), shape.data(), nullptr, af_gpu, /*allocate=*/false);
+    _array_init_dchecked(ret, a.dtype, shape.size(), shape.data(), nullptr, af_gpu, /*allocate=*/false);
     if (ret.size > 0) {
-        xassert_le(offset + ret.nbytes(), mem.size);
-        ret.data = mem.data + offset;
+        xassert_le(a.offset + ret.nbytes(), mem.size);
+        ret.data = mem.data + a.offset;
         ret.base = mem.base;
     }
     return ret;

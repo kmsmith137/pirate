@@ -18,7 +18,7 @@ transform has::
     nt_padded                int: nt_unpadded + nt_postpadding, the arrays' time length
     uses_dedispersion_weights,  bools: whether the transform needs the dedispersion config
       uses_dedispersion_kernels  of the search, and a complete dedispersion plan; False for most
-    prelude_timescale        float: seconds until the transform has settled, if its pstate arrays
+    prelude_timescale        float: seconds until the transform has settled, if its persistent arrays
                              start from zero; 0.0 for most
     nbeams, nfreq            ints: the beams and channels of the data it processes
     nfreq_coarse             int: the channels of its RFI mask, a divisor of nfreq
@@ -41,10 +41,9 @@ A clipper's mask has the resolution of the intensity, so its initialization rais
 ``nfreq == nfreq_coarse``.
 
 ARRAYS. The intensity and the RFI mask are arguments of ``launch()``. All other arrays belong to a
-:class:`PipelineContext`, whose docstring describes the three kinds: scratch, pstate and globals. A
+:class:`PipelineContext`, whose docstring describes the kinds: scratch, pstate and globals. A
 transform declares its arrays in ``initialize_checked()``, which the context's constructor calls, with
-the methods ``add_scratch()``, ``add_pstate()``, ``create_global()`` and ``attach_global()`` of
-:class:`PipelineTransform`. So a transform belongs to one context, and a context to one stream of chunks. A new
+the methods ``create_array()`` and ``attach_global()`` of :class:`PipelineTransform`. So a transform belongs to one context, and a context to one stream of chunks. A new
 stream (another beam, or data after a gap) needs a new chain and a new context.
 
 THE launch() CONTRACT. ``launch()`` is PipelineTransform's; it checks everything below and

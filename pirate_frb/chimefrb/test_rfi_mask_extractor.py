@@ -157,7 +157,7 @@ class ToyReadMask(PythonTransform):
         self.array_name = array_name
 
     def initialize_checked(self, ctx):
-        self.pa = self.attach_global(ctx, self.array_name, (self.nbeams, self.nfreq_coarse, self.nt_unpadded // 32), 'uint32')
+        self.pa = self.attach_global(ctx, self.array_name, (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32')
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         self.seen = ctx[self.pa].copy()

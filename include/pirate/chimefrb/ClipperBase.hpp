@@ -99,11 +99,11 @@ protected:
     PipelineArray<float> pa_stat_i;       // (nbeams, T_ds, F_ds), if axis == FREQ
     PipelineArray<float> pa_stat_w;       // (nbeams, T_ds, F_ds), if axis == FREQ and (Df,Dt) != (1,1)
     PipelineArray<uint> pa_stat_mask;     // (nbeams, T_ds, F_ds/32), if axis == FREQ and (Df,Dt) == (1,1)
-    PipelineArray<float> pa_mean;         // (wrms_R,)
-    PipelineArray<float> pa_var;          // (wrms_R,)
+    PipelineArray<float> pa_mean;         // (nbeams, wrms_R/nbeams)
+    PipelineArray<float> pa_var;          // same
     PipelineArray<float> pa_wrms;         // GpuWrmsKernel's own. Has size zero on the shared-memory path.
 
-    // What steps 1-2 leave behind. 'mean' and 'var' are scratch arrays;
+    // What steps 1-2 leave behind. 'mean' and 'var' are scratch arrays, flattened;
     // 'cell_i' is the UNTRANSPOSED downsampled intensity, which the clip kernels read,
     // and IS 'intensity' when (Df,Dt) == (1,1).
     struct StatisticOutputs {

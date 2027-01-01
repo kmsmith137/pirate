@@ -64,12 +64,12 @@ struct GpuNestedBoxClipper : public PipelineTransform
     const std::optional<std::array<double,2>> memory;
 
     // Scratch arrays.
-    PipelineArray<float> pa_mean, pa_var;  // (nbeams*nfreq,)
+    PipelineArray<float> pa_mean, pa_var;  // (nbeams, nfreq)
     PipelineArray<float> pa_cells;         // (nbeams, frequency cells, time cells, 2)
     PipelineArray<uint> pa_flags;          // (nbeams, half outer boxes in frequency, half outer boxes in time)
     PipelineArray<float> pa_wrms;          // GpuWrmsKernel's own. Can have size zero.
 
-    // Pstate, only declared if there is a 'memory': shape (nbeams, nfreq/(outer[0]/2)), the running average of
+    // Pstate, only created if there is a 'memory': shape (nbeams, nfreq/(outer[0]/2)), the running average of
     // the flagged fraction, per half outer box in frequency.
     PipelineArray<float> pa_average;
 

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
@@ -21,30 +22,25 @@ namespace chimefrb {
 struct PipelineTransform;   // defined in PipelineTransform.hpp
 
 
-// The three kinds of arrays that a transform can declare (see PipelineContext below).
-enum class PipelineArrayKind { unset, global, pstate, scratch };
-
-extern const char *kind_to_string(PipelineArrayKind kind);    // "unset", "global", ...
-
-
 // PipelineArray: the description of one array in a PipelineContext. It holds no memory: the array
-// itself is ctx[a].
+// itself is ctx[a], and has shape (nbeams, *shape_per_beam).
 //
-// A transform gets its PipelineArrays from PipelineTransform::add_scratch(), add_pstate(), create_global()
-// and attach_global(), which it calls in initialize_checked(), and keeps them as members.
+// A transform gets its PipelineArrays from PipelineTransform::create_array() and attach_global(), which it
+// calls in initialize_checked(), and keeps them as members.
 //
 // If T=void, the datatype is only known at runtime (as in ksgpu::Array).
 
 template<typename T>
 struct PipelineArray
 {
-    PipelineArrayKind kind = PipelineArrayKind::unset;
+    bool is_global = false;        // see PipelineContext below
+    bool persistent = false;       // same
     ksgpu::Dtype dtype;            // redundant unless T=void
-    std::vector<long> shape;
-    long offset = 0;               // in bytes, in the context's memory block for this kind
+    std::vector<long> shape_per_beam;
+    long offset = 0;               // in bytes, in the context's memory block for this kind of array
     std::string array_name;
-    std::string class_name;        // the transform that declared the array (for a global: its creator, if known)
-    long context_id = 0;           // the PipelineContext that the array was declared in
+    std::string class_name;        // the transform that created the array (or attached it, if the creator is not known yet)
+    long context_id = 0;           // the PipelineContext that the array belongs to. 0 = none: the array was never created
 
     PipelineArray() = default;
 
@@ -52,8 +48,8 @@ struct PipelineArray
     // exception if the array is not float32.
     template<typename U>
     PipelineArray(const PipelineArray<U> &a) :
-        kind(a.kind), dtype(a.dtype), shape(a.shape), offset(a.offset), array_name(a.array_name),
-        class_name(a.class_name), context_id(a.context_id)
+        is_global(a.is_global), persistent(a.persistent), dtype(a.dtype), shape_per_beam(a.shape_per_beam), offset(a.offset),
+        array_name(a.array_name), class_name(a.class_name), context_id(a.context_id)
     {
         static_assert(std::is_void_v<T> || std::is_void_v<U>);
         if constexpr (!std::is_void_v<T>)
@@ -63,22 +59,28 @@ struct PipelineArray
 
 
 // PipelineContext: owns the GPU arrays of a chain of transforms, except the intensity and the RFI mask
-// (which are arguments of PipelineTransform::launch()). There are three kinds:
+// (which are arguments of PipelineTransform::launch()). Every array has a beam axis, and two independent
+// properties, which the transform that creates it chooses (PipelineTransform::create_array()):
 //
-//   scratch   Workspace. Private to the transform that declares it. Contains garbage at the start of a
-//             launch, since the transforms of a chain share the memory.
+//   is_global    If false, then the array is private: only the transform that creates it can use it. If true,
+//                then other transforms can attach it by its name (PipelineTransform::attach_global()), and the code
+//                that launches the chain can read it.
 //
-//   pstate    "Persistent state". Private to the transform that declares it. Zero before the first
-//             launch, and kept from one launch to the next.
+//   persistent   If false, then the contents are undefined at the start of a launch. If true, then the array is
+//                zero before the first launch, and keeps its contents from one launch to the next.
 //
-//   global    An array with a name, which one transform creates, and later transforms (and the code
-//             that launches the chain) can read. Undefined at the start of a launch. Its creator writes
-//             all of it in every launch, and nobody else modifies it.
+// The four combinations:
 //
-// A global can also be read by a transform that comes BEFORE its creator, if it asks for the values of the
-// previous launch (PipelineTransform::attach_global() with previous_launch=true). This is for feedback from a late
-// step of the chain to an early step of the next chunk. Such a global is in the memory of the pstate arrays
-// (its 'kind' is pstate), so it is zero in the first launch, and keeps its values until its creator runs.
+//   private, not persistent   "Scratch": workspace. The transforms of a chain run one after another, and share this memory.
+//
+//   private, persistent       "Pstate", for "persistent state".
+//
+//   global, not persistent    How a transform passes an array to later transforms. Its creator writes all of it in every
+//                             launch, and nobody else modifies it.
+//
+//   global, persistent        For feedback from a late step of the chain to an early step of the next chunk. Any transform can
+//                             attach it, before or after its creator, and read and write it. A reader sees what
+//                             was written last: if the writer is a later transform, then that was in the previous launch.
 //
 // The chain is launched once per chunk. A "chunk" is the pipeline's unit of time: nt_unpadded new samples, which is
 // time_samples_per_chunk of the dedispersion file. The arrays also have the postpadding, which is not a part of the
@@ -105,8 +107,8 @@ struct PipelineArray
 struct PipelineContext
 {
     // Calls chain.initialize(plan), which declares the arrays. The context's own memory is not allocated yet. The context doesn't keep a
-    // reference to the chain. Throws an exception if chain.initialize() does, or if a transform reads a global with
-    // previous_launch=true, and nobody creates it.
+    // reference to the chain. Throws an exception if chain.initialize() does, or if a transform attaches a persistent
+    // global, and nobody creates it.
     PipelineContext(PipelineTransform &chain, const std::shared_ptr<DedispersionPlan> &plan);
 
     // Noncopyable: transforms declare their arrays in one particular context.
@@ -115,23 +117,20 @@ struct PipelineContext
 
     const int cuda_device_id;      // the CUDA device that was current when the context was constructed. The chain runs there
 
-    // Allocates the GPU memory, and zeroes the pstate arrays. To be called once, with 'cuda_device_id'
+    // Allocates the GPU memory, and zeroes the persistent arrays. To be called once, with 'cuda_device_id'
     // as the current device. Synchronizes, so the first launch can be on any stream.
     void allocate();
     bool is_allocated() const { return _allocated; }
 
-    // The array that 'a' describes, as a view of the context's memory. Throws an exception if 'a' was not
-    // declared in this context, or before allocate().
+    // The array that 'a' describes, as a view of the context's memory. Its shape is (nbeams, *a.shape_per_beam), and it is
+    // contiguous. Throws an exception if 'a' belongs to another context, or before allocate().
     template<typename T>
     ksgpu::Array<T> operator[](const PipelineArray<T> &a) const
-    {
-        return _view(a.kind, a.dtype, a.shape, a.offset, a.array_name, a.class_name, a.context_id)
-            .template cast<T> ("PipelineContext::operator[]");
-    }
+    { return _view(a).template cast<T> ("PipelineContext::operator[]"); }
 
     // For the code that launches the chain: the globals by name. A global that is created inside an
     // RfiMaskPipeline (more generally, between push_globals() and pop_globals()) is not visible, unless its
-    // creator exports it (PipelineTransform::create_global()).
+    // creator exports it (PipelineTransform::create_array()).
     template<typename T>
     ksgpu::Array<T> get_global(const std::string &name) const
     { return (*this)[PipelineArray<T>(_find_global("PipelineContext.get_global()", name))]; }
@@ -157,11 +156,11 @@ struct PipelineContext
     void pop_globals();
 
     // Size of the memory blocks. The constructor has computed them, so they can be used before allocate().
-    long scratch_nbytes() const { return _scratch_nbytes; }
-    long pstate_nbytes() const { return _pstate_nbytes; }
-    long global_nbytes() const { return _global_nbytes; }
+    long scratch_nbytes() const { return _scratch_nbytes; }          // private, not persistent
+    long persistent_nbytes() const { return _persistent_nbytes; }    // persistent, both private and global
+    long global_nbytes() const { return _global_nbytes; }            // global, not persistent
 
-    // For tests: fills scratch and globals with bytes 0xff, i.e. NaN for floating-point arrays, to detect a
+    // For tests: fills all arrays that aren't persistent with bytes 0xff, i.e. NaN for floating-point arrays, to detect a
     // transform that reads what it hasn't written. Asynchronous on 'stream'.
     void poison_for_test(cudaStream_t stream);
 
@@ -169,18 +168,19 @@ private:
     friend struct PipelineTransform;    // its declaring methods call the private methods below
 
     const long _context_id;        // a different positive number for each context
+    const long _nbeams;            // length of the beam axis of all arrays: beams_per_batch of the plan
     bool _declaring = false;       // true while the constructor calls PipelineTransform::initialize()
     bool _allocated = false;
 
     long _scratch_nbytes = 0;      // the largest end of any scratch array
-    long _pstate_nbytes = 0;       // the end of the last array (same for globals)
+    long _persistent_nbytes = 0;   // the end of the last array (same for the next one)
     long _global_nbytes = 0;
     ksgpu::Array<char> _scratch_mem;
-    ksgpu::Array<char> _pstate_mem;
+    ksgpu::Array<char> _persistent_mem;
     ksgpu::Array<char> _global_mem;
 
-    // The globals of one pipeline. A global in 'waiting' was attached with previous_launch=true, by a transform
-    // that comes before its creator. It moves to 'created' when the creator declares it.
+    // The globals of one pipeline. A global in 'waiting' is persistent, and was attached by a transform that comes
+    // before its creator. It moves to 'created' when the creator declares it.
     struct GlobalMaps {
         std::map<std::string, PipelineArray<void>> created;
         std::map<std::string, PipelineArray<void>> waiting;
@@ -190,26 +190,25 @@ private:
     std::vector<GlobalMaps> _globals;
 
     // Assigns memory to a new array.
-    PipelineArray<void> _new_array(PipelineArrayKind kind, const std::string &class_name, const std::string &name,
-                                   ksgpu::Dtype dtype, const std::vector<long> &shape);
+    PipelineArray<void> _new_array(const std::string &class_name, const std::string &name, const std::vector<long> &shape_per_beam,
+                                   ksgpu::Dtype dtype, bool is_global, bool persistent);
 
-    // Creates a global: with new memory, or that of a reader that waits for it. If 'do_export', then it belongs
+    // Creates a global: with new memory, or that of a transform that waits for it. If 'do_export', then it belongs
     // to the outermost pipeline. 'class_name' is for messages.
-    PipelineArray<void> _create_global(const std::string &class_name, const std::string &name, ksgpu::Dtype dtype,
-                                       const std::vector<long> &shape, bool do_export);
+    PipelineArray<void> _create_global(const std::string &class_name, const std::string &name, const std::vector<long> &shape_per_beam,
+                                       ksgpu::Dtype dtype, bool persistent, bool do_export);
 
-    // attach_global() with previous_launch=true.
-    PipelineArray<void> _attach_previous(const std::string &class_name, const std::string &name, ksgpu::Dtype dtype,
-                                         const std::vector<long> &shape);
+    // See PipelineTransform::attach_global().
+    PipelineArray<void> _attach_global(const std::string &class_name, const std::string &name,
+                                       const std::optional<std::vector<long>> &shape_per_beam, ksgpu::Dtype dtype, bool persistent);
 
-    // Throws an exception if there is no such global. The message starts with 'caller'.
+    // Throws an exception if nobody has created such a global. The message starts with 'caller'.
     const PipelineArray<void> &_find_global(const std::string &caller, const std::string &name) const;
 
     // Throws an exception if the innermost pipeline has globals that are still waiting for their creator.
     void _check_none_waiting(const std::string &caller) const;
 
-    ksgpu::Array<void> _view(PipelineArrayKind kind, ksgpu::Dtype dtype, const std::vector<long> &shape, long offset,
-                             const std::string &name, const std::string &class_name, long context_id) const;
+    ksgpu::Array<void> _view(const PipelineArray<void> &a) const;
 
     void _check_declaring(const std::string &what) const;
 };

@@ -29,11 +29,12 @@ class PythonTransform(PipelineTransform):
 
             def initialize_checked(self, ctx):      # self.nbeams, self.nfreq, self.dt_sample, ... are known here
                 self.decay = math.exp(-self.nt_unpadded * self.dt_sample / self.tau)
-                self.pa_avg = self.add_pstate(ctx, 'avg', (self.nbeams, self.nfreq), 'float32')
-                self.pa_V = self.create_global(ctx, 'V', (self.nbeams, self.nfreq), 'float32')
+                # Shapes are per beam here.
+                self.pa_avg = self.create_array(ctx, 'avg', (self.nfreq,), 'float32', is_global=False, persistent=True)
+                self.pa_V = self.create_array(ctx, 'V', (self.nfreq,), 'float32', is_global=True, persistent=False)
 
             def launch_checked(self, intensity, rfi_mask, ctx):
-                (avg, V) = (ctx[self.pa_avg], ctx[self.pa_V])
+                (avg, V) = (ctx[self.pa_avg], ctx[self.pa_V])       # shape (nbeams, nfreq)
                 ...   # cupy code, in place on 'intensity', 'rfi_mask', 'avg' and 'V'
 
             def to_yaml_dict(self):
@@ -67,14 +68,15 @@ class PythonTransform(PipelineTransform):
     constructor. One that runs dedispersion kernels also sets ``self.uses_dedispersion_kernels = True``. See :class:`PipelineTransform`.
 
     **Arrays.** Besides the intensity and the RFI mask, all arrays belong to a
-    :class:`PipelineContext`, which describes the three kinds: scratch, pstate and globals. The
-    transform declares them in ``initialize_checked()``, with the methods
-    :meth:`~PipelineTransform.add_scratch`, :meth:`~PipelineTransform.add_pstate`,
-    :meth:`~PipelineTransform.create_global` and :meth:`~PipelineTransform.attach_global`. Each returns a
-    :class:`PipelineArray`, and ``ctx[...]`` turns it into a cupy array at launch time.
+    :class:`PipelineContext`, which describes the kinds: scratch, pstate and globals. The transform declares them
+    in ``initialize_checked()``, with the methods :meth:`~PipelineTransform.create_array` and
+    :meth:`~PipelineTransform.attach_global`. Each returns a :class:`PipelineArray`, and ``ctx[...]`` turns it into a cupy
+    array at launch time.
 
+    - Shapes are per beam in the declaration, and ``ctx[...]`` has the beam axis: shape ``(nbeams, *shape_per_beam)``.
     - A transform that needs an earlier chunk's values of a global keeps a copy in a pstate array. If the
-      global is created by a later transform of the chain, then attach it with ``previous_launch=True``.
+      global is created by a later transform of the chain, then it must be persistent (``persistent=True`` in both
+      transforms).
     - cupy's memory pool makes temporary arrays cheap, so scratch arrays are only worth it if they are
       large, or if there are many.
     - A transform is only used in one context. So it can also keep state in python attributes.

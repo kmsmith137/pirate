@@ -124,7 +124,7 @@ public:
     const long nint_t;         // nt_window / nt_node: the time intervals of the window
     const long nrow_stride;    // array stride of the kernels' row layout
 
-    // The size of FitWindowArgs::scratch.
+    // The size of FitWindowArgs::scratch. Proportional to nbeams.
     long scratch_nbytes() const;
 
     // Weights 1 for a fit: shape (nfreq, nt_window/32), for all beams.

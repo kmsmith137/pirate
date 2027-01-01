@@ -198,24 +198,26 @@ void GpuClipperBase::initialize_checked(PipelineContext &ctx)
     // The downsampled pair. At (Df,Dt) == (1,1) the downsample is the identity, and the
     // full-resolution arrays are used in place.
     if (need_ds) {
-        pa_cell_i = add_scratch<float> (ctx, "cell_i", {nbeams, F_ds, T_ds});
-        pa_cell_w = add_scratch<float> (ctx, "cell_w", {nbeams, F_ds, T_ds});
+        pa_cell_i = create_array<float> (ctx, "cell_i", {F_ds, T_ds}, false, false);    // is_global=false, persistent=false
+        pa_cell_w = create_array<float> (ctx, "cell_w", {F_ds, T_ds}, false, false);    // is_global=false, persistent=false
     }
 
     // The transposed pair. The second array is either float32 weights or mask bits.
     if (axis == ClipperAxis::FREQ) {
-        pa_stat_i = add_scratch<float> (ctx, "stat_i", {nbeams, T_ds, F_ds});
+        pa_stat_i = create_array<float> (ctx, "stat_i", {T_ds, F_ds}, false, false);    // is_global=false, persistent=false
         if (need_ds)
-            pa_stat_w = add_scratch<float> (ctx, "stat_w", {nbeams, T_ds, F_ds});
+            pa_stat_w = create_array<float> (ctx, "stat_w", {T_ds, F_ds}, false, false);    // is_global=false, persistent=false
         else
-            pa_stat_mask = add_scratch<uint> (ctx, "stat_mask", {nbeams, T_ds, F_ds/32});
+            pa_stat_mask = create_array<uint> (ctx, "stat_mask", {T_ds, F_ds/32}, false, false);    // is_global=false, persistent=false
     }
 
-    pa_mean = add_scratch<float> (ctx, "mean", {wrms_R});
-    pa_var = add_scratch<float> (ctx, "var", {wrms_R});
-
+    // The rows of all beams are equivalent for the wrms kernel, and the size of its workspace is proportional to their number.
+    const long R_per_beam = xdiv(wrms_R, nbeams);
     GpuWrmsKernel wrms(wrms_L, niter, iter_sigma, two_pass);
-    pa_wrms = add_scratch<float> (ctx, "wrms", {wrms.scratch_nelts(wrms_R)});
+
+    pa_mean = create_array<float> (ctx, "mean", {R_per_beam}, false, false);                        // is_global=false, persistent=false
+    pa_var = create_array<float> (ctx, "var", {R_per_beam}, false, false);                          // is_global=false, persistent=false
+    pa_wrms = create_array<float> (ctx, "wrms", {wrms.scratch_nelts(R_per_beam)}, false, false);    // is_global=false, persistent=false
 }
 
 
@@ -226,12 +228,13 @@ GpuClipperBase::_launch_statistic(const Array<float> &intensity, const Array<uin
     const bool need_ds = (Df != 1) || (Dt != 1);
     const bool need_transpose = (axis == ClipperAxis::FREQ);
 
-    StatisticOutputs out;
-    out.mean = ctx[pa_mean];
-    out.var = ctx[pa_var];
-
+    // The wrms kernel wants one-dimensional arrays.
     GpuWrmsKernel wrms(wrms_L, niter, iter_sigma, two_pass);
-    Array<float> wrms_scratch = ctx[pa_wrms];
+    Array<float> wrms_scratch = ctx[pa_wrms].reshape({wrms.scratch_nelts(wrms_R)});
+
+    StatisticOutputs out;
+    out.mean = ctx[pa_mean].reshape({wrms_R});
+    out.var = ctx[pa_var].reshape({wrms_R});
 
     // In both cases below, the last step reads its input as a contiguous (R, L) array, one row per
     // output. This is a reshape, and no data moves: (nbeams,F_ds,T_ds) -> (nbeams*F_ds, T_ds) for

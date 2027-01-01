@@ -172,6 +172,10 @@ void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pip
     const DedispersionConfig &config = plan->config;
     _check_config(class_name, config, nt_unpadded);
 
+    if (config.beams_per_batch != ctx._nbeams)
+        throw runtime_error(class_name + ": expected a dedispersion plan with beams_per_batch=" + to_string(ctx._nbeams) + ", as in the plan"
+                            " that the PipelineContext was constructed with, got beams_per_batch=" + to_string(config.beams_per_batch));
+
     if (uses_dedispersion_kernels && !uses_dedispersion_weights)
         throw runtime_error(class_name + ": the transform has uses_dedispersion_kernels=true, but uses_dedispersion_weights=false. The first one"
                             " implies the second one, so the constructor must set both");
@@ -311,52 +315,36 @@ void PipelineTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, P
 // Declaring arrays in a PipelineContext
 
 
-void PipelineTransform::_record_name(PipelineArrayKind kind, const string &name)
+void PipelineTransform::_record_name(bool is_global, const string &name)
 {
-    if (!_declared_names[kind].insert(name).second)
-        throw runtime_error(class_name + ": " + kind_to_string(kind) + " array '" + name + "' is declared twice");
+    set<string> &names = is_global ? _global_names : _private_names;
+    if (!names.insert(name).second)
+        throw runtime_error(class_name + ": " + (is_global ? "global" : "private array") + " '" + name + "' is declared twice");
 }
 
 
-PipelineArray<void> PipelineTransform::_declare(PipelineContext &ctx, PipelineArrayKind kind, const string &name,
-                                                Dtype dtype, const vector<long> &shape, bool do_export)
+PipelineArray<void> PipelineTransform::create_array(PipelineContext &ctx, const string &name, const vector<long> &shape_per_beam,
+                                                    Dtype dtype, bool is_global, bool persistent, bool do_export)
 {
-    ctx._check_declaring(class_name + ": array '" + name + "'");
-    _record_name(kind, name);
-
-    if (kind == PipelineArrayKind::global)
-        return ctx._create_global(class_name, name, dtype, shape, do_export);
-    return ctx._new_array(kind, class_name, name, dtype, shape);
-}
-
-
-PipelineArray<void> PipelineTransform::_attach(PipelineContext &ctx, const string &name, Dtype dtype,
-                                               const optional<vector<long>> &shape, bool previous_launch)
-{
-    const string what = class_name + ".attach_global()";
+    const string what = class_name + ": array '" + name + "'";
     ctx._check_declaring(what);
-    _record_name(PipelineArrayKind::global, name);
 
-    if (previous_launch) {
-        if (dtype.is_empty() || !shape)
-            throw runtime_error(what + ": global '" + name + "': with previous_launch=True, the shape and the dtype can't be"
-                                " omitted, since the array has not been created yet");
-        return ctx._attach_previous(class_name, name, dtype, *shape);
-    }
+    if (do_export && !is_global)
+        throw runtime_error(what + ": export=True is only allowed for a global, got is_global=False");
+    _record_name(is_global, name);
 
-    const PipelineArray<void> &a = ctx._find_global(what, name);
-    if ((!dtype.is_empty() && (dtype != a.dtype)) || (shape && (*shape != a.shape))) {
-        stringstream ss;
-        ss << what << ": expected global '" << name << "' to have";
-        if (!dtype.is_empty())
-            ss << " dtype " << dtype;
-        if (shape)
-            ss << (dtype.is_empty() ? "" : " and") << " shape " << _tuple_str(shape->size(), shape->data());
-        ss << ", but " << a.class_name << " created it with dtype " << a.dtype << " and shape "
-           << _tuple_str(a.shape.size(), a.shape.data());
-        throw runtime_error(ss.str());
-    }
-    return a;
+    if (is_global)
+        return ctx._create_global(class_name, name, shape_per_beam, dtype, persistent, do_export);
+    return ctx._new_array(class_name, name, shape_per_beam, dtype, is_global, persistent);
+}
+
+
+PipelineArray<void> PipelineTransform::attach_global(PipelineContext &ctx, const string &name, const optional<vector<long>> &shape_per_beam,
+                                                     Dtype dtype, bool persistent)
+{
+    ctx._check_declaring(class_name + ".attach_global()");
+    _record_name(true, name);
+    return ctx._attach_global(class_name, name, shape_per_beam, dtype, persistent);
 }
 
 

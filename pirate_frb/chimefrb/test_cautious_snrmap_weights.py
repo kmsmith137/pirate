@@ -83,7 +83,7 @@ class _Stream:
 
         (_, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = geometry
         nt_padded = nt_unpadded + nt_postpadding
-        self.source = ToyGlobalSource(make_params(*geometry[3:]), {'N_out': ((1, nfreq, nt_padded // 32), 'float32')})
+        self.source = ToyGlobalSource(make_params(*geometry[3:]), {'N_out': ((nfreq, nt_padded // 32), 'float32')})
         (self.weights, plan) = make_transform(CautiousSnrmapWeights, geometry, config=config, **kwargs)
         self.chain = Pipeline([self.source, self.weights])
         self.ctx = make_context(self.chain, plan)
@@ -363,7 +363,7 @@ def _test_dedisperser_times(rng, config_name):
     config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML[config_name])
     (nfreq, nt) = (16384, 4096)
     geometry = (1, nfreq, 1024, nt, 1024)
-    source = ToyGlobalSource(make_params(*geometry[3:]), {'N_out': ((1, nfreq, 160), 'float32')})
+    source = ToyGlobalSource(make_params(*geometry[3:]), {'N_out': ((nfreq, 160), 'float32')})
     # The guard is not linear in N_out, and would move the mean time a little.
     t = CautiousSnrmapWeights(make_params(*geometry[3:], nt_node=512, nfreq_intervals=6), guard=False, dm_min=0.0,
                               channel_correlation=None)
@@ -453,7 +453,7 @@ def _test_yaml(rng):
     def initialized(d):
         t = transform_from_yaml_dict(d, params)
         assert (t.to_yaml_dict() == d) and not hasattr(t, 'map')           # it is not computed by the constructor
-        source = ToyGlobalSource(params, {'N_out': ((1, geometry[1], t.nt_padded // 32), 'float32')})
+        source = ToyGlobalSource(params, {'N_out': ((geometry[1], t.nt_padded // 32), 'float32')})
         PipelineContext(Pipeline([source, t]), make_plan(*geometry, config=config))
         assert t.to_yaml_dict() == d
         return t

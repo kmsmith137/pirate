@@ -437,14 +437,16 @@ void GpuNestedBoxClipper::initialize_checked(PipelineContext &ctx)
 
     const Geometry g = _geometry();
 
-    pa_mean = add_scratch<float> (ctx, "mean", {nbeams * nfreq});
-    pa_var = add_scratch<float> (ctx, "var", {nbeams * nfreq});
-    pa_cells = add_scratch<float> (ctx, "cells", {nbeams, g.NF, g.NT, 2});
-    pa_flags = add_scratch<uint> (ctx, "flags", {nbeams, g.P, g.Q});
-    pa_wrms = add_scratch<float> (ctx, "wrms", {_wrms_kernel.scratch_nelts(nbeams * nfreq)});
+    pa_mean = create_array<float> (ctx, "mean", {nfreq}, false, false);              // is_global=false, persistent=false
+    pa_var = create_array<float> (ctx, "var", {nfreq}, false, false);                // is_global=false, persistent=false
+    pa_cells = create_array<float> (ctx, "cells", {g.NF, g.NT, 2}, false, false);    // is_global=false, persistent=false
+    pa_flags = create_array<uint> (ctx, "flags", {g.P, g.Q}, false, false);          // is_global=false, persistent=false
+
+    // The workspace of the wrms kernel, which is proportional to the number of channels in all beams.
+    pa_wrms = create_array<float> (ctx, "wrms", {_wrms_kernel.scratch_nelts(nfreq)}, false, false);    // is_global=false, persistent=false
 
     if (memory)
-        pa_average = add_pstate<float> (ctx, "average", {nbeams, g.P});
+        pa_average = create_array<float> (ctx, "average", {g.P}, false, true);    // is_global=false, persistent=true
 }
 
 
@@ -452,15 +454,15 @@ void GpuNestedBoxClipper::launch_checked(Array<float> &intensity, Array<uint> &r
 {
     const Geometry g = _geometry();
 
-    Array<float> mean = ctx[pa_mean];
-    Array<float> var = ctx[pa_var];
     Array<uint> flags = ctx[pa_flags];
-    Array<float> wrms_scratch = ctx[pa_wrms];
     float2 *cells = reinterpret_cast<float2 *> (ctx[pa_cells].data);
     float *average = memory ? ctx[pa_average].data : nullptr;
 
-    // Step 1. One row per beam and channel.
+    // Step 1. One row per beam and channel. The kernel wants one-dimensional arrays.
     const long nrows = nbeams * nfreq;
+    Array<float> mean = ctx[pa_mean].reshape({nrows});
+    Array<float> var = ctx[pa_var].reshape({nrows});
+    Array<float> wrms_scratch = ctx[pa_wrms].reshape({_wrms_kernel.scratch_nelts(nrows)});
     _wrms_kernel.launch_masked(mean, var, intensity.reshape({nrows, nt_padded}),
                                rfi_mask.reshape({nrows, nt_padded/32}), wrms_scratch, stream);
 

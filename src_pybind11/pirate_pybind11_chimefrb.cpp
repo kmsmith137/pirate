@@ -653,23 +653,23 @@ void register_chimefrb_bindings(pybind11::module &m)
     // PipelineArray: python only sees T=void. A copy is as good as the original, since it's a description.
     py::class_<PipelineArray<void>>(m, "PipelineArray",
         "The description of one array in a :class:`PipelineContext`. It holds no memory: the array itself\n"
-        "is ``ctx[a]``.\n"
+        "is ``ctx[a]``, and has shape ``(nbeams, *a.shape_per_beam)``.\n"
         "\n"
-        "A transform gets its PipelineArrays from the methods :meth:`PipelineTransform.add_scratch`,\n"
-        ":meth:`~PipelineTransform.add_pstate`, :meth:`~PipelineTransform.create_global` and\n"
-        ":meth:`~PipelineTransform.attach_global`, and keeps them as attributes.\n"
+        "A transform gets its PipelineArrays from the methods :meth:`PipelineTransform.create_array` and\n"
+        ":meth:`PipelineTransform.attach_global`, and keeps them as attributes.\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``kind`` (str) -- ``'scratch'``, ``'pstate'`` or ``'global'``.\n"
-        "- ``dtype`` (numpy.dtype), ``shape`` (tuple).\n"
-        "- ``array_name`` (str), and ``class_name`` (str) -- the transform that declared the array (for a\n"
-        "  global, its creator, if known).\n"
-        "- ``offset`` (int) -- in bytes, in the context's memory block for this kind.\n")
+        "- ``is_global``, ``persistent`` (bool) -- see :class:`PipelineContext`.\n"
+        "- ``dtype`` (numpy.dtype), ``shape_per_beam`` (tuple).\n"
+        "- ``array_name`` (str), and ``class_name`` (str) -- the transform that created the array (or attached it, if\n"
+        "  the creator is not known yet).\n"
+        "- ``offset`` (int) -- in bytes, in the context's memory block for this kind of array.\n")
 
-        .def_property_readonly("kind", [](const PipelineArray<void> &self) { return kind_to_string(self.kind); })
+        .def_readonly("is_global", &PipelineArray<void>::is_global)
+        .def_readonly("persistent", &PipelineArray<void>::persistent)
         .def_readonly("dtype", &PipelineArray<void>::dtype)
-        .def_property_readonly("shape", [](const PipelineArray<void> &self) { return py::tuple(py::cast(self.shape)); })
+        .def_property_readonly("shape_per_beam", [](const PipelineArray<void> &self) { return py::tuple(py::cast(self.shape_per_beam)); })
         .def_readonly("array_name", &PipelineArray<void>::array_name)
         .def_readonly("class_name", &PipelineArray<void>::class_name)
         .def_readonly("offset", &PipelineArray<void>::offset)
@@ -682,22 +682,26 @@ void register_chimefrb_bindings(pybind11::module &m)
     // initialize_checked() of python transforms.
     py::class_<PipelineContext>(m, "PipelineContext",
         "Owns the GPU arrays of a chain of transforms, except the intensity and the RFI mask (which are\n"
-        "arguments of :meth:`PipelineTransform.launch`). There are three kinds:\n"
+        "arguments of :meth:`PipelineTransform.launch`). Each transform declares its arrays in ``initialize_checked()``\n"
+        "(see :class:`PythonTransform`). Every array has a beam axis, and two independent properties, which the transform\n"
+        "that creates it chooses (:meth:`PipelineTransform.create_array`):\n"
         "\n"
-        "- **scratch**: workspace. Private to the transform that declares it. Contains garbage at the start of\n"
-        "  a launch, since the transforms of a chain share the memory.\n"
-        "- **pstate** (\"persistent state\"): private to the transform that declares it. Zero before the first\n"
-        "  launch, and kept from one launch to the next.\n"
-        "- **global**: an array with a name, which one transform creates, and later transforms (and the code\n"
-        "  that launches the chain) can read. Undefined at the start of a launch. Its creator writes all of it\n"
-        "  in every launch, and nobody else modifies it.\n"
+        "- ``is_global``: if False, then the array is private, i.e. only the transform that creates it can use it. If\n"
+        "  True, then other transforms can attach it by its name (:meth:`PipelineTransform.attach_global`), and the\n"
+        "  code that launches the chain can read it (:meth:`get_global`).\n"
+        "- ``persistent``: if False, then the contents are undefined at the start of a launch. If True, then the array\n"
+        "  is zero before the first launch, and keeps its contents from one launch to the next.\n"
         "\n"
-        "A global can also be read by a transform that comes *before* its creator, if it asks for the values of\n"
-        "the previous launch: ``attach_global(..., previous_launch=True)``. This is for feedback from a late step\n"
-        "of the chain to an early step of the next chunk. Such a global is in the memory of the pstate arrays, so\n"
-        "it is zero in the first launch, and keeps its values until its creator runs.\n"
+        "The four combinations:\n"
         "\n"
-        "Each transform declares its arrays in ``initialize_checked()`` (see :class:`PythonTransform`).\n"
+        "- private, not persistent: **scratch**, i.e. workspace. The transforms of a chain run one after another, and\n"
+        "  share this memory.\n"
+        "- private, persistent: **pstate**, for \"persistent state\".\n"
+        "- global, not persistent: this is how a transform passes an array to later transforms. Its creator writes all\n"
+        "  of it in every launch, and nobody else modifies it.\n"
+        "- global, persistent: for feedback from a late step of the chain to an early step of the next chunk. Any\n"
+        "  transform can attach it, before or after its creator, and read and write it. A reader sees what was written\n"
+        "  last: if the writer is a later transform, then that was in the previous launch.\n"
         "\n"
         "The chain is launched once per *chunk*, the pipeline's unit of time: ``nt_unpadded`` new samples, which is\n"
         "``time_samples_per_chunk`` of the dedispersion config. The arrays also have the postpadding, which is not a part\n"
@@ -743,8 +747,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "- ``cuda_device_id`` (int) -- the CUDA device that was current at construction. The chain runs there.\n"
         "- ``is_allocated`` (bool).\n"
-        "- ``scratch_nbytes``, ``pstate_nbytes``, ``global_nbytes`` (int) -- sizes of the memory blocks. They can\n"
-        "  be used before :meth:`allocate`.\n")
+        "- ``scratch_nbytes``, ``persistent_nbytes``, ``global_nbytes`` (int) -- sizes of the memory blocks. The second one has all\n"
+        "  persistent arrays, and the last one the globals that aren't persistent. They can be used before :meth:`allocate`.\n")
 
         .def(py::init<PipelineTransform &, const std::shared_ptr<DedispersionPlan> &>(), py::arg("chain"), py::arg("plan").none(false),
             "Initializes the chain (a :class:`PipelineTransform`) with a :class:`~pirate_frb.DedispersionPlan`, see\n"
@@ -752,7 +756,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "not allocated yet.")
 
         .def("allocate", &PipelineContext::allocate, py::call_guard<py::gil_scoped_release>(),
-            "Allocates the GPU memory, and zeroes the pstate arrays. To be called once, with ``cuda_device_id`` as\n"
+            "Allocates the GPU memory, and zeroes the persistent arrays. To be called once, with ``cuda_device_id`` as\n"
             "the current device. Synchronizes, so the first launch can be on any stream.")
 
         .def("__getitem__", [](const PipelineContext &self, const PipelineArray<void> &a) { return self[a]; }, py::arg("a"))
@@ -760,7 +764,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "The global with this name, as a cupy array. Raises an exception if there is none.\n"
             "\n"
             "A global that is created inside an :class:`RfiMaskPipeline` is not visible, unless its creator exports\n"
-            "it (:meth:`PipelineTransform.create_global`).")
+            "it (:meth:`PipelineTransform.create_array`).")
         .def("has_global", &PipelineContext::has_global, py::arg("name"),
             "Whether there is a global with this name. Can be used before :meth:`allocate`.")
 
@@ -782,7 +786,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("cuda_device_id", &PipelineContext::cuda_device_id)
         .def_property_readonly("is_allocated", &PipelineContext::is_allocated)
         .def_property_readonly("scratch_nbytes", &PipelineContext::scratch_nbytes)
-        .def_property_readonly("pstate_nbytes", &PipelineContext::pstate_nbytes)
+        .def_property_readonly("persistent_nbytes", &PipelineContext::persistent_nbytes)
         .def_property_readonly("global_nbytes", &PipelineContext::global_nbytes)
         ;
 
@@ -910,47 +914,47 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def("require_full_resolution_mask", &PipelineTransform::require_full_resolution_mask,
             "For ``initialize_checked()``: raises RuntimeError if ``nfreq != nfreq_coarse``.")
 
-        .def("add_scratch",
-            [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
-                return self.add_scratch(ctx, name, dtype, shape);
+        // The two flags are keyword-only in python, so that one can see in the call what they are.
+        .def("create_array",
+            [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape_per_beam, Dtype dtype,
+               bool is_global, bool persistent, bool do_export) {
+                return self.create_array(ctx, name, shape_per_beam, dtype, is_global, persistent, do_export);
             },
-            py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"),
-            "Declares a scratch array (see :class:`PipelineContext`), and returns a :class:`PipelineArray`. To be\n"
-            "called from ``initialize_checked()``, like the next three methods.\n"
+            py::arg("ctx"), py::arg("name"), py::arg("shape_per_beam"), py::arg("dtype"), py::kw_only(), py::arg("is_global"),
+            py::arg("persistent"), py::arg("export") = false,
+            "Declares an array of this transform, and returns a :class:`PipelineArray`. To be called from\n"
+            "``initialize_checked()``, like :meth:`attach_global`. For example::\n"
             "\n"
-            "The shape includes the beam axis, and dimensions can be zero. Within one transform, and one kind of\n"
-            "array, names must be unique.")
-        .def("add_pstate",
-            [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
-                return self.add_pstate(ctx, name, dtype, shape);
-            },
-            py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"),
-            "Declares a pstate array. See :meth:`add_scratch`.")
-        .def("create_global",
-            [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype,
-               bool do_export) {
-                return self.create_global(ctx, name, dtype, shape, do_export);
-            },
-            py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"), py::kw_only(), py::arg("export") = false,
-            "Declares a global that this transform writes. See :meth:`add_scratch`.\n"
+            "    self.pa_avg = self.create_array(ctx, 'avg', (self.nfreq,), 'float32', is_global=False, persistent=True)\n"
             "\n"
-            "With ``export=True``, a transform inside an :class:`RfiMaskPipeline` creates the global in the outermost\n"
-            "pipeline. So the code that launches the chain can read it, and so can later transforms of the\n"
-            "outermost pipeline, but not those inside the RfiMaskPipeline.")
+            "- ``name``: must be unique among the private arrays of the transform (if ``is_global``: among the globals of the\n"
+            "  pipeline).\n"
+            "- ``shape_per_beam``: the shape without the beam axis. So ``ctx[a]`` has shape ``(nbeams, *shape_per_beam)``. An\n"
+            "  empty tuple means one number per beam. Dimensions can be zero.\n"
+            "- ``is_global``: whether other transforms can attach the array by its name, and the code that launches the chain can\n"
+            "  read it.\n"
+            "- ``persistent``: whether the array keeps its contents from one launch to the next, and is zero before the first\n"
+            "  launch. See :class:`PipelineContext` for the four combinations of the two flags.\n"
+            "- ``export``: only for a global. If True, then a transform inside an :class:`RfiMaskPipeline` creates the global in the\n"
+            "  outermost pipeline. So the code that launches the chain can read it, and so can later transforms of the\n"
+            "  outermost pipeline, but not those inside the RfiMaskPipeline.\n")
         .def("attach_global",
-            [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const optional<std::vector<long>> &shape, Dtype dtype,
-               bool previous_launch) {
-                return self.attach_global(ctx, name, dtype, shape, previous_launch);
+            [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const optional<std::vector<long>> &shape_per_beam,
+               Dtype dtype, bool persistent) {
+                return self.attach_global(ctx, name, shape_per_beam, dtype, persistent);
             },
-            py::arg("ctx"), py::arg("name"), py::arg("shape") = py::none(), py::arg("dtype") = py::none(), py::kw_only(),
-            py::arg("previous_launch") = false,
-            "Declares a global that this transform reads. An earlier transform of the same pipeline must have\n"
-            "created it, with the same shape and dtype. If they are omitted, then any shape or dtype is accepted\n"
-            "(see the ``shape`` and ``dtype`` of the :class:`PipelineArray` that is returned).\n"
+            py::arg("ctx"), py::arg("name"), py::arg("shape_per_beam") = py::none(), py::arg("dtype") = py::none(), py::kw_only(),
+            py::arg("persistent") = false,
+            "Gives this transform access to a global that another transform of the same pipeline creates. Returns a\n"
+            ":class:`PipelineArray`. All arguments must agree with those of the creator's :meth:`create_array`. This includes\n"
+            "``persistent``, so that it is visible in both transforms.\n"
             "\n"
-            "With ``previous_launch=True``, the transform gets the values that the global had after the previous\n"
-            "launch, and zeros in the first launch. Then the creator must be a *later* transform of the same\n"
-            "pipeline, and shape and dtype can't be omitted.")
+            "With ``persistent=False``, the creator must be an *earlier* transform, and this transform can only read the array. If the shape\n"
+            "or the dtype is omitted, then any is accepted (see ``shape_per_beam`` and ``dtype`` of the PipelineArray that is\n"
+            "returned).\n"
+            "\n"
+            "With ``persistent=True``, the creator can be an earlier or a later transform, and this transform can read and write the\n"
+            "array. The shape and the dtype can't be omitted.")
         ;
 
     // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml

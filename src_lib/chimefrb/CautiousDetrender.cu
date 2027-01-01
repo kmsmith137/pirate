@@ -164,18 +164,18 @@ void CautiousDetrender::initialize_checked(PipelineContext &ctx)
     }
     _spectral_factor = factor.to_gpu();
 
-    pa_averages = add_pstate<float> (ctx, "averages", {nbeams, 2, nfreq});
-    pa_saved_V = add_pstate<float> (ctx, "saved_V", {nbeams, nfreq, nvbin_look});
-    pa_saved_scale = add_pstate<float> (ctx, "saved_scale", {nbeams, nfreq, nvbin_look});
+    pa_averages = create_array<float> (ctx, "averages", {2, nfreq}, false, true);                   // is_global=false, persistent=true
+    pa_saved_V = create_array<float> (ctx, "saved_V", {nfreq, nvbin_look}, false, true);            // is_global=false, persistent=true
+    pa_saved_scale = create_array<float> (ctx, "saved_scale", {nfreq, nvbin_look}, false, true);    // is_global=false, persistent=true
 
-    pa_V = attach_global<float> (ctx, "V", vector<long> {nbeams, nfreq, nvbin_padded});
-    pa_N_out = create_global<float> (ctx, "N_out", {nbeams, nfreq, nvbin_padded});
+    pa_V = attach_global<float> (ctx, "V", vector<long> {nfreq, nvbin_padded});
+    pa_N_out = create_array<float> (ctx, "N_out", {nfreq, nvbin_padded}, true, false);    // is_global=true, persistent=false
 
-    pa_window_V = add_scratch<float> (ctx, "window_V", {nbeams, nfreq, nvbin_window});
-    pa_scale = add_scratch<float> (ctx, "scale", {nbeams, nfreq, nvbin_window});
-    pa_w2 = add_scratch<float> (ctx, "w2", {nbeams, nfreq, nvbin_window});
-    pa_amp = add_scratch<float> (ctx, "amp", {nbeams, nfreq, nvbin_window});
-    pa_vbar = add_scratch<float> (ctx, "vbar", {nbeams});
+    pa_window_V = create_array<float> (ctx, "window_V", {nfreq, nvbin_window}, false, false);    // is_global=false, persistent=false
+    pa_scale = create_array<float> (ctx, "scale", {nfreq, nvbin_window}, false, false);          // is_global=false, persistent=false
+    pa_w2 = create_array<float> (ctx, "w2", {nfreq, nvbin_window}, false, false);                // is_global=false, persistent=false
+    pa_amp = create_array<float> (ctx, "amp", {nfreq, nvbin_window}, false, false);              // is_global=false, persistent=false
+    pa_vbar = create_array<float> (ctx, "vbar", {}, false, false);                               // is_global=false, persistent=false
 }
 
 

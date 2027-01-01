@@ -69,7 +69,7 @@ class _ToyAdd(PythonTransform):
         self.c = float(c)
 
     def initialize_checked(self, ctx):
-        self.pa_junk = self.add_scratch(ctx, 'junk', (1024,), 'float32')
+        self.pa_junk = self.create_array(ctx, 'junk', (1024,), 'float32', is_global=False, persistent=False)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         ctx[self.pa_junk][...] = np.nan
@@ -205,7 +205,7 @@ class _ToySpy(PythonTransform):
         self.seen = None
 
     def initialize_checked(self, ctx):
-        self.pa_count = self.add_pstate(ctx, 'count', (self.nbeams, 5), 'int64')
+        self.pa_count = self.create_array(ctx, 'count', (5,), 'int64', is_global=False, persistent=True)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
@@ -218,21 +218,23 @@ class _ToyGlobal(PythonTransform):
     """A transform that writes or reads the global 'x'.
 
     If 'value' is not None: creates the global 'x' and sets it to this value. Otherwise: reads the
-    global 'x', and keeps its value in the attribute 'seen'. 'kwargs': for create_global() or
+    global 'x', and keeps its value in the attribute 'seen'. 'kwargs': for create_array() or
     attach_global()."""
 
-    def __init__(self, params, value=None, **kwargs):
+    def __init__(self, params, value=None, persistent=False, **kwargs):
         super().__init__(params)
         self.value = value
-        self.kwargs = kwargs
+        self.kwargs = dict(kwargs, persistent=persistent)
 
     def initialize_checked(self, ctx):
-        f = self.attach_global if (self.value is None) else self.create_global
-        self.pa_x = f(ctx, 'x', (3,), 'float32', **self.kwargs)
+        if self.value is None:
+            self.pa_x = self.attach_global(ctx, 'x', (3,), 'float32', **self.kwargs)
+        else:
+            self.pa_x = self.create_array(ctx, 'x', (3,), 'float32', is_global=True, **self.kwargs)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         if self.value is None:
-            self.seen = ctx[self.pa_x].get().tolist()
+            self.seen = ctx[self.pa_x][0].get().tolist()
         else:
             ctx[self.pa_x][...] = self.value
 
@@ -598,7 +600,7 @@ def _check_globals(cp):
     ctx = make_context(chain, plan)
     chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
     assert (r1.seen, r2.seen, r3.seen) == ([2]*3, [1]*3, [1]*3), (r1.seen, r2.seen, r3.seen)
-    assert ctx.get_global('x').get().tolist() == [1]*3
+    assert ctx.get_global('x').get().tolist() == [[1]*3]
 
     # A global doesn't pass from a pipeline to an RfiMaskPipeline inside it, or the other way.
     _expect_raise(RuntimeError, PipelineContext, Pipeline([_ToyGlobal(params, value=1), RfiMaskPipeline([_ToyGlobal(params)])]), plan,
@@ -614,17 +616,18 @@ def _check_globals(cp):
     ctx = make_context(chain, plan)
     chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
     assert (r1.seen, r2.seen) == ([1]*3, [2]*3), (r1.seen, r2.seen)
-    assert ctx.get_global('x').get().tolist() == [2]*3
+    assert ctx.get_global('x').get().tolist() == [[2]*3]
     _expect_raise(RuntimeError, PipelineContext, RfiMaskPipeline([_ToyGlobal(params, value=1, export=True), _ToyGlobal(params)]), plan,
                   match="no global 'x'")
 
-    # The previous launch's values, inside an RfiMaskPipeline: zeros, then what the creator wrote last time.
-    (r1, w1) = (_ToyGlobal(params, previous_launch=True), _ToyGlobal(params, value=5))
-    chain = Pipeline([RfiMaskPipeline([r1, w1])])
+    # A persistent global inside an RfiMaskPipeline. A reader before the creator sees zeros, then what the creator wrote in the
+    # previous launch. One after the creator sees this launch's value.
+    (r1, w1, r2) = (_ToyGlobal(params, persistent=True), _ToyGlobal(params, value=5, persistent=True), _ToyGlobal(params, persistent=True))
+    chain = Pipeline([RfiMaskPipeline([r1, w1, r2])])
     ctx = make_context(chain, plan)
     for want in (0, 5, 6):
         chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
-        assert r1.seen == [want]*3, (want, r1.seen)
+        assert (r1.seen, r2.seen) == ([want]*3, [w1.value]*3), (want, w1.value, r1.seen, r2.seen)
         w1.value = 6
 
 
@@ -979,7 +982,7 @@ def _check_late_attributes():
         d = t.to_yaml_dict()
 
         if name == 'CautiousDetrender':                  # it needs a global 'V'
-            source = ToyGlobalSource(params, {'V': ((1, 64, 36), 'float32')})
+            source = ToyGlobalSource(params, {'V': ((64, 36), 'float32')})
             PipelineContext(Pipeline([source, t]), plan)
         else:
             PipelineContext(t, plan)
@@ -1241,9 +1244,9 @@ def _check_config_files(verbose=False):
         chain = Pipeline(pipeline.clone().transforms[:-2])
         ctx = PipelineContext(chain, plan)
         assert ctx.has_global('V') and ctx.has_global('W'), path
-        (scratch, pstate) = _CHAIN_NBYTES[os.path.basename(path)]
-        assert (ctx.scratch_nbytes <= scratch) and (ctx.pstate_nbytes <= pstate), \
-            f'{path}: the chain needs {ctx.scratch_nbytes} bytes of scratch and {ctx.pstate_nbytes} of pstate'
+        (scratch, persistent) = _CHAIN_NBYTES[os.path.basename(path)]
+        assert (ctx.scratch_nbytes <= scratch) and (ctx.persistent_nbytes <= persistent), \
+            f'{path}: the chain needs {ctx.scratch_nbytes} bytes of scratch and {ctx.persistent_nbytes} of persistent arrays'
 
 
 def test_pipeline(iteration=0, rng=None, verbose=False):

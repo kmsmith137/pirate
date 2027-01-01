@@ -70,7 +70,7 @@ def _make(name, geometry, nt_node, nfreq_intervals, **kwargs):
 def _make_source(name, geometry, nt_node):
     """A list with a transform that creates the globals which the transform ``name`` reads, with the value 1. Empty if there are none."""
     (B, F, C, U, P) = geometry
-    shapes = {'V': (B, F, (U + P) // 32), 'W': (B, F, (nt_node + U + P) // 32)}
+    shapes = {'V': (F, (U + P) // 32), 'W': (F, (nt_node + U + P) // 32)}
     inputs = TRANSFORMS[name]['reads']
     if not inputs:
         return []

@@ -182,19 +182,25 @@ transforms treat all `nt_padded` samples alike: the clippers' statistics cover a
 **Arrays.** All arrays of a chain, except the intensity and the RFI mask, belong to a `PipelineContext`
 (`include/pirate/chimefrb/PipelineContext.hpp`, whose class comment has the details). A
 transform declares the arrays that it needs in `initialize_checked(ctx)`, and gets a `PipelineArray` for each.
-At launch time, `ctx[...]` turns a `PipelineArray` into an array. There are three kinds:
+At launch time, `ctx[...]` turns a `PipelineArray` into an array. In the declaration, the shape is per beam. The array has the
+beam axis, so its shape is `(nbeams, *shape_per_beam)`.
 
-  - *Scratch* (`add_scratch()`) is workspace, private to the transform. The transforms of a chain use
-    the same memory, one after another.
-  - *Pstate* (`add_pstate()`), "persistent state", is private to the transform too, zero before the first
-    launch, and kept from chunk to chunk. The ported RFI transforms have none. Others keep their input at the end of the
-    chunk (a "lookback", which their next fit needs), or running averages.
-  - A *global* (`create_global()`, `attach_global()`) has a name. One transform creates it, and later
-    transforms, and the driver (`ctx.get_global()`), can read it until the next launch. The
-    elements of an `RfiMaskPipeline` work at another frequency resolution, so they have globals of their
-    own. With `export=True`, such an element creates a global of the outermost pipeline instead. A
-    transform that comes before the creator can read the values of the previous launch, with
-    `previous_launch=True`.
+`create_array(ctx, name, shape_per_beam, dtype, is_global, persistent)` declares a new array. It has two flags:
+
+  - `is_global=False`: the array is private to the transform. `is_global=True`: a *global*. Other transforms can use it, if they
+    declare it with `attach_global()` and its name, and so can the driver (`ctx.get_global()`).
+  - `persistent=False`: the contents are undefined at the start of a launch. `persistent=True`: the array is zero before the first
+    launch, and keeps its contents from chunk to chunk.
+
+A private array is called *scratch* if it isn't persistent. This is workspace: the transforms of a chain use the same
+memory, one after another. It is called *pstate* ("persistent state") if it is. The ported RFI transforms have none. Others
+keep their input at the end of the chunk (a "lookback", which their next fit needs), or running averages.
+
+A global that isn't persistent is written by its creator in every launch, and read by later transforms, and by the
+driver until the next launch. A persistent global is for feedback to an earlier transform: this one also attaches it, with
+`persistent=True`, and sees what the creator has written in the previous launch. The elements of an `RfiMaskPipeline` work at another
+frequency resolution, so they have globals of their own. With `export=True`, such an element creates a global of the
+outermost pipeline instead.
 
 The context is constructed from the chain and a dedispersion plan: its constructor initializes every transform, in
 the order of the chain, and `ctx.allocate()` then allocates the memory. So a transform belongs to one
@@ -218,7 +224,7 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 | `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights`, `CautiousSnrmapWeights` or `AspirationalSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` |
 | `trigger_mask_{i}` | (1, ndm_out) | `BonsaiSnrmapWeights` | `ChimeRunWriter` |
 | `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `ChimeDedisperser` | `ChimeRunWriter` |
-| `unweighted_dd_variance_{i}` | (1, ndm_wt, nt_wt, N, P) | `ChimeDedisperser`, if asked | `BonsaiSnrmapWeights`, in the next launch; `ChimeRunWriter` |
+| `unweighted_dd_variance_{i}` (persistent) | (1, ndm_wt, nt_wt, N, P) | `ChimeDedisperser`, if asked | `BonsaiSnrmapWeights`, in the next launch; `ChimeRunWriter` |
 
 `RfiMaskPipeline` is how a chain runs at 1024 channels. A launch downsamples the intensity
 from `nfreq` to `nfreq_coarse` channels with `GpuWiDownsamplingKernel` (each sample becomes the

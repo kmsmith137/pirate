@@ -290,8 +290,8 @@ class RunningVariance(PythonTransform):
         return cls(params, d['tau'])
 
     def initialize_checked(self, ctx):
-        self.pa_avg = self.add_pstate(ctx, 'avg', (self.nbeams, self.nfreq), 'float32')
-        self.pa_V = self.create_global(ctx, 'running_variance', (self.nbeams, self.nfreq), 'float32')
+        self.pa_avg = self.create_array(ctx, 'avg', (self.nfreq,), 'float32', is_global=False, persistent=True)
+        self.pa_V = self.create_array(ctx, 'running_variance', (self.nfreq,), 'float32', is_global=True, persistent=False)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         v = cp.var(intensity[:, :, :self.nt_unpadded], axis=2)

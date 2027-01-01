@@ -1,5 +1,6 @@
 #include "../../include/pirate/chimefrb/JointFitTransform.hpp"
 #include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
+#include "../../include/pirate/inlines.hpp"   // xdiv()
 
 #include <sstream>
 #include <ksgpu/xassert.hpp>
@@ -63,9 +64,12 @@ void JointFitTransform::initialize_checked(PipelineContext &ctx)
     for (Array<long> *counts: { &flag_counts, &iteration_counts, &failed_counts, &limit_counts })
         *counts = Array<long>({nbeams, _num_joint_fits}, af_gpu | af_zero);
 
-    pa_saved_look = add_pstate<float> (ctx, "saved_look", {nbeams, nfreq, nt_node});
-    pa_saved_mask = add_pstate<uint> (ctx, "saved_mask", {nbeams, nfreq_coarse, nt_node/32});
-    _pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit->scratch_nbytes()});
+    pa_saved_look = create_array<float> (ctx, "saved_look", {nfreq, nt_node}, false, true);             // is_global=false, persistent=true
+    pa_saved_mask = create_array<uint> (ctx, "saved_mask", {nfreq_coarse, nt_node/32}, false, true);    // is_global=false, persistent=true
+
+    // The workspace of the fit is one block with many arrays, one after the other, and each of them has all beams. So ctx[_pa_fit_scratch]
+    // has the right size, but its slice [b] is NOT the data of beam b.
+    _pa_fit_scratch = create_array<char> (ctx, "fit_scratch", {xdiv(_fit->scratch_nbytes(), nbeams)}, false, false);    // is_global=false, persistent=false
 }
 
 
@@ -89,7 +93,7 @@ void JointFitTransform::_launch(Array<float> &intensity, Array<uint> &rfi_mask, 
     args.stream = stream;
     args.saved_look = ctx[pa_saved_look];
     args.saved_mask = ctx[pa_saved_mask];
-    args.scratch = ctx[_pa_fit_scratch];
+    args.scratch = ctx[_pa_fit_scratch].reshape({_fit->scratch_nbytes()});
     args.flag_counts = flag_counts;
     args.iteration_counts = iteration_counts;
     args.failed_counts = failed_counts;

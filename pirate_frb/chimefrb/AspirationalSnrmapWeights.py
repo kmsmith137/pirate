@@ -270,21 +270,25 @@ class AspirationalSnrmapWeights(PythonTransform):
         trees = self.tables.trees
         self._output_times = [self._find_output_times(t) for t in trees]
 
-        shape = (1, self.nfreq, (self.nt_node + self.nt_padded) // 32)
+        # This class is for one beam, and wt_shapes has the beam axis. The shapes of arrays are per beam.
+        shape = (self.nfreq, (self.nt_node + self.nt_padded) // 32)
         self.pa_V = self.attach_global(ctx, 'V', shape, 'float32')
         self.pa_W = self.attach_global(ctx, 'W', shape, 'float32')
-        self.pa_weights = [self.create_global(ctx, f'snrmap_weights_{i}', shape, 'float32') for (i, shape) in enumerate(self.wt_shapes)]
+        self.pa_weights = [self.create_array(ctx, f'snrmap_weights_{i}', shape[1:], 'float32', is_global=True, persistent=False)
+                           for (i, shape) in enumerate(self.wt_shapes)]
 
         # The ring buffers must reach back to the earliest time that launch_sweep_sums() reads. The present chunk is stored too.
         self.pa_rings = {}
         for ring in sorted(set(x.ring for x in self._output_times)):
             lookback = max(t.delay0 + t.ncells * t.ddelay - x.first for (t, x) in zip(trees, self._output_times) if x.ring == ring)
             nt = (-(-lookback // self.nt_unpadded) + 1) * self.nt_unpadded
-            self.pa_rings[ring] = self.add_pstate(ctx, f'ring_{ring}', (1, 2, 3, NGROUPS, nt // NT_STEP[ring]), 'float32')
+            self.pa_rings[ring] = self.create_array(ctx, f'ring_{ring}', (2, 3, NGROUPS, nt // NT_STEP[ring]), 'float32',
+                                                    is_global=False, persistent=True)
 
         # The sums along the sweeps, for one tree after another.
         self._sums_shapes = [(2, 3, t.ncells + 1, x.number, t.N) for (t, x) in zip(trees, self._output_times)]
-        self.pa_sums = self.add_scratch(ctx, 'sums', (max(int(np.prod(shape)) for shape in self._sums_shapes),), 'float32')
+        nsums = max(int(np.prod(shape)) for shape in self._sums_shapes)
+        self.pa_sums = self.create_array(ctx, 'sums', (nsums,), 'float32', is_global=False, persistent=False)
 
         self._gpu_group_matrix = cupyx.scipy.sparse.csr_matrix(self.tables.group_matrix)
         self._gpu_loss = self.tables.loss.to_cupy([0])
@@ -335,7 +339,7 @@ class AspirationalSnrmapWeights(PythonTransform):
         ring_pos = {}
         for (ring, pa) in self.pa_rings.items():
             n = self.nt_unpadded // NT_STEP[ring]
-            ring_pos[ring] = (self.nchunks * n) % pa.shape[-1]
+            ring_pos[ring] = (self.nchunks * n) % pa.shape_per_beam[-1]
             ctx[pa][0, :, :, :, ring_pos[ring]:ring_pos[ring]+n] = C.reshape(C.shape[:3] + (n, -1)).mean(axis=4)
 
         # Step E, the part that is the same for all trees.
@@ -352,7 +356,7 @@ class AspirationalSnrmapWeights(PythonTransform):
             self.q[i] = q
 
             # Steps C and D.
-            sums = ctx[self.pa_sums][:int(np.prod(self._sums_shapes[i]))].reshape(self._sums_shapes[i])
+            sums = ctx[self.pa_sums][0, :int(np.prod(self._sums_shapes[i]))].reshape(self._sums_shapes[i])
             launch_sweep_sums(sums, ctx[self.pa_rings[x.ring]][0], nt_step=NT_STEP[x.ring], ring_pos=ring_pos[x.ring],
                               nring_new=self.nt_unpadded // NT_STEP[x.ring], tout0=x.first, dtout=x.grid, delay0=t.delay0, ddelay=t.ddelay,
                               ngroups=t.ngroups, nsegments=t.nsegments, n_to_flo=t.n_to_flo, n_to_fhi=t.n_to_fhi, stream_ptr=stream_ptr)

@@ -59,8 +59,8 @@ class RfiMaskExtractor(PythonTransform):
         self.array_name = array_name
 
     def initialize_checked(self, ctx):
-        self.pa_mask = self.create_global(ctx, self.array_name, (self.nbeams, self.nfreq_coarse, self.nt_unpadded // 32),
-                                          'uint32', export=True)
+        self.pa_mask = self.create_array(ctx, self.array_name, (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32',
+                                         is_global=True, persistent=False, export=True)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         ctx[self.pa_mask][...] = rfi_mask[:, :, :self.nt_unpadded // 32]

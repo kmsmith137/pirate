@@ -92,7 +92,7 @@ def _launch_with_weights(x, good, W, geometry, **kwargs):
 
     (B, F, C, U, P, h, nf) = geometry
     params = geometry_params(geometry)
-    source = ToyGlobalSource(params, {'my_weights': ((B, F, (h + U + P) // 32), 'float32')})
+    source = ToyGlobalSource(params, {'my_weights': ((F, (h + U + P) // 32), 'float32')})
     source.values['my_weights'] = np.float32(1.0) if (W is None) else W
     t = JointDetrender(params, weights=(None if (W is None) else 'my_weights'), **kwargs)
     chain = Pipeline([source, t])

@@ -21,7 +21,7 @@ void JointDetrender::initialize_checked(PipelineContext &ctx)
 {
     JointFitTransform::initialize_checked(ctx);
     if (weights)
-        pa_W = attach_global<float> (ctx, *weights, vector<long> {nbeams, nfreq, nt_window/32});
+        pa_W = attach_global<float> (ctx, *weights, vector<long> {nfreq, nt_window/32});
 }
 
 

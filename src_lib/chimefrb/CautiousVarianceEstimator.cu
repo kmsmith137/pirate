@@ -122,9 +122,9 @@ void CautiousVarianceEstimator::initialize_checked(PipelineContext &ctx)
     var_weight = BonsaiMaskFiller::checked_var_weight(class_name, dt_sample, variance_timescale);
     prelude_timescale = 32.0 * dt_sample / var_weight;     // the time over which V averages
 
-    pa_state = add_pstate<float> (ctx, "state", {nbeams, 2, nfreq});
-    pa_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
-    pa_squares = add_scratch<float> (ctx, "squares", {nbeams, nfreq, nt_unpadded/32});
+    pa_state = create_array<float> (ctx, "state", {2, nfreq}, false, true);                      // is_global=false, persistent=true
+    pa_V = create_array<float> (ctx, "V", {nfreq, nt_padded/32}, true, false);                   // is_global=true, persistent=false
+    pa_squares = create_array<float> (ctx, "squares", {nfreq, nt_unpadded/32}, false, false);    // is_global=false, persistent=false
 }
 
 

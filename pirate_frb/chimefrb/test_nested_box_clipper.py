@@ -212,9 +212,9 @@ def _check_against_reference(cp, rng, args, nchunks, verbose):
     ctx = make_context(clipper, plan)
     (B, F, T) = (clipper.nbeams, clipper.nfreq, clipper.nt_padded)
     if args['memory'] is None:
-        assert ctx.pstate_nbytes == 0
+        assert ctx.persistent_nbytes == 0
     else:
-        assert clipper.pa_average.shape == (B, F // (args['outer'][0] // 2))
+        assert clipper.pa_average.shape_per_beam == (F // (args['outer'][0] // 2),)
 
     tol = significance_tolerance(args['outer'], args['inner'], args['sigma'], args['lags'])
     state_tol = 1.0e-6     # float32 rounding of a number in [0,1], after a few updates

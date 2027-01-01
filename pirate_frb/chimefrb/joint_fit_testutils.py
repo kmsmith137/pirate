@@ -474,7 +474,7 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
 
     (B, F, C, U, P, h, nf) = g = s.geometry
     limit = t.settings.max_iterations
-    source = ToyGlobalSource(t.params, {name: (a[0].shape, 'float32') for (name, a) in arrays.items()})
+    source = ToyGlobalSource(t.params, {name: (a[0].shape[1:], 'float32') for (name, a) in arrays.items()})
     ctx = make_context(Pipeline([source, t]), geometry_plan(g) if (plan is None) else plan)
     ctx.beam_ids = s.beam_ids
 

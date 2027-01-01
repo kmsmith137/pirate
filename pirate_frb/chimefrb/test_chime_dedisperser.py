@@ -188,7 +188,7 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
         source = ToyGlobalSource(make_params(*G[3:]), weight_arrays(plan))
         chain = Pipeline([source, cd])
         ctx = make_context(chain, plan)
-        assert source.arrays == {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)}
+        assert source.arrays == {f'snrmap_weights_{i}': (shape[1:], 'float32') for (i, shape) in enumerate(cd.wt_shapes)}
         return (source, cd, chain, ctx)
 
     def launch(chain, ctx, x, ctx_ichunk):
@@ -227,7 +227,7 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
     rdd = ReferenceDedisperser(plan, sophistication, Dcores=cd_dcores)
 
     ntrees, trees = cd.ntrees, cd.trees
-    sb_shapes = [tuple(pa.shape[1:]) for pa in cd.pa_sb_out]      # (Dpf, M, nt_ds)
+    sb_shapes = [pa.shape_per_beam for pa in cd.pa_sb_out]        # (Dpf, M, nt_ds)
     ref_pfsq, acc_ref = [], []
     for (itree, tree) in enumerate(trees):
         (Dpf, M, nt_ds) = sb_shapes[itree]
@@ -746,7 +746,7 @@ def test_unweighted_dd_variance(iteration=0, rng=None):
     ctx = make_context(chain, plan)
 
     # The end of the dedispersed array of the chunks before, long enough for the longest kernel.
-    history = [np.zeros(tuple(pa.shape[1:3]) + (2 * int(tree.primary_tree.max_width),)) for (pa, tree) in zip(cd.pa_sb_out, cd.trees)]
+    history = [np.zeros(pa.shape_per_beam[:2] + (2 * int(tree.primary_tree.max_width),)) for (pa, tree) in zip(cd.pa_sb_out, cd.trees)]
     (nelts, nsingle, maxdiff) = (0, 0, 0.0)
 
     for k in range(nchunks):
