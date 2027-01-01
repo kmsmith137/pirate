@@ -7,10 +7,10 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
   unit vector, and compares it with what the theorems say. This checks every sign, weight and noise variance, to
   float64 precision and without a simulation.
 - check_same_as_cautious(): CautiousVarianceEstimator and CautiousDetrender together do the same mask fill.
-- check_kernels(): the CUDA kernels against the reference, step by step, on a random stream (check_stream() in joint_fit_testutils.py).
+- check_kernels(): the CUDA kernels against the reference, step by step, on a random stream (check_stream() in vibe_coded/joint_fit_testutils.py).
 - check_invisibility(): a Monte Carlo on the GPU, which shows that the mask is invisible in the output's variance.
 
-The yaml form and the arguments are tested in test_joint_fit_transform.py.
+The yaml form and the arguments are tested in test_joint_fit_transforms.py.
 """
 
 import numpy as np

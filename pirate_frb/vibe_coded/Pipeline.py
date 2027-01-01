@@ -4,7 +4,7 @@ A transform that runs other transforms is a container (PipelineContainerBase). A
 container in this package is RfiMaskPipeline, which is normally an element of a Pipeline.
 
 The pipeline files that we use are in configs/chimefrb/, and the README.md there says how they fit together. The tests are
-test_pipeline.py and test_pipeline_files.py.
+test_pipeline.py and, for the files, chimefrb/test_pipeline_files.py and chimefrb/test_real_pipelines.py.
 """
 
 from ..pirate_pybind11 import DedispersionPlan
@@ -56,8 +56,8 @@ class Pipeline(PipelineContainerBase):
 
     One ``launch()`` processes exactly one chunk of one batch of beams, in an array of shape (nbeams, nfreq, nt_padded) that also has the samples after the
     chunk (see :class:`PipelineTransform`). Assembling these arrays from a stream of data is the caller's job. For CHIME's data files,
-    :class:`ChimePipelineRunner` does it. All transforms use the same scratch memory (see :class:`PipelineContext`), and each sees the
-    globals that those before it have created.
+    :class:`~pirate_frb.chimefrb.ChimePipelineRunner` does it. All transforms use the same scratch memory (see :class:`PipelineContext`),
+    and each sees the globals that those before it have created.
 
     Attributes (read-only):
 

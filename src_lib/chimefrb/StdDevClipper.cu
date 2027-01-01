@@ -135,7 +135,7 @@ sd_clip_1d_kernel(float *var, long nrows, float sigma)
 // -------------------------------------------------------------------------------------------------
 //
 // Step 4: mask every full-resolution sample of every killed row, i.e. clear its bits in the RFI
-// mask (rfi_mask.hpp). There is one kernel for each axis. In both, the number of warps per block
+// mask (vibe_coded/rfi_mask.hpp). There is one kernel for each axis. In both, the number of warps per block
 // is a runtime parameter (blockDim.y), since the warps are independent.
 
 

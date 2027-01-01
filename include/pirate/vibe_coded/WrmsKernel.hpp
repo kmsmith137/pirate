@@ -47,7 +47,8 @@ __device__ __forceinline__ bool wrms_survives(float d, float thresh)
 // GpuWrmsKernel: the weighted mean and variance of each row of an (R, L) array, refined by
 // iterated sigma clipping. A port of rf_kernels::weighted_mean_rms.
 //
-// This is the statistic both chimefrb clippers are built on. It does NOT apply any
+// This is the statistic that the two ported clippers are built on (GpuIntensityClipper and
+// GpuStdDevClipper, in pirate::chimefrb). GpuNestedBoxClipper uses it, too. It does NOT apply any
 // threshold to the weights -- that is a separate kernel -- and its only outputs are, per
 // row, a mean and a variance.
 //

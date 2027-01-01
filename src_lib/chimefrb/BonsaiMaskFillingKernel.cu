@@ -43,7 +43,7 @@ using namespace vibe_coded;
 // only lane 0 writes the state back, and the result must not depend on how the data are split
 // into launches. This works because every quantity in the update is a function of values that
 // are bitwise equal on all lanes, starting with the output of warp_sum(). (The update is in
-// bonsai_device.hpp, warp_sum() and the random number generator are in device_inlines.hpp.)
+// bonsai_device.hpp, warp_sum() and the random number generator are in vibe_coded/device_inlines.hpp.)
 //
 // The optional outputs Vout, Wout (null pointers if not wanted) get V and W after every vbin. Lane
 // (s % 32) keeps the values of vbin s, and the warp stores 32 vbins at once.

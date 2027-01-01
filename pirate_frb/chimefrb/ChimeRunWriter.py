@@ -26,7 +26,7 @@ class ChimeRunWriter:
     - If the chain has a :class:`BonsaiSnrmapWeights`, its other diagnostics: ``filler.npy``, ``record.npy`` and
       ``weights_tree<i>.npy``; and ``omega_tree<i>.npy``, ``m_tree<i>.npy`` and ``vhat_tree<i>.npy``, which are known one
       chunk later (:meth:`write_estimator`).
-    - ``group_sums.npy``, if a transform of the chain has a method ``group_sums(ctx)``, as :class:`CautiousSnrmapWeights`
+    - ``group_sums.npy``, if a transform of the chain has a method ``group_sums(ctx)``, as :class:`~pirate_frb.vibe_coded.CautiousSnrmapWeights`
       has; and with it ``v_nout.npy``, from the globals ``V`` and ``N_out``.
 
     The ``.npy`` files are memory-mapped, and created full size by the constructor.
@@ -139,7 +139,7 @@ class ChimeRunWriter:
 
         'ctx' is the chain's PipelineContext. The globals must include
         ``coarse_snr_{i}`` and ``argmax_token_{i}`` for every tree of the dedispersion config, as
-        :class:`ChimeDedisperser` creates them. For every tree or for none: ``trigger_mask_{i}``, as
+        :class:`~pirate_frb.vibe_coded.ChimeDedisperser` creates them. For every tree or for none: ``trigger_mask_{i}``, as
         :class:`BonsaiSnrmapWeights` creates it, and ``unweighted_dd_variance_{i}``
         (ChimeDedisperser), which also needs ``snrmap_weights_{i}``. And ``V`` and ``N_out``, if a
         transform has a method ``group_sums()``."""

@@ -1,4 +1,4 @@
-"""Tests of the time geometry that every chimefrb transform shares.
+"""Tests of the time geometry that all transforms share.
 
 The geometry is ``nt_unpadded``, ``nt_postpadding``, and
 ``nt_padded = nt_unpadded + nt_postpadding`` (see PipelineTransform).

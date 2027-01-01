@@ -1,4 +1,4 @@
-"""PythonTransform: the base class of every chimefrb transform written in python.
+"""PythonTransform: the base class of every transform written in python.
 
 This is the file to read before writing one. See the class docstring; ExamplePythonTransform.py is a
 complete example.
@@ -14,7 +14,7 @@ from .cpp_transforms import PipelineTransform
 
 
 class PythonTransform(PipelineTransform):
-    """Base class of a chimefrb transform written in python.
+    """Base class of a transform written in python.
 
     A transform processes one chunk of data after another, in place, on the GPU: an intensity array of
     shape (nbeams, nfreq, nt_padded), and its RFI mask. It is anything a :class:`Pipeline` or

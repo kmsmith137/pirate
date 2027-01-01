@@ -1,4 +1,4 @@
-"""PipelineContainerBase: the base class of every chimefrb transform that runs OTHER transforms.
+"""PipelineContainerBase: the base class of every transform that runs OTHER transforms.
 
 Pipeline and RfiMaskPipeline are the two in this package; a user may write another. See
 the class docstring for what a subclass supplies and what it inherits.

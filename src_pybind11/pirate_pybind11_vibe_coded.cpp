@@ -1,5 +1,5 @@
-// Python bindings for pirate_frb.vibe_coded: pipelines, and the transforms that are not ports of old CHIME code. The C++ classes
-// are defined in include/pirate/vibe_coded/*.hpp; see pirate_pybind11.cpp for the main module.
+// Python bindings for pirate_frb.vibe_coded: pipelines, the transforms that are not ports of old CHIME code, and two ported
+// kernels that they use. The C++ classes are defined in include/pirate/vibe_coded/*.hpp; see pirate_pybind11.cpp for the main module.
 //
 // Most classes get a few more methods in python ("injections", see notes/pybind11.md): launch() with a default stream, the yaml
 // methods of the transforms, conversions of arguments. They are in pirate_frb/vibe_coded/cpp_transforms.py. The function
@@ -222,7 +222,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
     py::class_<GpuWrmsKernel>(m, "GpuWrmsKernel",
         "The weighted mean and variance of each row of an (R, L) array, refined by\n"
         "iterated sigma clipping. A port of rf_kernels::weighted_mean_rms, and the\n"
-        "statistic both chimefrb clippers are built on.\n"
+        "statistic that :class:`~pirate_frb.chimefrb.GpuIntensityClipper` and :class:`~pirate_frb.chimefrb.GpuStdDevClipper` are built on.\n"
         "\n"
         "Does NOT apply any threshold to the weights -- that is a separate kernel. Its\n"
         "only outputs are, per row, a mean and a variance.\n"
@@ -804,7 +804,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "\n"
         "**Simulated noise.** Some subclasses use random numbers. They have a ``seed``, and then ``launch()`` needs\n"
         "``ctx.beam_ids`` and ``ctx.t0``, a multiple of 128. There can be at most 64 beams. The noise is a function of (seed, beam id,\n"
-        "channel, absolute time sample), the same one as in :class:`BonsaiMaskFiller`.\n"
+        "channel, absolute time sample), the same one as in :class:`~pirate_frb.chimefrb.BonsaiMaskFiller`.\n"
         "\n"
         "**Geometry.** ``nfreq/nfreq_coarse`` is 16 or 1, and ``nfreq`` a multiple of 16. ``nfreq_intervals`` is 1 to 7, and at most\n"
         "``nfreq/16``. ``nt_node`` is 32, 64 or a multiple of 128. ``nt_unpadded`` and ``nt_postpadding`` are multiples of ``nt_node``,\n"
@@ -919,7 +919,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
     py::class_<CautiousDetrender, JointFitTransform>(m, "CautiousDetrender",
         "Turns raw intensity into data for the dedisperser: subtracts the baseline, fills the RFI mask with simulated noise, and\n"
         "scales every channel to a noise variance ``N_out`` that changes slowly in time. It reads the global ``V`` (the noise\n"
-        "variance of every channel, for example from :class:`CautiousVarianceEstimator`), and creates the global ``N_out``.\n"
+        "variance of every channel, for example from :class:`~pirate_frb.chimefrb.CautiousVarianceEstimator`), and creates the global ``N_out``.\n"
         "It is usually an element of a pipeline file, and constructed by :class:`Pipeline`.\n"
         ":class:`JointFitTransform` describes the spline fits, the state that they need, and failed fits.\n"
         "\n"
@@ -930,7 +930,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "\n"
         "1. A joint spline fit to the raw data, with weight 1/Nhat at good samples. Here Nhat is V, or\n"
         "   ``mask_fill_variance_floor`` times the median of V over channels, if that is larger. Good samples get the data minus\n"
-        "   the fit, masked samples get noise of variance V. (As in :class:`MaskFillingJointDetrender`, simulated noise makes up\n"
+        "   the fit, masked samples get noise of variance V. (As in :class:`~pirate_frb.chimefrb.MaskFillingJointDetrender`, simulated noise makes up\n"
         "   for the variance that the fit removes.)\n"
         "2. ``N_out`` is computed, and every channel is multiplied by sqrt(``N_out``/Nhat).\n"
         "3. The time fit, then the frequency fit, with weight 1 at every sample, also in dead channels.\n"
@@ -1024,7 +1024,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "the data before the chunk needs weights there. Element [b,f,i] is for the samples\n"
         "``32*i - nt_lookback`` to ``32*i - nt_lookback + 31`` of the intensity. W doesn't contain the RFI mask: a masked\n"
         "sample can have W > 0. Other transforms also create a global ``V`` (the mask fillers,\n"
-        ":class:`CautiousVarianceEstimator`), so a chain can have only one of them.\n"
+        ":class:`~pirate_frb.chimefrb.CautiousVarianceEstimator`), so a chain can have only one of them.\n"
         "\n"
         "**Start of a stream.** Before the first chunk, V = W = 0. The first vbins of the first chunk are\n"
         "already used, although their lines have data on one side only.\n"

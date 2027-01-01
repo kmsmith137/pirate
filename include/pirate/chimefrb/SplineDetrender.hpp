@@ -54,7 +54,7 @@ using namespace vibe_coded;
 //
 // STATELESS: nothing is kept from one chunk to the next.
 //
-// See PipelineTransform in PipelineTransform.hpp for launch(), and notes/chimefrb.md for the porting rules this
+// See PipelineTransform in vibe_coded/PipelineTransform.hpp for launch(), and notes/chimefrb.md for the porting rules this
 // class follows.
 
 struct GpuSplineDetrender : public PipelineTransform
@@ -100,7 +100,7 @@ struct GpuSplineDetrender : public PipelineTransform
     //               fitted baseline is subtracted in place at EVERY channel, masked or not.
     //               A time sample that is masked in every channel is left untouched.
     //
-    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (rfi_mask.hpp). Read only.
+    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). Read only.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 

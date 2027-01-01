@@ -37,7 +37,7 @@ namespace chimefrb {
 //
 // Notes:
 //
-//   - The RFI mask (rfi_mask.hpp) can be coarser in frequency than the intensity. The state and
+//   - The RFI mask (vibe_coded/rfi_mask.hpp) can be coarser in frequency than the intensity. The state and
 //     the random numbers are per channel of the intensity.
 //
 //   - The mean of the intensity is assumed to be zero, which is what the detrenders at the
@@ -94,7 +94,7 @@ struct BonsaiMaskFillingKernel
     //
     //   intensity   shape (nfreq, nt). Read only.
     //
-    //   rfi_mask    shape (nfreq_coarse, nt/32), uint32 (rfi_mask.hpp). Read only.
+    //   rfi_mask    shape (nfreq_coarse, nt/32), uint32 (vibe_coded/rfi_mask.hpp). Read only.
     //
     //   beam_id     CHIME beam id, >= 0 and < 2^32. Selects random numbers only.
     //

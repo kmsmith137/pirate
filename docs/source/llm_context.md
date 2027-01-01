@@ -17,6 +17,7 @@ notes/pybind11
 notes/grpc
 notes/docstrings
 notes/chimefrb
+notes/vibe_coded
 notes/stoppable_class
 notes/thread_backed_class
 notes/cuda_event_ringbuf

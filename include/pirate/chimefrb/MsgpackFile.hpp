@@ -84,7 +84,7 @@ struct MsgpackFile
     // The three raw arrays, all empty if metadata_only is true.
     //
     // Frequency ordering: index 0 is the HIGHEST radio frequency (800 MHz), decreasing to
-    // 400 MHz. This is the opposite of pirate's convention outside pirate::chimefrb (e.g. in
+    // 400 MHz. This is the opposite of pirate's usual convention (e.g. in
     // AssembledFrame), where index 0 is the lowest frequency. To dedisperse CHIME data without
     // flipping the array, see DedispersionPlan::Params::input_freq_descending.
     //

@@ -5,7 +5,7 @@ The C++ version of the random numbers is in include/pirate/vibe_coded/device_inl
 
 import numpy as np
 
-# A "vbin" is 32 samples in time. The variance and the weight are updated once per vbin.
+# A "vbin" is 32 samples in time. Noise variances and weights have one value per channel and vbin.
 VBIN = 32
 
 

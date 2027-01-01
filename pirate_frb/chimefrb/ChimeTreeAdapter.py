@@ -19,7 +19,7 @@ class ChimeTreeAdapter:
 
     The estimator's conventions are bonsai's. The adapter maps each tree of a pirate DedispersionConfig
     onto them, and maps the estimator's results back onto the tree: the peak-finding weights of
-    :class:`ChimeDedisperser`, and the rows of ``coarse_snr`` to zero.
+    :class:`~pirate_frb.vibe_coded.ChimeDedisperser`, and the rows of ``coarse_snr`` to zero.
 
     Constructed from the config, ``ChimeTreeAdapter(config)``. A :class:`BonsaiSnrmapWeights` holds one,
     as ``adapter``.

@@ -339,7 +339,7 @@ def _row_cells(tree):
 
 
 def _average_rows_by_hand(tree, x):
-    """average_rows() (ChimeTransferMatrix.py), by a plain loop over the rows.
+    """average_rows() (chimefrb/ChimeTransferMatrix.py), by a plain loop over the rows.
 
     'x' is a numpy array of shape (nrows, ..., P), whose rows are those of sb_out: row c*M + m is sb_out[0, c, m].
     Returns shape (ndm_wt, ..., N, P)."""

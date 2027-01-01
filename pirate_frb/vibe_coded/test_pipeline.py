@@ -147,7 +147,7 @@ class _ToyContainer(PipelineContainerBase):
     """The smallest possible container: runs its elements in order, at its own geometry.
 
     It exercises PipelineContainerBase's helpers, and it stands in for a container written
-    OUTSIDE pirate_frb.chimefrb."""
+    OUTSIDE pirate_frb."""
 
     def __init__(self, transforms):
         (transforms, params) = self.check_transforms(transforms)
@@ -713,7 +713,7 @@ def _check_devices(cp):
 def _check_container_base(cp):
     """PipelineContainerBase: the base class of a transform that runs other transforms.
 
-    With a container that is not one of the two in pirate_frb.chimefrb."""
+    With a container that is not one of the two in pirate_frb.vibe_coded."""
 
     (B, F, C, U, P) = (1, 64, 32, 64, 32)
     T = U + P

@@ -50,7 +50,7 @@ def _count_mask_differences(new, saved):
 class _FitCounters:
     """What the counters of a chain's spline fits say about each chunk, for the manifest.
 
-    A transform with a joint spline fit (a subclass of :class:`JointFitTransform`) counts the launches in which the fit
+    A transform with a joint spline fit (a subclass of :class:`~pirate_frb.vibe_coded.JointFitTransform`) counts the launches in which the fit
     was flagged, since the solver has not converged, and those in which it has failed, so that the chunk counts as masked.
     Some also count the channels whose variance is below a floor. The counts are cumulative, in pstate arrays of the chain's
     context. This class reads them after every chunk. It waits for the GPU."""
@@ -95,7 +95,7 @@ class _FitCounters:
 
 
 class ChimeOfflineDedisperser:
-    """Runs a :class:`Pipeline` on beams of saved data.
+    """Runs a :class:`~pirate_frb.vibe_coded.Pipeline` on beams of saved data.
 
     A :class:`ChimePipelineRunner` feeds a beam's files to the pipeline,
     and the results go to a run directory, which :class:`ChimeRunReader` reads. Usage::
@@ -112,7 +112,7 @@ class ChimeOfflineDedisperser:
     files, and both choose them with :func:`select_files`.
 
     THE CHAIN of transforms is whatever the pipeline has. It must create the globals ``coarse_snr_{i}`` and ``argmax_token_{i}``
-    for every tree of the dedispersion config, as :class:`ChimeDedisperser` does. If the ChimeDedisperser has
+    for every tree of the dedispersion config, as :class:`~pirate_frb.vibe_coded.ChimeDedisperser` does. If the ChimeDedisperser has
     ``unweighted_dd_variance: true``, then the run directory also gets data that show whether the weights are right
     (``nmsq_tree<i>.npy``, see :class:`ChimeRunReader`). :meth:`run` makes a new copy of the pipeline for each beam's data, since the transforms keep state from chunk to chunk.
 
@@ -128,9 +128,9 @@ class ChimeOfflineDedisperser:
     THE PRELUDE. Some transforms need time to settle, since they start from a zero state. For example, a mask filler's
     weight W_f takes up to the reweighting timescale (400 s), during which the variance of the
     dedisperser's input grows, and the running estimator's stability test fails. (The running averages of
-    :class:`CautiousVarianceEstimator` and :class:`CautiousDetrender` settle within a minute.) So before the
+    :class:`CautiousVarianceEstimator` and :class:`~pirate_frb.vibe_coded.CautiousDetrender` settle within a minute.) So before the
     data, :meth:`run` feeds the chain a prelude, sized by the chain's
-    ``prelude_timescale`` (the largest of its transforms', see :class:`PipelineTransform`):
+    ``prelude_timescale`` (the largest of its transforms', see :class:`~pirate_frb.vibe_coded.PipelineTransform`):
     the first files of the data, played backwards (the files in reverse order, each reversed
     by ``MsgpackFile.time_reversed()``), with timestamps that end exactly where the data
     begin. The chain sees one continuous stream, the mirror image of the data's
@@ -173,7 +173,7 @@ class ChimeOfflineDedisperser:
     THE TRIGGER MASK of a :class:`BonsaiSnrmapWeights` is not applied. The run directory keeps ``coarse_snr`` unmasked,
     and saves the trigger mask beside it (:meth:`ChimeRunReader.trigger_mask`).
 
-    A run takes 7 to 11 GB of GPU memory, mostly for the :class:`ChimeDedisperser`, which is
+    A run takes 7 to 11 GB of GPU memory, mostly for the :class:`~pirate_frb.vibe_coded.ChimeDedisperser`, which is
     freed afterwards. Everything runs on one
     non-blocking stream of the run's own. A 13-minute beam takes about 20 s, and its run
     directory 1.3 GB (3 GB with early triggers), almost all of it triggers, and 100 MB the RFI masks (see
@@ -197,7 +197,8 @@ class ChimeOfflineDedisperser:
         Parameters
         ----------
         pipeline : Pipeline
-            See the class docstring for the requirements. The object itself is not run, only copies of it (:meth:`Pipeline.clone`).
+            See the class docstring for the requirements. The object itself is not run, only copies of it
+            (:meth:`Pipeline.clone <pirate_frb.vibe_coded.Pipeline.clone>`).
         dedispersion_config : DedispersionConfig
             For one beam. Its channels and its sample length must be those of the data.
         filenames : dict or None, optional
@@ -211,7 +212,7 @@ class ChimeOfflineDedisperser:
         save_rfimask : bool, optional
             Whether to save the RFI mask of every data file (``rfimask.npy``, read by
             :meth:`ChimeRunReader.rfimask`): about 100 MB for a 13-minute beam. A chain without
-            :class:`RfiMaskExtractor` has none to save.
+            :class:`~pirate_frb.vibe_coded.RfiMaskExtractor` has none to save.
         nthreads : int, optional
             File-reading threads.
         cuda_device_id : int or None, optional

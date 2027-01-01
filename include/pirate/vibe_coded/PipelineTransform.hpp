@@ -23,8 +23,8 @@ namespace vibe_coded {
 #endif
 
 
-// PipelineTransform: the base class of every chimefrb transform -- anything that a
-// Pipeline or RfiMaskPipeline (pirate_frb.chimefrb) can run. A transform processes one
+// PipelineTransform: the base class of every transform -- anything that a
+// Pipeline or RfiMaskPipeline (pirate_frb.vibe_coded) can run. A transform processes one
 // chunk of data after another: an intensity array of shape (nbeams, nfreq, nt_padded) and
 // its RFI mask, in place, on the GPU.
 //
@@ -61,8 +61,8 @@ namespace vibe_coded {
 //   3. launch_checked() doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
 //
 // A transform that can't follow them calls require_single_batch() in its initialize_checked(). For example, the algorithm of
-// BonsaiSnrmapWeights (in python) runs on the CPU, and its state is there. ChimeDedisperser (in python) has state outside of the context,
-// too, but this is in a GpuDedisperser, which keeps the batches apart itself.
+// BonsaiSnrmapWeights (python, in pirate_frb.chimefrb) runs on the CPU, and its state is there. ChimeDedisperser (python, in
+// pirate_frb.vibe_coded) has state outside of the context, too, but this is in a GpuDedisperser, which keeps the batches apart itself.
 //
 // A TRANSFORM IS INITIALIZED IN TWO STAGES. The reason is that a real-time server reads its yaml files when it starts, but learns
 // the shape of the data much later.
@@ -106,9 +106,9 @@ namespace vibe_coded {
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, and launch(), which checks its arguments and then calls the virtual
 // launch_checked(), and likewise initialize() and initialize_checked(). A C++ subclass overrides the two virtual methods in
-// C++; a python subclass overrides them in python, through a pybind11 trampoline in src_pybind11/pirate_pybind11_vibe_coded.cpp (the two pipeline classes,
-// ExamplePythonTransform, and whatever a user writes). Which of the two arrays a transform
-// modifies is the transform's business, stated in its docstring.
+// C++; a python subclass overrides them in python, through a pybind11 trampoline in
+// src_pybind11/pirate_pybind11_vibe_coded.cpp (the two pipeline classes, ExamplePythonTransform, and whatever a user writes). Which of
+// the two arrays a transform modifies is the transform's business, stated in its docstring.
 //
 // The python side of the interface is in two python files: what every transform shares
 // (launch() with a cupy stream, the yaml key check, __repr__)
@@ -116,7 +116,7 @@ namespace vibe_coded {
 // transform WRITTEN in python needs (its constructor, the methods it defines, the hook the
 // trampoline calls) is the plain python subclass PythonTransform in
 // pirate_frb/vibe_coded/PythonTransform.py, which is the class python authors derive
-// from. See notes/chimefrb.md for the porting rules the chimefrb classes follow.
+// from. notes/vibe_coded.md describes the whole interface.
 
 struct PipelineTransform
 {

@@ -88,7 +88,7 @@ struct GpuStdDevClipper : public GpuClipperBase
     //   intensity   shape (nbeams, nfreq, nt_padded), float32. Read only, never modified. Can
     //               be anything, including NaN, where masked.
     //
-    //   rfi_mask    shape (nbeams, nfreq, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //   rfi_mask    shape (nbeams, nfreq, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). MODIFIED IN
     //               PLACE: bits are cleared in whole rows where the clip fires, and no bit is
     //               ever set.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,

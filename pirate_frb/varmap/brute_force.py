@@ -403,7 +403,7 @@ class _GpuPipeline:
     """The GPU dedispersion + PfSquare pipeline.
 
     Shared by the brute-force sweep (_GpuSweep), the Monte-Carlo check (varmap/mc.py), and
-    the chimefrb transfer-matrix test. The pipeline is
+    the test of CHIME's transfer matrix (chimefrb/test_chime_transfer_matrix.py). The pipeline is
 
         stream_in -> GpuTreeGriddingKernel -> stage1_buf
                   -> [GpuLaggedDownsamplingKernel -> stage1_buf.bufs[1:]]

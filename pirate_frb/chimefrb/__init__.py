@@ -54,7 +54,7 @@ from .ReferenceSplineDetrender import ReferenceSplineDetrender
 from .ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 
-# Two transforms that are not ports, but run bonsai's variance estimator after a joint spline fit.
+# And the references for the two transforms that are not ports, but run bonsai's variance estimator after a joint spline fit.
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
 

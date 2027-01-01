@@ -39,10 +39,9 @@ namespace vibe_coded {
 //
 // Where a cell HAS weight, (Df,Dt) = (1,1) is exact: the intensity is copied through bit for
 // bit, as rf_kernels' memcpy does, rather than computed as (w*i)/w, which rounds to within an
-// ulp of i but not always to i. The clippers depend on this: their ClipperAxis::FREQ path
-// transposes with (1,1,true), and its statistic must see exactly the values that a
-// ClipperAxis::TIME statistic
-// sees on pre-transposed input.
+// ulp of i but not always to i. The clippers in pirate::chimefrb depend on this: their
+// ClipperAxis::FREQ path transposes with (1,1,true), and its statistic must see exactly the values
+// that a ClipperAxis::TIME statistic sees on pre-transposed input.
 //
 // There are two ways to pass the weights: launch() takes a float32 array, and launch_masked()
 // takes a bit-packed RFI mask (rfi_mask.hpp), where a good sample has weight 1 and a masked

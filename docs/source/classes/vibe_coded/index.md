@@ -113,7 +113,7 @@ pirate_frb cfrb run_acq my_pipeline.yml ACQDIR --module my_transforms.py --outdi
 a transform that computes the peak finder's weights in a new way takes the place of `BonsaiSnrmapWeights`, and creates the globals
 `snrmap_weights_{i}`, which `ChimeDedisperser` reads. The run directory then has no diagnostics of `BonsaiSnrmapWeights`, but
 its files `nmsq_tree<i>.npy` still say whether the weights are right (see `ChimeRunReader`). The table of globals in
-[notes/chimefrb](../../notes/chimefrb.md) says who creates and who reads what.
+[notes/vibe_coded](../../notes/vibe_coded.md) says who creates and who reads what.
 
 A transform declares its arrays with `create_array()`, whose two flags say what kind of array it is. (The `PipelineContext`
 docstring has more.) Shapes are per beam.

@@ -1,6 +1,6 @@
 """Tests of whole pipelines with the real transforms, and of what the transforms of this subpackage have in common.
 
-The pipeline classes are in pirate_frb.vibe_coded, and tested there with toy transforms (test_pipeline.py). Here are the tests that need
+The pipeline classes are in pirate_frb.vibe_coded, and tested there with toy transforms (vibe_coded/test_pipeline.py). Here are the tests that need
 the transforms of pirate_frb.chimefrb:
 
   - every committed yaml file in configs/chimefrb/ (every pipeline can be built, without a GPU, and typical mistakes are refused);

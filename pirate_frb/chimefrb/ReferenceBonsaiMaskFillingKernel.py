@@ -6,7 +6,7 @@ scalar_mask_fill_in_place() in the same file. The two disagree in a channel that
 been unmasked, where the scalar function divides 0 by 0 and leaves V = NaN. The spot check
 misc/chimefrb/spot_checks/rfi_mask_fill/ compares this file with the AVX2 kernel.
 
-The random numbers are not the old code's: see fill_uniform() in reference_inlines.py.
+The random numbers are not the old code's: see fill_uniform() in vibe_coded/reference_inlines.py.
 """
 
 import numpy as np

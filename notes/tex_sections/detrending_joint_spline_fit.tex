@@ -546,7 +546,7 @@ The first line consists of: lookback 0.23, setup 0.24, factor 0.07, pass 1 0.63,
 the pseudo-inverse of the whole matrix, so it only works for small windows. For larger ones, there is {\tt joint\_detrend\_cg()}, which is CG in float64. Both have a cutoff of $10^{-12}$ for
 singular matrices, and drop much less than the kernels. So they can differ from them at single samples (\S\ref{sec:jd_dropped}).
 
-{\bf Unit tests} ({\tt pirate\_frb test --cfrb}) compare the kernels with these references, in random windows. If no spline is near a cutoff, then the error must be
+{\bf Unit tests} ({\tt pirate\_frb test --vibe}) compare the kernels with these references, in random windows. If no spline is near a cutoff, then the error must be
 below twice the bound of the first corollary in \S\ref{sec:jd_solver}, plus a term for float32. The largest error was 0.37 times this limit. With difficult masks (dead channels, long gaps, staircases, few good
 samples), a fit that has not failed must not amplify the data. And if it has converged, then at most 5\% of a baseline may be left. The largest value was 0.8\%.
 

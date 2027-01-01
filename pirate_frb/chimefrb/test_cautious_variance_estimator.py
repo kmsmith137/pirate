@@ -2,14 +2,15 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
-check_kernels() compares the CUDA kernels with the numpy reference on a random stream (check_stream() in joint_fit_testutils.py). It checks
+check_kernels() compares the CUDA kernels with the numpy reference on a random stream (check_stream() in
+vibe_coded/joint_fit_testutils.py). It checks
 
   - THE SUMS OF SQUARES, against those of the exact fit, on well-constrained windows. The kernels' residual differs from the exact one by a
     vector e, whose length is at most ExactFit.tolerance(). The square root of a sum of squares is the length of a vector, too. So if
     q is the square root of the sum of one (channel, vbin of 32 samples), and q' that of the reference, then the sum of (q - q')^2 is at most |e|^2.
   - THE RUNNING VARIANCE V, against the reference's recursion on the KERNELS' sums since the first chunk, within float32 rounding.
 
-The yaml form and the arguments are tested in test_joint_fit_transform.py.
+The yaml form and the arguments are tested in test_joint_fit_transforms.py.
 """
 
 import numpy as np

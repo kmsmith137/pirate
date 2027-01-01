@@ -15,17 +15,19 @@ _AXES = {'AXIS_FREQ': 'freq', 'AXIS_TIME': 'time', 'AXIS_NONE': 'none'}
 
 
 def pipeline_yaml_from_legacy_json(j, nfreq, nfreq_coarse, nt_unpadded=None, nt_postpadding=0):
-    """Converts a legacy rf_pipelines json chain to the yaml dict of a :class:`Pipeline`.
+    """Converts a legacy rf_pipelines json chain to the yaml dict of a :class:`~pirate_frb.vibe_coded.Pipeline`.
 
-    The dict is what :meth:`Pipeline.to_yaml_dict` returns, and :meth:`Pipeline.from_yaml_dict` accepts. This function only translates. It
-    doesn't check that the parameters make sense, or that the pipeline can run: a :class:`Pipeline` does, when it is constructed and
-    initialized. For example, a clipper outside of a ``wi_sub_pipeline`` is only refused when the pipeline is initialized.
+    The dict is what :meth:`Pipeline.to_yaml_dict <pirate_frb.vibe_coded.Pipeline.to_yaml_dict>` returns, and
+    :meth:`Pipeline.from_yaml_dict <pirate_frb.vibe_coded.Pipeline.from_yaml_dict>` accepts. This function only translates. It
+    doesn't check that the parameters make sense, or that the pipeline can run: a :class:`~pirate_frb.vibe_coded.Pipeline` does, when it is
+    constructed and initialized. For example, a clipper outside of a ``wi_sub_pipeline`` is only refused when the pipeline is initialized.
 
     - A ``pipeline`` inside another one makes no difference. Its elements become part of the list.
-    - A ``wi_sub_pipeline`` becomes an :class:`RfiMaskPipeline`. It must downsample from ``nfreq`` to ``nfreq_coarse`` channels, and not in
-      time, and have ``w_cutoff = 0``, since an :class:`RfiMaskPipeline` can't do anything else.
-    - The LAST ``mask_counter`` becomes an :class:`RfiMaskExtractor`, since the old real-time search saved the RFI mask there. The others are
-      skipped. They were only used for monitoring.
+    - A ``wi_sub_pipeline`` becomes an :class:`~pirate_frb.vibe_coded.RfiMaskPipeline`. It must downsample from ``nfreq`` to
+      ``nfreq_coarse`` channels, and not in
+      time, and have ``w_cutoff = 0``, since an :class:`~pirate_frb.vibe_coded.RfiMaskPipeline` can't do anything else.
+    - The LAST ``mask_counter`` becomes an :class:`~pirate_frb.vibe_coded.RfiMaskExtractor`, since the old real-time search saved the RFI
+      mask there. The others are skipped. They were only used for monitoring.
     - Elements that don't change the data, such as ``chime_slow_pulsar_writer``, are skipped. Other unknown ones are refused.
 
     A message on stderr says what is skipped.

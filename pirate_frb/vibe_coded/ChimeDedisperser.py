@@ -1,4 +1,4 @@
-"""ChimeDedisperser: a chimefrb transform that dedisperses CHIME data, by means of pirate's GpuDedisperser.
+"""ChimeDedisperser: a transform that dedisperses CHIME data, by means of pirate's GpuDedisperser.
 
 Also strided_pf_weights() and expand_pf_weights(), which put peak-finding weights into the GPU layout of the
 dedispersion kernels, and normalized_mean_square(), which checks the weights. The test is test_chime_dedisperser.py.
@@ -129,7 +129,7 @@ class ChimeDedisperser(PythonTransform):
     It is the last transform of a chain, and a thin wrapper around :class:`~pirate_frb.GpuDedisperser`, which does all
     the computation. It reads the chunk, but not its postpadding, and changes neither the intensity nor the RFI mask. It doesn't look at the
     mask: an earlier transform must have replaced the masked samples, by noise (a mask filler such as
-    :class:`MaskFillingJointDetrender`) or by 0 (:class:`JointDetrender`). The intensity has
+    :class:`~pirate_frb.chimefrb.MaskFillingJointDetrender`) or by 0 (:class:`JointDetrender`). The intensity has
     frequency channel 0 at the HIGHEST frequency, as CHIME's data do.
 
     **Globals** (see :class:`PipelineContext`), where ``i`` is the tree. The shapes are attributes of
@@ -147,8 +147,8 @@ class ChimeDedisperser(PythonTransform):
 
     **unweighted_dd_variance_{i}.** The peak finder convolves the dedispersed data with each profile, multiplies the
     result x by a weight, and takes the maximum. Each element of this global is the mean of x^2 over everything that
-    is multiplied by the same weight. :class:`BonsaiSnrmapWeights` reads it in the next chunk, and computes the next weights from
-    it. :class:`ChimeRunWriter` uses it to check the weights: for noise, weight^2 times variance should be 1.
+    is multiplied by the same weight. :class:`~pirate_frb.chimefrb.BonsaiSnrmapWeights` reads it in the next chunk, and computes the next
+    weights from it. :class:`~pirate_frb.chimefrb.ChimeRunWriter` uses it to check the weights: for noise, weight^2 times variance should be 1.
 
     - The mean is over ALL time samples, but the peak finder evaluates a wide profile only at every 2nd, 4th or 8th
       sample. For noise, the expected value is the same.
@@ -156,7 +156,7 @@ class ChimeDedisperser(PythonTransform):
       ``wt_time_downsampling`` in the dedispersion config must be at least 32. Otherwise the initialization raises an
       exception.
     - At CHIME's size, it makes the dedisperser 2 to 3 times slower, and costs 1 to 3 GB of GPU memory. (A table with the numbers for our
-      dedispersion files is in notes/chimefrb.md.)
+      dedispersion files is in notes/vibe_coded.md.)
     - It is persistent, so there is one copy for each batch of beams. With many beams, this is a lot of memory (up to 36 MB per beam at CHIME's
       size). Then it's best to leave it out, if no transform reads it.
 

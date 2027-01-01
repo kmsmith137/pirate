@@ -56,7 +56,7 @@ def stage2_bracket(v, sigma):
     sigma*s that is eps*(1 + (vbar + s)/(sigma*s)) -- and the second term is NOT small,
     because in noise the variances are all similar: s/vbar ~ sqrt(2/L), about 0.02 at
     L = 4096, so vbar/(sigma*s) is around 15 and a flat 1e-4 would be marginal. The budget
-    uses test_wrms_kernel.py's MARGIN and EPS32, so the port has one error model.
+    uses vibe_coded/test_wrms_kernel.py's MARGIN and EPS32, so the port has one error model.
 
     Beams with fewer than two valid rows have no threshold (their outcome is an exact count),
     and ill-conditioned beams are skipped; callers must exclude those (ill_conditioned()).
@@ -76,7 +76,7 @@ def end_to_end_bracket(v, mean, L, two_pass, sigma):
 
     'v' and 'mean' are the float64 reference's stage-1 outputs, (B, nrows).
 
-    test_wrms_kernel.py budgets the rms error as eps_r = MARGIN*EPS32*rms, plus
+    vibe_coded/test_wrms_kernel.py budgets the rms error as eps_r = MARGIN*EPS32*rms, plus
     MARGIN*EPS32*sqrt(L)*|mean| on the single-pass path, where var = <I^2> - mean^2 cancels.
     As a variance that is e_i = 2*rms_i*eps_r_i. In stage 2, |v_i - vbar| then moves by up to
     e_i + mean(e) and s by up to about max(e), so relative to sigma*s the bracket grows by
@@ -142,10 +142,10 @@ def keep_bracket(v, sigma, d):
 # near its cutoff changes the POPULATION stage 2 sees -- one near-zero variance counted as
 # valid drags vbar down and inflates s, which spares rows that would otherwise be clipped --
 # so admitting fewer rows in stage 1 can clip fewer in stage 2. Instead, the stage-1
-# decision is bracketed on its own (exactly as test_wrms_kernel.py does), the GPU's decision is then
+# decision is bracketed on its own (exactly as vibe_coded/test_wrms_kernel.py does), the GPU's decision is then
 # imposed on the reference, and only stage 2 is bracketed on sigma, where it is monotone.
 #
-# Nothing here compares two GPU runs on a sharp decision; see test_wrms_kernel.py's docstring.
+# Nothing here compares two GPU runs on a sharp decision; see vibe_coded/test_wrms_kernel.py's docstring.
 # Bitwise GPU-vs-GPU checks are used only where nothing sharp differs between the runs.
 
 from .ReferenceStdDevClipper import clip_1d as _clip_1d, std_dev_apply

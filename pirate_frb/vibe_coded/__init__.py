@@ -14,6 +14,9 @@ A pipeline is a chain of transforms, launched on one chunk of data after another
 A yaml file describes a pipeline (``Pipeline``), and a second one, a ``DedispersionConfig``, says which search it is for. Our pipelines are in
 ``configs/chimefrb/``. They also use transforms from ``pirate_frb.chimefrb``.
 
+A few classes are ports of old CHIME code: ``RfiMaskPipeline``, ``RfiMaskExtractor``, ``GpuWiDownsamplingKernel`` and ``GpuWrmsKernel``.
+They are here since pipelines or new transforms need them.
+
 Every transform is a subclass of ``PipelineTransform`` (the interface is stated in
 ``utils.py``); one written in python subclasses ``PythonTransform``, and the
 worked example ``ExamplePythonTransform`` shows how. One that RUNS other transforms

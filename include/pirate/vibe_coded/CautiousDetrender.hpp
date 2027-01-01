@@ -16,7 +16,7 @@ namespace vibe_coded {
 
 // CautiousDetrender: turns raw intensity into data for the dedisperser. It subtracts the baseline, fills the RFI mask with
 // simulated noise, and scales every channel to a noise variance N_out that changes slowly in time. It reads the global 'V',
-// the noise variance of every channel (for example from CautiousVarianceEstimator), and creates the global 'N_out'.
+// the noise variance of every channel (for example from chimefrb::CautiousVarianceEstimator), and creates the global 'N_out'.
 //
 // The python docstring (in src_pybind11/pirate_pybind11_vibe_coded.cpp) describes the class. JointFitTransform has what is not
 // specific to it. The numpy reference pirate_frb.vibe_coded.ReferenceCautiousDetrender defines the operation. Theory:

@@ -1,4 +1,4 @@
-"""RfiMaskPipeline: run a list of chimefrb transforms at the resolution of the RFI mask.
+"""RfiMaskPipeline: run a list of transforms at the resolution of the RFI mask.
 
 They run on a copy of the intensity downsampled to the frequency resolution of the mask, and on
 the caller's mask.

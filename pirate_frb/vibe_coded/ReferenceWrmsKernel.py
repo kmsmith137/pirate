@@ -10,7 +10,7 @@ import numpy as np
 
 
 # The variance-validity cutoffs, as FLOAT32 constants even though this reference runs in
-# float64. They are part of the algorithm as chimefrb defines it -- simd_helpers hardcodes
+# float64. They are part of the algorithm as the old CHIME search defines it -- simd_helpers hardcodes
 # machine_epsilon<float>() = 1.19e-07 -- not a property of the arithmetic evaluating it.
 EPS_MACH_F32 = 1.19e-07
 EPS_2 = 1.0e2 * EPS_MACH_F32

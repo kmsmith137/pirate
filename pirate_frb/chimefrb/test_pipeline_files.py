@@ -246,7 +246,7 @@ def _check_errors(tmp):
         expect_raise(ValueError, read, good + ext % f', unweighted_dd_variance: {value}', match='unweighted_dd_variance must be true or false')
     expect_raise(ValueError, read, good + ext % '', match="missing key(s) ['unweighted_dd_variance']")
 
-    # The numbers of beams and batches are those of the dedispersion config. The rules for the config are tested in test_pipeline.py.
+    # The numbers of beams and batches are those of the dedispersion config. The rules for the config are tested in vibe_coded/test_pipeline.py.
     for (n, ngpu, active) in ((2, 2, 1), (2, 4, 1), (1, 3, 2)):
         config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML['dedisperser_nosb.yml'])          # 4096 samples per chunk
         (config.beams_per_batch, config.beams_per_gpu, config.num_active_batches) = (n, ngpu, active)

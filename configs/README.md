@@ -17,7 +17,7 @@ documentation snapshots (do not edit them by hand; regenerate by running
   to the grouper at gRPC-handshake time. Use `-c` to also show the config and
   `-t` for plan-construction timing; the default output is reproducible.
 
-- **`chimefrb/`** -- the pipelines that search saved CHIME data (`pirate_frb.chimefrb`). Each is described by a
+- **`chimefrb/`** -- the pipelines that search saved CHIME data (`pirate_frb.chimefrb` and `pirate_frb.vibe_coded`). Each is described by a
   pipeline file, which includes an rfi file, and by a dedispersion config. Used by `pirate_frb cfrb run_acq`, `time_pipeline` and
   `reproduce_rfimask`. [`chimefrb/README.md`](chimefrb/README.md) says what each file is, how it was made, and what must be
   changed together.

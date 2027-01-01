@@ -80,8 +80,8 @@ class ChimeRunReader:
 
     - ``manifest.json`` -- ``format_version`` (the version of this layout,
       ``ChimeRunWriter.FORMAT_VERSION``), what was run (the files; under ``inputs``, ``pipeline_yaml`` and ``dd_config_yaml``: the
-      :class:`Pipeline`, whose text is a pipeline file without includes, and the dedispersion config; the seed, prescale, the running estimator's parameters (``estimator``), and the
-      prelude), the
+      :class:`~pirate_frb.vibe_coded.Pipeline`, whose text is a pipeline file without includes, and the dedispersion config; the seed,
+      prescale, the running estimator's parameters (``estimator``), and the prelude), the
       time reference, the per-tree geometry, and per chunk of the prelude and the data, the
       number of mask samples where the RFI chain's mask differs from the one saved in the files
       (in the prelude, both reversed), or None where a file has no saved mask or one at another
@@ -101,20 +101,21 @@ class ChimeRunReader:
       number of coarse channels (1024) and nt_file the samples per data file (1024): the RFI
       chain's mask of each data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`).
       Not in runs with ``save_rfimask=False`` (``run_acq --no-rfimask``), or if the pipeline has no
-      :class:`RfiMaskExtractor`.
+      :class:`~pirate_frb.vibe_coded.RfiMaskExtractor`.
     - ``mask_tree<i>.npy`` -- ``(nchunks, ndm_out)`` bool: the trigger mask, True where a row of
       the chunk's ``coarse_snr`` is to be ignored. With a :class:`BonsaiSnrmapWeights`, because the predicted variance
       was not stable for long enough, up to and including this chunk. (It doesn't depend on the measured variance.) Not
       in runs of a pipeline that doesn't create the globals ``trigger_mask_{i}``.
 
-    The rest depends on the pipeline. First, whether the weights are right, if its :class:`ChimeDedisperser` has
+    The rest depends on the pipeline. First, whether the weights are right, if its :class:`~pirate_frb.vibe_coded.ChimeDedisperser` has
     ``unweighted_dd_variance: true`` (``has_nmsq``):
 
     - ``nmsq_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the variance of the SNR in each
       chunk, per weight element, with the weights in force. 1 is a perfect normalization. 0 means that the weight is
-      0 in the whole chunk, or that the output is (at the start of a run). See :func:`~pirate_frb.chimefrb.ChimeRunWriter.normalized_mean_square`.
+      0 in the whole chunk, or that the output is (at the start of a run). See
+      :func:`~pirate_frb.vibe_coded.ChimeDedisperser.normalized_mean_square`.
 
-    With a :class:`CautiousSnrmapWeights` (``has_group_sums``), whose weights change within a chunk, and are not saved:
+    With a :class:`~pirate_frb.vibe_coded.CautiousSnrmapWeights` (``has_group_sums``), whose weights change within a chunk, and are not saved:
 
     - ``v_nout.npy`` -- ``(nchunks, 2, nfreq)`` float32: the noise variance V of every channel, and the variance N_out to which
       the channel was scaled (the globals ``V`` and ``N_out``, at the last vbin (32 samples) of the chunk), highest
@@ -123,7 +124,7 @@ class ChimeRunReader:
       sums over each of 256 groups of channels, for every step of 512 samples:
       :meth:`DetrendedVarianceMap.noise_state() <pirate_frb.vibe_coded.DetrendedVarianceMap.noise_state>`.
 
-    With an :class:`AspirationalSnrmapWeights`, there are no other files. Its weights are not saved.
+    With an :class:`~pirate_frb.vibe_coded.AspirationalSnrmapWeights`, there are no other files. Its weights are not saved.
 
     With a :class:`BonsaiSnrmapWeights` (``has_bonsai_diagnostics``). Then ``mask_tree<i>.npy`` and ``nmsq_tree<i>.npy`` are
     always there too:

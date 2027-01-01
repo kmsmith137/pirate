@@ -1,4 +1,7 @@
-"""Test of DetrenderLossTable, part of 'pirate_frb test --vibe' (see tests.py)."""
+"""Test of DetrenderLossTable.
+
+Dispatched from ``python -m pirate_frb test --vibe``.
+"""
 
 import numpy as np
 

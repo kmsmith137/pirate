@@ -17,7 +17,7 @@ namespace chimefrb {
 
 
 // The python docstring of CautiousVarianceEstimator describes the algorithm. The fit and the sums of squares are done by a FitWindow
-// (JointSplineFit.hpp). The only kernel here is the running mean.
+// (vibe_coded/JointSplineFit.hpp). The only kernel here is the running mean.
 
 
 // Warp = one channel of one beam. The running variance over the chunk, one vbin (32 samples in time) after

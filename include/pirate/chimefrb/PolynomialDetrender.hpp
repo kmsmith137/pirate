@@ -54,7 +54,7 @@ using namespace vibe_coded;
 //
 // IMPLEMENTATION: two kernels, the gate and then the fit; see the .cu file.
 //
-// See PipelineTransform in PipelineTransform.hpp for launch(), and notes/chimefrb.md for the porting rules this
+// See PipelineTransform in vibe_coded/PipelineTransform.hpp for launch(), and notes/chimefrb.md for the porting rules this
 // class follows.
 
 struct GpuPolynomialDetrender : public PipelineTransform
@@ -98,7 +98,7 @@ struct GpuPolynomialDetrender : public PipelineTransform
     //               at every sample of a row that passes the gate; a row that fails is left
     //               untouched.
     //
-    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). MODIFIED IN
     //               PLACE: if the gate fails for a (beam, mask channel, window), its nt_window bits
     //               are cleared. No other bit changes.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,

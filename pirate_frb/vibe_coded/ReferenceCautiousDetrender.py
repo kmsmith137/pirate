@@ -1,6 +1,6 @@
 """Numpy reference for CautiousDetrender, in float64, written for clarity rather than speed.
 
-Also :func:`noise_model`, which :class:`ReferenceMaskFillingJointDetrender` uses, too.
+Also :func:`noise_model`, which chimefrb/ReferenceMaskFillingJointDetrender.py uses, too.
 """
 
 import numpy as np

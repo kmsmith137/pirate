@@ -12,9 +12,9 @@ twice, with sigma perturbed either way.
 The reason is that the production clipper runs nine rounds of refinement. After nine
 rounds, a single sample that lands on the other side of a threshold in float32 than in
 float64 has moved everything downstream: comparing two full refinement chains is a coin
-flip, not a test (test_wrms_kernel.py's docstring has the measured numbers). Feeding both sides
+flip, not a test (vibe_coded/test_wrms_kernel.py's docstring has the measured numbers). Feeding both sides
 the same (mean, var) removes the amplification entirely, and the statistic is not left
-untested -- test_wrms_kernel.py tests it, with its own induction.
+untested -- vibe_coded/test_wrms_kernel.py tests it, with its own induction.
 
 Rebuilding the clipper's internal pipeline from public pieces is also a real test in its
 own right: it asserts that the class wires GpuWiDownsamplingKernel ->

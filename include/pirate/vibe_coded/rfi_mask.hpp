@@ -32,7 +32,7 @@ namespace vibe_coded {
 //     multiply it by a zero weight. It must select, or skip the sample.
 //
 // On a little-endian machine, the bytes of one mask channel are the bytes of one row of
-// MsgpackFile::rfi_mask, the mask in CHIME's data files (uint8, nt/8 bytes per row, for a
+// chimefrb::MsgpackFile::rfi_mask, the mask in CHIME's data files (uint8, nt/8 bytes per row, for a
 // file of nt samples).
 
 

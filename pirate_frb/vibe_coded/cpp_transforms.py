@@ -55,7 +55,7 @@ class PipelineTransformParamsInjections:
 
 @ksgpu.inject_methods(PipelineTransform)
 class PipelineTransformInjections:
-    """Base class of every chimefrb transform, which is anything that a pipeline can run.
+    """Base class of every transform, which is anything that a pipeline can run.
 
     The pipelines are :class:`Pipeline` and :class:`RfiMaskPipeline`.
 
@@ -119,8 +119,8 @@ class PipelineTransformInjections:
     3. ``launch_checked()`` doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
 
     A transform that can't follow them calls :meth:`require_single_batch` in its ``initialize_checked()``. For example, the algorithm of
-    :class:`BonsaiSnrmapWeights` runs on the CPU, and its state is there. :class:`ChimeDedisperser` has state outside of the context, too,
-    but this is in a :class:`~pirate_frb.GpuDedisperser`, which keeps the batches apart itself.
+    :class:`~pirate_frb.chimefrb.BonsaiSnrmapWeights` runs on the CPU, and its state is there. :class:`ChimeDedisperser` has state outside
+    of the context, too, but this is in a :class:`~pirate_frb.GpuDedisperser`, which keeps the batches apart itself.
 
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
     data (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask` has the format). It has ``nfreq_coarse``
@@ -163,8 +163,8 @@ class PipelineTransformInjections:
       default; a container has the logical "or" of its elements.
     - ``prelude_timescale`` (float, seconds) -- how long the transform needs to settle if it starts with all persistent arrays zero,
       e.g. the time constant of its slowest running average. 0 (the default) if it settles within a chunk. A
-      container has the maximum of its elements'. :class:`ChimeOfflineDedisperser` runs the chain for twice this time before it uses
-      the output (the "prelude"). A real-time driver ignores it.
+      container has the maximum of its elements'. :class:`~pirate_frb.chimefrb.ChimeOfflineDedisperser` runs the chain for twice this time
+      before it uses the output (the "prelude"). A real-time driver ignores it.
 
     """
 

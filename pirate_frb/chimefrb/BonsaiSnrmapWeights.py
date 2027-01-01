@@ -1,4 +1,4 @@
-"""BonsaiSnrmapWeights: bonsai's running variance estimator as a chimefrb transform.
+"""BonsaiSnrmapWeights: bonsai's running variance estimator as a transform.
 
 It computes the peak-finding weights of each chunk, and the trigger mask, before the chunk is
 dedispersed.
@@ -22,21 +22,21 @@ class BonsaiSnrmapWeights(PythonTransform):
 
     (See notes/chimefrb.tex, sections 8 and 9.) In a chain, it comes after a mask filler, and before the
     dedisperser. It is usually an element of a pipeline file, and constructed by
-    :class:`Pipeline`.
+    :class:`~pirate_frb.vibe_coded.Pipeline`.
 
     For each tree, it predicts the variance of the peak finder's unweighted output from the variance of the
     dedisperser's input, and compares the predictions with the variances that were measured in the last chunks.
     The median ratio gives the weights, which bring the output to units of its standard deviation. The
     intensity and the RFI mask are not used.
 
-    **Globals** (see :class:`PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
+    **Globals** (see :class:`~pirate_frb.vibe_coded.PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
 
     - Reads ``V`` and ``W``, the mask filler's variance and weight per channel, at the end of the chunk.
     - Reads ``unweighted_dd_variance_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32, of the PREVIOUS chunk: the
       measured variance of the peak finder's unweighted output. It is a persistent global, which a later transform
-      creates: a :class:`ChimeDedisperser` with ``unweighted_dd_variance: true``.
+      creates: a :class:`~pirate_frb.vibe_coded.ChimeDedisperser` with ``unweighted_dd_variance: true``.
     - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the chunk's peak-finding weights, which
-      :class:`ChimeDedisperser` reads. They are finite and nonnegative.
+      :class:`~pirate_frb.vibe_coded.ChimeDedisperser` reads. They are finite and nonnegative.
     - Creates ``trigger_mask_{i}``, shape (1, ndm_out), uint8: 1 where the weights of the chunk are not
       reliable, so that the row of ``coarse_snr`` should be ignored.
 
@@ -48,8 +48,8 @@ class BonsaiSnrmapWeights(PythonTransform):
     size). The first launch has no chunk before it, and its weights are 0.
 
     **It waits for the GPU**, unlike other transforms: most of the work is done on the CPU, which takes a few
-    milliseconds per chunk. And its history of earlier chunks is not in the :class:`PipelineContext`, but in numpy arrays, in
-    the attributes below. So it can only be used with one batch of beams, and the batch must have one beam.
+    milliseconds per chunk. And its history of earlier chunks is not in the :class:`~pirate_frb.vibe_coded.PipelineContext`, but in numpy
+    arrays, in the attributes below. So it can only be used with one batch of beams, and the batch must have one beam.
 
     It is built from a :class:`ChimeTreeAdapter`, a :class:`ChimeTransferMatrix`, the variance record (a
     :class:`ChimeVarianceRingbuf`), and one :class:`ChimeVarianceEstimator` per tree, with bonsai's production

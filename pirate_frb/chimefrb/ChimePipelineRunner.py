@@ -1,4 +1,4 @@
-"""ChimePipelineRunner: runs a chain of chimefrb transforms on a stream of MsgpackFiles.
+"""ChimePipelineRunner: runs a chain of transforms on a stream of MsgpackFiles.
 
 Files go in (e.g. from a MsgpackReader), are decoded on the GPU (ChimeDequantizationKernel), and are
 assembled into chunks, on which the chain is launched. The results are in the chain's global arrays. The class
@@ -28,7 +28,7 @@ class ChimePipelineRunner:
         pipe.finish()
 
     The chain can be anything from RFI removal alone to a whole search. The class only knows its geometry (see
-    :class:`PipelineTransform`), and that it may contain an :class:`RfiMaskExtractor`.
+    :class:`~pirate_frb.vibe_coded.PipelineTransform`), and that it may contain an :class:`~pirate_frb.vibe_coded.RfiMaskExtractor`.
 
     **Chunks.** The files are decoded into GPU arrays of intensity and RFI mask, which hold one chunk and its postpadding.
     Chunk k is the ``files_per_chunk = nt_unpadded // nt_per_file`` files starting at file ``k * files_per_chunk``, and its
@@ -47,7 +47,7 @@ class ChimePipelineRunner:
     ``nfreq_coarse``. A coarse channel is masked at a time sample if any of its fine channels is missing there
     (:class:`ChimeDequantizationKernel`).
 
-    **The context.** A chain belongs to one :class:`PipelineContext`, which this class constructs, and keeps state from
+    **The context.** A chain belongs to one :class:`~pirate_frb.vibe_coded.PipelineContext`, which this class constructs, and keeps state from
     chunk to chunk. So a second stream of files (another beam, or data after a gap) needs a new chain and a new
     ChimePipelineRunner. Before each launch, the class sets ``ctx.beam_ids``, ``ctx.t0`` and ``ctx.ichunk``, which is 0 for
     the first chunk of the stream.
@@ -116,12 +116,12 @@ class ChimePipelineRunner:
         Parameters
         ----------
         chain : PipelineTransform
-            Newly constructed: a :class:`Pipeline` (or any transform), for one beam. Its
+            Newly constructed: a :class:`~pirate_frb.vibe_coded.Pipeline` (or any transform), for one beam. Its
             ``nt_unpadded`` is the chunk length and its ``nt_postpadding`` the postpadding, both
             multiples of the length of a file (checked at the first file), with ``nt_postpadding <=
             nt_unpadded``.
         plan : DedispersionPlan
-            Initializes the chain, see :class:`PipelineContext`. For one beam. The channels in its config must be the
+            Initializes the chain, see :class:`~pirate_frb.vibe_coded.PipelineContext`. For one beam. The channels in its config must be the
             files', ``nfreq`` and ``nfreq_coarse``.
         prescale : float
             Multiplies every intensity at decode time (:class:`ChimeDequantizationKernel`'s
@@ -145,7 +145,8 @@ class ChimePipelineRunner:
             If there is more than one beam, or ``nt_postpadding > nt_unpadded``, or ``prescale``
             is not a positive number, or the stream is on another device.
         RuntimeError
-            If the chain can't be initialized (see :meth:`PipelineTransform.initialize`), e.g. because it was used before.
+            If the chain can't be initialized (see :meth:`PipelineTransform.initialize <pirate_frb.vibe_coded.PipelineTransform.initialize>`), e.g.
+            because it was used before.
         """
         import cupy as cp
 

@@ -206,7 +206,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_property_readonly("nfreq", &MsgpackFile::nfreq,
             "Fine frequency channels, nfreq_coarse*nupfreq. Channel 0 is the HIGHEST radio\n"
             "frequency (800 MHz), decreasing to 400 MHz. This is the opposite of pirate's\n"
-            "convention outside pirate_frb.chimefrb (e.g. in AssembledFrame).")
+            "usual convention (e.g. in AssembledFrame).")
         .def_property_readonly("nt", &MsgpackFile::nt, "Time samples; same as nt_per_file.")
 
         // The four arrays go through _check_arrays_read() (see its comment), so that a
@@ -387,7 +387,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Attributes (read-only):\n"
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`PipelineTransform`.\n"
+        "  :class:`~pirate_frb.vibe_coded.PipelineTransform`.\n"
         "- ``nbins``, ``epsilon`` -- the constructor arguments.\n"
         "- ``N_phi`` (int) -- number of spline coefficients, 2*(nbins+1).\n"
         "- ``nfrange``, ``channels_per_range``, ``solve_threads`` -- launch geometry, known after the initialization;\n"
@@ -398,7 +398,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Create a GpuSplineDetrender.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`PipelineTransformParams`. All nt_padded samples are detrended alike.\n"
+            "    params: a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`. All nt_padded samples are detrended alike.\n"
             "    nbins: equal bins; the spline is C^1 across bin edges.\n"
             "    epsilon: regularization strength (the production chain uses 3e-4).\n"
             "\n"
@@ -429,7 +429,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     py::class_<MaskFillingJointDetrender, JointFitTransform>(m, "MaskFillingJointDetrender",
         "Detrends the data and fills the RFI mask with noise, so that the statistics of the output do not depend on the mask.\n"
         "It takes the place of a detrender and a :class:`BonsaiMaskFiller`, before the dedisperser. It is usually an element of a\n"
-        "pipeline file, and constructed by :class:`Pipeline`. :class:`JointFitTransform` describes the spline fits, the\n"
+        "pipeline file, and constructed by :class:`~pirate_frb.vibe_coded.Pipeline`. :class:`~pirate_frb.vibe_coded.JointFitTransform` describes the spline fits, the\n"
         "state that they need, and failed fits.\n"
         "\n"
         "**Why one transform for both.** Noise that is put under the mask after detrending has not gone through the detrender. So the\n"
@@ -473,12 +473,12 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- those of :class:`JointFitTransform`. The counters have a column each for fits 1 and 2.\n"
+        "- those of :class:`~pirate_frb.vibe_coded.JointFitTransform`. The counters have a column each for fits 1 and 2.\n"
         "- ``variance_timescale``, ``reweighting_timescale``, ``mask_fill_variance_floor`` -- the constructor arguments.\n"
         "- ``var_weight``, ``w_clamp`` -- the rates of step 2 (BonsaiMaskFiller has the formulas), known after the initialization.\n"
-        "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 3, nfreq) with the state of step 2: V, its\n"
+        "- ``pa_state`` (:class:`~pirate_frb.vibe_coded.PipelineArray`) -- the pstate array (nbeams, 3, nfreq) with the state of step 2: V, its\n"
         "  denominator D, and W.\n"
-        "- ``pa_floored_counts`` (:class:`PipelineArray`) -- a counter in pstate, shape (nbeams,), int64: the channels whose V is below\n"
+        "- ``pa_floored_counts`` (:class:`~pirate_frb.vibe_coded.PipelineArray`) -- a counter in pstate, shape (nbeams,), int64: the channels whose V is below\n"
         "  the floor at the end of the chunk, summed over all launches.\n")
 
         .def(py::init<const PipelineTransform::Params &, double, double, double, const JointSplineFitSettings &>(),
@@ -497,7 +497,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     py::class_<CautiousVarianceEstimator, JointFitTransform>(m, "CautiousVarianceEstimator",
         "Estimates the noise variance V of every channel, every 32 samples, for a later transform that detrends the data.\n"
         "It creates the global ``V``, and doesn't change the intensity or the RFI mask. It is usually an element of a pipeline\n"
-        "file, and constructed by :class:`Pipeline`. :class:`JointFitTransform` describes the spline fit, and the state\n"
+        "file, and constructed by :class:`~pirate_frb.vibe_coded.Pipeline`. :class:`~pirate_frb.vibe_coded.JointFitTransform` describes the spline fit, and the state\n"
         "that it needs. (:class:`ChimeVarianceEstimator` is something else: it is about the variance of the dedisperser's output.)\n"
         "\n"
         "Per beam:\n"
@@ -512,7 +512,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**The global** ``V`` has shape (nbeams, nfreq, nt_padded//32), float32. Element [b,f,s] is the value after samples 32*s to\n"
         "32*s+31 of the intensity, and the last value of the chunk is repeated in the postpadding. Other transforms\n"
-        "also create a global ``V`` (the mask fillers, :class:`AspirationalVarianceEstimator`), so a chain can have only one of them.\n"
+        "also create a global ``V`` (the mask fillers, :class:`~pirate_frb.vibe_coded.AspirationalVarianceEstimator`), so a chain can have only one of them.\n"
         "\n"
         "**variance_correction.** The fit removes a little noise together with the baseline, so the mean square of the residual is\n"
         "smaller than the variance of the noise. This factor makes up for it. It depends on the fit: for ``nt_node`` 512 and 6\n"
@@ -533,10 +533,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- those of :class:`JointFitTransform`.\n"
+        "- those of :class:`~pirate_frb.vibe_coded.JointFitTransform`.\n"
         "- ``variance_timescale``, ``variance_correction`` -- the constructor arguments.\n"
         "- ``var_weight`` -- the running mean's rate per 32 samples (BonsaiMaskFiller has the formula), known after the initialization.\n"
-        "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running mean's state: V at the\n"
+        "- ``pa_state`` (:class:`~pirate_frb.vibe_coded.PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running mean's state: V at the\n"
         "  end of the chunk, and its denominator D.\n")
 
         .def(py::init<const PipelineTransform::Params &, double, double, const JointSplineFitSettings &>(),
@@ -561,7 +561,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "shape (nbeams, 3, nfreq). Its rows are ``V``, a running variance per channel; ``D``, its denominator\n"
         "(0 means \"no estimate yet\", where ``V`` is meaningless); and ``W``, a running weight in [0, 1].\n"
         "\n"
-        "The transform creates two globals (see :class:`PipelineContext`), ``V`` and ``W``, float32, of shape\n"
+        "The transform creates two globals (see :class:`~pirate_frb.vibe_coded.PipelineContext`), ``V`` and ``W``, float32, of shape\n"
         "(nbeams, nfreq, nt_padded//32): the running variance and weight, updated every 32 samples. Element\n"
         "``[b,f,s]`` is the value after samples ``32*s`` to ``32*s + 31`` of the intensity, which is the one that these\n"
         "samples were filled and multiplied with. In the postpadding, the last value of the chunk is\n"
@@ -584,7 +584,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    var_weight = 32 dt_sample / (variance_timescale**(2/3) * dt_sample**(1/3))\n"
         "    w_clamp = 32 dt_sample / reweighting_timescale\n"
         "\n"
-        "The filler's ``prelude_timescale`` (see :class:`PipelineTransform`) is ``reweighting_timescale``, since W changes by at\n"
+        "The filler's ``prelude_timescale`` (see :class:`~pirate_frb.vibe_coded.PipelineTransform`) is ``reweighting_timescale``, since W changes by at\n"
         "most 1 in this time.\n"
         "\n"
         "The constructor argument ``params`` must have the seed. In a yaml\n"
@@ -597,8 +597,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Attributes (read-only):\n"
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`PipelineTransform`.\n"
-        "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array.\n"
+        "  :class:`~pirate_frb.vibe_coded.PipelineTransform`.\n"
+        "- ``pa_state`` (:class:`~pirate_frb.vibe_coded.PipelineArray`) -- the pstate array.\n"
         "- ``seed`` (int, 64 bits) -- from ``params``.\n"
         "- ``variance_timescale``, ``reweighting_timescale`` (float, seconds) -- the constructor arguments.\n"
         "- ``var_weight``, ``w_clamp`` (float) -- the kernel's rates, from the formulas above. Known after the initialization.\n")
@@ -608,7 +608,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Create a BonsaiMaskFiller.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`PipelineTransformParams`. It must have the seed, and nt_unpadded\n"
+            "    params: a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`. It must have the seed, and nt_unpadded\n"
             "        must be a multiple of 128.\n"
             "    variance_timescale, reweighting_timescale: in seconds (see the class docstring).\n"
             "\n"
@@ -663,7 +663,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Attributes (read-only):\n"
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`PipelineTransform`.\n"
+        "  :class:`~pirate_frb.vibe_coded.PipelineTransform`.\n"
         "- ``polydeg``, ``epsilon``, ``nt_window``, ``warps_per_block`` -- the constructor arguments.\n")
 
         .def(py::init<const PipelineTransform::Params &, long, double, long, long>(),
@@ -672,7 +672,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Create a GpuPolynomialDetrender.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`PipelineTransformParams`. nt_padded must be a multiple of nt_window (one fit per\n"
+            "    params: a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`. nt_padded must be a multiple of nt_window (one fit per\n"
             "        beam, channel and window, over all nt_padded samples).\n"
             "    polydeg: degree of the fit, 0..8 (the production chain uses 4).\n"
             "    epsilon: gate threshold, > 0 (the production chain uses 0.01).\n"
@@ -777,7 +777,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Create a GpuIntensityClipper.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`PipelineTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
+            "    params: a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
             "        The statistics cover all nt_padded samples (see THE WINDOW above).\n"
             "    axis: 'freq', 'time' or 'none' -- which axis the statistic reduces along.\n"
             "    sigma: the FINAL clip threshold, in units of the row's rms.\n"
@@ -849,7 +849,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Create a GpuStdDevClipper.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`PipelineTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
+            "    params: a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
             "        The statistics cover all nt_padded samples.\n"
             "    axis: 'time' or 'freq' ('none' is not supported; see above).\n"
             "    sigma: the clip threshold, in units of the standard deviation OF THE\n"
@@ -902,7 +902,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Attributes (read-only):\n"
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`PipelineTransform`.\n"
+        "  :class:`~pirate_frb.vibe_coded.PipelineTransform`.\n"
         "- ``mask_ranges``, ``warps_per_block`` -- the constructor arguments.\n"
         "- ``nmasked`` (int) -- number of masked channels of the RFI mask. Known after the initialization.\n"
         "- ``keep`` (cupy uint8 array, shape (nfreq_coarse,)) -- 1 = keep, 0 = mask. Known after the initialization.\n")
@@ -912,7 +912,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Create a GpuBadChannelMask.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`PipelineTransformParams`. The channels are masked over all nt_padded samples.\n"
+            "    params: a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`. The channels are masked over all nt_padded samples.\n"
             "    mask_ranges: sequence of (lo, hi) pairs in MHz, each with lo < hi, in any\n"
             "        order; overlaps are fine.\n"
             "    warps_per_block: performance knob, 4, 8, 16 or 32; must not change the\n"

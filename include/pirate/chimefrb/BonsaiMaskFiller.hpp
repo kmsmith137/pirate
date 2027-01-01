@@ -20,7 +20,7 @@ namespace chimefrb {
 using namespace vibe_coded;
 
 
-// BonsaiMaskFiller: bonsai's mask filler as a chimefrb transform, normally the last element of a
+// BonsaiMaskFiller: bonsai's mask filler as a transform, normally the last element of a
 // chain. It runs BonsaiMaskFillingKernel (BonsaiMaskFillingKernel.hpp, which describes the
 // algorithm) on each beam of the chunk, IN PLACE: masked samples of the intensity are replaced by
 // noise of the channel's running variance, and every sample is multiplied by the channel's running

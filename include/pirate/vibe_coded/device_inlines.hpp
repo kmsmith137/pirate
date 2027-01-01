@@ -53,8 +53,9 @@ __device__ __forceinline__ float uniform_from_word(uint r)
 
 // The random numbers that are put under a mask, at any single sample: a function of (key, beam_id, channel
 // f, absolute time sample s), uniform on [-1, 1]. One Philox call makes four words, for samples 32
-// apart, so this uses a quarter of its work. Must be kept in sync with mask_filling_kernel()
-// (BonsaiMaskFillingKernel.cu), which makes the same numbers, and with fill_uniform() in pirate_frb/vibe_coded/reference_inlines.py. (For s < 0, which
+// apart, so this uses a quarter of its work. Must be kept in sync with fill_uniform() in
+// pirate_frb/vibe_coded/reference_inlines.py, and with mask_filling_kernel() in
+// src_lib/chimefrb/BonsaiMaskFillingKernel.cu, which makes the same numbers. (For s < 0, which
 // they do not have, the result is an arbitrary value.)
 __device__ __forceinline__ float fill_uniform(const uint2 key, const uint beam_id, const uint f, const long s)
 {

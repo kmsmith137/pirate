@@ -111,8 +111,8 @@ def seed_rngs(seed):
 
     NOTHING DRAWS FROM A FOURTH, UNSEEDED STREAM, and that is a rule rather than an accident.
     A numpy Generator (np.random.default_rng) built with no argument seeds itself from OS
-    entropy and is therefore outside all of this; the suites that want one -- varmap and the
-    chimefrb port -- derive its seed from the global RandomState above, so successive calls
+    entropy and is therefore outside all of this; the suites that want one -- varmap,
+    vibe_coded and chimefrb -- derive its seed from the global RandomState above, so successive calls
     still differ while the run as a whole replays. See varmap/tests.py's _rng() and
     vibe_coded.testutils.default_rng().
 
@@ -1530,7 +1530,7 @@ def parse_coverage(subparsers):
     parser.add_argument('--vibe', action='store_true',
                         help='vibe_coded draws: the configs, geometries and arrays of the randomized vibe_coded tests')
     parser.add_argument('--cfrb', action='store_true',
-                        help='chimefrb draws: the same for the chimefrb tests')
+                        help='chimefrb draws: the same for the randomized chimefrb tests')
     parser.add_argument('-s', '--scale', type=float, default=1.0, metavar='X',
                         help='Multiply every draw count by X (default 1). Scale up when a rate'
                              ' is near a band edge and you want to know whether it moved.')
@@ -1824,14 +1824,14 @@ CHIME_NFREQ_COARSE = 1024
 
 
 def parse_cfrb(subparsers):
-    """The 'cfrb' group: the CHIME FRB port (pirate_frb.chimefrb).
+    """The 'cfrb' group: searches of saved CHIME data (pirate_frb.chimefrb and pirate_frb.vibe_coded).
 
-    Tools for the ported pipeline -- converting the old rf_pipelines json configs,
+    Converting the old rf_pipelines json configs,
     timing a pipeline on the GPU, searching saved data and looking at the results, and surveying a
-    directory of old data files. The port's unit tests are 'pirate_frb test
-    --cfrb' and its per-kernel timings are 'pirate_frb time --cfrb'; neither belongs here.
+    directory of old data files. The unit tests are 'pirate_frb test --vibe --cfrb',
+    and the timings of single kernels are 'pirate_frb time --vibe --cfrb'; neither belongs here.
     """
-    help_text = "Subcommand for the chimefrb port: check an acqdir, time a chain, reproduce a saved RFI mask, etc. (see cfrb --help)"
+    help_text = "Searches of saved CHIME data, and their tools: check an acqdir, time a chain, reproduce a saved RFI mask, etc. (see cfrb --help)"
     sub = _add_group(subparsers, "cfrb", help_text)
     parse_cfrb_check_acq(sub)
     parse_cfrb_json2yaml(sub)

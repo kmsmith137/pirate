@@ -685,8 +685,7 @@ void register_kernel_bindings(pybind11::module &m)
     ;
 
     // No page in docs/source/python_class_reference.md, on purpose: this kernel exists for
-    // tests and for callers that drive the stage-2 kernels by hand (pirate_frb.chimefrb),
-    // not for use by a typical python caller.
+    // tests, not for use by a typical python caller.
     py::class_<GpuPeakFindingKernel>(m, "GpuPeakFindingKernel",
         "Standalone GPU peak-finder: reads a subband-dedispersed array ('sb_out', the output\n"
         "of GpuSbDedispersionKernel) and writes a coarse SNR array and an argmax token array\n"

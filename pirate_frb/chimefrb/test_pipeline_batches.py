@@ -1,6 +1,6 @@
 """Test of whole pipelines with several batches of beams in one PipelineContext, against a pipeline and a context for each batch.
 
-Dispatched from ``python -m pirate_frb test --cfrb``. test_pipeline_context.py tests the same with toy transforms. Here, the
+Dispatched from ``python -m pirate_frb test --cfrb``. vibe_coded/test_pipeline_context.py tests the same with toy transforms. Here, the
 transforms are the real ones, from the RFI removal to the dedisperser. So this tests that their state is in the context, and that
 the synchronization of the context works together with that of the GpuDedisperser.
 
@@ -17,10 +17,10 @@ large part of the output would be wrong.
 On iteration 0, also _check_overlap(): a launch doesn't make other streams wait.
 
 MEASURED: in 750 random cases with a fit, the median of the differences was 1e-6, and the largest one 0.009. And the number of
-iterations out of 100 that fail, if a mistake is planted in PipelineContext.cpp. (With a fit, the differences are then larger than 0.1,
+iterations out of 100 that fail, if a mistake is planted in vibe_coded/PipelineContext.cpp. (With a fit, the differences are then larger than 0.1,
 with few exceptions.)
 
-  - A launch doesn't wait for the last launch of the same batch: 8 (40 in test_pipeline_context.py, which has more slow kernels).
+  - A launch doesn't wait for the last launch of the same batch: 8 (40 in vibe_coded/test_pipeline_context.py, which has more slow kernels).
   - The scratch arrays, or the globals, have one copy, instead of one per slot: 41 and 43.
   - The persistent arrays have one copy, instead of one per batch: 89.
 """

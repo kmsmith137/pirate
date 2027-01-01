@@ -1,6 +1,7 @@
 # configs/chimefrb/
 
-The CHIME pipelines: searches of saved CHIME data with pirate's code (`pirate_frb.chimefrb`). All files here are written and
+The CHIME pipelines: searches of saved CHIME data with pirate's code (`pirate_frb.chimefrb`, which has the ports of the
+old search, and `pirate_frb.vibe_coded`, which has the pipeline classes and the other transforms). All files here are written and
 edited by hand. Nothing generates them. This page says what each file is, how it was made, and what to do when something
 changes.
 
@@ -103,7 +104,7 @@ format. It can convert other json files of the old search too, if they have the 
 ### `rfi_21_03_07_nested_box.yml`
 
 **What it is.** The same bad channels and the same 108 clippers, with another detrender between them, and four more clippers at
-the end. These find RFI that is too weak for single samples, such as digital TV. `notes/chimefrb.md` (search for `GpuNestedBoxClipper`)
+the end. These find RFI that is too weak for single samples, such as digital TV. `notes/vibe_coded.md` (search for `GpuNestedBoxClipper`)
 says how they were tested, and what they cost: some bright pulses, and most of the signal of the pulsar B0329+54.
 
 **When to use it.** By default. It needs a pipeline with a postpadding of at least 512 samples, which in practice means
@@ -171,7 +172,7 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 With `unweighted_dd_variance: true`, the dedisperser also measures the variance of its output, before the weights are applied. All our
 pipelines do this, for two reasons. `BonsaiSnrmapWeights` computes the weights from it. And in every pipeline, `run_acq` uses it to check the
 weights: `nmsq_tree<i>.npy` in the run directory is the measured variance divided by the one that the weights were made for, so it is 1 if
-the weights are right. It costs time and GPU memory. `notes/chimefrb.md` says how much (search for `unweighted_dd_variance: true`).
+the weights are right. It costs time and GPU memory. `notes/vibe_coded.md` says how much (search for `unweighted_dd_variance: true`).
 
 A trap: `variance_timescale` is not an averaging time of 200 seconds. Bonsai converts it, with the sample length dt, to
 200^(2/3) * dt^(1/3) = 3.4 seconds, and so does pirate.
@@ -340,10 +341,10 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
 - **The three fake-bonsai pipelines** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
   three.
 - **If a transform depends on a parameter of another one,** then it should be a key at the root of the pipeline file, like the splines and the
-  seed, so that the two can't disagree. (This needs a new member of `PipelineTransform::Params`, see `notes/chimefrb.md`.)
+  seed, so that the two can't disagree. (This needs a new member of `PipelineTransform::Params`, see `notes/vibe_coded.md`.)
 - **The sample length and the numbers of channels** are only in the dedispersion file (`time_sample_ms`, `zone_nfreq`, `zone_nfreq_coarse`).
   The RFI mask has one channel per coarse channel, so `zone_nfreq_coarse` must be the number of coarse channels in the data files (this is checked).
-- **The GPU memory** of the three fake-bonsai pipelines is in `_CHAIN_NBYTES` in `pirate_frb/vibe_coded/test_pipeline.py`. If a pipeline needs more
+- **The GPU memory** of the three fake-bonsai pipelines is in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_real_pipelines.py`. If a pipeline needs more
   after a change, and this is intended, change the numbers there. A new pipeline file can have an entry too, if it also ends in
   `BonsaiSnrmapWeights` and `ChimeDedisperser`. It doesn't need one.
 - **A new dedispersion file, or new trees,** can need GPU kernels that are not compiled yet. The error message says which, and
@@ -355,7 +356,7 @@ search, then `pipeline_yaml_from_legacy_json.py` needs it too.
 ## What to run after a change
 
 ```
-OMP_NUM_THREADS=8 pirate_frb test --vibe --cfrb -n 1         # about a minute, needs a GPU
+OMP_NUM_THREADS=8 pirate_frb test --cfrb -n 1         # about a minute, needs a GPU
 ```
 
 This builds every pipeline here with every dedispersion file. Some combinations must be refused: `BonsaiSnrmapWeights` with early triggers,

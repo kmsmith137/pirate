@@ -1,26 +1,29 @@
 # chimefrb
 
-Pieces of the old CHIME FRB search, ported to pirate: a reader for its data files, so that old
-data can be processed with pirate; GPU ports of the transforms in its production RFI chain and of
+Pieces of the old CHIME FRB search, ported to pirate, and the programs that search CHIME's saved data: a reader for the data files;
+GPU ports of the transforms in the old production RFI chain and of
 its mask filler; its running normalization (bonsai's variance estimator) around pirate's
-dedisperser; the pipelines that search saved data with all of these (`pirate_frb cfrb run_acq`), and the driver that runs them; and
+dedisperser; the driver that searches saved data with a pipeline (`pirate_frb cfrb run_acq`); and
 readers for the run directories of pirate and of the old pipeline, which
 `pirate_frb cfrb show_run` reports on and `pirate_frb cfrb compare_runs` compares. See [notes/chimefrb](../../notes/chimefrb.md) for the
-porting rules this subpackage follows, and for how it is spot-checked against the original code. The pipelines are
+porting rules this subpackage follows, and for how it is spot-checked against the original code.
+
+This subpackage is built on [vibe_coded](../vibe_coded/index.md), which has the pipelines themselves, and the transforms that are not ports. **This page
+lists the classes of both**, since a search uses both: a class links to its page, in the subpackage that it belongs to. The pipelines are
 described by yaml files in `configs/chimefrb/`, whose [README](../../configs/chimefrb/README.md) says what each file is.
 
 The classes are grouped by where they sit in the search, in the order the data flows through
 them: data files &rarr; pipeline driver &rarr; RFI removal and mask filling &rarr; dedisperser, with its normalization &rarr; run
 directory &rarr; analysis. A class indented under another is a subclass of it or a helper it uses
 inside, as its description says. (The sidebar lists them alphabetically. Keep a new class in its
-category here, and in alphabetical order in the toctree at the end of this file.)
+category here, and in alphabetical order in the toctree at the end of this file, or of the vibe_coded page.)
 
 ## Input data files
 
 ```{list-table}
 :widths: 36 64
 :width: 100%
-:class: chimefrb-classes
+:class: class-tables
 
 * - [`MsgpackFile`](MsgpackFile.md)
   - One CHIME data file ("assembled_chunk" in msgpack format): 1024 time samples x 16K channels of quantized intensity, plus the RFI mask computed on site. Decodes on the CPU.
@@ -35,7 +38,7 @@ A pipeline is a chain of transforms: RFI removal, detrending and mask filling, t
 ```{list-table}
 :widths: 36 64
 :width: 100%
-:class: chimefrb-classes
+:class: class-tables
 
 * - [`ChimePipelineRunner`](ChimePipelineRunner.md)
   - Runs a chain of transforms on a stream of files: decodes them, assembles them into chunks, and launches the chain on each. The results are the chain's globals, and optionally one RFI mask per file. The chain can be a whole search (`ChimeOfflineDedisperser`), or RFI removal alone (`pirate_frb cfrb reproduce_rfimask`).
@@ -52,7 +55,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 ```{list-table}
 :widths: 36 64
 :width: 100%
-:class: chimefrb-classes
+:class: class-tables
 
 * - [`PipelineContext`](../vibe_coded/PipelineContext.md)
   - Owns the GPU arrays that the transforms of a chain declare: workspace, state that is kept from chunk to chunk, and named arrays that one transform passes to later ones.
@@ -115,7 +118,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 ```{list-table}
 :widths: 36 64
 :width: 100%
-:class: chimefrb-classes
+:class: class-tables
 
 * - [`ChimeDedisperser`](../vibe_coded/ChimeDedisperser.md)
   - A transform (subclass of `PythonTransform`), the last one of a chain. Runs pirate's `GpuDedisperser`: *x*<sub>*ft*</sub> -> dedispersed trees -> peak finding with the weights &omega;<sub>*dsp*</sub> that an earlier transform has created. If asked, also the variance of the output before weighting, from which `BonsaiSnrmapWeights` computes the weights, and `ChimeRunWriter` a check of them.
@@ -128,7 +131,7 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 ```{list-table}
 :widths: 36 64
 :width: 100%
-:class: chimefrb-classes
+:class: class-tables
 
 * - [`BonsaiSnrmapWeights`](BonsaiSnrmapWeights.md)
   - A transform (subclass of `PythonTransform`), between the mask filler and the dedisperser. From the mask filler's `V` and `W`, and the variance that was measured in the dedisperser's output of the previous chunk: the weights &omega;<sub>*dsp*</sub> and the trigger mask of the chunk. Holds the pieces below.
@@ -153,7 +156,7 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 ```{list-table}
 :widths: 36 64
 :width: 100%
-:class: chimefrb-classes
+:class: class-tables
 
 * - [`ChimeOfflineDedisperser`](ChimeOfflineDedisperser.md)
   - Runs a `Pipeline` on saved data, one beam after another, with a `ChimePipelineRunner` (`pirate_frb cfrb run_acq`). Writes a run directory per beam. The data are preceded by a time-reversed prelude, whose length the chain's `prelude_timescale` sets.
@@ -166,7 +169,7 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 ```{list-table}
 :widths: 36 64
 :width: 100%
-:class: chimefrb-classes
+:class: class-tables
 
 * - [`ChimeRunReader`](ChimeRunReader.md)
   - Reads a pirate run directory: triggers, weights, nmsq, trigger mask, estimator state, filler state, RFI masks; and the accessors shared with `BonsaiRunReader`.

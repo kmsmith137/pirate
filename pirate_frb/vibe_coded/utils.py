@@ -1,7 +1,7 @@
-"""The interface every chimefrb transform follows, and the helpers behind it.
+"""The interface that every transform follows, and the helpers behind it.
 
-The helpers: turning a yaml ``class_name`` into a class, and the yaml file functions. Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`, for the bit-packed
-RFI mask.
+The helpers: turning a yaml ``class_name`` into a class, and the yaml file functions. Also :func:`pack_rfi_mask` and
+:func:`unpack_rfi_mask`, for the bit-packed RFI mask.
 
 WHAT A TRANSFORM IS. A subclass of :class:`PipelineTransform`, which is anything a
 :class:`Pipeline` or :class:`RfiMaskPipeline` can run. Most are C++. A transform written in python subclasses
@@ -81,7 +81,7 @@ SERIALIZATION.
 - FILES. A pipeline file has the dict of a :class:`Pipeline`, whose ``read_yaml_file()`` reads it. It can include other
   files, each of which has the dict of one transform (:func:`read_transform_yaml`). An "rfi file" is one with an
   :class:`RfiMaskPipeline`; ``pirate_frb cfrb json2yaml`` makes one from a json file of the old search
-  (see ``pipeline_yaml_from_legacy_json.py``).
+  (see ``chimefrb/pipeline_yaml_from_legacy_json.py``).
 
 HOW A class_name BECOMES A CLASS. Every transform that a yaml file can name has the decorator :func:`register_transform`. This is also
 how a transform you wrote yourself gets found. It can be in a notebook, or in a file that you import

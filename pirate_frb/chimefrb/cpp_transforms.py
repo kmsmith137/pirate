@@ -58,7 +58,7 @@ class GpuBadChannelMaskInjections:
     # No class docstring here: GpuBadChannelMask's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this
     # injector normalizes the constructor's range arguments, and adds the yaml
-    # methods (utils.py).
+    # methods (vibe_coded/utils.py).
 
     # Save references to C++ methods
     _cpp_init = GpuBadChannelMask.__init__
@@ -88,7 +88,7 @@ class GpuBadChannelMaskInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`)."""
         cls.check_yaml_keys(d, BADCHANNEL_MASK_YAML_KEYS)
         return cls(params, d['mask_ranges'])
 
@@ -104,7 +104,7 @@ INTENSITY_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt
 class GpuIntensityClipperInjections:
     # No class docstring here: GpuIntensityClipper's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml methods (utils.py).
+    # this injector adds the yaml methods (vibe_coded/utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``vibe_coded.utils``): the class name and the semantic parameters.
@@ -118,7 +118,7 @@ class GpuIntensityClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`)."""
         cls.check_yaml_keys(d, INTENSITY_CLIPPER_YAML_KEYS)
         return cls(params, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['niter'], d['iter_sigma'], d['two_pass'])
@@ -135,7 +135,7 @@ STD_DEV_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'Df', 'Dt', 'two_pass')
 class GpuStdDevClipperInjections:
     # No class docstring here: GpuStdDevClipper's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this
-    # injector adds the yaml methods (utils.py).
+    # injector adds the yaml methods (vibe_coded/utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``vibe_coded.utils``): the class name and the semantic parameters.
@@ -148,7 +148,7 @@ class GpuStdDevClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`)."""
         cls.check_yaml_keys(d, STD_DEV_CLIPPER_YAML_KEYS)
         return cls(params, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['two_pass'])
@@ -166,7 +166,7 @@ POLYNOMIAL_DETRENDER_YAML_KEYS = ('polydeg', 'epsilon', 'nt_window', 'axis')
 class GpuPolynomialDetrenderInjections:
     # No class docstring here: GpuPolynomialDetrender's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml methods (utils.py).
+    # this injector adds the yaml methods (vibe_coded/utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``vibe_coded.utils``).
@@ -177,7 +177,7 @@ class GpuPolynomialDetrenderInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`)."""
         cls.check_yaml_keys(d, POLYNOMIAL_DETRENDER_YAML_KEYS)
         if d['axis'] != 'time':
             raise ValueError(f"GpuPolynomialDetrender.from_yaml_dict: axis={d['axis']!r}, but this class"
@@ -197,7 +197,7 @@ SPLINE_DETRENDER_YAML_KEYS = ('nbins', 'epsilon', 'axis')
 class GpuSplineDetrenderInjections:
     # No class docstring here: GpuSplineDetrender's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml methods (utils.py).
+    # this injector adds the yaml methods (vibe_coded/utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``vibe_coded.utils``).
@@ -208,7 +208,7 @@ class GpuSplineDetrenderInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`)."""
         cls.check_yaml_keys(d, SPLINE_DETRENDER_YAML_KEYS)
         if d['axis'] != 'freq':
             raise ValueError(f"GpuSplineDetrender.from_yaml_dict: axis={d['axis']!r}, but this class"
@@ -231,7 +231,7 @@ BONSAI_MASK_FILLER_YAML_KEYS = ('variance_timescale', 'reweighting_timescale')
 class BonsaiMaskFillerInjections:
     # No class docstring here: BonsaiMaskFiller's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this injector
-    # adds the yaml methods (utils.py).
+    # adds the yaml methods (vibe_coded/utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``vibe_coded.utils``): the class name and the two timescales."""
@@ -240,7 +240,7 @@ class BonsaiMaskFillerInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`).
 
         Both keys are required."""
         cls.check_yaml_keys(d, BONSAI_MASK_FILLER_YAML_KEYS)

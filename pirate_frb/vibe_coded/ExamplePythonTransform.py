@@ -1,4 +1,4 @@
-"""ExamplePythonTransform: a worked example of a chimefrb transform written in cupy.
+"""ExamplePythonTransform: a worked example of a transform written in cupy.
 
 It is built on top of PythonTransform, and exists to show the shape of a transform -- the
 constructor, the second stage of the initialization, the computation, the two yaml methods -- and is not meant for use:
@@ -21,7 +21,7 @@ class ExamplePythonTransform(PythonTransform):
     nothing masked. The mask must have one channel per channel of the intensity
     (``nfreq_coarse == nfreq``), as for the clippers.
 
-    This is :class:`GpuIntensityClipper` with ``axis='time'``, ``Df = Dt = 1``, ``niter = 1``
+    This is :class:`~pirate_frb.chimefrb.GpuIntensityClipper` with ``axis='time'``, ``Df = Dt = 1``, ``niter = 1``
     and ``two_pass = True``, except for two details of the real thing: the clipper also
     rejects a variance below the ``wrms_eps_2`` cutoff, masking the whole row, and it uses
     ``>=`` where this uses ``>``. It is here as the example to copy when writing a transform

@@ -20,7 +20,7 @@ namespace chimefrb {
 
 // -------------------------------------------------------------------------------------------------
 //
-// The kernel: apply a per-row threshold, and clear the full-resolution RFI mask (rfi_mask.hpp)
+// The kernel: apply a per-row threshold, and clear the full-resolution RFI mask (vibe_coded/rfi_mask.hpp)
 // where it fires.
 //
 // A warp owns one (beam, f_ds) and 32 consecutive downsampled time samples, one per lane. At

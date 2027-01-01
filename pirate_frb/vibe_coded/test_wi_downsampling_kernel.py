@@ -176,7 +176,7 @@ def test_wi_downsampling_kernel(iteration=0, rng=None, verbose=False):
         assert np.array_equal(np.swapaxes(flip_w, 1, 2), gpu_w), 'transpose changes out_w'
 
     # Structural check 3: the beam axis is a pure spectator. This axis is ours, not the
-    # old code's -- chimefrb ran one beam per pipeline -- so nothing else checks it.
+    # old code's -- the old search ran one beam per pipeline -- so nothing else checks it.
     if B > 1:
         for b in range(B):
             (one_i, one_w) = _run_gpu(cp, ds, in_i[b:b+1], in_w[b:b+1])

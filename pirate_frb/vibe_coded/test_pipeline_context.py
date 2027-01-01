@@ -22,8 +22,8 @@ On iteration 0, also the errors: each mistake in declaring or using arrays, and 
 allocate() must wait for what the transforms have queued in their initialization, and the destructor for everything (_check_waits()).
 And _check_batch_rules() has a transform that only works with one batch, and an element of a chain that is launched alone.
 
-The containers and transforms of the package are tested in their own files. So are several batches with real transforms, in
-test_pipeline_batches.py.
+The containers and transforms of the package are tested in their own files. Several batches with real transforms are tested in
+chimefrb/test_pipeline_batches.py.
 
 MEASURED, by planting mistakes in PipelineContext.cpp: the iterations out of 100 in which the random test fails.
 
