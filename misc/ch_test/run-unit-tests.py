@@ -35,7 +35,7 @@ import time
 # rest ~27 min, cfrb ~14 min, net ~9 min, varmap ~6 min.
 GROUPS = [
     ('dd', ['dd'], 2),
-    ('cfrb', ['cfrb'], 1),
+    ('cfrb', ['cfrb', 'vibe'], 1),
     ('net', ['net', 'serv', 'sifter', 'snrmap', 'pyg', 'tsg', 'gbg', 'chord', 'aout'], 1),
     ('varmap', ['varmap'], 1),
     ('rest', None, 1),      # None: every other flag

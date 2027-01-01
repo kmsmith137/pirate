@@ -167,7 +167,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def_static("time_selected", &GpuWiDownsamplingKernel::time_selected,
             py::call_guard<py::gil_scoped_release>(),
             "Run timing benchmarks, for the (Df, Dt, transpose) configurations used by the\n"
-            "old search's production RFI chain (called via 'python -m pirate_frb time --cfrb')")
+            "old search's production RFI chain (called via 'python -m pirate_frb time --vibe')")
 
         .def("launch",
             [](const GpuWiDownsamplingKernel &self, Array<float> &out_i, Array<float> &out_w,
@@ -293,7 +293,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def_static("time_selected", &GpuWrmsKernel::time_selected,
             py::call_guard<py::gil_scoped_release>(),
             "Run timing benchmarks, for the configurations the old search's production\n"
-            "RFI chain uses (called via 'python -m pirate_frb time --cfrb')")
+            "RFI chain uses (called via 'python -m pirate_frb time --vibe')")
 
         .def("launch",
             [](const GpuWrmsKernel &self, Array<float> &mean, Array<float> &var,
@@ -914,7 +914,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
 
     m.def("test_fit_window", &FitWindow::test, py::call_guard<py::gil_scoped_release>(),
         "Randomized unit test of the C++ class FitWindow, which makes the fits of every JointFitTransform\n"
-        "(called via 'python -m pirate_frb test --cfrb')");
+        "(called via 'python -m pirate_frb test --vibe')");
 
     py::class_<CautiousDetrender, JointFitTransform>(m, "CautiousDetrender",
         "Turns raw intensity into data for the dedisperser: subtracts the baseline, fills the RFI mask with simulated noise, and\n"
@@ -1086,7 +1086,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
 
         .def_static("time_selected", &AspirationalVarianceEstimator::time_selected,
             py::call_guard<py::gil_scoped_release>(),
-            "Run a timing benchmark at CHIME's geometry (called via 'python -m pirate_frb time --cfrb')")
+            "Run a timing benchmark at CHIME's geometry (called via 'python -m pirate_frb time --vibe')")
         ;
 
     // GpuNestedBoxClipper: Python injections in cpp_transforms.py (the yaml methods;
@@ -1172,7 +1172,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def_static("time_selected", &GpuNestedBoxClipper::time_selected,
             py::call_guard<py::gil_scoped_release>(),
             "Run timing benchmarks, for the four settings in configs/chimefrb/rfi_21_03_07_nested_box.yml\n"
-            "(called via 'python -m pirate_frb time --cfrb')")
+            "(called via 'python -m pirate_frb time --vibe')")
 
         ;
 

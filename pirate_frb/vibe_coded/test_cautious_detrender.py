@@ -1,6 +1,6 @@
 """Randomized unit tests for CautiousDetrender and its numpy reference.
 
-Dispatched from ``python -m pirate_frb test --cfrb``.
+Dispatched from ``python -m pirate_frb test --vibe``.
 
 The numpy reference, ReferenceCautiousDetrender, is checked against the theory, in float64:
 

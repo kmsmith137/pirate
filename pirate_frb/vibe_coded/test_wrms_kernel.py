@@ -1,6 +1,6 @@
 """Randomized unit tests for GpuWrmsKernel.
 
-Dispatched from ``python -m pirate_frb test --cfrb``. There are two tests: test_wrms_kernel()
+Dispatched from ``python -m pirate_frb test --vibe``. There are two tests: test_wrms_kernel()
 compares launch() with the numpy reference, and test_wrms_kernel_masked() compares
 launch_masked() with launch(), bit for bit. Everything below is about the first one.
 

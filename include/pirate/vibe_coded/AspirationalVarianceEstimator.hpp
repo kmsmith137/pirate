@@ -88,7 +88,7 @@ struct AspirationalVarianceEstimator : public PipelineTransform
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 
-    // Static timing function, at CHIME's geometry (called via 'python -m pirate_frb time --cfrb').
+    // Static timing function, at CHIME's geometry (called via 'python -m pirate_frb time --vibe').
     static void time_selected();
 
 private:

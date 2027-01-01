@@ -1,6 +1,6 @@
 """Tests of CautiousSnrmapWeights.
 
-Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. The accuracy of the variance map itself is tested
+Dispatched from ``python -m pirate_frb test --vibe``. Needs a GPU. The accuracy of the variance map itself is tested
 in pirate_frb.varmap. Here, the question is whether the weights are what the class docstring says, in particular
 whether the noise level is read at the right time: a mistake there hardly changes the average variance over a long
 run, so it would be easy to miss.

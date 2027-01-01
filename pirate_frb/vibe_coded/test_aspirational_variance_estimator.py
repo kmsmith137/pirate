@@ -1,6 +1,6 @@
 """Randomized unit tests for AspirationalVarianceEstimator.
 
-Dispatched from ``python -m pirate_frb test --cfrb``.
+Dispatched from ``python -m pirate_frb test --vibe``.
 
 ``test_aspirational_variance_estimator()`` runs a random stream of chunks through the CUDA kernels, and compares every
 chunk with ReferenceAspirationalVarianceEstimator: see the comment above check_estimator_stream().

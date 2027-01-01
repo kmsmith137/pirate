@@ -1,6 +1,6 @@
 """Tests of ChimeDedisperser, and of normalized_mean_square(), which the run directory gets from its global unweighted_dd_variance_{i}.
 
-Dispatched from ``python -m pirate_frb test --cfrb``. ChimeDedisperser is a thin wrapper around GpuDedisperser, which has its own
+Dispatched from ``python -m pirate_frb test --vibe``. ChimeDedisperser is a thin wrapper around GpuDedisperser, which has its own
 test against ReferenceDedisperser (``test --dd``).
 
 test_chime_dedisperser_random() runs the wrapper in a pipeline, and compares it with a GpuDedisperser that is called directly, on a small

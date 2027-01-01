@@ -125,7 +125,7 @@ struct GpuWiDownsamplingKernel
                        const ksgpu::Array<uint> &rfi_mask,
                        cudaStream_t stream) const;
 
-    // Static timing function (called via 'python -m pirate_frb time --cfrb').
+    // Static timing function (called via 'python -m pirate_frb time --vibe').
     // Times launch(), and launch_masked() where it is implemented, for the
     // (Df, Dt, transpose) configurations used by the old search's production
     // RFI chain, at every supported warps_per_block, and reports the memory bandwidth

@@ -6,7 +6,7 @@ kernel it was transcribed from. This is the statistic both chimefrb clippers are
 on, and it is the subtlest numerics in the port, so it is the reference most worth
 pinning against the real thing.
 
-WHY THIS TEST EXISTS. The routine unit test ('pirate_frb test --cfrb') compares the CUDA
+WHY THIS TEST EXISTS. The routine unit test ('pirate_frb test --vibe') compares the CUDA
 kernel GpuWrmsKernel against ReferenceWrmsKernel, so it establishes that the two pirate
 implementations agree -- but both were written from one reading of the old code. This is
 the test that reads the old code by running it.

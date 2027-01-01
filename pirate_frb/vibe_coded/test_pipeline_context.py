@@ -1,6 +1,6 @@
 """Tests for PipelineContext and PipelineArray, and for the methods of PipelineTransform that declare arrays.
 
-Dispatched from ``python -m pirate_frb test --cfrb``.
+Dispatched from ``python -m pirate_frb test --vibe``.
 
 The random test builds a tree of toy transforms, which declare random arrays, and predicts where each
 array is with a python model of the context (_Model). Some globals are exported from a sub-pipeline, and some

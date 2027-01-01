@@ -1,6 +1,6 @@
 """Randomized unit tests for JointDetrender, with and without weights, and for its numpy reference.
 
-Dispatched from ``python -m pirate_frb test --cfrb``.
+Dispatched from ``python -m pirate_frb test --vibe``.
 
 - check_reference(): ReferenceJointDetrender on a stream of chunks, against exact fits to windows that the test cuts out of the whole stream.
   So the lookback, and what follows from a failed fit, are tested here for all references, since they have the same base class.

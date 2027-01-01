@@ -1,6 +1,6 @@
 """Randomized unit tests of the joint spline fit: the exact fits in numpy, and the CUDA kernels through the function joint_spline_fit().
 
-Dispatched from ``python -m pirate_frb test --cfrb``. The transforms that are built on this fit have tests of
+Dispatched from ``python -m pirate_frb test --vibe``. The transforms that are built on this fit have tests of
 their own, which check what they do with it. Here, one array at a time is fitted, without a stream of chunks.
 
 The numpy code (ReferenceJointSplineFit.py), in float64:

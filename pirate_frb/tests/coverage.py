@@ -678,18 +678,65 @@ def _sec_sweep(rep, ncase):
 # Entry point.
 
 
-_SECTIONS = ('config', 'reg', 'varmap', 'cfrb')
+_SECTIONS = ('config', 'reg', 'varmap', 'vibe', 'cfrb')
 
 
-def _sec_chimefrb(rep, ndraw):
-    from ..vibe_coded import test_wi_downsampling_kernel as wd
+def _joint_fit_kernels(rep, rng, nwin, nlarge, tests):
+    """The records of check_kernels() of transforms with a joint spline fit.
+
+    'tests' is a list of (test module, name of the transform, kinds of extra rows)."""
+    from ..vibe_coded import joint_fit_testutils as jft
+
+    for (mod, name, extra) in tests:
+        flag = '--vibe' if ('vibe_coded' in mod.__name__) else '--cfrb'
+        rep.section(f'{".".join(mod.__name__.split(".")[-2:])}: check_kernels()', subtitle=f'the windows of {nwin} streams through the kernels, and of {nlarge} large ones',
+                    consumer=f'test {flag}: {name} against its numpy reference')
+        streams = []
+        for _ in range(nwin):
+            streams.append([])
+            mod.check_kernels(rng, measure=streams[-1])
+        recs = sum(streams, [])
+        (n, nfits) = (len(recs), len(recs[0]['well']))
+        rate = lambda label, f, band, why: rep.rate(label, sum(bool(f(r)) for r in recs), n, band, why)
+        for i in range(nfits):
+            rate(f'fit {i+1} is compared', lambda r: r['well'][i] and not r['fail'][:i+1].any(), ((25 if (name == 'CautiousDetrender') else 40, 85), (25, 80))[i],
+                 'the window is well constrained, and the fit has not failed')
+        rate('the same for fit 1, with a lookback', lambda r: r['well'][0] and r['lookback'] and not r['fail'][0], (12, 60), 'the persistent state')
+        rate('well constrained, after a failure in the chunk before', lambda r: r['well'][0] and (r['k'] > 0) and not r['lookback'], (0.5, 15), 'fitted without a lookback')
+        rate('NaN or infinity at a good sample', lambda r: not r['finite'], (3, 25), 'the fit must fail')
+        rate('a fit really fails, on finite data', lambda r: r['finite'] and r['failed'].any(), (2, 30), '')
+        rate('well constrained and flagged', lambda r: any(w and f for (w, f) in zip(r['well'], r['flags'])), (3, 35), 'a slow fit: the tolerance depends on the number of iterations')
+        rate('must converge', lambda r: all(r['must_converge']), (5, 60), 'a flag is then an error')
+        mixed = sum(any(len({r['fail'].any() for r in stream if r['k'] == k}) == 2 for k in range(jft.STREAM_NCHUNKS)) for stream in streams)
+        rep.rate('streams in which only some beams fail in a launch', mixed, nwin, (3, 40), 'a failure must not touch the other beams')
+        if 'slow' in extra:
+            rate('more than 16 iterations', lambda r: r['iterations'].max() > 16, (0.5, 12), 'above the limit without weights')
+        if 'two fits' in extra:
+            rate('fit 2 alone really fails', lambda r: (r['failed'][0] == 0) and (r['failed'][1] > 0), (0.3, 10), 'after a good fit 1')
+        if 'floored' in extra:
+            rate('a channel at the variance floor', lambda r: r['floored'] > 0, (60, 98) if (name == 'CautiousDetrender') else (35, 75), 'the variances V and Nhat differ')
+        if 'overflow' in extra:
+            rate('a sum of squares that overflows', lambda r: r['overflow'], (1, 20), 'the vbin counts as masked')
+        recs = []
+        for _ in range(nlarge):
+            mod.check_kernels(rng, large=True, measure=recs)
+        for i in range(nfits):
+            rep.rate(f'large windows: fit {i+1} is compared', sum(r['well'][i] and not r['fail'][:i+1].any() for r in recs), len(recs), (30, 100), '')
+
+
+def _sec_vibe_coded(rep, ndraw):
     from ..vibe_coded.testutils import default_rng
+
+    rng = default_rng()
+
+    # ---- GpuWiDownsamplingKernel
+
+    from ..vibe_coded import test_wi_downsampling_kernel as wd
 
     rep.section('vibe_coded.test_wi_downsampling_kernel randomization',
                 subtitle=f'{ndraw} draws of random_config() + random_geometry() + random_arrays()',
-                consumer='test --cfrb: GpuWiDownsamplingKernel against ReferenceWiDownsamplingKernel')
+                consumer='test --vibe: GpuWiDownsamplingKernel against ReferenceWiDownsamplingKernel')
 
-    rng = default_rng()
     production, transposed, strided = 0, 0, 0
     any_masked, all_masked, none_masked = 0, 0, 0
     masked_frac = []
@@ -738,7 +785,7 @@ def _sec_chimefrb(rep, ndraw):
 
     rep.section('vibe_coded.test_wrms_kernel randomization',
                 subtitle=f'{ndraw} draws of random_config() + random_arrays()',
-                consumer='test --cfrb: GpuWrmsKernel against ReferenceWrmsKernel')
+                consumer='test --vibe: GpuWrmsKernel against ReferenceWrmsKernel')
 
     shared, refined, twopass = 0, 0, 0
     any_dead, any_clipped = 0, 0
@@ -791,7 +838,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.section('vibe_coded.testutils.random_good_samples()',
                 subtitle=f'{ndraw} draws of random_good_samples() at a random shape, and of the two'
                          ' random_masked_config() functions',
-                consumer='test --cfrb: every test of a kernel that takes a bit-packed RFI mask')
+                consumer='test --vibe: every test of a kernel that takes a bit-packed RFI mask')
 
     rng = default_rng()
     array_good, array_masked, time_masked, chan_masked = 0, 0, 0, 0
@@ -852,47 +899,6 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('wrms: L next to the shared-memory threshold', at_threshold, ndraw, (3, 20),
              'both values of L, on the two sides of it')
 
-    # ---- The random files for an RFI mask at the coarse frequency resolution
-
-    from ..chimefrb.test_msgpack_file import make_random_file
-
-    rep.section('chimefrb.test_msgpack_file.make_random_file(coarse_missing=True)',
-                subtitle=f'{ndraw} draws. A fine channel is missing at a time sample if the data are 0 or 255',
-                consumer='test --cfrb: ChimeDequantizationKernel, which masks a coarse channel if any of its fine'
-                         ' channels is missing')
-
-    none, one, some, full, ncells, nmulti = 0, 0, 0, 0, 0, 0
-    words_good, nwords, partial_tile, single, odd = 0, 0, 0, 0, 0
-
-    for _ in range(ndraw):
-        c = make_random_file(coarse_missing=True)
-        missing = (c.data == 0) | (c.data == 255)
-        nmiss = missing.reshape(c.nfreq_coarse, c.nupfreq, c.nt).sum(axis=1)      # (nfreq_coarse, nt)
-
-        ncells += nmiss.size
-        none += int(np.sum(nmiss == 0))
-        full += int(np.sum(nmiss == c.nupfreq))
-        if c.nupfreq > 2:
-            nmulti += nmiss.size
-            one += int(np.sum(nmiss == 1))
-            some += int(np.sum((nmiss > 1) & (nmiss < c.nupfreq)))
-
-        good_words = (nmiss == 0).reshape(c.nfreq_coarse, -1, 32).all(axis=2)
-        nwords += good_words.size
-        words_good += int(good_words.sum())
-        partial_tile += (c.nt % 128) != 0
-        single += (c.nupfreq == 1)
-        odd += (c.nupfreq > 1) and (c.nupfreq % 2 == 1)
-
-    rep.rate('coarse samples: no fine channel missing', none, ncells, (25, 60), 'a good sample of the mask')
-    rep.rate('coarse samples: all fine channels missing', full, ncells, (20, 60), 'almost all masked samples in real data')
-    rep.rate('coarse samples: one missing (nupfreq > 2)', one, nmulti, (5, 25), 'masked because of one fine channel')
-    rep.rate('coarse samples: several, not all (nupfreq > 2)', some, nmulti, (5, 25), 'masked because of some fine channels')
-    rep.rate('mask words with no masked sample', words_good, nwords, (4, 35), 'the most common word in real data')
-    rep.rate('nt not a multiple of 128', partial_tile, ndraw, (50, 90), 'the last tile of a row is not full')
-    rep.rate('nupfreq = 1', single, ndraw, (2, 15), 'one fine channel per coarse channel')
-    rep.rate('nupfreq odd and > 1', odd, ndraw, (25, 65), 'nupfreq is 16 in real data')
-
     # ---- GpuNestedBoxClipper
 
     from ..vibe_coded import test_nested_box_clipper as nbt
@@ -900,7 +906,7 @@ def _sec_chimefrb(rep, ndraw):
 
     rep.section('vibe_coded.test_nested_box_clipper randomization',
                 subtitle=f'{ndraw} draws of random_clipper(), and streams of random_chunk(), run through the reference',
-                consumer='test --cfrb: GpuNestedBoxClipper against ReferenceNestedBoxClipper')
+                consumer='test --vibe: GpuNestedBoxClipper against ReferenceNestedBoxClipper')
 
     has_lags, has_memory, two_cells, small_boxes, leftover = 0, 0, 0, 0, 0
     some_masked, none_masked, memory_mixed = 0, 0, 0
@@ -944,9 +950,173 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('outer box shorter than 64 samples', small_boxes, ndraw, (15, 65), 'several half boxes in a mask word')
     rep.rate('samples after the last half box', leftover, ndraw, (5, 50), 'they are not masked')
 
+    # ---- The random configs for ChimeDedisperser. Its unweighted_dd_variance needs weight cells of multiples of 32 samples
+
+    from ..vibe_coded import test_chime_dedisperser as cddt
+    from ..pirate_pybind11 import DedispersionPlan
+
+    rep.section('vibe_coded.test_chime_dedisperser: _draw_config(), _draw_variance_config()', subtitle=f'{ndraw} draws each',
+                consumer='test --vibe: test_chime_dedisperser_random(); test_unweighted_dd_variance()')
+    configs = [cddt._draw_config(rng)[0] for _ in range(ndraw)]
+    small = [cddt.small_weight_cells(c) for c in configs]
+    rep.rate('_draw_config: a weight cell that is not a multiple of 32 samples', sum(small), ndraw, (6, 30), 'a ChimeDedisperser without unweighted_dd_variance')
+    nhost = sum(int(DedispersionPlan(c).mega_ringbuf.host_global_nseg) > 0 for c in configs)
+    rep.rate('_draw_config: a part of the ring buffer is on the host', nhost, ndraw, (20, 70), 'copies between GPU and host')
+    draws = [DedispersionPlan(cddt._draw_variance_config(rng)[0], mega_ringbuf=False, gpu_kernels=False).trees for _ in range(ndraw)]
+    cells = [[(int(t.nt_ds) // int(t.nt_wt), t) for t in trees] for trees in draws]
+    for (label, f, band, why) in (('a cell of 32 samples', lambda n, t: n == 32, (25, 75), 'the shortest that is possible'),
+                                  ('a cell shorter than the longest profile', lambda n, t: n < 2 * t.primary_tree.max_width, (4, 35), 'it reaches back over more than one cell'),
+                                  ('a cell of the whole chunk', lambda n, t: t.nt_wt == 1, (5, 40), 'no time dependence'),
+                                  ('5 or more cells per chunk', lambda n, t: t.nt_wt >= 5, (45, 95), 'the order of the cells'),
+                                  ('subbands, and several DM cells', lambda n, t: (t.frequency_subbands.N > 1) and (t.ndm_wt > 1), (25, 80), 'the map from rows to weights')):
+        rep.rate(f'_draw_variance_config: in some tree, {label}', sum(any(f(n, t) for (n, t) in x) for x in cells), ndraw, band, why)
+
+    # ---- The joint spline fit, and the transforms that use it. Many rows need the kernels on the GPU, and a fit in float64: the tests'
+    # own check functions make a record of every comparison.
+
+    from ..vibe_coded import joint_fit_testutils as jft
+    from ..vibe_coded import test_cautious_detrender as cdt
+    from ..vibe_coded import test_joint_detrender as jdt
+    from ..vibe_coded import test_joint_spline_fit as jsft
+
+    rep.section('vibe_coded.joint_fit_testutils: random_geometry(), random_stream()', subtitle=f'{ndraw} draws',
+                consumer='test --vibe: check_stream(), for every transform with a joint spline fit')
+    streams = [jft.random_stream(rng, nfits=2, noise=(i % 2 == 0)) for i in range(ndraw)]
+    geometries = [s.geometry for s in streams]
+    rep.rate('nfreq_coarse = nfreq', sum(C == F for (B, F, C, U, P, h, nf) in geometries), ndraw, (30, 70), 'the kernels for one channel per mask channel, as in the RFI removal')
+    rep.rate('nt_node = 64', sum(g[5] == 64 for g in geometries), ndraw, (20, 50), 'a second node spacing below 128')
+    rep.rate('nt_node = 128', sum(g[5] == 128 for g in geometries), ndraw, (7, 25), 'the kernels\' path for the node spacings in production')
+    rep.rate('2 or more beams', sum(g[0] > 1 for g in geometries), ndraw, (35, 65), 'beams with different masks in one launch')
+    rep.rate('nfreq_intervals >= 5', sum(g[6] >= 5 for g in geometries), ndraw, (15, 45), 'up to the kernels\' 7 (production: 6)')
+    for (kind, band) in zip(jft.MASK_KINDS, ((30, 60), (10, 30), (3, 15), (3, 15), (3, 15), (3, 15), (1, 12))):
+        rep.rate(f'mask of beam 0: {kind}', sum(s.kinds[0] == kind for s in streams), ndraw, band, '')
+    rep.rate('a fit made to fail', sum(s.fail.any() for s in streams), ndraw, (12, 40), 'what follows a failure')
+    rep.rate('a limit of 1 or 2 iterations', sum(s.max_iterations > 0 for s in streams), ndraw, (10, 32), 'fits really fail, or are only flagged')
+    rep.rate('t0 = 0', sum(s.t0 == 0 for s in streams), ndraw, (7, 25), 'a lookback before the time origin')
+    in_two = [any(not np.isfinite(s.data[b, :, k*s.geometry[3]:k*s.geometry[3] + s.geometry[4]]).all() for b in range(s.geometry[0]) for k in (1, 2)) for s in streams]
+    rep.rate('NaN or infinity in the postpadding of one chunk and in the next one', sum(in_two), ndraw, (3, 25), 'both chunks fail, if the masks keep it')
+
+    big = [jft.random_geometry(rng, large=True) for _ in range(ndraw)]
+    rep.rate('large: window > 1024 samples, nfreq > 256, nt_node > 128', sum((h + U + P > 1024) and (F > 256) and (h > 128) for (B, F, C, U, P, h, nf) in big), ndraw, (100, 100),
+             'the second thread block of every kernel in time and frequency; more than 32 mask words (vbins)')
+    rep.rate('large: nfreq not a multiple of 256', sum((g[1] % 256) > 0 for g in big), ndraw, (100, 100), 'a last thread block that is not full')
+    rep.rate('large: nfreq > 1000', sum(g[1] > 1000 for g in big), ndraw, (10, 35), '')
+
+    nwin = max(1, ndraw // 5)
+    nlarge = max(1, ndraw // 50)
+    _joint_fit_kernels(rep, rng, nwin, nlarge, ((jdt, 'JointDetrender', ('slow',)), (cdt, 'CautiousDetrender', ('floored',))))
+
+    rep.section('vibe_coded.test_joint_spline_fit: check_against_exact_fit(), check_hard_masks(), check_solver_info()',
+                subtitle=f'{nwin} draws with weights and {nwin} without; {nwin} hard masks; {nwin} fits that stop after 1 or 2 iterations',
+                consumer='test --vibe: test_joint_spline_fit')
+    for (weighted, what) in ((False, 'no weights'), (True, 'weights')):
+        recs = []
+        for _ in range(nwin):
+            jsft.check_against_exact_fit(rng, weighted, measure=recs)
+        well = [r for r in recs if r['well']]
+        rep.rate(f'{what}: windows well constrained', len(well), len(recs), (45, 95), 'compared with the exact fits')
+        rep.rate(f'{what}: 7 to 15 node intervals, and well constrained', sum(r['is_long'] for r in well), len(recs), (5, 35), 'the longest windows')
+        rep.rate(f'{what}: not well constrained, but converged', sum('orthogonal' in r for r in recs), len(recs), (3, 40), 'only orthogonality to the frequency splines is checked')
+        rep.rate(f'{what}: the joint and the sequential fit differ by more than the tolerance',
+                 sum(r['difference'] > r['tol'] for r in well), len(recs), (20, 85), 'masks and weights that tell the two apart')
+    recs = []
+    for _ in range(nwin):
+        jsft.check_hard_masks(rng, measure=recs)
+    rep.rate('hard mask: variance checked (64 or more beams of noise have converged)', sum(r['nconverged'] >= 64 for r in recs), len(recs), (40, 100), '')
+    rep.rate('hard mask: some beams have not converged', sum(r['flagged'] for r in recs), len(recs), (15, 95), '')
+    recs = []
+    for _ in range(nwin):
+        jsft.check_solver_info(rng, measure=recs)
+    rep.rate('1 or 2 iterations: the fit has failed', sum(r['failed'] for r in recs), len(recs), (50, 95), 'its residual is returned all the same')
+
+    # ---- The aspirational pipeline's variance estimator (test_aspirational_variance_estimator)
+
+    from ..vibe_coded import test_aspirational_variance_estimator as avt
+
+    rep.section('vibe_coded.test_aspirational_variance_estimator: random_estimator_stream(), check_estimator_stream()',
+                subtitle=f'the chunks of {nwin} streams through the kernels', consumer='test --vibe: test_aspirational_variance_estimator')
+    recs = []
+    for _ in range(nwin):
+        avt.check_estimator_stream(avt.random_estimator_stream(rng), measure=recs)
+    rep.rate('no usable V at all', sum(r['empty'] for r in recs), len(recs), (3, 35), 'V = W = 0, and no medians')
+    rep.rate('more than half of the values of V usable', sum(r['usable'] > 0.5 for r in recs), len(recs), (15, 60), 'ordinary data')
+    rep.rate('a vbin with good samples and V = 0', sum(r['sigma_rule'] for r in recs), len(recs), (60, 98), 'the relative error is above max_sigma')
+    rep.rate('V is the lowest possible value somewhere', sum(r['limited'] for r in recs), len(recs), (55, 97), 'instead of the line')
+    rep.rate('a vbin below the local limit', sum(r['local_rule'] for r in recs), len(recs), (35, 85), 'V > 0 and W = 0')
+    rep.rate('a vbin below the limit of the band only', sum(r['band_rule'] for r in recs), len(recs), (8, 45), 'the same')
+    rep.rate('more than 1% of the times skipped', sum(r['skipped'] > 0.01 for r in recs), len(recs), (0, 20),
+             'sigma is at the threshold, so nothing is compared')
+
+    # ---- Several batches of beams in one PipelineContext
+
+    from ..vibe_coded.testutils import random_batches, random_streams
+
+    rep.section('vibe_coded.testutils: batches of beams', subtitle=f'{ndraw} draws of random_batches() + random_streams()',
+                consumer='test --vibe: test_pipeline_context and other tests with several batches')
+
+    rng = default_rng()
+    one, race = 0, 0
+    for _ in range(ndraw):
+        (nbatches, active) = random_batches(rng)
+        ids = [s.ptr for s in random_streams(rng, active)[0]]
+        one += (nbatches == 1)
+        race += any(ids[n % active] != ids[(n + nbatches) % active] for n in range(active))
+
+    rep.rate('one batch', one, ndraw, (8, 30), 'the case of all drivers that process one beam')
+    rep.rate('consecutive chunks of a batch on different streams', race, ndraw, (8, 30),
+             'PipelineContext: needs the wait for the last launch of the same batch')
+
+
+def _sec_chimefrb(rep, ndraw):
+    from ..vibe_coded.testutils import default_rng, random_good_samples
+
+    rng = default_rng()
+
+    # ---- The random files for an RFI mask at the coarse frequency resolution
+
+    from ..chimefrb.test_msgpack_file import make_random_file
+
+    rep.section('chimefrb.test_msgpack_file.make_random_file(coarse_missing=True)',
+                subtitle=f'{ndraw} draws. A fine channel is missing at a time sample if the data are 0 or 255',
+                consumer='test --cfrb: ChimeDequantizationKernel, which masks a coarse channel if any of its fine'
+                         ' channels is missing')
+
+    none, one, some, full, ncells, nmulti = 0, 0, 0, 0, 0, 0
+    words_good, nwords, partial_tile, single, odd = 0, 0, 0, 0, 0
+
+    for _ in range(ndraw):
+        c = make_random_file(coarse_missing=True)
+        missing = (c.data == 0) | (c.data == 255)
+        nmiss = missing.reshape(c.nfreq_coarse, c.nupfreq, c.nt).sum(axis=1)      # (nfreq_coarse, nt)
+
+        ncells += nmiss.size
+        none += int(np.sum(nmiss == 0))
+        full += int(np.sum(nmiss == c.nupfreq))
+        if c.nupfreq > 2:
+            nmulti += nmiss.size
+            one += int(np.sum(nmiss == 1))
+            some += int(np.sum((nmiss > 1) & (nmiss < c.nupfreq)))
+
+        good_words = (nmiss == 0).reshape(c.nfreq_coarse, -1, 32).all(axis=2)
+        nwords += good_words.size
+        words_good += int(good_words.sum())
+        partial_tile += (c.nt % 128) != 0
+        single += (c.nupfreq == 1)
+        odd += (c.nupfreq > 1) and (c.nupfreq % 2 == 1)
+
+    rep.rate('coarse samples: no fine channel missing', none, ncells, (25, 60), 'a good sample of the mask')
+    rep.rate('coarse samples: all fine channels missing', full, ncells, (20, 60), 'almost all masked samples in real data')
+    rep.rate('coarse samples: one missing (nupfreq > 2)', one, nmulti, (5, 25), 'masked because of one fine channel')
+    rep.rate('coarse samples: several, not all (nupfreq > 2)', some, nmulti, (5, 25), 'masked because of some fine channels')
+    rep.rate('mask words with no masked sample', words_good, nwords, (4, 35), 'the most common word in real data')
+    rep.rate('nt not a multiple of 128', partial_tile, ndraw, (50, 90), 'the last tile of a row is not full')
+    rep.rate('nupfreq = 1', single, ndraw, (2, 15), 'one fine channel per coarse channel')
+    rep.rate('nupfreq odd and > 1', odd, ndraw, (25, 65), 'nupfreq is 16 in real data')
+
     # ---- GpuIntensityClipper
 
     from ..chimefrb import test_intensity_clipper as ict
+    from ..vibe_coded import test_wrms_kernel as wr
     from ..vibe_coded import ReferenceWiDownsamplingKernel, ReferenceWrmsKernel
     from ..chimefrb.ReferenceIntensityClipper import intensity_clip, wrms_view
 
@@ -1513,7 +1683,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.section('chimefrb time geometry draws (nt_unpadded U, nt_postpadding P)',
                 subtitle=f'{ndraw} draws each of test_pipeline.random_time_geometry(),'
                          f' testutils.random_nt_postpadding() and test_transform_geometry.random_geometry()',
-                consumer='test --cfrb: test_pipeline, test_rfi_mask_extractor, test_transform_geometry')
+                consumer='test --vibe: test_pipeline, test_rfi_mask_extractor; test --cfrb: test_transform_geometry')
 
     pipe_p0, pipe_long, ext_p0, geom_long = 0, 0, 0, 0
     for _ in range(ndraw):
@@ -1597,119 +1767,13 @@ def _sec_chimefrb(rep, ndraw):
         rep.rate(f'{name}: 2 to 7 DM bins', ndraw - nbins.count(1) - nbins.count(8), ndraw, (25, 65), 'the ordinary case')
         rep.rate(f'{name}: 8 DM bins', nbins.count(8), ndraw, (5, 40), 'as in the pipeline files')
 
-    # ---- The random configs for ChimeDedisperser. Its unweighted_dd_variance needs weight cells of multiples of 32 samples
+    # ---- The two transforms with a joint spline fit that also run bonsai's variance estimator
 
-    from ..vibe_coded import test_chime_dedisperser as cddt
-    from ..pirate_pybind11 import DedispersionPlan
-
-    rep.section('vibe_coded.test_chime_dedisperser: _draw_config(), _draw_variance_config()', subtitle=f'{ndraw} draws each',
-                consumer='test --cfrb: test_chime_dedisperser_random(); test_unweighted_dd_variance()')
-    configs = [cddt._draw_config(rng)[0] for _ in range(ndraw)]
-    small = [cddt.small_weight_cells(c) for c in configs]
-    rep.rate('_draw_config: a weight cell that is not a multiple of 32 samples', sum(small), ndraw, (6, 30), 'a ChimeDedisperser without unweighted_dd_variance')
-    nhost = sum(int(DedispersionPlan(c).mega_ringbuf.host_global_nseg) > 0 for c in configs)
-    rep.rate('_draw_config: a part of the ring buffer is on the host', nhost, ndraw, (20, 70), 'copies between GPU and host')
-    draws = [DedispersionPlan(cddt._draw_variance_config(rng)[0], mega_ringbuf=False, gpu_kernels=False).trees for _ in range(ndraw)]
-    cells = [[(int(t.nt_ds) // int(t.nt_wt), t) for t in trees] for trees in draws]
-    for (label, f, band, why) in (('a cell of 32 samples', lambda n, t: n == 32, (25, 75), 'the shortest that is possible'),
-                                  ('a cell shorter than the longest profile', lambda n, t: n < 2 * t.primary_tree.max_width, (4, 35), 'it reaches back over more than one cell'),
-                                  ('a cell of the whole chunk', lambda n, t: t.nt_wt == 1, (5, 40), 'no time dependence'),
-                                  ('5 or more cells per chunk', lambda n, t: t.nt_wt >= 5, (45, 95), 'the order of the cells'),
-                                  ('subbands, and several DM cells', lambda n, t: (t.frequency_subbands.N > 1) and (t.ndm_wt > 1), (25, 80), 'the map from rows to weights')):
-        rep.rate(f'_draw_variance_config: in some tree, {label}', sum(any(f(n, t) for (n, t) in x) for x in cells), ndraw, band, why)
-
-    # ---- The joint spline fit, and the transforms that use it. Many rows need the kernels on the GPU, and a fit in float64: the tests'
-    # own check functions make a record of every comparison.
-
-    from ..vibe_coded import joint_fit_testutils as jft
-    from ..vibe_coded import test_cautious_detrender as cdt
     from ..chimefrb import test_cautious_variance_estimator as cvt
-    from ..vibe_coded import test_joint_detrender as jdt
-    from ..vibe_coded import test_joint_spline_fit as jsft
     from ..chimefrb import test_mask_filling_joint_detrender as mft2
 
-    rep.section('vibe_coded.joint_fit_testutils: random_geometry(), random_stream()', subtitle=f'{ndraw} draws',
-                consumer='test --cfrb: check_stream(), for JointDetrender, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender')
-    streams = [jft.random_stream(rng, nfits=2, noise=(i % 2 == 0)) for i in range(ndraw)]
-    geometries = [s.geometry for s in streams]
-    rep.rate('nfreq_coarse = nfreq', sum(C == F for (B, F, C, U, P, h, nf) in geometries), ndraw, (30, 70), 'the kernels for one channel per mask channel, as in the RFI removal')
-    rep.rate('nt_node = 64', sum(g[5] == 64 for g in geometries), ndraw, (20, 50), 'a second node spacing below 128')
-    rep.rate('nt_node = 128', sum(g[5] == 128 for g in geometries), ndraw, (7, 25), 'the kernels\' path for the node spacings in production')
-    rep.rate('2 or more beams', sum(g[0] > 1 for g in geometries), ndraw, (35, 65), 'beams with different masks in one launch')
-    rep.rate('nfreq_intervals >= 5', sum(g[6] >= 5 for g in geometries), ndraw, (15, 45), 'up to the kernels\' 7 (production: 6)')
-    for (kind, band) in zip(jft.MASK_KINDS, ((30, 60), (10, 30), (3, 15), (3, 15), (3, 15), (3, 15), (1, 12))):
-        rep.rate(f'mask of beam 0: {kind}', sum(s.kinds[0] == kind for s in streams), ndraw, band, '')
-    rep.rate('a fit made to fail', sum(s.fail.any() for s in streams), ndraw, (12, 40), 'what follows a failure')
-    rep.rate('a limit of 1 or 2 iterations', sum(s.max_iterations > 0 for s in streams), ndraw, (10, 32), 'fits really fail, or are only flagged')
-    rep.rate('t0 = 0', sum(s.t0 == 0 for s in streams), ndraw, (7, 25), 'a lookback before the time origin')
-    in_two = [any(not np.isfinite(s.data[b, :, k*s.geometry[3]:k*s.geometry[3] + s.geometry[4]]).all() for b in range(s.geometry[0]) for k in (1, 2)) for s in streams]
-    rep.rate('NaN or infinity in the postpadding of one chunk and in the next one', sum(in_two), ndraw, (3, 25), 'both chunks fail, if the masks keep it')
-
-    big = [jft.random_geometry(rng, large=True) for _ in range(ndraw)]
-    rep.rate('large: window > 1024 samples, nfreq > 256, nt_node > 128', sum((h + U + P > 1024) and (F > 256) and (h > 128) for (B, F, C, U, P, h, nf) in big), ndraw, (100, 100),
-             'the second thread block of every kernel in time and frequency; more than 32 mask words (vbins)')
-    rep.rate('large: nfreq not a multiple of 256', sum((g[1] % 256) > 0 for g in big), ndraw, (100, 100), 'a last thread block that is not full')
-    rep.rate('large: nfreq > 1000', sum(g[1] > 1000 for g in big), ndraw, (10, 35), '')
-
-    nwin = max(1, ndraw // 5)
-    nlarge = max(1, ndraw // 50)
-    for (mod, name) in ((jdt, 'JointDetrender'), (mft2, 'MaskFillingJointDetrender'), (cvt, 'CautiousVarianceEstimator'), (cdt, 'CautiousDetrender')):
-        rep.section(f'chimefrb.{mod.__name__.split(".")[-1]}: check_kernels()', subtitle=f'the windows of {nwin} streams through the kernels, and of {nlarge} large ones',
-                    consumer=f'test --cfrb: {name} against its numpy reference')
-        streams = []
-        for _ in range(nwin):
-            streams.append([])
-            mod.check_kernels(rng, measure=streams[-1])
-        recs = sum(streams, [])
-        (n, nfits) = (len(recs), len(recs[0]['well']))
-        rate = lambda label, f, band, why: rep.rate(label, sum(bool(f(r)) for r in recs), n, band, why)
-        for i in range(nfits):
-            rate(f'fit {i+1} is compared', lambda r: r['well'][i] and not r['fail'][:i+1].any(), ((25 if (mod is cdt) else 40, 85), (25, 80))[i],
-                 'the window is well constrained, and the fit has not failed')
-        rate('the same for fit 1, with a lookback', lambda r: r['well'][0] and r['lookback'] and not r['fail'][0], (12, 60), 'the persistent state')
-        rate('well constrained, after a failure in the chunk before', lambda r: r['well'][0] and (r['k'] > 0) and not r['lookback'], (0.5, 15), 'fitted without a lookback')
-        rate('NaN or infinity at a good sample', lambda r: not r['finite'], (3, 25), 'the fit must fail')
-        rate('a fit really fails, on finite data', lambda r: r['finite'] and r['failed'].any(), (2, 30), '')
-        rate('well constrained and flagged', lambda r: any(w and f for (w, f) in zip(r['well'], r['flags'])), (3, 35), 'a slow fit: the tolerance depends on the number of iterations')
-        rate('must converge', lambda r: all(r['must_converge']), (5, 60), 'a flag is then an error')
-        mixed = sum(any(len({r['fail'].any() for r in stream if r['k'] == k}) == 2 for k in range(jft.STREAM_NCHUNKS)) for stream in streams)
-        rep.rate('streams in which only some beams fail in a launch', mixed, nwin, (3, 40), 'a failure must not touch the other beams')
-        if mod is jdt:
-            rate('more than 16 iterations', lambda r: r['iterations'].max() > 16, (0.5, 12), 'above the limit without weights')
-        if mod is mft2:
-            rate('fit 2 alone really fails', lambda r: (r['failed'][0] == 0) and (r['failed'][1] > 0), (0.3, 10), 'after a good fit 1')
-        if mod in (mft2, cdt):
-            rate('a channel at the variance floor', lambda r: r['floored'] > 0, (60, 98) if (mod is cdt) else (35, 75), 'the variances V and Nhat differ')
-        if mod is cvt:
-            rate('a sum of squares that overflows', lambda r: r['overflow'], (1, 20), 'the vbin counts as masked')
-        recs = []
-        for _ in range(nlarge):
-            mod.check_kernels(rng, large=True, measure=recs)
-        for i in range(nfits):
-            rep.rate(f'large windows: fit {i+1} is compared', sum(r['well'][i] and not r['fail'][:i+1].any() for r in recs), len(recs), (30, 100), '')
-
-    rep.section('vibe_coded.test_joint_spline_fit: check_against_exact_fit(), check_hard_masks(), check_solver_info()',
-                subtitle=f'{nwin} draws with weights and {nwin} without; {nwin} hard masks; {nwin} fits that stop after 1 or 2 iterations',
-                consumer='test --cfrb: test_joint_spline_fit')
-    for (weighted, what) in ((False, 'no weights'), (True, 'weights')):
-        recs = []
-        for _ in range(nwin):
-            jsft.check_against_exact_fit(rng, weighted, measure=recs)
-        well = [r for r in recs if r['well']]
-        rep.rate(f'{what}: windows well constrained', len(well), len(recs), (45, 95), 'compared with the exact fits')
-        rep.rate(f'{what}: 7 to 15 node intervals, and well constrained', sum(r['is_long'] for r in well), len(recs), (5, 35), 'the longest windows')
-        rep.rate(f'{what}: not well constrained, but converged', sum('orthogonal' in r for r in recs), len(recs), (3, 40), 'only orthogonality to the frequency splines is checked')
-        rep.rate(f'{what}: the joint and the sequential fit differ by more than the tolerance',
-                 sum(r['difference'] > r['tol'] for r in well), len(recs), (20, 85), 'masks and weights that tell the two apart')
-    recs = []
-    for _ in range(nwin):
-        jsft.check_hard_masks(rng, measure=recs)
-    rep.rate('hard mask: variance checked (64 or more beams of noise have converged)', sum(r['nconverged'] >= 64 for r in recs), len(recs), (40, 100), '')
-    rep.rate('hard mask: some beams have not converged', sum(r['flagged'] for r in recs), len(recs), (15, 95), '')
-    recs = []
-    for _ in range(nwin):
-        jsft.check_solver_info(rng, measure=recs)
-    rep.rate('1 or 2 iterations: the fit has failed', sum(r['failed'] for r in recs), len(recs), (50, 95), 'its residual is returned all the same')
+    (nwin, nlarge) = (max(1, ndraw // 5), max(1, ndraw // 50))
+    _joint_fit_kernels(rep, rng, nwin, nlarge, ((mft2, 'MaskFillingJointDetrender', ('two fits', 'floored')), (cvt, 'CautiousVarianceEstimator', ('overflow',))))
 
     rep.section('chimefrb.test_mask_filling_joint_detrender: random_recipe(), check_invisibility()', subtitle=f'{ndraw} draws; {nlarge} Monte Carlo runs',
                 consumer='test --cfrb: test_mask_filling_joint_detrender')
@@ -1726,43 +1790,6 @@ def _sec_chimefrb(rep, ndraw):
     for _ in range(2 * nlarge):
         mft2.check_invisibility(rng, measure=recs)
     rep.rate('invisibility: boxcars compared', round(100 * sum(r['safe'] for r in recs)), 100 * len(recs), (60, 100), 'the others touch a sample whose frequency fit may drop a mode')
-
-    # ---- The aspirational pipeline's variance estimator (test_aspirational_variance_estimator)
-
-    from ..vibe_coded import test_aspirational_variance_estimator as avt
-
-    rep.section('vibe_coded.test_aspirational_variance_estimator: random_estimator_stream(), check_estimator_stream()',
-                subtitle=f'the chunks of {nwin} streams through the kernels', consumer='test --cfrb: test_aspirational_variance_estimator')
-    recs = []
-    for _ in range(nwin):
-        avt.check_estimator_stream(avt.random_estimator_stream(rng), measure=recs)
-    rep.rate('no usable V at all', sum(r['empty'] for r in recs), len(recs), (3, 35), 'V = W = 0, and no medians')
-    rep.rate('more than half of the values of V usable', sum(r['usable'] > 0.5 for r in recs), len(recs), (15, 60), 'ordinary data')
-    rep.rate('a vbin with good samples and V = 0', sum(r['sigma_rule'] for r in recs), len(recs), (60, 98), 'the relative error is above max_sigma')
-    rep.rate('V is the lowest possible value somewhere', sum(r['limited'] for r in recs), len(recs), (55, 97), 'instead of the line')
-    rep.rate('a vbin below the local limit', sum(r['local_rule'] for r in recs), len(recs), (35, 85), 'V > 0 and W = 0')
-    rep.rate('a vbin below the limit of the band only', sum(r['band_rule'] for r in recs), len(recs), (8, 45), 'the same')
-    rep.rate('more than 1% of the times skipped', sum(r['skipped'] > 0.01 for r in recs), len(recs), (0, 20),
-             'sigma is at the threshold, so nothing is compared')
-
-    # ---- Several batches of beams in one PipelineContext
-
-    from ..vibe_coded.testutils import random_batches, random_streams
-
-    rep.section('vibe_coded.testutils: batches of beams', subtitle=f'{ndraw} draws of random_batches() + random_streams()',
-                consumer='test --cfrb: test_pipeline_context and other tests with several batches')
-
-    rng = default_rng()
-    one, race = 0, 0
-    for _ in range(ndraw):
-        (nbatches, active) = random_batches(rng)
-        ids = [s.ptr for s in random_streams(rng, active)[0]]
-        one += (nbatches == 1)
-        race += any(ids[n % active] != ids[(n + nbatches) % active] for n in range(active))
-
-    rep.rate('one batch', one, ndraw, (8, 30), 'the case of all drivers that process one beam')
-    rep.rate('consecutive chunks of a batch on different streams', race, ndraw, (8, 30),
-             'PipelineContext: needs the wait for the last launch of the same batch')
 
 
 def report_coverage(select=(), scale=1.0):
@@ -1791,6 +1818,8 @@ def report_coverage(select=(), scale=1.0):
     if 'varmap' in sel:
         _sec_varmap_config(rep, n(600), n(150))
         _sec_sweep(rep, n(40))
+    if 'vibe' in sel:
+        _sec_vibe_coded(rep, n(200))
     if 'cfrb' in sel:
         _sec_chimefrb(rep, n(200))
 

@@ -4,7 +4,7 @@
 Compares pirate_frb.vibe_coded.ReferenceWiDownsamplingKernel against
 rf_kernels::wi_downsampler, the kernel it was transcribed from.
 
-WHY THIS TEST EXISTS. The routine unit test ('pirate_frb test --cfrb') compares the
+WHY THIS TEST EXISTS. The routine unit test ('pirate_frb test --vibe') compares the
 CUDA kernel GpuWiDownsamplingKernel against ReferenceWiDownsamplingKernel, so it establishes that
 the two pirate implementations agree -- but both were written from one reading of the
 old code, and a misreading would pass it. This is the test that reads the old code by

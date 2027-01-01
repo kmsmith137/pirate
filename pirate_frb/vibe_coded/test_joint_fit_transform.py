@@ -1,6 +1,6 @@
 """Randomized unit tests of what all transforms with a joint spline fit share (the C++ class JointFitTransform).
 
-Dispatched from ``python -m pirate_frb test --cfrb``.
+Dispatched from ``python -m pirate_frb test --vibe``.
 
 ``test_joint_fit_transform()`` runs the subclasses of JointFitTransform in pirate_frb.vibe_coded through the same checks. Those in
 pirate_frb.chimefrb get them, too: chimefrb/test_joint_fit_transforms.py.
@@ -16,7 +16,7 @@ pirate_frb.chimefrb get them, too: chimefrb/test_joint_fit_transforms.py.
 A new subclass is added to the table TRANSFORMS. What a transform computes is tested in its own file (test_joint_detrender.py,
 test_cautious_detrender.py), and the fit in test_joint_spline_fit.py.
 
-``time_selected()`` times these subclasses, for ``python -m pirate_frb time --cfrb``.
+``time_selected()`` times these subclasses, for ``python -m pirate_frb time --vibe``.
 """
 
 import numpy as np

@@ -1,6 +1,6 @@
 """Tests of AspirationalSnrmapWeights, and of its tables (SweepWeightTables).
 
-Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. The factor q, the share of the noise that survives the detrender, has
+Dispatched from ``python -m pirate_frb test --vibe``. Needs a GPU. The factor q, the share of the noise that survives the detrender, has
 a test of its own ('test --varmap', test_detrender_loss_table.py).
 
   1. Against plain loops (_test_against_loops), in every iteration. A small random config, and random V, W and RFI mask that change with

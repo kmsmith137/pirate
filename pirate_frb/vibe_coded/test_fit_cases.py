@@ -1,6 +1,6 @@
 """Unit test of the numerical pitfalls of the joint spline fit (fit_cases.py), at 1024 channels.
 
-Dispatched from ``python -m pirate_frb test --cfrb``. (``pirate_frb cfrb fit_cases`` has the same cases with 16384 channels.)
+Dispatched from ``python -m pirate_frb test --vibe``. (``pirate_frb cfrb fit_cases`` has the same cases with 16384 channels.)
 It checks that the errors are not larger than usual. It is NOT a test that a bad fit is flagged: some of them are not.
 """
 

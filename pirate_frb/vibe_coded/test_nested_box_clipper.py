@@ -1,6 +1,6 @@
 """Randomized unit tests for the nested-box clipper, GpuNestedBoxClipper, and its numpy reference.
 
-Dispatched from ``python -m pirate_frb test --cfrb``.
+Dispatched from ``python -m pirate_frb test --vibe``.
 
 ``test_reference_nested_box_clipper()`` checks the two statistical properties that the definition is
 built on (see ReferenceNestedBoxClipper): independent noise has significance 0 +- 1 whatever the mask,

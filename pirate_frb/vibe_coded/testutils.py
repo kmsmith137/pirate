@@ -1,4 +1,4 @@
-"""Helpers shared by the randomized tests of pirate_frb.vibe_coded and pirate_frb.chimefrb ('pirate_frb test --cfrb').
+"""Helpers shared by the randomized tests of pirate_frb.vibe_coded and pirate_frb.chimefrb ('pirate_frb test --vibe --cfrb').
 
 Also used by 'pirate_frb dev coverage'."""
 
@@ -291,7 +291,7 @@ def random_good_samples(rng, nbeams, nfreq_coarse, ntime):
 
       - A few percent of arrays are all good, and a few percent all masked.
 
-    'pirate_frb dev coverage --cfrb' reports how often each case is drawn.
+    'pirate_frb dev coverage --vibe' reports how often each case is drawn.
     """
 
     shape = (nbeams, nfreq_coarse, ntime)

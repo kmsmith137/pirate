@@ -79,7 +79,7 @@ struct GpuNestedBoxClipper : public PipelineTransform
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 
-    // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the four settings
+    // Static timing function (called via 'python -m pirate_frb time --vibe'). Times the four settings
     // in configs/chimefrb/rfi_21_03_07_nested_box.yml.
     static void time_selected();
 

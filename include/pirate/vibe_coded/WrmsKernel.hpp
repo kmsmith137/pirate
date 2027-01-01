@@ -186,7 +186,7 @@ struct GpuWrmsKernel
                        ksgpu::Array<float> &scratch,
                        cudaStream_t stream) const;
 
-    // Static timing function (called via 'python -m pirate_frb time --cfrb').
+    // Static timing function (called via 'python -m pirate_frb time --vibe').
     // Times launch() and launch_masked() in the configurations the old search's production
     // RFI chain uses, on both paths, at every supported threads_per_block. Reports the
     // memory bandwidth achieved against the traffic a perfect implementation would move.

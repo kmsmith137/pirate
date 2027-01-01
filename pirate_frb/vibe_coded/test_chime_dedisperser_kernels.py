@@ -1,6 +1,6 @@
 """Check that every GPU kernel that ChimeDedisperser needs for the CHIME configs is compiled.
 
-Dispatched from ``python -m pirate_frb test --cfrb``.
+Dispatched from ``python -m pirate_frb test --vibe``.
 
 The configs are the dedispersion files in configs/chimefrb/: 4096-sample chunks of
 CHIME's 0.98304 ms samples, float32, one beam, the ring buffer entirely on the GPU. They are

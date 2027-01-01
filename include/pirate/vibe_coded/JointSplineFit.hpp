@@ -291,7 +291,7 @@ public:
     // change the data doesn't change the mask either. No other method can be called after this.
     void finish();
 
-    // Randomized unit test (called via 'python -m pirate_frb test --cfrb'): the output formula, sum_squares(), use_all_samples(), what
+    // Randomized unit test (called via 'python -m pirate_frb test --vibe'): the output formula, sum_squares(), use_all_samples(), what
     // follows a failed fit, and the errors.
     static void test();
 

@@ -2,7 +2,7 @@
 
 The functions are pack_rfi_mask() and unpack_rfi_mask() in utils.py.
 
-Dispatched from ``python -m pirate_frb test --cfrb``.
+Dispatched from ``python -m pirate_frb test --vibe``.
 
 The functions are compared with the definition of the format, bit by bit, rather than with
 np.packbits(), which is how they are implemented. The C++ side of the format, rfi_mask_good() in

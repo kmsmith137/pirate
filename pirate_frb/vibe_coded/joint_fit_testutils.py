@@ -11,7 +11,7 @@ It has four parts:
 called B, F, C, U, P, h, nf. geometry_params() makes the PipelineTransformParams of a transform from it, and geometry_plan() the DedispersionPlan.
 
 The numbers marked MEASURED are from the records that the check functions make if they get a list ``measure``. (Then they don't assert
-their tolerances.) ``pirate_frb dev coverage --cfrb`` uses the same records.
+their tolerances.) ``pirate_frb dev coverage --vibe`` uses the same records.
 """
 
 import types

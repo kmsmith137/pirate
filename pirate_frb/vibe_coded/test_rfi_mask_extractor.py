@@ -1,6 +1,6 @@
 """Randomized unit tests for RfiMaskExtractor.
 
-Dispatched from ``python -m pirate_frb test --cfrb``.
+Dispatched from ``python -m pirate_frb test --vibe``.
 
 The oracle re-implements nothing: the extractor copies the RFI mask that it sees, and in a chain
 of toy transforms with a known effect, that mask is known. Every chain has a masking transform

@@ -355,7 +355,7 @@ search, then `pipeline_yaml_from_legacy_json.py` needs it too.
 ## What to run after a change
 
 ```
-OMP_NUM_THREADS=8 pirate_frb test --cfrb -n 1         # about a minute, needs a GPU
+OMP_NUM_THREADS=8 pirate_frb test --vibe --cfrb -n 1         # about a minute, needs a GPU
 ```
 
 This builds every pipeline here with every dedispersion file. Some combinations must be refused: `BonsaiSnrmapWeights` with early triggers,
