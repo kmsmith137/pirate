@@ -13,9 +13,9 @@ A. The noise variance of x, the dedisperser's input, in every channel and 32 sam
 
 B. Sums over channels. The channels are divided into 256 groups j with equal steps of dispersion delay. For m = 1, 2 and a = 0, 1, 2:
 
-       C[m,a,j](t)  =  sum_F  g_jF rho_a(F) v_F(t)^m
+       C[m,a,j](t)  =  sum_F  w_jF rho_a(F) v_F(t)^m
 
-   g_jF is the share of channel F in group j. The functions rho_a take into account that a pulse with a high DM needs some time to cross a
+   w_jF is the share of channel F in group j. The functions rho_a take into account that a pulse with a high DM needs some time to cross a
    channel. C is kept in ring buffers, in steps of 32 samples for DMs in the first tree, and 128 samples for the higher DMs.
 
 C. The sum along the dispersion sweep, over the groups of subband n. J is the number of groups in the tree's band:

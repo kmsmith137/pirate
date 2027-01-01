@@ -20,7 +20,7 @@ $\LDS(r',\gamma)$ & lagged downsampling kernel, $\LAG[2^{r'}-1-f'] \circ \LS \ci
 }
 
 \notationtable{Tree gridding and tree dedispersion.}{
-$N_{\rm freq}$, $F$ & number of input frequency channels; channel index (in \S\ref{ssec:subband_extraction}, $F$ is a coarse-freq index, $0 \le F < 2^R$) & \ref{sec:gridding} \\
+$N_{\rm freq}$, $F$ & number of input frequency channels; channel index & \ref{sec:gridding} \\
 $N_{\rm time}$, $t$ & number of time samples (per chunk, in the real-time system: {\tt nt\_in}); time index, the arrival time at the highest tree-freq & \ref{sec:gridding}, \ref{sec:tree_dedispersion} \\
 $r$, $N_{\rm tree}$ & tree rank; number of tree-freq channels, $2^r$ & \ref{sec:gridding} \\
 $f$ & tree-freq index, $0 \le f < 2^r$, where $f=0$ is the {\em highest} radio frequency; or a coarse-freq index, for blocks of tree-freq channels & \ref{sec:gridding}, \ref{sec:tree_dedispersion} \\

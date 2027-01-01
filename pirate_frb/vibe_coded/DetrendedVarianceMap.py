@@ -96,7 +96,7 @@ class DetrendedVarianceMap:
 
     - ``response`` -- the DetrendedResponse, i.e. the detrender and the dedisperser.
     - ``guard`` (bool), ``channel_correlation`` (array or None) -- the constructor's arguments.
-    - ``group_share`` (256, nfreq) -- g_jF, a sparse matrix, float64: the share of channel F in group j.
+    - ``group_share`` (256, nfreq) -- w_jF, a sparse matrix, float64: the share of channel F in group j.
     - ``C_in[gamma][n]`` (ncells, nprofiles, |n|) -- C^free - C^sub: contribution of the noise in the subband.
     - ``C_guard[gamma][n]`` (ncells, nprofiles, |n|) -- (Delta C^free + Delta C^sub)^2: how much more than
       its share a single channel can contribute. None if guard=False.
@@ -381,7 +381,7 @@ class DetrendedVarianceMap:
         phi_bar = w @ r.phi_hat                                      # (nblocks, nsplines)
         ww = (w @ w.T).tocoo()                                       # sum_F w_uF w_u'F: few pairs (u,u') share a channel
 
-        # phi2[k,j,k'] = sum_F g_jF phi-hat_k(F) phi-hat_k'(F)
+        # phi2[k,j,k'] = sum_F w_jF phi-hat_k(F) phi-hat_k'(F)
         phi2 = np.array([self.group_share @ (r.phi_hat * y[:, None]) for y in r.phi_hat.T])
 
         def compute(n, delta):

@@ -32,6 +32,7 @@ $L$ & the dedisperser as a linear operator, without normalization or coarse-grai
 $\alpha$, $y_\alpha$ & fine output index $(d_{\rm hi},m,p)$, where $d_{\rm hi}$ is a coarse DM; output variance & \ref{ssec:variance_map_setup} \\
 $A_{\alpha F}$ & variance map, defined by $y_\alpha = \sum_F A_{\alpha F} v_F$ (in Appendix \ref{sec:lr_varmap}, it includes the detrender) & \ref{ssec:variance_map_setup} \\
 $\beta$, $d_c$ & index of the peak-finder's weights array, $\beta = (d_c, n, p)$; its DM cell & \ref{ssec:variance_map_setup}, \ref{ssec:df_rowtables} \\
+$D_{\rm wt}$ & {\tt wt\_dm\_downsampling}, the size of a DM cell in tree channels & \ref{ssec:variance_map_setup} \\
 $\bar A_{\beta F}$ & coarse-grained variance map, $\max_{\alpha \in \beta} A_{\alpha F}$ & \ref{ssec:variance_map_setup} \\
 $A_0$ & variance map of the base tree, $(\gamma,e) = (0,0)$ & \ref{ssec:df_rows} \\
 $A^{(\gamma,e)}$ & variance map of the tree $(\gamma,e)$ & \ref{sec:tree_restrictions} \\
@@ -76,7 +77,7 @@ $\langle \tilde A_{\gamma p} \rangle_j$, $\langle \tilde A_{\gamma p} \rangle_{j
 $\delta$ & delay across the full band, in samples of the tree & \ref{ssec:lr_overview} \\
 $j$ & group of neighboring tree-freq channels, $0 \le j < 256$ & \ref{ssec:lr_overview} \\
 $i$, $\delta_i$ & delay node, and its delay & \ref{ssec:lr_overview} \\
-$g_{jF}$, $\bar g_j$ & share of channel $F$ in group $j$; number of channels in group $j$ & \ref{ssec:lr_overview} \\
+$w_{jF}$, $N_j$ & share of channel $F$ in group $j$; number of channels in group $j$ & \ref{ssec:lr_overview} \\
 $\bar\phi_{jk}$ & sum of the frequency spline $\hat\phi_k$ over group $j$ & \ref{ssec:lr_sub} \\
 $\hat y$ & approximate output variance, which is computed from the tables & \ref{ssec:lr_overview} \\
 $C^{\rm free}$, $C^{\rm sub}$, $C^{\rm out}$ & contribution of a group per unit of $v_F$: without a detrender; subtracted by the detrender; from outside the subband & \ref{ssec:lr_overview} \\
@@ -95,7 +96,7 @@ $\tau_j$, $\bar\tau_n$, $\tau_0$ & time from the pulse crossing group $j$ (or th
 $M$, $V$, $W$ & RFI mask; noise variance and data weight, one value per channel and vbin & \ref{ssec:aw_overview} \\
 $X$, $D_X$ & $MW$; the detrender (data minus joint fit) with the weights $X$ & \ref{ssec:aw_overview} \\
 $w_{\beta\bar t}$ & snrmap weight, 1/(standard deviation of the output) & \ref{ssec:aw_overview} \\
-$\bar M_{F\bar t}$, $v_{F\bar t}$ & good fraction of a vbin; variance of $MWI$, before the detrender subtracts anything & \ref{ssec:aw_sweep} \\
+$g_{F\bar t}$, $v_{F\bar t}$ & good fraction of a vbin; variance of $MWI$, before the detrender subtracts anything & \ref{ssec:aw_sweep} \\
 $\Delta$, $\delta$ & delay across the tree's band, in input samples; delay across the full band, in samples of the tree, $\delta = 2^{e-\gamma}\Delta$ & \ref{ssec:aw_sweep} \\
 $\tau_F$, $\tau_j$ & time from the pulse crossing channel $F$ (or group $j$) to the output time & \ref{ssec:aw_sweep} \\
 $s_p(\delta,F)$ & coherence: factor by which the delay inside channel $F$ reduces the variance & \ref{ssec:aw_sweep} \\
@@ -109,7 +110,7 @@ $\kappa_F$, $c_\beta$ & correlation coefficient of channels $F$ and $F+16$; fact
 
 \notationtable{Snrmap weights of the {\tt aspirational} pipeline (Appendix \ref{sec:asp_weights}): the surviving share.}{
 $q$, $q_\beta$, $q^{\rm typ}_\beta$ & share of the output noise that survives the detrender; its maximum in a DM cell; the same for the noise of an ordinary beam & \ref{ssec:aw_overview}, \ref{ssec:aw_q} \\
-$\bar w_F$, $\bar v_F$ & averages of $\bar M W$ and $v$ over the chunk & \ref{ssec:aw_q} \\
+$\bar w_F$, $\bar v_F$ & averages of $g W$ and $v$ over the chunk & \ref{ssec:aw_q} \\
 $\phi_F$ & values of the 14 frequency splines at channel $F$ & \ref{ssec:aw_q} \\
 $G$, $B$ & sums of $\phi_F \phi_F^T$ over channels, with weights $\bar w_F$ and $\bar v_F$ & \ref{ssec:aw_q} \\
 $H_{Fk}$, $H^*_{Fk}$ & triangular functions of frequency, $0 \le k < 144$; their dual functions & \ref{ssec:aw_q} \\
@@ -149,12 +150,12 @@ $D$ & number of stored delay rows $D_g$ (\S\ref{sec:variance_map}); matrix $D_{t
 $\delta$ & lag in $A_p[\delta]$ and $\rho_g[\delta]$; but a delay across the band in Appendix \ref{sec:lr_varmap} (where lags are denoted $\ell$) and Appendix \ref{sec:asp_weights} \\
 $\Delta$ & delay in input samples (Appendix \ref{sec:asp_weights}); lag difference $\Delta_{uv}$ (Appendix \ref{sec:dyadic_block}); part of a name in $\Delta C$, $\Delta T^{\rm cross}$, $\Delta_{\rm dd}$ \\
 $e$ & early trigger level; a DM index (Appendix \ref{sec:dyadic_block}) \\
-$g$ & time series (\S\ref{sec:avar_convolver}); group of entries (\S\ref{ssec:df_groups}--\ref{ssec:df_factorize}); share of a channel, if it has two indices \\
+$g$ & time series (\S\ref{sec:avar_convolver}); group of entries (\S\ref{ssec:df_groups}--\ref{ssec:df_factorize}); good fraction of a vbin (Appendix \ref{sec:asp_weights}) \\
 $i$ & delay node (Appendix \ref{sec:lr_varmap}); otherwise a bit number \\
 $j$ & group of tree-freq channels; part of a DM index (Appendix \ref{sec:dyadic_block}) \\
 $k$ & frequency spline (Appendix \ref{sec:lr_varmap}); triangular function (Appendix \ref{sec:asp_weights}); number of dedispersion steps (\S\ref{sec:avar_sparsetile}) \\
 $K$ & rank of a factorization (\S\ref{ssec:df_factorize}); table $K_k$ (Appendix \ref{sec:asp_weights}); $\log_2$ of a subband's width, the same as $c_n$ (Appendices \ref{sec:tree_restrictions}, \ref{sec:dyadic_block}) \\
-$L$ & the operator; the response $L_{Ft}$; the lag function $L_r(f,d)$; $\log_2({\tt wt\_dm\_downsampling})$ in \S\ref{ssec:variance_map_setup} and \S\ref{ssec:df_rowtables} \\
+$L$ & the operator; the response $L_{Ft}$; the lag function $L_r(f,d)$ \\
 $\lambda$ & peak-finding level, in $p = 3\lambda+q$; lag $\lambda_f$ (Appendix \ref{sec:lr_varmap}); coefficients $\lambda_b(f)$ (Appendix \ref{sec:dyadic_block}) \\
 $Q$ & factor in $Q \, {\rm diag}(s) \, W^T$ (\S\ref{ssec:df_factorize}); factor $Q_a$ of the coherence (Appendix \ref{sec:asp_weights}); sum ${\cal Q}_j$ of $v_F^2$ (Appendix \ref{sec:lr_varmap}) \\
 $q$ & kernel shape, in $p = 3\lambda+q$; time spline (Appendix \ref{sec:lr_varmap}); surviving share (Appendix \ref{sec:asp_weights}) \\

@@ -69,11 +69,11 @@ burst can't lower its own weight, except through $V$.
 \begin{tabbing}
 \hspace{5mm}\=\hspace{7mm}\=\hspace{7mm}\=\hspace{5mm}\= \kill
 {\bf Once per config} (6 to 10 s; the class {\tt SweepWeightTables}) \\[2pt]
-\> $g_{jF}$, $\rho_a(F)$, $U_{\beta a}$, $Y^{\rm flat}_\beta$ \hspace{0.4cm} for $Y$, \S\ref{ssec:aw_sweep} \\
+\> $w_{jF}$, $\rho_a(F)$, $U_{\beta a}$, $Y^{\rm flat}_\beta$ \hspace{0.4cm} for $Y$, \S\ref{ssec:aw_sweep} \\
 \> $S$, $K$, $K^0$, $u_0$, $\chi$ \hspace{0.4cm} for $q$ (the class {\tt DetrenderLossTable}), \S\ref{ssec:aw_q} \\
 \> $q^{\rm typ}_\beta$, $c_\beta$ \hspace{0.4cm} from the noise of an ordinary beam, \S\ref{ssec:aw_q}, \S\ref{ssec:aw_corr} \\[6pt]
 {\bf Once per chunk and beam} (3 to 4 ms) \\[2pt]
-\> A.\> $v_{F\bar t} = \bar M \, W^2 V$ in every channel and vbin \\[2pt]
+\> A.\> $v_{F\bar t} = g \, W^2 V$ in every channel and vbin, where $g$ is the good fraction \\[2pt]
 \> B.\> for $m=1,2$: sums of $v^m$ over 256 groups of channels, with 3 weightings $\rho_a$ \ $\to$ \ $C^{(m)}_{aj}$, into ring buffers \\[2pt]
 \> E1.\> chunk averages $\bar w_F$, $\bar v_F$ \ $\to$ \ the noise state $\mu_k$, ${\cal L}_{kk'}$, $Z_{kk'}$ \\[2pt]
 \> for each tree: \\
@@ -100,10 +100,9 @@ the weights too large.
 \subsection{$Y$: the noise along the sweep}
 \label{ssec:aw_sweep}
 
-{\bf Step A: the variance per vbin.} Let $\bar M_{F\bar t}$ be the fraction of the 32 samples that are good. (It is called $g$ in
-\S\ref{ssec:aspirational}.) The variance of $X I$ in channel $F$, averaged over the vbin, is
+{\bf Step A: the variance per vbin.} Let $g_{F\bar t}$ be the fraction of the 32 samples that are good. The variance of $X I$ in channel $F$, averaged over the vbin, is
 \begin{equation}
-v_{F\bar t} \;=\; \bar M_{F\bar t} \, W_{F\bar t}^2 \, V_{F\bar t} .
+v_{F\bar t} \;=\; g_{F\bar t} \, W_{F\bar t}^2 \, V_{F\bar t} .
 \label{eq:aw_v}
 \end{equation}
 The detrender always removes a little of this noise (about 24 numbers per channel and window, and 14 per time sample, in all 0.6\% of the
@@ -151,9 +150,9 @@ of $s_p$, for every $v_F \ge 0$. And since nothing is negative, the terms can't 
 $s_p$ averaged over bins of 64 channels, at 512 values of $\delta$. Its error is 0.7\% rms, and 13\% in the worst element (one bin, shortest kernel, low DM).
 
 {\bf Step B: groups of channels.} The tree-freq channels of the full band are divided into 256 groups $j$ of equal size, so each has the same share of the
-dispersion delay. The share of channel $F$ in group $j$ is $g_{jF} = \sum_{f \in j} w_{fF}$. For $m = 1,2$,
+dispersion delay. The share of channel $F$ in group $j$ is $w_{jF} = \sum_{f \in j} w_{fF}$. For $m = 1,2$,
 \begin{equation}
-C^{(m)}_{aj}(\bar t) \;=\; \sum_F g_{jF} \; \rho_a(F) \; (v_{F\bar t})^m .
+C^{(m)}_{aj}(\bar t) \;=\; \sum_F w_{jF} \; \rho_a(F) \; (v_{F\bar t})^m .
 \label{eq:aw_C}
 \end{equation}
 The square is taken per channel and vbin, before anything is averaged. $C$ is kept in two ring buffers, which are long enough for the longest sweep:
@@ -233,7 +232,7 @@ there, and it doesn't depend on the weights, if they are constant in time.
 
 {\bf Step E1: the noise state.} We replace the mask, the weights and the noise by their averages over the chunk, $\langle\cdot\rangle$:
 \begin{equation}
-\bar w_F \;=\; \big\langle \bar M_{F\bar t} \, W_{F\bar t} \big\rangle , \hspace{1.5cm}
+\bar w_F \;=\; \big\langle g_{F\bar t} \, W_{F\bar t} \big\rangle , \hspace{1.5cm}
 \bar v_F \;=\; \big\langle v_{F\bar t} \big\rangle .
 \label{eq:aw_means}
 \end{equation}
@@ -375,7 +374,7 @@ The weight is 0 until the start of the time cell is later than the start of the 
 where $\Delta_{\rm max}$ is the delay at the upper DM edge of the cell, and $a_n$ the first tree-freq channel of the subband. This is the time from the top of the subband to the bottom of the tree's band, plus the longest kernel, plus a margin of one time cell. It takes up to 33 s in the trees with
 $\gamma = 0$, and up to 259 s in the last tree.
 
-{\bf After a failed fit,} the detrender sets $x = 0$ and clears the RFI mask (\S\ref{sec:jd_stop}). The transform needs no special case: $\bar M = 0$, so $v = 0$, and the chunk adds no noise to the
+{\bf After a failed fit,} the detrender sets $x = 0$ and clears the RFI mask (\S\ref{sec:jd_stop}). The transform needs no special case: $g = 0$, so $v = 0$, and the chunk adds no noise to the
 sweeps that contain it. (This is why the transform comes after the detrender, although it doesn't use $x$.)
 
 \subsection{Accuracy and known weaknesses}
@@ -420,7 +419,7 @@ channels at once, the measured rms is 9 to 39\% below the predicted one. In a st
 and a third to the margins and the DM edges. Cells of 64 samples of the tree would remove half of the deficit. (The transform refuses anything but 512 input samples.) On ordinary data, there is almost nothing to gain.
 \item {\em $q$ belongs to one chunk, but the sweep doesn't.} If parts of the band switch on and off separately, $q$ is not right. In the prototype, with 16 patterns of gaps in different parts of the band, the predicted rms was too high by 27\% at DM 0--3, 15\% at DM 3--26, and 3.5\% at
 DM 26--207, on average. That is the safe side. If the whole band switches, a common factor cancels in the ratio, and $q$ is right to a few percent above DM 3.
-\item {\em Gaps shorter than a vbin.} $v$ is an average over good and bad samples. A short kernel at low DM can look only at the good ones, whose variance is larger by $1/\bar M$. If this happens in many channels at the same samples, the weight is too large by up to $\bar M^{-1/2}$.
+\item {\em Gaps shorter than a vbin.} $v$ is an average over good and bad samples. A short kernel at low DM can look only at the good ones, whose variance is larger by $1/g$. If this happens in many channels at the same samples, the weight is too large by up to $g^{-1/2}$.
 The maximum over the cell protects us, unless it is the same in the whole cell. (This follows from the formulas. It has not been studied.)
 \item {\em RFI that the mask misses,} and that is not in $V$, makes the weights too large. This includes RFI that is coherent over many channels, which no quantity per channel can see.
 \item {\em Only CHIME.} Other telescopes need their own {\tt typical\_noise} and {\tt channel\_correlation}, and nothing has been tested for them.
@@ -459,7 +458,7 @@ file & content \\
 {\tt vibe\_coded/AspirationalSnrmapWeights.py} & the transform: steps A, B, E with cupy, launches C and D \\
 {\tt vibe\_coded/SweepWeightTables.py} & all tables; the file {\tt typical\_noise} \\
 {\tt vibe\_coded/DetrenderLossTable.py} & $q$: its tables, the noise state, the exact $q$, the factor $\chi$. Knows nothing about CHIME \\
-{\tt vibe\_coded/DetrendedResponse.py} & $\tilde A_{\gamma p}$, $w_{fF}$, $g_{jF}$, the lag function. Shared with the {\tt cautious} pipeline \\
+{\tt vibe\_coded/DetrendedResponse.py} & $\tilde A_{\gamma p}$, $w_{fF}$, $w_{jF}$, the lag function. Shared with the {\tt cautious} pipeline \\
 {\tt SweepWeightKernels.hpp}, {\tt .cu} & steps C and D: {\tt launch\_sweep\_sums()}, {\tt launch\_sweep\_weights()} \\
 {\tt vibe\_coded/ReferenceAspirationalSnrmapWeights.py} & all steps in numpy, one element at a time \\
 \bottomrule
@@ -475,7 +474,7 @@ file & content \\
 \toprule
 here & in the code & shape & depends on \\
 \midrule
-$g_{jF}\, \rho_a(F)$ & {\tt group\_matrix} & $(3 \cdot 256, N_{\rm freq})$, sparse & config \\
+$w_{jF}\, \rho_a(F)$ & {\tt group\_matrix} & $(3 \cdot 256, N_{\rm freq})$, sparse & config \\
 $U_{\beta a}$ & {\tt trees[i].U} & (cells, $N$, $P$, 3) & config \\
 $Y^{\rm flat}_\beta$ & {\tt trees[i].Y\_flat} & (cells, $N$, $P$) & config \\
 $c_\beta$, $q^{\rm typ}_\beta$ & {\tt trees[i].c}, {\tt .q\_typ} & (cells, $N$, $P$) & config, typical noise \\

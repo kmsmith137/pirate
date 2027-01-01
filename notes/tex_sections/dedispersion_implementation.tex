@@ -231,9 +231,9 @@ single stage is what keeps them in registers.
 
 {\bf What lag it needs.} The extraction needs
 \begin{equation}
-\LAG\big[ (2^R-1-F)\, d_{\rm hi} \big]
+\LAG\big[ (2^R-1-f)\, d_{\rm hi} \big]
 \end{equation}
-where $0 \le F < 2^R$ is the coarse-freq index (the $f$ of case 1 at $l=0$) and $d_{\rm hi}$ is
+where $0 \le f < 2^R$ is the coarse-freq index (that of case 1 at $l=0$) and $d_{\rm hi}$ is
 the output coarse delay. Given that lag, the $\DD(R)$ which follows produces the $T$'s of cases
 1 and 2 by itself, with no further lag logic.
 
@@ -242,8 +242,8 @@ which the implementation applies anyway (a ring buffer in shared memory), so the
 cost nothing. If $K>0$ then $d_{\rm hi} = 2^K d' + \mu$, where $d'$ is the first stage's delay
 and $0 \le \mu < 2^K$ comes from an inner $\DD(K)$, and the lag splits as
 \begin{equation}
-(2^R-1-F)\, d_{\rm hi} = \underbrace{2^K (2^R-1-F)\, d'}_{\mbox{\footnotesize already applied by the $r_0+r_1$ split}}
-                        + \underbrace{(2^R-1-F)\, \mu}_{\mbox{\footnotesize one constant per $(F,\mu)$}}
+(2^R-1-f)\, d_{\rm hi} = \underbrace{2^K (2^R-1-f)\, d'}_{\mbox{\footnotesize already applied by the $r_0+r_1$ split}}
+                        + \underbrace{(2^R-1-f)\, \mu}_{\mbox{\footnotesize one constant per $(f,\mu)$}}
 \end{equation}
 So $K>0$ costs one compile-time-constant lag per second-stage register, and buys $2^K$ values
 of $d_{\rm hi}$ per unit of $d'$.

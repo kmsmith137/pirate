@@ -102,7 +102,7 @@ class SweepWeightTables:
     Attributes (read-only):
 
     - ``loss`` -- the :class:`~pirate_frb.vibe_coded.DetrenderLossTable`, from which q is computed.
-    - ``group_matrix`` (3*256, nfreq) -- a scipy.sparse matrix, float32: element (256*a + j, F) is ``g_jF rho_a(F)``.
+    - ``group_matrix`` (3*256, nfreq) -- a scipy.sparse matrix, float32: element (256*a + j, F) is ``w_jF rho_a(F)``.
     - ``trees`` -- one namespace per tree, see below.
 
     A tree has ``N`` subbands and ``P`` profiles. The factors of the variance are constant in cells of ``ndm_cell`` trial DMs, which

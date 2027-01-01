@@ -377,11 +377,11 @@ where $\bar t$ is the vbin that contains $t$. A pulse with a high DM can take mi
 the $v_F$ of the time when the pulse was there:
 \begin{equation}
 w_{\beta\bar t} = \Big( c_\beta\; q_\beta\; \max_t \, Y_\beta(t) \Big)^{-1/2} , \qquad
-Y_\beta(t) = \sum_F A_{\beta F}\, v_F(t - \ell_{\beta F}) .
+Y_\beta(t) = \sum_F A_{\beta F}\, v_F(t - \tau_F) .
 \label{eq:asp_w}
 \end{equation}
-Here, $A$ is the variance map without a detrender (\S\ref{sec:variance_map}), and $\ell_{\beta F}$ is the
-time that the pulse needs from channel $F$ to the lowest frequency of the tree, plus the mean delay of the peak-finding kernel. The
+Here, $A$ is the variance map without a detrender (\S\ref{sec:variance_map}), and $\tau_F$ is the
+time that the pulse (with the DM of $\beta$) needs from channel $F$ to the lowest frequency of the tree, plus the mean delay of the peak-finding kernel. The
 maximum is over the times (and the DMs) that share the weight. In the code, the sum is not over channels, but over 256 groups of channels
 with equal steps of delay. The constant $c_\beta$ (1.00 to 1.08) accounts for the correlation between neighboring coarse channels.
 
@@ -390,10 +390,10 @@ The factor $q_\beta$ is the share of the noise that survives the detrender. For 
 of the noise are already in $Y_\beta$. So we compute $q_\beta$ only once per chunk, as if $W$ and the noise were constant in time, and
 nothing were masked:
 \begin{equation}
-q_\beta = \frac{\big( L\, \bar W D_{\bar W}\, \bar N\, D_{\bar W}^T \bar W L^T \big)_{\beta\beta}}
-{\big( L\, \bar W \bar N \bar W L^T \big)_{\beta\beta}} , \qquad
-\bar W = \langle g W \rangle , \qquad
-\bar W^2 \bar N = \langle v \rangle .
+q_\beta = \frac{\big( L\, \bar w D_{\bar w}\, \bar N\, D_{\bar w}^T \bar w L^T \big)_{\beta\beta}}
+{\big( L\, \bar w \bar N \bar w L^T \big)_{\beta\beta}} , \qquad
+\bar w = \langle g W \rangle , \qquad
+\bar w^2 \bar N = \langle v \rangle .
 \label{eq:asp_q}
 \end{equation}
 Here, $L$ is the dedispersion transform, and $\langle\cdot\rangle$ is the average over the chunk. With weights that are constant in

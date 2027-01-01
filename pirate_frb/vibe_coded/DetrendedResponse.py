@@ -159,7 +159,7 @@ class DetrendedResponse:
 
 
     def group_share(self, ngroups):
-        """g_jF: the share of channel F in group j, as a sparse matrix of shape (ngroups, nfreq).
+        """w_jF: the share of channel F in group j, as a sparse matrix of shape (ngroups, nfreq).
 
         Group j consists of the ``ntree/ngroups`` consecutive tree-freq channels from ``j*ntree/ngroups`` on, so all groups have
         the same dispersion delay. j=0 is the highest frequency."""

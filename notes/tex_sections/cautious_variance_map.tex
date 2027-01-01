@@ -146,8 +146,8 @@ $i$ & delay node: a delay $\delta_i$ at which the effect of the detrender is com
 With the tree-gridding weights $w_{fF}$, the share of channel $F$ in group $j$, and the number of
 channels in group $j$ (from 190 at the top of the band to 24 at the bottom), are
 \begin{equation}
-g_{jF} \;=\; \sum_{f \in \, {\rm group}\ j} w_{fF} , \hspace{1.5cm}
-\bar g_j \;=\; \sum_F g_{jF} .
+w_{jF} \;=\; \sum_{f \in \, {\rm group}\ j} w_{fF} , \hspace{1.5cm}
+N_j \;=\; \sum_F w_{jF} .
 \label{eq:lr_share}
 \end{equation}
 (For other configs: there are always 256 groups, and the cells always have 64 tree DMs, so there are $N_{\rm tree}/64$ cells. The delay
@@ -156,8 +156,8 @@ wt\_dm\_downsampling} $= 64$ in all primary trees. Below $r_{\rm top} = 15$, the
 
 {\bf The noise state} consists of two numbers per group:
 \begin{equation}
-{\cal V}_j \;=\; \sum_F g_{jF} \, v_F , \hspace{1.5cm}
-{\cal Q}_j \;=\; \sum_F g_{jF} \, v_F^2 .
+{\cal V}_j \;=\; \sum_F w_{jF} \, v_F , \hspace{1.5cm}
+{\cal Q}_j \;=\; \sum_F w_{jF} \, v_F^2 .
 \label{eq:lr_state}
 \end{equation}
 
@@ -499,10 +499,10 @@ A_p\big[ L_{r_{\rm top}}(f, \delta) - L_{r_{\rm top}}(f', \delta) \big] .
 The sum over $f'$ is not restricted to the group, so a channel that is cut by the edge of a subband
 is slightly overestimated, never underestimated. With $\delta = 64 \, d_c$,
 \begin{align}
-C^{\rm free}_{d_c p j} &= \frac{1}{\bar g_j} \sum_F T^{\rm free}_{pjF}(64 \, d_c) ,
+C^{\rm free}_{d_c p j} &= \frac{1}{N_j} \sum_F T^{\rm free}_{pjF}(64 \, d_c) ,
 \label{eq:lr_Cfree} \\
 \Delta C^{\rm free}_{d_c p j} &= \max\bigg( 0, \;\; 0.98 \, \max_F \frac{T^{\rm free}_{pjF}(64 \,
-  d_c)}{g_{jF}} \,-\, C^{\rm free}_{d_c p j} \bigg) .
+  d_c)}{w_{jF}} \,-\, C^{\rm free}_{d_c p j} \bigg) .
 \label{eq:lr_dCfree}
 \end{align}
 The factor 0.98 is a tolerance, see \S\ref{ssec:lr_guard}.
@@ -527,7 +527,7 @@ last two terms are sums over many channels of smooth functions. We make two appr
 \end{itemize}
 Let $\hat\phi_k(x)$ be the spline $\hat\phi_k$ at the frequency of position $x$ (linearly
 interpolated between the centers of the channels, and constant beyond the centers of the first and
-the last channel), and $\bar\phi_{jk} = \sum_F g_{jF} \, \hat\phi_k(F)$ its sum over
+the last channel), and $\bar\phi_{jk} = \sum_F w_{jF} \, \hat\phi_k(F)$ its sum over
 group $j$. With these approximations,
 \begin{align}
 T^{\rm cross}_{\gamma n p}(x, \delta) &= \sum_{j \in n} \bigg[ \sum_k \hat\phi_k(x) \, \bar\phi_{jk}
@@ -703,10 +703,10 @@ Let $u$ be a block, $\lambda_u$ its lag, $w_{uF} = \sum_{f \in u} w_{fF}$, and $
 \sum_F w_{uF} \, \hat\phi_k(F)$. The mean of (\ref{eq:lr_exact}) over the channels of group $j$,
 with channels at the border of two groups divided as in (\ref{eq:lr_Tfreej}), is
 \begin{align}
-C^{\rm low}_{n p j}(\delta) \;=\; \frac{1}{\bar g_j} \bigg\{ \; & \sum_{u \in j} \, \sum_{u' \in n}
+C^{\rm low}_{n p j}(\delta) \;=\; \frac{1}{N_j} \bigg\{ \; & \sum_{u \in j} \, \sum_{u' \in n}
   \bigg[ \sum_F w_{uF} \, w_{u'F} \,-\, 2 \sum_k \bar\phi_{uk} \, \bar\phi_{u'k} \bigg] \, \tilde
   A_{0p}(\lambda_u - \lambda_{u'}) \nn \\
-& +\; \sum_{kk'} \bigg[ \sum_F g_{jF} \, \hat\phi_k(F) \, \hat\phi_{k'}(F) \bigg] \, \sum_{u, u' \in
+& +\; \sum_{kk'} \bigg[ \sum_F w_{jF} \, \hat\phi_k(F) \, \hat\phi_{k'}(F) \bigg] \, \sum_{u, u' \in
   n} \bar\phi_{uk} \; \tilde A_{0p}(\lambda_u - \lambda_{u'}) \; \bar\phi_{u'k'} \bigg\} ,
 \label{eq:lr_low}
 \end{align}
@@ -784,7 +784,7 @@ flagged if one of these conditions holds:
 \begin{equation}
 N_{\rm eff} \equiv \frac{\big( \sum_{j \in n} {\cal V}_j \big)^2}{\sum_{j \in n} {\cal Q}_j} < 200 ,
 \hspace{1cm}
-\frac{\sum_{j \in n} {\cal V}_j}{\sum_{j \in n} \bar g_j} < 0.01 \; \frac{\sum_j {\cal V}_j}{N_{\rm
+\frac{\sum_{j \in n} {\cal V}_j}{\sum_{j \in n} N_j} < 0.01 \; \frac{\sum_j {\cal V}_j}{N_{\rm
   freq}} ,
 \hspace{1cm}
 \sum_{j \in n} {\cal V}_j = 0 .
@@ -810,7 +810,7 @@ $2^{-c_n} A_p[\ell]$ if the lags differ by $\ell$. (This neglects the lags insid
 with and without these terms, for the case without a detrender, and
 assume that the detrender removes the same fraction of both. With a third array in the noise state,
 \begin{equation}
-{\cal K}_j \;=\; \sum_F g_{j,F+8} \; \kappa_F \, \sqrt{v_F \, v_{F+16}} , \hspace{1.2cm}
+{\cal K}_j \;=\; \sum_F w_{j,F+8} \; \kappa_F \, \sqrt{v_F \, v_{F+16}} , \hspace{1.2cm}
 c_\beta \;=\; 1 \;+\; \frac{2 \, \sum_{j \in n} A_p[\ell'_{d_c j}] \; {\cal K}_j}{\|h_p\|^2 \,
   \sum_{j \in n} {\cal V}_j} ,
 \label{eq:lr_corr}

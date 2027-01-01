@@ -107,9 +107,9 @@ A^{(\gamma,e)}_{(d_{\rm hi},\,(b,d_{\rm lo}),\,p),\,F} \;=\; \Phi_{b,p,F}\big( 2
 {\bf (F5) Profiles and {\tt max\_width}.} The number of peak-finding profiles is
 $P = 1 + 3\log_2 {\tt max\_width}$, where {\tt max\_width} is the widest boxcar the peak-finder
 searches, measured in the tree's own time samples. Profile $p$ denotes the same filter $h_p$
-whatever {\tt max\_width} is: $p=0$ is the identity, and $p = 3l+q$ with $q \in \{1,2,3\}$ is
-one of three shapes built from length-$2^l$ boxcars, so {\tt max\_width} enters only through how
-many levels $l$ exist. The bank for {\tt max\_width} is therefore a {\em prefix} of the bank for
+whatever {\tt max\_width} is: $p=0$ is the identity, and $p = 3\lambda+q$ with $q \in \{1,2,3\}$ is
+one of three shapes built from length-$2^\lambda$ boxcars, so {\tt max\_width} enters only through how
+many peak-finding levels $\lambda$ exist. The bank for {\tt max\_width} is therefore a {\em prefix} of the bank for
 $2\,{\tt max\_width}$: doubling the width appends one level, i.e.\ three profiles, at the end.
 Now, {\tt max\_width} is a per-{\em primary}-tree config field, which the {\tt DedispersionPlan}
 constructor copies verbatim onto each tree, so every tree of one family reads the same value; and

@@ -48,9 +48,9 @@ overestimating a variance only reduces the event rate somewhat, which is a stati
 rather than a hard constraint.
 
 {\bf Coarse-graining.} The peak-finder's weights array is coarser than the output index $\alpha$.
-It resolves DM only to {\tt wt\_dm\_downsampling} $= 2^L$ tree channels, with $R \le L \le r$, and
+It resolves DM only to $D_{\rm wt} = {}${\tt wt\_dm\_downsampling} tree channels (a power of two, with $2^R \le D_{\rm wt} \le 2^r$), and
 frequency only to the $N \le M$ subbands (a multiplet is a subband plus a fine-grained DM). Let
-$0\le \beta < 2^{r-L}NP$ be the corresponding flattened index. Because of the previous paragraph,
+$0\le \beta < (2^r/D_{\rm wt}) NP$ be the corresponding flattened index. Because of the previous paragraph,
 the variance stored for weights-array element $\beta$ is the {\em maximum} over the outputs it
 covers. Applied to the map, this defines the coarse-grained map $\bar A$:
 \begin{equation}
@@ -554,11 +554,11 @@ equal). Without a detrender, they are equal.
 
 {\bf Coarse granularity: the weights array's cells are rows too.} The element $\beta = (d_c, n, p)$
 of a tree's weights array covers the fine rows with coarse DM in an aligned dyadic block
-$[d_c 2^{L-R}, (d_c+1) 2^{L-R})$, multiplet in subband $n$, and profile $p$, where
-$L = \log_2({\tt wt\_dm\_downsampling})$ of the tree's primary tree. By the monotonicity theorem
+$[d_c B, (d_c+1) B)$, multiplet in subband $n$, and profile $p$, where
+$B = D_{\rm wt} / 2^R$, and $D_{\rm wt}$ is the {\tt wt\_dm\_downsampling} of the tree's primary tree. By the monotonicity theorem
 of \S\ref{sec:dyadic_block} the variance is antitone in the bits of the subband DM index
 $2^{l_n} d_{\rm hi} + d_{\rm lo}$, so the maximum in Eq.\ (\ref{eq:coarse_grain_def}) is attained at the
-bitwise-smallest member of the block, its {\em first} row ($d_{\rm hi} = d_c 2^{L-R}$, $d_{\rm lo} = 0$), for every
+bitwise-smallest member of the block, its {\em first} row ($d_{\rm hi} = d_c B$, $d_{\rm lo} = 0$), for every
 input channel $F$ (Eq.\ \ref{eq:dyadic_property} says exactly this). So $\bar A$ is a row
 selection of the fine map, and hence of $A_0$, and the maximization costs nothing. Selecting the
 {\em last} row of the block instead would produce a min-envelope; the tests compare the coarse
