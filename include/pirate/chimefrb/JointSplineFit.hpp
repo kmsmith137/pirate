@@ -195,7 +195,7 @@ struct FitWindowArgs
 
     ksgpu::Array<char> scratch;             // 1-d, JointSplineFit::scratch_nbytes()
 
-    // Counters, cumulative. Shape (nbeams, n) for a launch with n joint fits.
+    // Counters, also pstate arrays: each fit is added to them. Shape (nbeams, n) for a launch with n joint fits.
     ksgpu::Array<long> flag_counts;         // fits that did not converge
     ksgpu::Array<long> iteration_counts;    // solver iterations
     ksgpu::Array<long> failed_counts;       // fits that failed

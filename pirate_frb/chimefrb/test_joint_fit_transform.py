@@ -23,6 +23,7 @@ import yaml
 from ..utils import atomic_print
 from . import (CautiousDetrender, CautiousVarianceEstimator, JointDetrender, JointFitTransform, JointSplineFitSettings, MaskFillingJointDetrender,
                Pipeline, PipelineContext)
+from .joint_fit_testutils import read_counters
 from .test_pipeline import _expect_raise
 from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_plan, make_transform
 from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, transform_from_yaml_dict, yaml_string
@@ -258,11 +259,12 @@ def _check_launches(rng, name):
                     assert {f'fit{i}.{s}' for s in ('prologue', 'setup', 'factor', 'pass1', 'solve')} <= set(ret), f'{where}: {list(ret)}'
                 assert (list(ret)[-1] == 'finish') and all(0 <= ms < 1000 for ms in ret.values()), f'{where}: {ret}'
 
+    all_counts = [read_counters(t, ctx) for (_, t, _, ctx) in runs]
     for counter in ('flag_counts', 'iteration_counts', 'failed_counts', 'limit_counts'):
-        n = [cp.asnumpy(getattr(t, counter)) for (_, t, _, _) in runs]
+        n = [counts[counter] for counts in all_counts]
         assert all((a.shape == (B, nfits)) and (a.dtype == np.int64) and (a >= 0).all() for a in n), f'{where}: {counter}: {n[0].shape}, {n[0].dtype}'
         assert (counter == 'iteration_counts') or all((a == n[0]).all() for a in n), f'{where}: {counter}: {n}'
-    assert (cp.asnumpy(runs[0][1].iteration_counts) > 0).any(), f'{where}: no iterations'
+    assert (all_counts[0]['iteration_counts'] > 0).any(), f'{where}: no iterations'
 
 
 def _check_refused_launches(rng, name):
@@ -283,6 +285,7 @@ def _check_refused_launches(rng, name):
         out = []
         for ((chain, ctx), refuse) in zip(runs, (True, False)):
             (x, m) = (x0.copy(), m0.copy())
+            ctx.ichunk = k
             for (bad, match) in (refused if refuse else ()):
                 (ctx.beam_ids, ctx.t0) = (bad['beam_ids'], bad['t0'])
                 _expect_raise(RuntimeError, chain.launch, x, m, ctx, match=match)
@@ -352,7 +355,7 @@ def time_selected():
                     s.launch(x, m, ctx)
                 times.append(t.launch_timed(x, m, ctx))
             ms = {stage: float(np.median([dt[stage] for dt in times[nwarmup:]])) for stage in times[0]}
-            iterations = ', '.join(f'{n / niter:.1f}' for n in cp.asnumpy(t.iteration_counts)[0])
+            iterations = ', '.join(f'{n / niter:.1f}' for n in read_counters(t, ctx)['iteration_counts'][0])
             lines.append(f'  {name}, {F} channels, mask {what}: {sum(ms.values()):.2f} ms per launch, {iterations} iterations')
             lines.append('      ' + ', '.join(f'{stage} {x:.2f}' for (stage, x) in ms.items()))
     atomic_print('\n'.join(lines))

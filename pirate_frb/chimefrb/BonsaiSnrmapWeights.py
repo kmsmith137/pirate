@@ -46,11 +46,9 @@ class BonsaiSnrmapWeights(PythonTransform):
     prediction in the chunk in which its outputs become steady (up to 36 s in tree 0, 262 s in tree 3 at CHIME's
     size). The first launch has no chunk before it, and its weights are 0.
 
-    ``ctx.ichunk`` must count the chunks 0, 1, 2, ..., from the start of the stream, since the estimators assume that the
-    dedisperser starts at chunk 0.
-
     **It waits for the GPU**, unlike other transforms: most of the work is done on the CPU, which takes a few
-    milliseconds per chunk. One beam only.
+    milliseconds per chunk. And its history of earlier chunks is not in the :class:`PipelineContext`, but in numpy arrays, in
+    the attributes below. One beam only.
 
     It is built from a :class:`ChimeTreeAdapter`, a :class:`ChimeTransferMatrix`, the variance record (a
     :class:`ChimeVarianceRingbuf`), and one :class:`ChimeVarianceEstimator` per tree, with bonsai's production
@@ -63,7 +61,6 @@ class BonsaiSnrmapWeights(PythonTransform):
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
     - ``nfreq_bins``, ``nbins`` (int) -- frequency bins of the variance record, DM bins per tree.
-    - ``nchunks`` (int) -- chunks so far.
 
     The rest is only defined after the initialization:
 
@@ -98,7 +95,6 @@ class BonsaiSnrmapWeights(PythonTransform):
             raise ValueError(f'BonsaiSnrmapWeights: expected nfreq_bins and nbins to be positive, got {nfreq_bins} and {nbins}')
 
         (self.nfreq_bins, self.nbins, self._nclip0) = (int(nfreq_bins), int(nbins), nclip0)
-        self.nchunks = 0
 
     def initialize_checked(self, ctx):
         config = get_search_config(self)
@@ -142,12 +138,8 @@ class BonsaiSnrmapWeights(PythonTransform):
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
 
-        if ctx.ichunk != self.nchunks:
-            raise RuntimeError(f'BonsaiSnrmapWeights: expected ctx.ichunk={self.nchunks}, got {ctx.ichunk}: either the code'
-                               f' that launches the chain does not set ctx.ichunk, or it has skipped a chunk')
-
         # Chunk k-1.
-        if self.nchunks > 0:
+        if ctx.ichunk > 0:
             self.finish_chunk(ctx)
 
         # Chunk k. V and W are copied to the CPU, and averaged there.
@@ -165,7 +157,6 @@ class BonsaiSnrmapWeights(PythonTransform):
                 raise RuntimeError(f'BonsaiSnrmapWeights: the weights of tree {i} have values that are negative, inf or nan')
             ctx[self.pa_weights[i]][...] = cp.asarray(w)
 
-        self.nchunks += 1
         self._unfinished = True
 
     def finish_chunk(self, ctx):

@@ -52,20 +52,21 @@ class _FitCounters:
 
     A transform with a joint spline fit (a subclass of :class:`JointFitTransform`) counts the launches in which the fit
     was flagged, since the solver has not converged, and those in which it has failed, so that the chunk counts as masked.
-    Some also count the channels whose variance is below a floor. The counts are cumulative. This class reads them after every
-    chunk. It waits for the GPU."""
+    Some also count the channels whose variance is below a floor. The counts are cumulative, in pstate arrays of the chain's
+    context. This class reads them after every chunk. It waits for the GPU."""
 
-    def __init__(self, chain):
+    def __init__(self, chain, ctx):
+        self._ctx = ctx
         self._transforms = list(self._find(chain))
         self._last = self._read()
         # The value of the manifest's key 'fits': see ChimeRunReader.
         self.result = [dict(class_name=type(t).__name__, nfreq=int(t.nfreq), prelude_failed=0, prelude_flagged=0, failed_chunks=[], flagged_chunks=[],
-                            floored_channels=([] if hasattr(t, 'floored_counts') else None)) for t in self._transforms]
+                            floored_channels=([] if hasattr(t, 'pa_floored_counts') else None)) for t in self._transforms]
 
     @classmethod
     def _find(cls, t):
         """The transforms with these counters: 't', or those inside it, at any depth."""
-        if hasattr(t, 'failed_counts'):
+        if hasattr(t, 'pa_failed_counts'):
             yield t
         for x in getattr(t, 'transforms', ()):
             yield from cls._find(x)
@@ -74,8 +75,8 @@ class _FitCounters:
         """One tuple of ints per transform: (failed, flagged, floored).
 
         A transform with two fits has two counts of each kind, which are added."""
-        return [tuple(int(getattr(t, name).sum()) if hasattr(t, name) else 0 for name in ('failed_counts', 'flag_counts', 'floored_counts'))
-                for t in self._transforms]
+        return [tuple(int(self._ctx[getattr(t, name)].sum()) if hasattr(t, name) else 0
+                      for name in ('pa_failed_counts', 'pa_flag_counts', 'pa_floored_counts')) for t in self._transforms]
 
     def chunk_done(self, k):
         """To be called after the launch of data chunk 'k', or with k < 0 after the launch of a prelude chunk."""
@@ -432,7 +433,7 @@ class ChimeOfflineDedisperser:
             new = [pipe.get_rfimask(out=mask_out[j]) for j in range(fpch)]
             return _count_mask_differences(new, saved)
 
-        fits = _FitCounters(chain)
+        fits = _FitCounters(chain, ctx)
         saved = []               # the saved masks of the files put whose chunk is not handled yet, in order
         nhandled = 0             # chunks handled so far, prelude first
         prelude_mask_diff = []

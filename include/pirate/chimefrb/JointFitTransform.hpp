@@ -47,17 +47,16 @@ struct JointFitTransform : public PipelineTransform
     const std::optional<uint64_t> seed;        // of the simulated noise, if the transform uses any
     const long nt_window;         // nt_node + nt_padded
 
-    // Counters, shape (nbeams, number of joint fits per launch), on the GPU. They are cumulative over the object's life. Empty before
-    // initialize().
-    ksgpu::Array<long> flag_counts;         // fits that did not converge ("flagged")
-    ksgpu::Array<long> iteration_counts;    // iterations of the solver
-    ksgpu::Array<long> failed_counts;       // fits that failed
-    ksgpu::Array<long> limit_counts;        // fits that reached the iteration limit
-
     PipelineArray<float> pa_saved_look;     // pstate, (nbeams, nfreq, nt_node): the lookback's intensity
     PipelineArray<uint> pa_saved_mask;      // pstate, (nbeams, nfreq_coarse, nt_node/32): the lookback's mask
 
-    // Makes the tables of the fit and the counters, and declares the arrays of this class. Throws if the number of channels breaks a rule in
+    // Counters: pstate, shape (nbeams, number of joint fits per launch). They are summed over all launches.
+    PipelineArray<long> pa_flag_counts;         // fits that did not converge ("flagged")
+    PipelineArray<long> pa_iteration_counts;    // iterations of the solver
+    PipelineArray<long> pa_failed_counts;       // fits that failed
+    PipelineArray<long> pa_limit_counts;        // fits that reached the iteration limit
+
+    // Makes the tables of the fit, and declares the arrays of this class. Throws if the number of channels breaks a rule in
     // the python docstring. A subclass that has more to do overrides it, and calls this one first.
     void initialize_checked(PipelineContext &ctx) override;
 

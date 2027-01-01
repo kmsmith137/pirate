@@ -79,7 +79,10 @@ class PythonTransform(PipelineTransform):
       transforms).
     - cupy's memory pool makes temporary arrays cheap, so scratch arrays are only worth it if they are
       large, or if there are many.
-    - A transform is only used in one context. So it can also keep state in python attributes.
+
+    **All state is in the context.** After the initialization, the attributes of a transform are constants. What it remembers from
+    one chunk to the next must be in persistent arrays. To find the position in a ring buffer, use ``ctx.ichunk``, and don't count
+    the chunks.
 
     **What launch_checked() may assume, and must respect:**
 
@@ -97,8 +100,8 @@ class PythonTransform(PipelineTransform):
       write through them -- ``rfi_mask &= ...``, ``intensity += c`` -- and never rebind them.
     - ``ctx.beam_ids`` is a list with one id per beam, or empty if the caller doesn't know them, and
       ``ctx.t0`` the absolute index of the chunk's first time sample, or -1. A transform that needs
-      them must refuse unknown ones. ``ctx.ichunk`` counts the chunks, from the start of the stream. See
-      :class:`PipelineContext`.
+      them must refuse unknown ones. ``ctx.ichunk`` counts the chunks 0, 1, 2, ..., from the start of the stream. It is always
+      right, since the context checks it. See :class:`PipelineContext`.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
       stream, in order with everything else in the chain. Do not synchronize.
     - The arguments have been checked. A failed check raises ``RuntimeError`` with a message that

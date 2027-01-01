@@ -17,7 +17,7 @@ import numpy as np
 
 from . import AspirationalVarianceEstimator, JointDetrender, JointSplineFitSettings, Pipeline, PipelineContext, ReferenceJointDetrender, RfiMaskPipeline
 from .joint_fit_testutils import (LARGE_EVERY, NUM_STREAMS, STREAM_NCHUNKS, ExactFit, check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask,
-                                  random_stream, random_weights, variance_bound)
+                                  random_stream, random_weights, read_counters, variance_bound)
 from .ReferenceJointSplineFit import RCOND, joint_detrend, per_sample
 from .test_pipeline import _expect_raise
 from .testutils import make_plan, ToyGlobalSource, default_rng, fill_masked_samples, make_context
@@ -85,7 +85,8 @@ def check_kernels(rng, large=False, measure=None):
 
 
 def _launch_with_weights(x, good, W, geometry, **kwargs):
-    """One launch of a JointDetrender with the weights W (.., nfreq, nt_window/32), or without weights if W is None. Returns (output, transform).
+    """One launch of a JointDetrender with the weights W (.., nfreq, nt_window/32), or without weights if W is None. Returns (output, counters), where the
+    counters are from read_counters().
 
     The global with the weights can have any name."""
     import cupy as cp
@@ -96,30 +97,28 @@ def _launch_with_weights(x, good, W, geometry, **kwargs):
     source.values['my_weights'] = np.float32(1.0) if (W is None) else W
     t = JointDetrender(params, weights=(None if (W is None) else 'my_weights'), **kwargs)
     chain = Pipeline([source, t])
-    x = cp.array(x, dtype=cp.float32)
-    chain.launch(x, cp.asarray(pack_rfi_mask(good)), make_context(chain, geometry_plan(geometry)))
-    return (cp.asnumpy(x), t)
+    (x, ctx) = (cp.array(x, dtype=cp.float32), make_context(chain, geometry_plan(geometry)))
+    chain.launch(x, cp.asarray(pack_rfi_mask(good)), ctx)
+    return (cp.asnumpy(x), read_counters(t, ctx))
 
 
 def check_iteration_limit(rng):
     """With few good samples in some mask channels, many fits need more than 16 iterations.
 
     With weights, the solver goes on, and many converge. Without weights, it stops. Many beams with different masks."""
-    import cupy as cp
-
     (B, h, nf) = (256, int(rng.choice([32, 64])), int(rng.integers(1, 5)))
     (F, U, P) = (16 * int(rng.integers(4, 9)), h * int(rng.integers(2, 6)), h * int(rng.integers(1, 3)))
     g = (B, F, F // 16, U, P, h, nf)
     good = np.stack([random_mask(rng, 'few', F // 16, U + P) for _ in range(B)])
     x = rng.normal(size=(B, F, U + P))
     W = random_weights(rng, B, F, (h + U + P) // 32)
-    (_, t16) = _launch_with_weights(x, good, W, g, settings=JointSplineFitSettings(max_iterations=16))
-    (_, t) = _launch_with_weights(x, good, W, g)
-    (_, t_unweighted) = _launch_with_weights(x, good, None, g)
-    assert int(t16.iteration_counts.max()) <= 16 and int(t_unweighted.iteration_counts.max()) <= 16, f'JointDetrender: more than 16 iterations, {g}'
-    slow = cp.asnumpy(t16.limit_counts) > 0
+    (_, counts16) = _launch_with_weights(x, good, W, g, settings=JointSplineFitSettings(max_iterations=16))
+    (_, counts) = _launch_with_weights(x, good, W, g)
+    (_, counts_unweighted) = _launch_with_weights(x, good, None, g)
+    assert all(n['iteration_counts'].max() <= 16 for n in (counts16, counts_unweighted)), f'JointDetrender: more than 16 iterations, {g}'
+    slow = counts16['limit_counts'] > 0
     if slow.sum() >= 8:                         # (150 draws: 6 to 256 beams, on average 58, and at least one of them goes on to iteration 18)
-        assert (cp.asnumpy(t.iteration_counts)[slow] > 16).any(), f'JointDetrender: at most {t.iteration_counts.max()} iterations with weights, {g}'
+        assert (counts['iteration_counts'][slow] > 16).any(), f"JointDetrender: at most {counts['iteration_counts'].max()} iterations with weights, {g}"
 
 
 NOISE_NBEAMS = 192        # beams with the same V, W and mask, and different noise
@@ -149,8 +148,8 @@ def check_noise(rng, measure=None):
     valid = x > 0
     sigma = np.where(valid, 1 / np.sqrt(np.where(valid, x, 1.0)), 0.0)        # sqrt(V)
 
-    (out, t) = _launch_with_weights(sigma * rng.normal(size=(B, F, T)), np.broadcast_to(good, (B, C, T)), W, g)
-    use = (t.flag_counts[:, 0] == 0).get()
+    (out, counts) = _launch_with_weights(sigma * rng.normal(size=(B, F, T)), np.broadcast_to(good, (B, C, T)), W, g)
+    use = (counts['flag_counts'][:, 0] == 0)
     n = int(use.sum())
     if n < 64:
         return
@@ -182,8 +181,9 @@ def check_in_rfi_removal(rng):
     d = rng.normal(size=(B, F, U + P)) + rng.uniform(-10, 10, size=(B, F, 1))
     x0 = cp.asarray(fill_masked_samples(rng, d.astype(np.float32), np.repeat(good, F // C, axis=1)))
     (x, m) = (x0.copy(), cp.asarray(pack_rfi_mask(good)))
-    chain.launch(x, m, make_context(chain, make_plan(B, F, C, U)))
-    failed = (t.failed_counts[:, 0] > 0).get()
+    ctx = make_context(chain, make_plan(B, F, C, U))
+    chain.launch(x, m, ctx)
+    failed = (read_counters(t, ctx)['failed_counts'][:, 0] > 0)
     where = f'JointDetrender in an RfiMaskPipeline, {(B, F, C, U, P)}'
     assert not failed[0] and failed[1:].any(), f'{where}: failed={failed}'
     assert np.array_equal(m.get(), pack_rfi_mask(good & ~failed[:, None, None])), f'{where}: RFI mask'
@@ -215,18 +215,20 @@ def check_with_variance_estimator(rng):
     (rms, offset) = (10.0**rng.uniform(-1, 1, size=(B, F, 1)), rng.uniform(-20, 20, size=(B, F, 1)))
     rms[rng.uniform(size=rms.shape) < 0.1] = 0.0
     where = f'JointDetrender after AspirationalVarianceEstimator, geometry={g}'
-    for _ in range(2):
+    for k in range(2):
         x = (rms * rng.normal(size=(B, F, U + P)) + offset).astype(np.float32)
         x[0, int(rng.integers(0, F)), int(rng.integers(0, U))] = np.nan
         good = rng.uniform(size=(B, C, U + P)) < 0.8
-        (x, flagged) = (cp.asarray(x), t.flag_counts.copy())
+        (x, before) = (cp.asarray(x), read_counters(t, ctx))
+        ctx.ichunk = k
         chain.launch(x, cp.asarray(pack_rfi_mask(good)), ctx)
-        flagged = cp.asnumpy(t.flag_counts > flagged)                       # (nbeams, 1): fits that have not converged in this chunk
+        counts = read_counters(t, ctx)
+        flagged = counts['flag_counts'] > before['flag_counts']             # (nbeams, 1): fits that have not converged in this chunk
         (x, V, W) = (cp.asnumpy(a).astype(np.float64) for a in (x, ctx.get_global('V'), ctx.get_global('W')))
         (V, W) = (per_sample(a[:, :, h//32:]) for a in (V, W))
         X = W * np.repeat(good, F // C, axis=1)
         assert (x[X == 0] == 0).all() and (np.mean(x[X > 0] != 0) > 0.999), where          # (a residual can be exactly 0 by chance)
-        assert (t.failed_counts == 0).all(), f'{where}: a fit has failed'
+        assert (counts['failed_counts'] == 0).all(), f'{where}: a fit has failed'
         n = np.sqrt((X**2 * V).sum(axis=1))                  # the noise of the sum over channels, if there were no fit
         # MEASURED (9000 chunks): at most 8e-4 sigma, and 0.04 in the 0.3% of the chunks where the fit has not converged.
         assert (np.abs(x.sum(axis=1)) <= 3.0e-3 * n)[~flagged[:, 0]].all(), f'{where}: sum over channels {np.abs(x.sum(axis=1)).max(axis=1)} (per beam)'

@@ -8,10 +8,12 @@ are persistent, and are attached by transforms before and after their creator.
 
 The tree is launched a few times. In every launch, each array that isn't persistent gets another value from its
 creator. A persistent array gets another value from random transforms that have declared it, or from none. Each
-transform checks that it sees what was written last, or zero if nothing was. After that, the test writes a different
+transform checks that it sees what was written last, or zero if nothing was. Sometimes, the test first tries to skip or repeat a
+chunk, which must be refused before any transform runs. After that, the test writes a different
 value to each array, and checks that arrays with different memory keep their values.
 
-On iteration 0, also the errors: each mistake in declaring or using arrays, and the message that it should give.
+On iteration 0, also the errors: each mistake in declaring or using arrays, and the message that it should give. And
+allocate() must wait for what the transforms have queued in their initialization (_check_uploads()).
 
 The containers and transforms of the package are tested in their own files.
 """
@@ -326,6 +328,11 @@ def _check_launches(cp, rng, ctx, root, nbeams):
 
     for i in range(int(rng.integers(1, 5))):
         ctx.poison_for_test()        # must not touch the persistent arrays
+        if rng.uniform() < 0.3:
+            count = values.count
+            ctx.ichunk = i + int(rng.choice([-1, 1]))
+            _expect(lambda: root.launch(intensity, rfi_mask, ctx), f'expected ctx.ichunk={i}, got {ctx.ichunk}')
+            assert values.count == count
         ctx.ichunk = i
         root.launch(intensity, rfi_mask, ctx)
 
@@ -579,9 +586,25 @@ def _check_errors(cp):
     assert (ctx.t0, ctx.beam_ids) == (-1, [])
     (ctx.t0, ctx.beam_ids) = (1 << 40, [3, 7])
     assert (ctx.t0, ctx.beam_ids) == (1 << 40, [3, 7])
-    assert ctx.ichunk == -1
+    assert ctx.ichunk == 0
     ctx.ichunk = 1 << 40
     assert ctx.ichunk == 1 << 40
+
+
+def _check_uploads(cp):
+    """After allocate(), everything that a transform has queued in its initialization is finished, whatever stream it was on."""
+    import time
+    stream = cp.cuda.Stream(non_blocking=True)
+
+    class _SlowUpload(_Toy):
+        def initialize_checked(self, ctx):
+            stream.launch_host_func(lambda _: time.sleep(0.1), None)
+            with stream:
+                self.table = cp.asarray(np.arange(1000))
+
+    ctx = _new_context(_SlowUpload())
+    ctx.allocate()
+    assert stream.done, 'test_pipeline_context: allocate() has not waited for an upload'
 
 
 def test_pipeline_context(iteration=0, rng=None, verbose=False):
@@ -597,5 +620,6 @@ def test_pipeline_context(iteration=0, rng=None, verbose=False):
     rng = _default_rng(rng)
     if iteration == 0:
         _check_errors(cp)
+        _check_uploads(cp)
     for _ in range(5):
         _check_random_tree(cp, rng)

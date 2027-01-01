@@ -498,7 +498,6 @@ def _test_refusals():
     # No transform before it that creates N_out. A chunk that is left out.
     refused_later(RuntimeError, 'N_out')
     stream = _Stream(geometry, config, **kwargs)
-    _expect_raise(RuntimeError, stream.weights.group_sums, stream.ctx, match='no chunk')
     stream.launch(np.ones((2048, 128)), 0)
     _expect_raise(RuntimeError, stream.launch, np.ones((2048, 128)), 2, match='expected ctx.ichunk=1, got 2')
 

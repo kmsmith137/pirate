@@ -287,6 +287,7 @@ class OracleChain:
         (self.ctx.beam_ids, self.ctx.t0) = ([beam_id], t0)
         self.ctx.poison_for_test()
         self.chain.launch(gi, gm, self.ctx)
+        self.ctx.ichunk += 1
         cp.cuda.get_current_stream().synchronize()
         if not self.ctx.has_global('extracted_rfi_mask'):
             return ([], gi, gm)

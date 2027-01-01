@@ -112,7 +112,12 @@ class PipelineTransformInjections:
     The context also says which chunk it is: ``ctx.beam_ids``, and ``ctx.t0``, the absolute index
     (counted from FPGA count 0) of the time sample ``intensity[..., 0]``, the first of the chunk.
     (Postpadding sample j is then ``t0 + nt_unpadded + j``, the index the next chunk gives it.)
-    Either may be unknown; a transform that needs them raises an exception then.
+    Either may be unknown; a transform that needs them raises an exception then. And ``ctx.ichunk`` counts the chunks 0, 1, 2, ...,
+    from the start of the stream. This is always known, and ``launch()`` of the chain checks it.
+
+    **All state is in the context.** What a transform remembers from one chunk to the next is in persistent arrays, and its
+    attributes are constants after the initialization. There are two exceptions: :class:`BonsaiSnrmapWeights`, whose algorithm runs on
+    the CPU, and :class:`ChimeDedisperser`, whose kernels have memory of their own.
 
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
     data (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). It has ``nfreq_coarse``
@@ -177,7 +182,7 @@ class PipelineTransformInjections:
         ctx : PipelineContext
             The context that was constructed from this transform, or from the chain that contains it,
             and allocated. Its ``beam_ids``, ``t0`` and ``ichunk`` describe the chunk, and
-            are set by the caller.
+            are set by the caller. In the n-th launch of the chain (n = 0, 1, ...), ``ichunk`` must be n.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
 

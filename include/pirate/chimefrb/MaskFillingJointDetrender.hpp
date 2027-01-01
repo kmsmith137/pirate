@@ -40,14 +40,12 @@ struct MaskFillingJointDetrender : public JointFitTransform
     double var_weight = 0.0;               // the estimator's rates per vbin: see BonsaiMaskFiller
     double w_clamp = 0.0;
 
-    // A counter besides those of JointFitTransform, shape (nbeams,), on the GPU: channels with 0 < V < floor * Vbar at the end of
-    // the chunk, summed over launches.
-    ksgpu::Array<long> floored_counts;
-
     // Pstate.
     PipelineArray<float> pa_state;           // (nbeams, 3, nfreq): V, its denominator D, and W, at the end of the chunk
     PipelineArray<float> pa_saved_V;         // (nbeams, nfreq, nt_node/32): V on the lookback's vbins
     PipelineArray<float> pa_saved_W;         // same, for W
+    PipelineArray<long> pa_floored_counts;   // (nbeams,): a counter besides those of JointFitTransform. Channels with 0 < V < floor * Vbar at the
+                                             // end of the chunk, summed over all launches
 
     // Globals 'V' and 'W'.
     PipelineArray<float> pa_chunk_V, pa_chunk_W;   // (nbeams, nfreq, nt_padded/32)

@@ -202,6 +202,10 @@ driver until the next launch. A persistent global is for feedback to an earlier 
 frequency resolution, so they have globals of their own. With `export=True`, such an element creates a global of the
 outermost pipeline instead.
 
+**All state is in the context.** What a transform remembers from one chunk to the next is in persistent arrays, and the number of
+the chunk is `ctx.ichunk` (below). Everything else in a transform is constant after the initialization. There are two exceptions:
+`BonsaiSnrmapWeights`, whose algorithm runs on the CPU, and `ChimeDedisperser`, whose kernels have memory of their own.
+
 The context is constructed from the chain and a dedispersion plan: its constructor initializes every transform, in
 the order of the chain, and `ctx.allocate()` then allocates the memory. So a transform belongs to one
 context, and a context to one stream of chunks, which are launched in order, by one thread at a time. To
@@ -209,7 +213,8 @@ start again from "no history", e.g. for another beam, make a new chain and a new
 tells the transforms which chunk it is: `ctx.beam_ids`, and `ctx.t0`, the absolute index (counted from FPGA
 count 0) of the time sample `intensity[..., 0]`, the first of the chunk. The driver sets
 them before each launch; either may be unknown, and a transform that needs them then raises an
-exception. The driver also sets `ctx.ichunk`, which counts the chunks 0, 1, 2, ..., from the start of the stream.
+exception. The driver also sets `ctx.ichunk`, which counts the chunks 0, 1, 2, ..., from the start of the
+stream. This is not optional: `launch()` of the chain raises an exception if a chunk is skipped or repeated.
 
 The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRunWriter` writes the run directory:
 
@@ -358,8 +363,9 @@ transforms that fit splines in time and in frequency together. (Another one is `
 fit.) The docstring of the base class describes the fit, the rules for its arguments, and what a driver must know: the launches
 must be consecutive chunks, and results are not reproducible bit for bit. If a fit fails, then the chunk and its postpadding
 count as masked in this beam. A transform that changes the intensity then clears the RFI mask, too. But the saved RFI mask only
-shows a failure in the RFI removal, since `RfiMaskExtractor` comes before the other transforms. The counters `failed_counts` and `flag_counts` say how often this happens, and `ChimeRunReader.fits()`
-in which chunks of a run. A C++ transform makes its fits with the helper class `FitWindow` (`JointSplineFit.hpp`), which also has the
+shows a failure in the RFI removal, since `RfiMaskExtractor` comes before the other transforms. The transform counts such fits, in the
+pstate arrays `pa_failed_counts` and `pa_flag_counts`, and `ChimeRunReader.fits()` says in which chunks of a run they were.
+A C++ transform makes its fits with the helper class `FitWindow` (`JointSplineFit.hpp`), which also has the
 rule for failed fits. The numpy version of all this is in `pirate_frb/chimefrb/ReferenceJointSplineFit.py`. To try the fit on any
 array, use `joint_spline_fit()`. `pirate_frb cfrb fit_cases` shows its errors, for RFI masks that cause numerical problems.
 
@@ -519,7 +525,8 @@ prediction, which gives the weights for chunk k. Then it pushes chunk k's entry 
 the variance of chunk k's output, which gives the trigger mask of chunk k. The results are the globals
 `snrmap_weights_{i}` and `trigger_mask_{i}`. The weights of the first chunk are zero. Omega, m and vhat of a chunk are
 thus known one launch later; after the last launch, a driver that stores them calls `finish_chunk()`. Unlike
-other transforms, this one waits for the GPU, and works on the CPU, for a few milliseconds per chunk.
+other transforms, this one waits for the GPU, and works on the CPU, for a few milliseconds per chunk. Its history of earlier chunks is there
+too, in numpy arrays.
 
 `ReferenceBonsaiSnrmapWeights` (`pirate_frb/chimefrb/ReferenceBonsaiSnrmapWeights.py`, host-side python, one per beam) is the
 same loop outside of a chain, in bonsai's order: `update(vbar, unweighted_dd_variance)`, after a chunk is dedispersed, does the whole

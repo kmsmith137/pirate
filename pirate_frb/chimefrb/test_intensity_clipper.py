@@ -184,6 +184,7 @@ def _run_gpu(cp, ic, ctx, in_i, good):
     g_m = cp.asarray(pack_rfi_mask(good))
 
     ic.launch(g_i, g_m, ctx)
+    ctx.ichunk += 1
     cp.cuda.get_current_stream().synchronize()
 
     assert_same_bits(cp.asnumpy(g_i), in_i, 'GpuIntensityClipper modified the intensity')

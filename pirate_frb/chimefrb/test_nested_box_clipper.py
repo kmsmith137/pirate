@@ -198,6 +198,7 @@ def _run_gpu(cp, clipper, ctx, intensity, good):
     gm = cp.asarray(pack_rfi_mask(good))
     ctx.poison_for_test()
     clipper.launch(gi, gm, ctx)
+    ctx.ichunk += 1
     cp.cuda.get_current_stream().synchronize()
     assert_same_bits(cp.asnumpy(gi), intensity, 'GpuNestedBoxClipper modified the intensity')
     return unpack_rfi_mask(cp.asnumpy(gm))

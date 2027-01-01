@@ -16,7 +16,7 @@ import numpy as np
 
 from . import JointSplineFitSettings, MaskFillingJointDetrender
 from .joint_fit_testutils import (DOCUMENTED_RCOND, EPS32, LARGE_EVERY, NUM_STREAMS, WELL_SPECTRUM_MIN, DenseProjection, check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask,
-                                  random_stream, unit_diagonal)
+                                  random_stream, read_counters, unit_diagonal)
 from .ReferenceJointSplineFit import basis_matrix, gram_matrices, joint_detrend, per_sample
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 from .test_bonsai_mask_filling_kernel import TOL_VD, TOL_W, random_state
@@ -329,9 +329,9 @@ def check_invisibility(rng, measure=None):
             if tail is not None:
                 d[:, :, :T-U] = tail                               # the previous chunk's postpadding
             tail = d[:, :, U:].copy()
-            ctx.t0 = t0 + k*U
+            (ctx.t0, ctx.ichunk) = (t0 + k*U, k)
             t.launch(d, cp.asarray(pack_rfi_mask(np.broadcast_to(good, (B1, C, T)))), ctx)
-        return (d[:, :, :U].astype(cp.float64), cp.asnumpy(t.failed_counts).any(axis=1))
+        return (d[:, :, :U].astype(cp.float64), read_counters(t, ctx)['failed_counts'].any(axis=1))
 
     def run(goods):
         """The same for all B beams."""

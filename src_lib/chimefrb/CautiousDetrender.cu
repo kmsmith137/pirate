@@ -153,7 +153,6 @@ void CautiousDetrender::initialize_checked(PipelineContext &ctx)
     JointFitTransform::initialize_checked(ctx);
 
     kappa = -expm1(-32.0 * dt_sample / n_out_timescale);
-    floored_counts = Array<long>({nbeams}, af_gpu | af_zero);
 
     // Channel 0 has the highest frequency.
     const double lo = freq_range.first, hi = freq_range.second;
@@ -165,6 +164,7 @@ void CautiousDetrender::initialize_checked(PipelineContext &ctx)
     _spectral_factor = factor.to_gpu();
 
     pa_averages = create_array<float> (ctx, "averages", {2, nfreq}, false, true);                   // is_global=false, persistent=true
+    pa_floored_counts = create_array<long> (ctx, "floored_counts", {}, false, true);                // is_global=false, persistent=true
     pa_saved_V = create_array<float> (ctx, "saved_V", {nfreq, nvbin_look}, false, true);            // is_global=false, persistent=true
     pa_saved_scale = create_array<float> (ctx, "saved_scale", {nfreq, nvbin_look}, false, true);    // is_global=false, persistent=true
 
@@ -200,7 +200,7 @@ void CautiousDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) const
     mf_launch_copy_rows(g, scale.data, nw, saved_scale.data, nl, nl, w.stream);
     cd_output_variance<<< dim3(int((nfreq + 3) / 4), int(nbeams)), 128, 0, w.stream >>>
         (g, w.mask(), window_V.data, w2.data, vbar.data, _spectral_factor.data, float(kappa), floor, ctx[pa_averages].data, scale.data,
-         ctx[pa_N_out].data, floored_counts.data);
+         ctx[pa_N_out].data, ctx[pa_floored_counts].data);
     CUDA_PEEK("cd_output_variance");
     w.mark("output_variance");
 

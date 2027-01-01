@@ -48,6 +48,11 @@ namespace chimefrb {
 // All other arrays belong to a PipelineContext (PipelineContext.hpp, which describes the kinds of
 // arrays: scratch, pstate and globals).
 //
+// ALL STATE IS IN THE CONTEXT. After the initialization, the members of a transform are constants. What it remembers from
+// one chunk to the next must be in persistent arrays, and the position in a ring buffer comes from PipelineContext::ichunk.
+// There are two exceptions, both in python: BonsaiSnrmapWeights, whose algorithm runs on the CPU, and ChimeDedisperser, whose
+// kernels have memory of their own.
+//
 // A TRANSFORM IS INITIALIZED IN TWO STAGES. The reason is that a real-time server reads its yaml files when it starts, but learns
 // the shape of the data much later.
 //
@@ -84,8 +89,8 @@ namespace chimefrb {
 // The context also says which chunk it is: PipelineContext::beam_ids, and PipelineContext::t0, the
 // absolute index of the time sample intensity[:,:,0], the first of the chunk. (Postpadding sample
 // j is then t0 + nt_unpadded + j, the index the next chunk gives it.) Either can be unknown; a transform
-// that needs them throws an exception then. And PipelineContext::ichunk counts the chunks, from the start of the
-// stream.
+// that needs them throws an exception then. And PipelineContext::ichunk counts the chunks 0, 1, 2, ..., from the start of the
+// stream. This is always known, and launch() of the chain checks it.
 //
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, and launch(), which checks its arguments and then calls the virtual
@@ -245,7 +250,8 @@ struct PipelineTransform
     //
     //   ctx         the context that this transform was initialized with, i.e. the one that was
     //               constructed from the chain that contains it. The caller sets ctx.beam_ids, ctx.t0,
-    //               and ctx.ichunk before each launch of the chain.
+    //               and ctx.ichunk before each launch of the chain. In the n-th launch (n = 0, 1, ...), ctx.ichunk must be n.
+    //               (If an element of the chain is launched alone, as in some tests, then this is not checked.)
     //
     // The intensity and the mask must not overlap, and may both be modified in place, as the subclass sees
     // fit. A failed check throws std::runtime_error with a message that names the transform and says what
@@ -307,11 +313,15 @@ struct PipelineTransform
                                       ksgpu::Dtype dtype, bool persistent = false);
 
 protected:
-    // The checks that launch() makes, for a subclass with another entry point.
-    void check_launch_args(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,
-                           const PipelineContext &ctx) const;
+    // What launch() does before and after launch_checked(), for a subclass with another entry point. The first one makes all checks.
+    // If there is an exception between the two, then end_launch() must not be called.
+    void begin_launch(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx) const;
+    void end_launch(PipelineContext &ctx) const;
 
 private:
+    void _check_launch_args(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,
+                            const PipelineContext &ctx) const;
+
     bool _initialize_called = false;
     bool _initialized = false;       // true after a successful initialize()
 

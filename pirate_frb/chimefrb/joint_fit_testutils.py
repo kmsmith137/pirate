@@ -419,6 +419,14 @@ class ChunkCheck:
             self.require(name, float(err), fit.float32_tolerance() if w.sequential else fit.tolerance(self.flags[i], self.iterations[i]))
 
 
+def read_counters(t, ctx):
+    """The counters of a transform with a joint spline fit, as a dict of numpy arrays: ``flag_counts`` etc."""
+    import cupy as cp
+
+    names = ['flag_counts', 'iteration_counts', 'failed_counts', 'limit_counts'] + ['floored_counts'] * hasattr(t, 'pa_floored_counts')
+    return {name: cp.asnumpy(ctx[getattr(t, f'pa_{name}')]) for name in names}
+
+
 def _launch_chunk(rng, s, k, t, source, ctx, arrays):
     """Chunk k of the stream s through the transform t. Returns the input and the results, as numpy arrays:
 
@@ -426,23 +434,19 @@ def _launch_chunk(rng, s, k, t, source, ctx, arrays):
     ``kept``, a dict with the intermediate results; and ``counts``, a dict with the increase of every counter."""
     import cupy as cp
 
-    def counters():
-        names = ['flag_counts', 'iteration_counts', 'failed_counts', 'limit_counts'] + ['floored_counts'] * hasattr(t, 'floored_counts')
-        return {name: cp.asnumpy(getattr(t, name)) for name in names}
-
     (B, F, C, U, P, h, nf) = s.geometry
     used = np.repeat(s.masks[k], F // C, axis=1)
     if 'W' in arrays:
         used = used & (per_sample(arrays['W'][k])[:, :, h:] > 0)          # a sample with weight 0 is a bad sample
     intensity = fill_masked_samples(rng, s.data[:, :, k*U:(k+1)*U + P].astype(np.float32), used)
-    (x, m, before) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(s.masks[k])), counters())
+    (x, m, before) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(s.masks[k])), read_counters(t, ctx))
     source.values.update({name: a[k] for (name, a) in arrays.items()})
     source.launch(x, m, ctx)
     kept = t.launch_for_test(x, m, ctx, force_fail=(s.fail[k] if s.fail[k].any() else None))
     for (name, a) in arrays.items():
         assert np.array_equal(cp.asnumpy(ctx.get_global(name)), a[k]), f'{type(t).__name__}: the global {name} has changed, {s.geometry}'
     return types.SimpleNamespace(intensity=intensity, x=cp.asnumpy(x), mask=unpack_rfi_mask(cp.asnumpy(m)), kept={name: cp.asnumpy(a) for (name, a) in kept.items()},
-                                 counts={name: n - before[name] for (name, n) in counters().items()})
+                                 counts={name: n - before[name] for (name, n) in read_counters(t, ctx).items()})
 
 
 def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None, own_tolerance=None, measure=None, plan=None):

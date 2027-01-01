@@ -537,8 +537,10 @@ void GpuNestedBoxClipper::time_selected()
             ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);
-            while (kt.next())
+            while (kt.next()) {
                 c.launch(intensity, rfi_mask, ctx, kt.stream);
+                ctx.ichunk++;
+            }
 
             cout << "    outer = (" << s.outer[0] << "," << s.outer[1] << "), inner = (" << s.inner[0] << ","
                  << s.inner[1] << ")" << (s.lags ? ", lags" : "") << (s.memory ? ", memory" : "")

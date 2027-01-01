@@ -148,6 +148,7 @@ def check_estimator_stream(prob, measure=None):
         x = cp.asarray(fill_masked_samples(_default_rng(), intensity, np.repeat(good, F//C, axis=1)))
         m = cp.asarray(pack_rfi_mask(good))
         (x0, m0) = (x.copy(), m.copy())
+        ctx.ichunk = k
         t.launch(x, m, ctx)
         assert (x.view(cp.uint32) == x0.view(cp.uint32)).all() and (m == m0).all(), f'aspirational estimator: the input has changed, {g}'
         (V, W, local, band) = (cp.asnumpy(a) for a in (ctx.get_global('V'), ctx.get_global('W'), ctx[t.pa_local_median], ctx[t.pa_band_median]))

@@ -251,6 +251,7 @@ void GpuBadChannelMask::time_selected()
 
             while (kt.next()) {
                 bcm.launch(intensity, rfi_mask, ctx, kt.stream);
+                ctx.ichunk++;
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

@@ -229,6 +229,7 @@ def _run_gpu(cp, det, ctx, intensity, good):
     mask = pack_rfi_mask(good)
     gm = cp.asarray(mask)
     det.launch(gi, gm, ctx)
+    ctx.ichunk += 1
     cp.cuda.get_current_stream().synchronize()
     assert np.array_equal(cp.asnumpy(gm), mask), 'GpuSplineDetrender modified the mask'
     return cp.asnumpy(gi)

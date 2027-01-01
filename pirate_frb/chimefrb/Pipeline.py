@@ -23,7 +23,8 @@ class Pipeline(PipelineContainerBase):
         plan = pipeline.make_plan(config, input_freq_descending=True)
         ctx = PipelineContext(pipeline, plan)
         ctx.allocate()
-        pipeline.launch(intensity, rfi_mask, ctx)              # for each chunk
+        for (ctx.ichunk, (intensity, rfi_mask)) in enumerate(chunks):
+            pipeline.launch(intensity, rfi_mask, ctx)
 
     The first line needs neither the GPU nor the dedispersion config, and finds nearly all mistakes in the file. The rest is only
     known when the pipeline is initialized, by :class:`PipelineContext` (see "two stages" in :class:`PipelineTransform`).

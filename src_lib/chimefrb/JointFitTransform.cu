@@ -61,11 +61,13 @@ void JointFitTransform::initialize_checked(PipelineContext &ctx)
                                               settings, settings.max_iterations);
     xassert_eq(_fit->nt_window, nt_window);
 
-    for (Array<long> *counts: { &flag_counts, &iteration_counts, &failed_counts, &limit_counts })
-        *counts = Array<long>({nbeams, _num_joint_fits}, af_gpu | af_zero);
-
     pa_saved_look = create_array<float> (ctx, "saved_look", {nfreq, nt_node}, false, true);             // is_global=false, persistent=true
     pa_saved_mask = create_array<uint> (ctx, "saved_mask", {nfreq_coarse, nt_node/32}, false, true);    // is_global=false, persistent=true
+
+    pa_flag_counts = create_array<long> (ctx, "flag_counts", {_num_joint_fits}, false, true);              // is_global=false, persistent=true
+    pa_iteration_counts = create_array<long> (ctx, "iteration_counts", {_num_joint_fits}, false, true);    // is_global=false, persistent=true
+    pa_failed_counts = create_array<long> (ctx, "failed_counts", {_num_joint_fits}, false, true);          // is_global=false, persistent=true
+    pa_limit_counts = create_array<long> (ctx, "limit_counts", {_num_joint_fits}, false, true);            // is_global=false, persistent=true
 
     // The workspace of the fit is one block with many arrays, one after the other, and each of them has all beams. So ctx[_pa_fit_scratch]
     // has the right size, but its slice [b] is NOT the data of beam b.
@@ -94,10 +96,10 @@ void JointFitTransform::_launch(Array<float> &intensity, Array<uint> &rfi_mask, 
     args.saved_look = ctx[pa_saved_look];
     args.saved_mask = ctx[pa_saved_mask];
     args.scratch = ctx[_pa_fit_scratch].reshape({_fit->scratch_nbytes()});
-    args.flag_counts = flag_counts;
-    args.iteration_counts = iteration_counts;
-    args.failed_counts = failed_counts;
-    args.limit_counts = limit_counts;
+    args.flag_counts = ctx[pa_flag_counts];
+    args.iteration_counts = ctx[pa_iteration_counts];
+    args.failed_counts = ctx[pa_failed_counts];
+    args.limit_counts = ctx[pa_limit_counts];
     args.timer = timer;
     args.kept = kept;
     args.force_fail = force_fail;
@@ -118,9 +120,10 @@ void JointFitTransform::launch_checked(Array<float> &intensity, Array<uint> &rfi
 map<string, Array<float>> JointFitTransform::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
                                                              cudaStream_t stream, const Array<int> &force_fail) const
 {
-    check_launch_args(intensity, rfi_mask, ctx);
+    begin_launch(intensity, rfi_mask, ctx);
     map<string, Array<float>> kept;
     _launch(intensity, rfi_mask, ctx, stream, nullptr, &kept, force_fail);
+    end_launch(ctx);
     return kept;
 }
 
@@ -128,9 +131,10 @@ map<string, Array<float>> JointFitTransform::launch_for_test(Array<float> &inten
 vector<pair<string,double>> JointFitTransform::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
                                                             cudaStream_t stream) const
 {
-    check_launch_args(intensity, rfi_mask, ctx);
+    begin_launch(intensity, rfi_mask, ctx);
     StageTimer timer(stream);
     _launch(intensity, rfi_mask, ctx, stream, &timer, nullptr, {});
+    end_launch(ctx);
     return timer.finish();
 }
 

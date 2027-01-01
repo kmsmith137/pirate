@@ -164,9 +164,9 @@ void MaskFillingJointDetrender::initialize_checked(PipelineContext &ctx)
 
     var_weight = BonsaiMaskFiller::checked_var_weight(class_name, dt_sample, variance_timescale);
     w_clamp = BonsaiMaskFiller::w_clamp_from_timescale(dt_sample, reweighting_timescale);
-    floored_counts = Array<long>({nbeams}, af_gpu | af_zero);
 
     pa_state = create_array<float> (ctx, "state", {3, nfreq}, false, true);                 // is_global=false, persistent=true
+    pa_floored_counts = create_array<long> (ctx, "floored_counts", {}, false, true);        // is_global=false, persistent=true
     pa_saved_V = create_array<float> (ctx, "saved_V", {nfreq, nt_node/32}, false, true);    // is_global=false, persistent=true
     pa_saved_W = create_array<float> (ctx, "saved_W", {nfreq, nt_node/32}, false, true);    // is_global=false, persistent=true
 
@@ -216,7 +216,7 @@ void MaskFillingJointDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) 
 
     // For the next launch, and the globals: V and W on the chunk and its postpadding.
     mf_epilogue<<< dim3(cdiv(nfreq, 4), nbeams), 128, 0, w.stream >>>
-        (g, V.data, W.data, state.data, vbar.data, float(mask_fill_variance_floor), saved_V.data, saved_W.data, floored_counts.data);
+        (g, V.data, W.data, state.data, vbar.data, float(mask_fill_variance_floor), saved_V.data, saved_W.data, ctx[pa_floored_counts].data);
     CUDA_PEEK("mf_epilogue");
     mf_launch_copy_rows(g, ctx[pa_chunk_V].data, g.nvbin_padded, V.data + g.nvbin_look, g.nvbin_window, g.nvbin_padded, w.stream);
     mf_launch_copy_rows(g, ctx[pa_chunk_W].data, g.nvbin_padded, W.data + g.nvbin_look, g.nvbin_window, g.nvbin_padded, w.stream);

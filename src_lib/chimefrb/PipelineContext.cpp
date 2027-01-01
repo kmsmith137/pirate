@@ -41,6 +41,7 @@ static int _current_device()
 PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<DedispersionPlan> &plan) :
     cuda_device_id(_current_device()),
     _context_id(_new_context_id()),
+    _chain(&chain),
     _nbeams(plan ? plan->config.beams_per_batch : 0),     // (without a plan, initialize() throws an exception)
     _globals(1)
 {
@@ -267,10 +268,13 @@ void PipelineContext::allocate()
     _persistent_mem = Array<char> ({_persistent_nbytes}, af_gpu | af_zero);
     _global_mem = Array<char> ({_global_nbytes}, af_gpu);
 
-    // The 'af_zero' flag is an asynchronous memset on the default stream. A stream created with
-    // cudaStreamNonBlocking doesn't wait for the default stream, so without this line, the first launch could
-    // run before the memset.
-    CUDA_CALL(cudaStreamSynchronize(nullptr));
+    // Without this line, the first launch could run too early, if it is on another stream:
+    //
+    //   - before the memset of the 'af_zero' flag. This is asynchronous on the default stream, for which a stream created
+    //     with cudaStreamNonBlocking doesn't wait.
+    //   - before the tables that a transform has uploaded in its initialize_checked() are on the GPU. For example, cupy.asarray()
+    //     returns before its copy has finished. The copy can be on any stream, so we wait for the whole device.
+    CUDA_CALL(cudaDeviceSynchronize());
     _allocated = true;
 }
 
@@ -301,6 +305,21 @@ Array<void> PipelineContext::_view(const PipelineArray<void> &a) const
         ret.base = mem.base;
     }
     return ret;
+}
+
+
+void PipelineContext::_begin_launch(const PipelineTransform &t) const
+{
+    if ((&t == _chain) && (ichunk != _nlaunches))
+        throw runtime_error(t.class_name + ".launch(): expected ctx.ichunk=" + to_string(_nlaunches) + ", got " + to_string(ichunk)
+                            + ". The code that launches the chain must number the chunks 0, 1, 2, ..., and can't skip or repeat one");
+}
+
+
+void PipelineContext::_end_launch(const PipelineTransform &t)
+{
+    if (&t == _chain)
+        _nlaunches++;
 }
 
 

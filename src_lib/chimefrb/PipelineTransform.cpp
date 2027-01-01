@@ -260,8 +260,8 @@ static void _check_data_array(const string &class_name, const char *what, const 
 }
 
 
-void PipelineTransform::check_launch_args(const Array<float> &intensity, const Array<uint> &rfi_mask,
-                                          const PipelineContext &ctx) const
+void PipelineTransform::_check_launch_args(const Array<float> &intensity, const Array<uint> &rfi_mask,
+                                           const PipelineContext &ctx) const
 {
     auto fail = [this](const string &msg) { throw runtime_error(class_name + ".launch(): " + msg); };
 
@@ -298,15 +298,27 @@ void PipelineTransform::check_launch_args(const Array<float> &intensity, const A
             fail("expected PipelineContext.beam_ids to be in [0, 2^32), got " + to_string(id));
     if (ctx.t0 < -1)
         fail("expected PipelineContext.t0 to be -1 (unknown) or >= 0, got " + to_string(ctx.t0));
-    if (ctx.ichunk < -1)
-        fail("expected PipelineContext.ichunk to be -1 (unknown) or >= 0, got " + to_string(ctx.ichunk));
+}
+
+
+void PipelineTransform::begin_launch(const Array<float> &intensity, const Array<uint> &rfi_mask, PipelineContext &ctx) const
+{
+    _check_launch_args(intensity, rfi_mask, ctx);
+    ctx._begin_launch(*this);
+}
+
+
+void PipelineTransform::end_launch(PipelineContext &ctx) const
+{
+    ctx._end_launch(*this);
 }
 
 
 void PipelineTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    check_launch_args(intensity, rfi_mask, ctx);
+    begin_launch(intensity, rfi_mask, ctx);
     launch_checked(intensity, rfi_mask, ctx, stream);
+    end_launch(ctx);
 }
 
 

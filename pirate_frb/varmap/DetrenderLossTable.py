@@ -512,8 +512,7 @@ class DetrenderLossTable:
         """
 
         xp = self._xp
-        if (itree, ndm_cell) not in self._interp:
-            self._interp[itree, ndm_cell] = tuple(xp.asarray(x) for x in self._find_cells(itree, ndm_cell))
+        self.prepare_cells(itree, ndm_cell)
         (inode, x) = self._interp[itree, ndm_cell]
 
         y = q[inode]                                                 # [n, position in the tree, p, state]
@@ -521,6 +520,16 @@ class DetrenderLossTable:
         ncells = y.shape[1] // _NSTEPS_PER_CELL
         out = y[:, :-1].reshape(len(y), ncells, _NSTEPS_PER_CELL, *y.shape[2:]).max(axis=2)
         return xp.maximum(out, y[:, _NSTEPS_PER_CELL::_NSTEPS_PER_CELL]).transpose(1, 0, 2, 3)
+
+
+    def prepare_cells(self, itree, ndm_cell):
+        """Makes the tables that :meth:`max_over_cells` needs for these arguments, unless they exist already.
+
+        Calling this is optional, since max_over_cells() does it. But on the GPU, the tables are then only there when the current stream gets
+        to them. So if max_over_cells() will be used on several streams, call this first, and synchronize."""
+
+        if (itree, ndm_cell) not in self._interp:
+            self._interp[itree, ndm_cell] = tuple(self._xp.asarray(x) for x in self._find_cells(itree, ndm_cell))
 
 
     def _find_cells(self, itree, ndm_cell):

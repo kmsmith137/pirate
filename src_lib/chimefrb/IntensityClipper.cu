@@ -246,6 +246,7 @@ void GpuIntensityClipper::time_selected()
                 // place, but on this data the clip fires on nothing, so it comes back
                 // unchanged.
                 ic.launch(intensity, rfi_mask, ctx, kt.stream);
+                ctx.ichunk++;
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

@@ -114,8 +114,8 @@ class AspirationalSnrmapWeights(PythonTransform):
 
     **The weight is 0** (and the output is not searched)
 
-    - as long as the dispersion sweep reaches back to before chunk 0. At CHIME's size, this takes up to 33 seconds in the first
-      tree, and 259 seconds in the last one.
+    - as long as the dispersion sweep reaches back to before chunk 0, the start of the stream. At CHIME's size, this takes up to 33
+      seconds in the first tree, and 259 seconds in the last one.
     - if the noise comes from too few channels: if the effective number of channels, (sum v)^2 / (sum v^2), is less than ``min_neff``
       times the number of channels of the subband. Then the output is a few channels with RFI or a gain problem, or most of the band is
       masked.
@@ -128,8 +128,7 @@ class AspirationalSnrmapWeights(PythonTransform):
     **The dedispersion config** must have weights with a time resolution of 512 input samples in every tree. At low DM, the noise that the
     detrender removes changes quickly with DM, so ``wt_dm_downsampling = 16`` is recommended.
 
-    ``ctx.ichunk`` must count the chunks 0, 1, 2, ..., from the start of the stream, where the dedisperser starts too. One beam
-    only. It doesn't wait for the GPU.
+    One beam only. It doesn't wait for the GPU.
 
     **Start-up time.** The constructor only reads the data file. Constructing the :class:`PipelineContext` takes about 10 seconds at CHIME's size, since the transform computes tables
     that depend on the dedispersion config and the detrender. They are kept for the next AspirationalSnrmapWeights, if it has the
@@ -154,15 +153,12 @@ class AspirationalSnrmapWeights(PythonTransform):
     - ``nt_node``, ``nfreq_intervals`` (int) -- the splines of the detrender, from ``params``.
     - ``min_neff`` (float), ``channel_correlation`` (array), ``typical_noise`` (str) -- the constructor's
       arguments.
-    - ``nchunks`` (int) -- chunks so far.
 
     The rest is only defined after the initialization:
 
     - ``config`` -- the DedispersionConfig.
     - ``tables`` -- the ``SweepWeightTables``, with its arrays in host memory.
     - ``ntrees`` (int), ``wt_shapes`` (list of tuple) -- number of trees, shapes of the globals ``snrmap_weights_{i}``.
-    - ``q`` (list) -- the share of the noise that survives the detrender, in the last chunk: a cupy array of shape (ncells, N, P), where
-      ``ncells`` is a divisor of ``ndm_wt``. None before the first chunk.
     """
 
     def __init__(self, params, *, min_neff, channel_correlation, typical_noise):
@@ -220,8 +216,6 @@ class AspirationalSnrmapWeights(PythonTransform):
         self._detrender = dict(nt_node=nt_node, nfreq_intervals=nfreq_intervals, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding)
         self._typical_noise = read_typical_noise(self.typical_noise)
 
-        self.nchunks = 0
-
 
     _yaml_keys = ('min_neff', 'channel_correlation', 'typical_noise')
 
@@ -257,7 +251,6 @@ class AspirationalSnrmapWeights(PythonTransform):
         trees = self.dedispersion_plan.trees
         self.ntrees = len(trees)
         self.wt_shapes = [(1, int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in trees]
-        self.q = [None] * self.ntrees
 
 
     def initialize_checked(self, ctx):
@@ -297,6 +290,10 @@ class AspirationalSnrmapWeights(PythonTransform):
             g = SimpleNamespace(**{k: cp.asarray(getattr(t, k)) for k in ['U', 'Y_flat', 'c', 'q_typ', 'first_cell', 'correction']})
             self._gpu_trees.append(g)
 
+        for (i, t) in enumerate(trees):
+            if t.gamma == 0:
+                self._gpu_loss.prepare_cells(i, t.ndm_cell)          # otherwise, the first launch would upload these tables
+
 
     def _find_output_times(self, t):
         """The times, relative to the start of the chunk, at which the variance of a tree's outputs is computed. 't' is an element of
@@ -317,51 +314,64 @@ class AspirationalSnrmapWeights(PythonTransform):
                                grid=grid, per_cell=NT_CELL // grid)
 
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def _average_over_vbins(self, rfi_mask, ctx):
+        """Step A, for the chunk without its postpadding.
+
+        Returns (w, v), two arrays of shape (nfreq, nt_unpadded/32): w is the average of (mask * W) over 32 samples, and v is the noise
+        variance of the dedisperser's input."""
         import cupy as cp
 
-        if ctx.ichunk != self.nchunks:
-            raise RuntimeError(f'AspirationalSnrmapWeights: expected ctx.ichunk={self.nchunks}, got {ctx.ichunk}: either the code that'
-                               f' launches the chain does not set ctx.ichunk, or it has skipped a chunk')
-
-        # Step A. 'w' is the average of (mask * W) over the 32 samples.
         nvbins = self.nt_unpadded // 32
         chunk = slice(self.nt_node // 32, self.nt_node // 32 + nvbins)
         (V, W) = (ctx[pa][0, :, chunk] for pa in (self.pa_V, self.pa_W))
         good = cp.bitwise_count(rfi_mask[0, :, None, :nvbins]).astype(cp.float32) / 32
         w = (W.reshape(self.nfreq_coarse, -1, nvbins) * good).reshape(self.nfreq, nvbins)
         v = w * W * V
-        v = cp.where(v < V_MAX, v, V_MAX)
+        return (w, cp.where(v < V_MAX, v, V_MAX))
 
-        # Step B.
-        C = self._gpu_group_matrix @ cp.concatenate([v, v**2], axis=1)
-        C = C.reshape(3, NGROUPS, 2, nvbins).transpose(2, 0, 1, 3)
-        ring_pos = {}
-        for (ring, pa) in self.pa_rings.items():
-            n = self.nt_unpadded // NT_STEP[ring]
-            ring_pos[ring] = (self.nchunks * n) % pa.shape_per_beam[-1]
-            ctx[pa][0, :, :, :, ring_pos[ring]:ring_pos[ring]+n] = C.reshape(C.shape[:3] + (n, -1)).mean(axis=4)
 
-        # Step E, the part that is the same for all trees.
+    def _surviving_shares(self, w, v):
+        """Step E: the share q of the noise that survives the detrender. 'w' and 'v' are from _average_over_vbins().
+
+        Returns a list with one array per tree, of shape (ncells, N, P), where ncells is a divisor of ndm_wt."""
+        import cupy as cp
+
         state = self._gpu_loss.noise_state(cp.nan_to_num(w.mean(axis=1), posinf=0)[:, None], v.mean(axis=1)[:, None])
-
-        stream_ptr = cp.cuda.get_current_stream().ptr
-
-        for (i, (t, g, x)) in enumerate(zip(self.tables.trees, self._gpu_trees, self._output_times)):
+        shares = []
+        for (i, (t, g)) in enumerate(zip(self.tables.trees, self._gpu_trees)):
             q = g.q_typ
             if t.gamma == 0:
                 q = self._gpu_loss.surviving_share(0, state, g.correction)
                 q = self._gpu_loss.max_over_cells(i, q, t.ndm_cell)[:, :, :, 0]
                 q = cp.clip(cp.nan_to_num(q, nan=Q_MAX, posinf=Q_MAX), 0.5 * g.q_typ, Q_MAX).astype(cp.float32)
-            self.q[i] = q
+            shares.append(q)
+        return shares
 
-            # Steps C and D.
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        import cupy as cp
+
+        (w, v) = self._average_over_vbins(rfi_mask, ctx)             # step A
+
+        # Step B.
+        nvbins = self.nt_unpadded // 32
+        C = self._gpu_group_matrix @ cp.concatenate([v, v**2], axis=1)
+        C = C.reshape(3, NGROUPS, 2, nvbins).transpose(2, 0, 1, 3)
+        ring_pos = {}
+        for (ring, pa) in self.pa_rings.items():
+            n = self.nt_unpadded // NT_STEP[ring]
+            ring_pos[ring] = (ctx.ichunk * n) % pa.shape_per_beam[-1]
+            ctx[pa][0, :, :, :, ring_pos[ring]:ring_pos[ring]+n] = C.reshape(C.shape[:3] + (n, -1)).mean(axis=4)
+
+        q = self._surviving_shares(w, v)                             # step E
+        stream_ptr = cp.cuda.get_current_stream().ptr
+
+        # Steps C and D.
+        for (i, (t, g, x)) in enumerate(zip(self.tables.trees, self._gpu_trees, self._output_times)):
             sums = ctx[self.pa_sums][0, :int(np.prod(self._sums_shapes[i]))].reshape(self._sums_shapes[i])
             launch_sweep_sums(sums, ctx[self.pa_rings[x.ring]][0], nt_step=NT_STEP[x.ring], ring_pos=ring_pos[x.ring],
                               nring_new=self.nt_unpadded // NT_STEP[x.ring], tout0=x.first, dtout=x.grid, delay0=t.delay0, ddelay=t.ddelay,
                               ngroups=t.ngroups, nsegments=t.nsegments, n_to_flo=t.n_to_flo, n_to_fhi=t.n_to_fhi, stream_ptr=stream_ptr)
-            launch_sweep_weights(ctx[self.pa_weights[i]][0], sums, g.U, g.Y_flat, cp.ascontiguousarray(g.c * q), g.first_cell,
-                                 icell=self.nchunks * (self.nt_unpadded // NT_CELL), ntout_step=x.per_cell, min_neff=self.min_neff,
+            launch_sweep_weights(ctx[self.pa_weights[i]][0], sums, g.U, g.Y_flat, cp.ascontiguousarray(g.c * q[i]), g.first_cell,
+                                 icell=ctx.ichunk * (self.nt_unpadded // NT_CELL), ntout_step=x.per_cell, min_neff=self.min_neff,
                                  stream_ptr=stream_ptr)
-
-        self.nchunks += 1

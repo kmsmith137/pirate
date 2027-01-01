@@ -347,6 +347,7 @@ void GpuStdDevClipper::time_selected()
             while (kt.next()) {
                 Array<uint> &m = masks[(icall++) % long(masks.size())];
                 sd.launch(intensity, m, ctx, kt.stream);
+                ctx.ichunk++;
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

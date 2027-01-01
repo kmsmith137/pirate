@@ -289,6 +289,8 @@ docstring has more.) Shapes are per beam.
 | `is_global=False` | workspace ("scratch"), undefined at the start of a launch | keeps its contents from chunk to chunk ("pstate"), and is zero before the first one |
 | `is_global=True` | for later transforms, and for the caller | the same, but kept from chunk to chunk, so an earlier transform can use it too |
 
+What a transform remembers from one chunk to the next must be in persistent arrays, not in python attributes.
+
 `attach_global()` gives a transform access to a global that another transform creates. Two special cases:
 
 - `create_array(..., is_global=True, export=True)`: a transform inside an `RfiMaskPipeline` creates the global in the outermost
@@ -305,7 +307,7 @@ chain = Pipeline.read_yaml_file('my_pipeline.yml', classes=[ChannelNormalizer])
 config = DedispersionConfig.from_yaml('dedisperser_nosb.yml')
 ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True))
 ctx.allocate()
-# In time order. The arrays have nt_padded samples: a chunk and its postpadding.
+# In time order, and ichunk = 0, 1, 2, ... The arrays have nt_padded samples: a chunk and its postpadding.
 for (ichunk, (intensity, rfi_mask, t0)) in enumerate(chunks):
     (ctx.beam_ids, ctx.t0, ctx.ichunk) = ([beam_id], t0, ichunk)
     chain.launch(intensity, rfi_mask, ctx)

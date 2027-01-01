@@ -692,6 +692,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``persistent``: if False, then the contents are undefined at the start of a launch. If True, then the array\n"
         "  is zero before the first launch, and keeps its contents from one launch to the next.\n"
         "\n"
+        "A transform has no state of its own: what it remembers of earlier chunks is in persistent arrays.\n"
+        "(:class:`PipelineTransform` has the two exceptions.)\n"
+        "\n"
         "The four combinations:\n"
         "\n"
         "- private, not persistent: **scratch**, i.e. workspace. The transforms of a chain run one after another, and\n"
@@ -715,7 +718,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "    for (...):                          # chunks of data, in time order\n"
         "        ctx.beam_ids = [...]\n"
-        "        (ctx.ichunk, ctx.t0) = ...\n"
+        "        (ctx.ichunk, ctx.t0) = ...      # ichunk = 0, 1, 2, ...\n"
         "        chain.launch(intensity, rfi_mask, ctx)\n"
         "        a = ctx.get_global('name')      # valid on the launch stream, until the next launch\n"
         "\n"
@@ -734,8 +737,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  -1 (the default) means unknown.\n"
         "- ``beam_ids`` (list of int) -- one per beam; empty (the default) means unknown. Assign a new list:\n"
         "  ``ctx.beam_ids.append(...)`` has no effect, since python gets a copy.\n"
-        "- ``ichunk`` (int) -- number of the chunk, counted from the start of the stream: 0, 1, 2, ... -1 (the default)\n"
-        "  means unknown.\n"
+        "- ``ichunk`` (int) -- number of the chunk, counted from the start of the stream: 0 (the default), 1, 2, ... This one must\n"
+        "  always be right: otherwise, ``launch()`` of the chain raises an exception.\n"
         "\n"
         "For ``initialize_checked()`` of a container, i.e. a transform that runs others (:class:`PipelineContainerBase`):\n"
         "\n"
@@ -757,7 +760,8 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def("allocate", &PipelineContext::allocate, py::call_guard<py::gil_scoped_release>(),
             "Allocates the GPU memory, and zeroes the persistent arrays. To be called once, with ``cuda_device_id`` as\n"
-            "the current device. Synchronizes, so the first launch can be on any stream.")
+            "the current device. Waits for everything that is queued on the device, including what the transforms have uploaded in\n"
+            "their initialization. So the first launch can be on any stream.")
 
         .def("__getitem__", [](const PipelineContext &self, const PipelineArray<void> &a) { return self[a]; }, py::arg("a"))
         .def("get_global", &PipelineContext::get_global<void>, py::arg("name"),
@@ -1145,23 +1149,24 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``nt_node``, ``nfreq_intervals`` (int) -- the splines, from ``params``; ``nt_window`` (int) -- the length of the window.\n"
         "- ``seed`` (int or None) -- of the simulated noise, from ``params``. None if the transform uses no noise.\n"
         "- ``settings`` (:class:`JointSplineFitSettings`) -- a copy. Its ``max_iterations`` is the limit in use, never 0.\n"
-        "- ``flag_counts``, ``iteration_counts``, ``failed_counts``, ``limit_counts`` -- cupy int64 arrays of shape (nbeams, number of\n"
-        "  joint fits per launch), known after the initialization: the fits that were flagged, the solver's iterations, the fits that have failed, and those that\n"
-        "  reached the iteration limit. They are cumulative over the object's life (the caller reads and differences them).\n"
         "- ``pa_saved_look``, ``pa_saved_mask`` (:class:`PipelineArray`) -- the lookback in pstate: intensity, shape\n"
-        "  (nbeams, nfreq, nt_node), and RFI mask, shape (nbeams, nfreq_coarse, nt_node//32).\n")
+        "  (nbeams, nfreq, nt_node), and RFI mask, shape (nbeams, nfreq_coarse, nt_node//32).\n"
+        "- ``pa_flag_counts``, ``pa_iteration_counts``, ``pa_failed_counts``, ``pa_limit_counts`` (:class:`PipelineArray`) -- counters in\n"
+        "  pstate, shape (nbeams, number of joint fits per launch), int64: the fits that were flagged, the solver's iterations, the\n"
+        "  fits that have failed, and those that reached the iteration limit. They are summed over all launches. For one chunk, take\n"
+        "  the difference of ``ctx[t.pa_flag_counts]`` after and before the launch.\n")
 
         .def_readonly("nt_node", &JointFitTransform::nt_node)
         .def_readonly("nfreq_intervals", &JointFitTransform::nfreq_intervals)
         .def_readonly("nt_window", &JointFitTransform::nt_window)
         .def_readonly("seed", &JointFitTransform::seed)
         .def_property_readonly("settings", [](const JointFitTransform &self) { return JointSplineFitSettings(self.settings); })
-        .def_property_readonly("flag_counts", _late("flag_counts", &JointFitTransform::flag_counts))
-        .def_property_readonly("iteration_counts", _late("iteration_counts", &JointFitTransform::iteration_counts))
-        .def_property_readonly("failed_counts", _late("failed_counts", &JointFitTransform::failed_counts))
-        .def_property_readonly("limit_counts", _late("limit_counts", &JointFitTransform::limit_counts))
         .def_property_readonly("pa_saved_look", [](const JointFitTransform &self) { return PipelineArray<void> (self.pa_saved_look); })
         .def_property_readonly("pa_saved_mask", [](const JointFitTransform &self) { return PipelineArray<void> (self.pa_saved_mask); })
+        .def_property_readonly("pa_flag_counts", [](const JointFitTransform &self) { return PipelineArray<void> (self.pa_flag_counts); })
+        .def_property_readonly("pa_iteration_counts", [](const JointFitTransform &self) { return PipelineArray<void> (self.pa_iteration_counts); })
+        .def_property_readonly("pa_failed_counts", [](const JointFitTransform &self) { return PipelineArray<void> (self.pa_failed_counts); })
+        .def_property_readonly("pa_limit_counts", [](const JointFitTransform &self) { return PipelineArray<void> (self.pa_limit_counts); })
 
         .def("launch_for_test",
             [](const JointFitTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, uintptr_t stream_ptr,
@@ -1287,8 +1292,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``var_weight``, ``w_clamp`` -- the rates of step 2 (BonsaiMaskFiller has the formulas), known after the initialization.\n"
         "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 3, nfreq) with the state of step 2: V, its\n"
         "  denominator D, and W.\n"
-        "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end of the chunk,\n"
-        "  summed over launches.\n")
+        "- ``pa_floored_counts`` (:class:`PipelineArray`) -- a counter in pstate, shape (nbeams,), int64: the channels whose V is below\n"
+        "  the floor at the end of the chunk, summed over all launches.\n")
 
         .def(py::init<const PipelineTransform::Params &, double, double, double, const JointSplineFitSettings &>(),
             py::arg("params"), py::arg("variance_timescale"), py::arg("reweighting_timescale"),
@@ -1299,8 +1304,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("mask_fill_variance_floor", &MaskFillingJointDetrender::mask_fill_variance_floor)
         .def_property_readonly("var_weight", _late("var_weight", &MaskFillingJointDetrender::var_weight))
         .def_property_readonly("w_clamp", _late("w_clamp", &MaskFillingJointDetrender::w_clamp))
-        .def_property_readonly("floored_counts", _late("floored_counts", &MaskFillingJointDetrender::floored_counts))
         .def_property_readonly("pa_state", [](const MaskFillingJointDetrender &self) { return PipelineArray<void> (self.pa_state); })
+        .def_property_readonly("pa_floored_counts", [](const MaskFillingJointDetrender &self) { return PipelineArray<void> (self.pa_floored_counts); })
         ;
 
     py::class_<CautiousVarianceEstimator, JointFitTransform>(m, "CautiousVarianceEstimator",
@@ -1410,8 +1415,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``kappa`` -- the rate of the running averages per 32 samples, ``1 - exp(-32*dt_sample/n_out_timescale)``, known\n"
         "  after the initialization.\n"
         "- ``pa_averages`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running averages of g and g/Nhat.\n"
-        "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end of the chunk,\n"
-        "  summed over launches.\n")
+        "- ``pa_floored_counts`` (:class:`PipelineArray`) -- a counter in pstate, shape (nbeams,), int64: the channels whose V is below\n"
+        "  the floor at the end of the chunk, summed over all launches.\n")
 
         .def(py::init<const PipelineTransform::Params &, double, double, double, const JointSplineFitSettings &>(),
             py::arg("params"), py::arg("n_out_timescale"), py::arg("mask_fill_variance_floor"), py::arg("spectral_index"),
@@ -1421,8 +1426,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("mask_fill_variance_floor", &CautiousDetrender::mask_fill_variance_floor)
         .def_readonly("spectral_index", &CautiousDetrender::spectral_index)
         .def_property_readonly("kappa", _late("kappa", &CautiousDetrender::kappa))
-        .def_property_readonly("floored_counts", _late("floored_counts", &CautiousDetrender::floored_counts))
         .def_property_readonly("pa_averages", [](const CautiousDetrender &self) { return PipelineArray<void> (self.pa_averages); })
+        .def_property_readonly("pa_floored_counts", [](const CautiousDetrender &self) { return PipelineArray<void> (self.pa_floored_counts); })
         ;
 
     // AspirationalVarianceEstimator: Python injections in cpp_transforms.py (the yaml methods;

@@ -349,6 +349,7 @@ def _run(cp, pipeline, ctx, intensity, good):
     gi = cp.asarray(intensity)
     gm = cp.asarray(pack_rfi_mask(good))
     pipeline.launch(gi, gm, ctx)
+    ctx.ichunk += 1
     cp.cuda.get_current_stream().synchronize()
     return (cp.asnumpy(gi), unpack_rfi_mask(cp.asnumpy(gm)))
 
@@ -468,6 +469,7 @@ def _check_base_class(cp):
     stream = cp.cuda.Stream()
     (ctx.beam_ids, ctx.t0) = ([7, 11], 3 * 4096)
     for n in (1, 2):
+        ctx.ichunk = n - 1
         spy.launch(intensity, rfi_mask, ctx, stream=stream)
         stream.synchronize()
         assert spy.seen is not None, 'a python launch_checked() was not called'
@@ -507,9 +509,7 @@ def _check_base_class(cp):
         (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
         _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, ctx, match=match)
     (ctx.beam_ids, ctx.t0) = ([(1 << 32) - 1, 0], 1 << 62)
-    ctx.ichunk = -2
-    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, ctx, match='ichunk')
-    ctx.ichunk = -1
+    ctx.ichunk = 2
     spy.launch(intensity, rfi_mask, ctx)
     assert (spy.seen['beam_ids'], spy.seen['t0']) == ([(1 << 32) - 1, 0], 1 << 62), spy.seen
 
@@ -572,6 +572,7 @@ def _check_launch_arguments(cp, rng):
         known = bool(rng.uniform() < 0.75)
         ctx.beam_ids = [int(x) for x in rng.integers(0, 1 << 32, size=B)] if known else []
         ctx.t0 = (int(rng.integers(0, 1 << 40)) * U) if known else -1
+        ctx.ichunk = k
         chain.launch(intensity, rfi_mask, ctx, stream=stream)
         for t in a + b + c + d:
             got = (t.seen['beam_ids'], t.seen['t0'], t.seen['stream_ptr'])
@@ -625,7 +626,8 @@ def _check_globals(cp):
     (r1, w1, r2) = (_ToyGlobal(params, persistent=True), _ToyGlobal(params, value=5, persistent=True), _ToyGlobal(params, persistent=True))
     chain = Pipeline([RfiMaskPipeline([r1, w1, r2])])
     ctx = make_context(chain, plan)
-    for want in (0, 5, 6):
+    for (k, want) in enumerate((0, 5, 6)):
+        ctx.ichunk = k
         chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
         assert (r1.seen, r2.seen) == ([want]*3, [w1.value]*3), (want, w1.value, r1.seen, r2.seen)
         w1.value = 6
@@ -659,7 +661,10 @@ def _check_stateful_toys(cp, rng):
         """A copy of the toy 't', as a function that launches it."""
         t2 = type(t).from_yaml_dict(t.to_yaml_dict(), t.params)
         ctx2 = make_context(t2, t.dedispersion_plan)
-        return lambda i, m: t2.launch(i, m, ctx2)
+        def launch(i, m, k):
+            ctx2.ichunk = k
+            t2.launch(i, m, ctx2)
+        return launch
 
     launch_alone = {id(t): alone(t) for t in inner + outer if not isinstance(t, RfiMaskPipeline)}
     downsampler = GpuWiDownsamplingKernel(r, 1, False)
@@ -672,6 +677,7 @@ def _check_stateful_toys(cp, rng):
         (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
         (hi, hm) = (gi.copy(), gm.copy())
 
+        ctx.ichunk = k
         p.launch(gi, gm, ctx)
 
         for t in outer:
@@ -679,9 +685,9 @@ def _check_stateful_toys(cp, rng):
                 i_ds = cp.empty((B, C, T), dtype=cp.float32)
                 downsampler.launch_masked(i_ds, None, hi, hm)
                 for u in inner:
-                    launch_alone[id(u)](i_ds, hm)
+                    launch_alone[id(u)](i_ds, hm, k)
             else:
-                launch_alone[id(t)](hi, hm)
+                launch_alone[id(t)](hi, hm, k)
 
         _assert_equal(cp.asnumpy(gi), cp.asnumpy(hi), f'{tag}: chunk {k} intensity')
         assert np.array_equal(cp.asnumpy(gm), cp.asnumpy(hm)), f'{tag}: chunk {k} mask'
@@ -933,17 +939,15 @@ def _check_initialize(rng):
 
 
 # Attributes of C++ transforms that are only known after the initialization, besides those of PipelineTransform.
-_FIT_COUNTS = ('flag_counts', 'iteration_counts', 'failed_counts', 'limit_counts')
 _LATE_ATTRIBUTES = {
     'GpuBadChannelMask': ('nmasked', 'keep'),
     'GpuStdDevClipper': ('F_ds', 'wrms_L', 'wrms_R'),
     'GpuIntensityClipper': ('F_ds', 'wrms_L', 'wrms_R'),
     'GpuSplineDetrender': ('nfrange', 'channels_per_range', 'solve_threads'),
     'BonsaiMaskFiller': ('var_weight', 'w_clamp'),
-    'JointDetrender': _FIT_COUNTS,
-    'MaskFillingJointDetrender': (*_FIT_COUNTS, 'var_weight', 'w_clamp', 'floored_counts'),
-    'CautiousVarianceEstimator': (*_FIT_COUNTS, 'var_weight'),
-    'CautiousDetrender': (*_FIT_COUNTS, 'kappa', 'floored_counts'),
+    'MaskFillingJointDetrender': ('var_weight', 'w_clamp'),
+    'CautiousVarianceEstimator': ('var_weight',),
+    'CautiousDetrender': ('kappa',),
     'AspirationalVarianceEstimator': ('line_halfwidth', 'nfreq_local'),
 }
 
@@ -1128,8 +1132,8 @@ def _check_example_transform(cp, rng):
 # _check_config_files() checks that these pipelines need no more than this. If a change of a transform makes a pipeline larger
 # on purpose, then update the numbers.
 _CHAIN_NBYTES = {'pipeline_fake_bonsai_original.yml': (34111488, 196608),
-                 'pipeline_fake_bonsai_joint_detrender.yml': (108267264, 35979904),
-                 'pipeline_fake_bonsai.yml': (154404736, 38077056)}
+                 'pipeline_fake_bonsai_joint_detrender.yml': (108267264, 35980928),
+                 'pipeline_fake_bonsai.yml': (154404736, 38078208)}
 
 
 # The prelude_timescale of the pipelines in configs/chimefrb/ with their default rfi files, in seconds: the time of the mask filler's

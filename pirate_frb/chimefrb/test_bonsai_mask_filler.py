@@ -111,7 +111,7 @@ def _check_against_kernel(cp, rng):
         mask = pack_rfi_mask(good)
 
         (gi, gm) = (cp.asarray(intensity), cp.asarray(mask))
-        ctx.t0 = tb
+        (ctx.t0, ctx.ichunk) = (tb, ichunk)
         ctx.poison_for_test()
         chain.launch(gi, gm, ctx)
 

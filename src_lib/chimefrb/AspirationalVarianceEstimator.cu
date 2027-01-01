@@ -467,8 +467,10 @@ void AspirationalVarianceEstimator::time_selected()
     CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
 
     KernelTimer kt(200, 1);
-    while (kt.next())
+    while (kt.next()) {
         t.launch(intensity, rfi_mask, ctx, kt.stream);
+        ctx.ichunk++;
+    }
 
     cout << "\nAspirationalVarianceEstimator: (nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_lookback) = ("
          << F << ", " << C << ", " << U << ", " << P << ", " << t.nt_lookback << "), 1 beam\n"

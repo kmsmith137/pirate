@@ -655,6 +655,7 @@ void GpuSplineDetrender::time_selected()
         double dt = 0.0;
         while (kt.next()) {
             det.launch(intensity, rfi_mask, ctx, kt.stream);
+            ctx.ichunk++;
             if (kt.warmed_up)
                 dt = kt.dt;
         }

@@ -605,13 +605,15 @@ def _test_check_globals(rng, config):
 
 
 class _ToyFit:
-    """Has the counters of a transform with 'nfits' spline fits, which the test increases."""
+    """Has the counters of a transform with 'nfits' spline fits, which the test increases.
 
-    def __init__(self, cp, nfits, floor):
+    They are in 'ctx', a dict that takes the place of the PipelineContext."""
+
+    def __init__(self, cp, ctx, nfits, floor):
         self.nfreq = 1024 * nfits
-        (self.failed_counts, self.flag_counts) = (cp.zeros((1, nfits), dtype=np.int64) for _ in range(2))
-        if floor:
-            self.floored_counts = cp.zeros((1,), dtype=np.int64)
+        for name in ['pa_failed_counts', 'pa_flag_counts'] + ['pa_floored_counts'] * floor:
+            setattr(self, name, (id(self), name))               # the key in 'ctx'
+            ctx[id(self), name] = cp.zeros((1,) if (name == 'pa_floored_counts') else (1, nfits), dtype=np.int64)
 
 
 def _test_fit_counters(rng):
@@ -622,30 +624,31 @@ def _test_fit_counters(rng):
     from types import SimpleNamespace
     from .ChimeOfflineDedisperser import _FitCounters
 
-    fits = [_ToyFit(cp, int(rng.integers(1, 3)), bool(rng.uniform() < 0.5)) for _ in range(int(rng.integers(0, 4)))]
+    ctx = {}
+    fits = [_ToyFit(cp, ctx, int(rng.integers(1, 3)), bool(rng.uniform() < 0.5)) for _ in range(int(rng.integers(0, 4)))]
     split = int(rng.integers(0, len(fits) + 1))
     chain = SimpleNamespace(transforms=[SimpleNamespace(transforms=fits[:split]), SimpleNamespace(x=1)] + fits[split:])
     for f in fits:
-        f.failed_counts += 3            # counts from before are not reported
-    counters = _FitCounters(chain)
+        ctx[f.pa_failed_counts] += 3            # counts from before are not reported
+    counters = _FitCounters(chain, ctx)
 
     want = [dict(class_name='_ToyFit', nfreq=f.nfreq, prelude_failed=0, prelude_flagged=0, failed_chunks=[], flagged_chunks=[],
-                 floored_channels=([] if hasattr(f, 'floored_counts') else None)) for f in fits]
+                 floored_channels=([] if hasattr(f, 'pa_floored_counts') else None)) for f in fits]
     for k in range(-int(rng.integers(0, 4)), int(rng.integers(1, 6))):
         for (f, w) in zip(fits, want):
-            (failed, flagged) = (rng.integers(0, 2, size=f.failed_counts.shape) for _ in range(2))
-            f.failed_counts += cp.asarray(failed)
-            f.flag_counts += cp.asarray(flagged)
+            (failed, flagged) = (rng.integers(0, 2, size=ctx[f.pa_failed_counts].shape) for _ in range(2))
+            ctx[f.pa_failed_counts] += cp.asarray(failed)
+            ctx[f.pa_flag_counts] += cp.asarray(flagged)
             n = int(rng.integers(0, 100))
-            if hasattr(f, 'floored_counts'):
-                f.floored_counts += n
+            if hasattr(f, 'pa_floored_counts'):
+                ctx[f.pa_floored_counts] += n
             if k < 0:
                 w['prelude_failed'] += int(failed.any())
                 w['prelude_flagged'] += int(flagged.any())
                 continue
             w['failed_chunks'] += [k] if failed.any() else []
             w['flagged_chunks'] += [k] if flagged.any() else []
-            if hasattr(f, 'floored_counts'):
+            if hasattr(f, 'pa_floored_counts'):
                 w['floored_channels'].append(n)
         counters.chunk_done(k)
     assert json.loads(json.dumps(counters.result)) == want, (counters.result, want)

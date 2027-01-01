@@ -69,14 +69,13 @@ class CautiousSnrmapWeights(PythonTransform):
 
     **The weight is 0**
 
-    - as long as the dedispersion sweep reaches back before chunk 0, by the rule of
+    - as long as the dedispersion sweep reaches back before chunk 0, the start of the stream, by the rule of
       ``DedispersionPlan.compute_steady_state_it0()``. (Up to 33 seconds in the first tree and 258 seconds in the last
       one, at CHIME's size.)
     - where the subband has too little noise of its own to trust the prediction, or where ``N_out`` is not finite: see
       :meth:`DetrendedVarianceMap.flag() <pirate_frb.varmap.DetrendedVarianceMap.flag>`.
     - in DM cells whose middle is below ``dm_min``.
 
-    ``ctx.ichunk`` must count the chunks 0, 1, 2, ..., from the start of the stream, where the dedisperser starts too.
     One beam only. It doesn't wait for the GPU.
 
     In a yaml file (the numbers are those of CHIME)::
@@ -93,7 +92,6 @@ class CautiousSnrmapWeights(PythonTransform):
 
     - ``nt_node``, ``nfreq_intervals`` (int) -- the splines of the detrender, from ``params``.
     - ``guard`` (bool), ``dm_min`` (float), ``channel_correlation`` (list of float, or None) -- the constructor's arguments.
-    - ``nchunks`` (int) -- chunks so far.
 
     The rest is only defined after the initialization:
 
@@ -152,7 +150,6 @@ class CautiousSnrmapWeights(PythonTransform):
         self.dm_min = float(dm_min)
         self.channel_correlation = channel_correlation
         self.nsteps = self.nt_unpadded // NT_STEP
-        self.nchunks = 0
 
 
     def initialize_checked(self, ctx):
@@ -225,17 +222,13 @@ class CautiousSnrmapWeights(PythonTransform):
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
 
-        if ctx.ichunk != self.nchunks:
-            raise RuntimeError(f'CautiousSnrmapWeights: expected ctx.ichunk={self.nchunks}, got {ctx.ichunk}: either the'
-                               f' code that launches the chain does not set ctx.ichunk, or it has skipped a chunk')
-
         # The noise states of the chunk's steps.
         N_out = ctx[self.pa_N_out][0, :, :self.nt_unpadded // 32]
         N_out = N_out.reshape(self.nfreq, self.nsteps, -1).mean(axis=2)
         ring = ctx[self.pa_group_sums][0]
-        ring[:, :, self._ring_slice(self.nchunks)] = self._gpu_map.noise_state(N_out)
+        ring[:, :, self._ring_slice(ctx.ichunk)] = self._gpu_map.noise_state(N_out)
 
-        steps = self.nchunks * self.nsteps + cp.arange(self.nsteps)
+        steps = ctx.ichunk * self.nsteps + cp.arange(self.nsteps)
 
         for i in range(self.ntrees):
             # The noise of the subband itself, and the noise that the detrender's frequency fit carries into it from
@@ -252,17 +245,13 @@ class CautiousSnrmapWeights(PythonTransform):
             weights = cp.where(good, 1 / cp.sqrt(cp.where(good, variance, 1)), 0)
             ctx[self.pa_weights[i]][0] = self._to_time_cells(weights, self.wt_shapes[i][2]).transpose(0, 3, 1, 2)
 
-        self.nchunks += 1
-
 
     def group_sums(self, ctx):
-        """The noise states of the last launched chunk, for diagnostics.
+        """The noise states of chunk ``ctx.ichunk``, for diagnostics. To be called between the launch for this chunk and the next one.
 
         Returns a view of shape (nq, 256, nsteps). See :meth:`DetrendedVarianceMap.noise_state()
         <pirate_frb.varmap.DetrendedVarianceMap.noise_state>`."""
-        if self.nchunks == 0:
-            raise RuntimeError('CautiousSnrmapWeights.group_sums(): no chunk has been launched yet')
-        return ctx[self.pa_group_sums][0][:, :, self._ring_slice(self.nchunks - 1)]
+        return ctx[self.pa_group_sums][0][:, :, self._ring_slice(ctx.ichunk)]
 
 
     def _ring_slice(self, ichunk):

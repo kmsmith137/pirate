@@ -175,7 +175,7 @@ def _test_against_pieces(rng):
     var_shapes = [(1,) + shape for (shape, _) in measured.arrays.values()]
     ctx.allocate()
     (intensity, rfi_mask) = (cp.zeros((1, nfreq, G[3] + G[4]), dtype=cp.float32), cp.zeros((1, 1, (G[3] + G[4])//32), dtype=cp.uint32))
-    assert (t.ntrees, t.nfreq_bins, t.nbins, t.nchunks, t.record) == (ad.ntrees, nfb, kw['nbins'], 0, None)
+    assert (t.ntrees, t.nfreq_bins, t.nbins, t.record) == (ad.ntrees, nfb, kw['nbins'], None)
 
     # Long enough that the sweeps of every bin lie inside the run, plus a ring buffer of chunks and a few more, so
     # that stable runs and nonzero weights occur.
@@ -237,7 +237,7 @@ def _test_against_pieces(rng):
 
         if k > 0:
             check_finished(k - 1)
-        assert (t.nchunks, t.vrb.nchunks) == (k + 1, k + 1)
+        assert t.vrb.nchunks == k + 1
         vbar = variance_record(V[:, s], W[:, s], nfb)
         assert np.array_equal(t.record, vbar), f'test_bonsai_snrmap_weights: chunk {k}: the variance record differs'
 
@@ -309,10 +309,8 @@ def _check_errors(rng):
         ctx.allocate()
         return (t, chain, ctx)
 
-    # The caller doesn't set ichunk; then a measured variance that is NaN or negative.
+    # A measured variance that is NaN or negative.
     (t, chain, ctx) = new_chain()
-    _expect_raise(RuntimeError, chain.launch, intensity, rfi_mask, ctx, match='ichunk')
-    ctx.ichunk = 0
     chain.launch(intensity, rfi_mask, ctx)
     for bad in (np.nan, -1.0):
         ctx.get_global('unweighted_dd_variance_0')[...] = bad
@@ -322,7 +320,6 @@ def _check_errors(rng):
 
     # Weights that are not finite.
     (t, chain, ctx) = new_chain()
-    ctx.ichunk = 0
     t.adapter.weights = lambda i, est: np.full(t.adapter.wt_shapes[i], np.nan, dtype=np.float32)
     _expect_raise(RuntimeError, chain.launch, intensity, rfi_mask, ctx, match='negative, inf or nan')
 

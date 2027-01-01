@@ -69,6 +69,9 @@ struct PipelineArray
 //   persistent   If false, then the contents are undefined at the start of a launch. If true, then the array is
 //                zero before the first launch, and keeps its contents from one launch to the next.
 //
+// A transform has no state of its own: what it remembers of earlier chunks is in persistent arrays. (PipelineTransform.hpp has the
+// two exceptions.)
+//
 // The four combinations:
 //
 //   private, not persistent   "Scratch": workspace. The transforms of a chain run one after another, and share this memory.
@@ -95,7 +98,7 @@ struct PipelineArray
 //   for (...) {                     // chunks of data, in time order
 //       ctx.beam_ids = ...;
 //       ctx.t0 = ...;
-//       ctx.ichunk = ...;
+//       ctx.ichunk = ...;           // 0, 1, 2, ...
 //       chain.launch(intensity, rfi_mask, ctx, stream);
 //       Array<float> a = ctx.get_global<float> ("name");    // valid on 'stream', until the next launch
 //   }
@@ -107,8 +110,8 @@ struct PipelineArray
 struct PipelineContext
 {
     // Calls chain.initialize(plan), which declares the arrays. The context's own memory is not allocated yet. The context doesn't keep a
-    // reference to the chain. Throws an exception if chain.initialize() does, or if a transform attaches a persistent
-    // global, and nobody creates it.
+    // reference to the chain, only its address, to recognize it. Throws an exception if chain.initialize() does, or if a transform
+    // attaches a persistent global, and nobody creates it.
     PipelineContext(PipelineTransform &chain, const std::shared_ptr<DedispersionPlan> &plan);
 
     // Noncopyable: transforms declare their arrays in one particular context.
@@ -118,7 +121,8 @@ struct PipelineContext
     const int cuda_device_id;      // the CUDA device that was current when the context was constructed. The chain runs there
 
     // Allocates the GPU memory, and zeroes the persistent arrays. To be called once, with 'cuda_device_id'
-    // as the current device. Synchronizes, so the first launch can be on any stream.
+    // as the current device. Waits for everything that is queued on the device, including what the transforms have
+    // uploaded in their initialization. So the first launch can be on any stream.
     void allocate();
     bool is_allocated() const { return _allocated; }
 
@@ -137,10 +141,11 @@ struct PipelineContext
 
     bool has_global(const std::string &name) const;
 
-    // What the transforms are told about the chunk, besides the data. Set by the caller before each launch.
+    // What the transforms are told about the chunk, besides the data. Set by the caller before each launch. The first two can
+    // be unknown. But 'ichunk' must always be right: PipelineTransform::launch() of the chain throws an exception otherwise.
     long t0 = -1;                  // absolute index (counted from FPGA count 0) of time sample intensity[:,:,0]. -1 = unknown
     std::vector<long> beam_ids;    // length nbeams. Empty = unknown
-    long ichunk = -1;              // number of the chunk, counted from the start of the stream: 0, 1, 2, ... -1 = unknown
+    long ichunk = 0;               // number of the chunk, counted from the start of the stream: 0, 1, 2, ...
 
     // The rest is for initialize_checked() of a transform that runs other transforms, such as Pipeline and
     // RfiMaskPipeline in python.
@@ -165,9 +170,11 @@ struct PipelineContext
     void poison_for_test(cudaStream_t stream);
 
 private:
-    friend struct PipelineTransform;    // its declaring methods call the private methods below
+    friend struct PipelineTransform;    // it calls the private methods below
 
     const long _context_id;        // a different positive number for each context
+    const PipelineTransform *const _chain;      // the constructor's argument. Only compared, never dereferenced: it may not exist any more
+    long _nlaunches = 0;           // launches of the chain so far
     const long _nbeams;            // length of the beam axis of all arrays: beams_per_batch of the plan
     bool _declaring = false;       // true while the constructor calls PipelineTransform::initialize()
     bool _allocated = false;
@@ -207,6 +214,12 @@ private:
 
     // Throws an exception if the innermost pipeline has globals that are still waiting for their creator.
     void _check_none_waiting(const std::string &caller) const;
+
+    // Called by every PipelineTransform, before and after its computation. They do nothing if 't' is not the chain itself, but one
+    // of its elements. _begin_launch() throws an exception if 'ichunk' is wrong. After an exception in the computation,
+    // _end_launch() is not called.
+    void _begin_launch(const PipelineTransform &t) const;
+    void _end_launch(const PipelineTransform &t);
 
     ksgpu::Array<void> _view(const PipelineArray<void> &a) const;
 

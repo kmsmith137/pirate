@@ -60,7 +60,8 @@ raises RuntimeError, naming the transform, on a violation, before running the tr
 - ``ctx`` is the context that was constructed from the chain, and allocated. The caller sets
   ``ctx.beam_ids``, one id per beam in [0, 2**32), and ``ctx.t0``, the absolute index of
   the time sample ``intensity[..., 0]``, before each launch. The defaults, an empty list and -1, mean
-  "unknown", which a transform that needs them refuses.
+  "unknown", which a transform that needs them refuses. The caller also numbers the chunks: ``ctx.ichunk`` must be
+  0, 1, 2, ..., which ``launch()`` of the chain checks.
 - ``stream`` is a cupy stream, or None for the current cupy stream. The launch is asynchronous
   on that stream; nothing synchronizes.
 

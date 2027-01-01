@@ -112,17 +112,22 @@ class _Stream:
         mask = np.zeros((1, len(good), self.intensity.shape[2]), dtype=bool)
         mask[0, :, :good.shape[1]] = good
         mask[0, :, good.shape[1]:] = np.random.randint(2)            # the postpadding must not matter
-        mask = cp.asarray(pack_rfi_mask(mask))
-        saved = mask.copy()
+        self.mask = cp.asarray(pack_rfi_mask(mask))
+        saved = self.mask.copy()
 
         self.ctx.ichunk = ichunk
         self.ctx.poison_for_test()
-        self.chain.launch(self.intensity, mask, self.ctx)
-        assert bool(cp.all(mask == saved))
+        self.chain.launch(self.intensity, self.mask, self.ctx)
+        assert bool(cp.all(self.mask == saved))
         out = [self.ctx.get_global(f'snrmap_weights_{i}')[0].get() for i in range(self.weights.ntrees)]
         for (w, shape) in zip(out, self.weights.wt_shapes):
             assert (w.shape == shape[1:]) and np.all(np.isfinite(w)) and np.all(w >= 0)
         return out
+
+    def surviving_shares(self):
+        """The factors q in the last launch, one numpy array [ncells, n, p] per tree. They are computed again, since the transform doesn't keep them."""
+        t = self.weights
+        return [q.get().astype(np.float64) for q in t._surviving_shares(*t._average_over_vbins(self.mask, self.ctx))]
 
 
 def _random_stream(rng, config):
@@ -190,8 +195,7 @@ def _test_against_loops(rng):
 
         # The factor q is compared separately, for all outputs. With few channels, it is a sum with large cancellations, and less accurate. And if
         # V or W is not finite, then one channel seems to have all the noise, and q is meaningless in the others.
-        for (i, x) in enumerate(t.tables.trees):
-            q = t.q[i].get().astype(np.float64)
+        for (i, q) in enumerate(stream.surviving_shares()):
             if all(np.all(np.isfinite(x)) for x in chunk[1:]):
                 worst_q = max(worst_q, np.max(np.abs(q - ref.q[i])))
             ref.q[i] = q
@@ -343,7 +347,7 @@ def _test_burst(rng, stream):
     for k in range(nchunks):
         chunk = v[:, 128*k:128*(k+1)]
         w = stream.launch(ones, 1/chunk, chunk, k)[i][d * repeat, :, n, p].astype(np.float64)      # so that W^2 V = v
-        cq = float(t.c[d, n, p]) * float(stream.weights.q[i][d, n, p])
+        cq = float(t.c[d, n, p]) * stream.surviving_shares()[i][d, n, p]
         Y.append(np.where(w > 0, 1 / (np.where(w > 0, w, 1)**2 * cq), 0))
     Y = np.concatenate(Y)                                            # one variance per time cell, without the factors c and q
 
