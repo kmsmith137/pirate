@@ -31,13 +31,14 @@ channels in the wrong order: 0, 1 and 1. A ring buffer that is one chunk too sho
 import numpy as np
 import yaml
 
-from . import ChimeDedisperser, Pipeline, PipelineContext
+from . import ChimeDedisperser, Pipeline
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, PrimaryTree
 from ..utils import atomic_print
 from .test_detrended_varmap import _map_config, _random_map_config, _random_noise, _variance_by_loops
 from .CautiousSnrmapWeights import CautiousSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
-from .testutils import default_rng as _default_rng, expect_raise, make_context, make_params, make_plan, make_transform, ToyGlobalSource
+from .testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, init_context, make_context, make_params, make_plan,
+                        make_transform, run_batch)
 from .utils import transform_from_yaml_dict
 
 
@@ -91,15 +92,18 @@ class _Stream:
         self.nvbin = nt_unpadded // 32
 
     def launch(self, N_out, ichunk):
-        """One chunk, where N_out has shape (nfreq, nvbin), without the postpadding. There, the transform gets nan."""
+        """One chunk, where N_out has shape (nfreq, nvbin), without the postpadding. There, the transform gets nan.
+
+        Returns the weights, as a list of numpy arrays. Sets self.group_sums to the noise states of this chunk."""
         import cupy as cp
 
         padding = cp.full((N_out.shape[0], self.arrays[1].shape[2] - self.nvbin), cp.nan, dtype=cp.float32)
         self.source.values['N_out'] = cp.concatenate([cp.asarray(N_out, dtype=cp.float32), padding], axis=1)
-        self.ctx.ichunk = ichunk
-        self.ctx.poison_for_test()
-        self.chain.launch(*self.arrays, self.ctx)
-        return [self.ctx.get_global(f'snrmap_weights_{i}')[0].get() for i in range(self.weights.ntrees)]
+        ctx = self.ctx
+        with run_batch(ctx, *self.arrays, ichunk=ichunk) as b:
+            self.chain.launch(b.intensity, b.rfi_mask, ctx)
+            self.group_sums = self.weights.group_sums(ctx).get()
+            return [ctx.get_global(f'snrmap_weights_{i}')[0].get() for i in range(self.weights.ntrees)]
 
 
 ####################################   1. against plain loops   ####################################
@@ -174,8 +178,7 @@ def _test_against_loops(rng):
     (worst, nzero, nchecked) = (0.0, 0, 0)
     for k in range(nchunks):
         weights = stream.launch(N_out[:, 16*nsteps*k : 16*nsteps*(k+1)], k)
-        got = t.group_sums(stream.ctx).get()
-        assert np.allclose(got, history[:, :, nsteps*k : nsteps*(k+1)], rtol=1.0e-5, equal_nan=True)
+        assert np.allclose(stream.group_sums, history[:, :, nsteps*k : nsteps*(k+1)], rtol=1.0e-5, equal_nan=True)
         for (w, shape) in zip(weights, t.wt_shapes):
             assert (w.shape == shape[1:]) and np.all(np.isfinite(w)) and np.all(w >= 0)
 
@@ -391,27 +394,28 @@ def _test_dedisperser_times(rng, config_name):
     # Sums of (power) and (time * power) per (cell, subband): of the output, and of the excess of 1/weight^2.
     power = [np.zeros((2, ncells, tree.frequency_subbands.N)) for tree in trees]
     excess = [np.zeros((2, ncells, tree.frequency_subbands.N)) for tree in trees]
-    (intensity, rfi_mask) = (cp.zeros((1, nfreq, 5120), dtype=cp.float32), cp.zeros((1, 1024, 160), dtype=cp.uint32))
+    rfi_mask = cp.zeros((1, 1024, 160), dtype=cp.uint32)
 
     for k in range(nchunks):
         N_out = np.ones((nfreq, 160), dtype=np.float32)
-        intensity[...] = 0
+        intensity = cp.zeros((1, nfreq, 5120), dtype=cp.float32)
         if k == burst_step // 8:
             i = burst_step % 8
             N_out[F0:F1, 16*i:16*(i+1)] += 30
             intensity[0, F0:F1, 512*i:512*(i+1)] = cp.asarray(rng.normal(size=(F1-F0, 512)))
         source.values['N_out'] = N_out
-        ctx.ichunk = k
-        chain.launch(intensity, rfi_mask, ctx)
+        with run_batch(ctx, intensity, rfi_mask, ichunk=k) as b:
+            chain.launch(b.intensity, b.rfi_mask, ctx)
+            # For the first profile: [cell, time cell of the weights, subband], and [cell, step, subband].
+            variances = [ctx.get_global(f'unweighted_dd_variance_{i}')[0, cells[i], :, :, 0].get() for i in range(len(trees))]
+            weights = [ctx.get_global(f'snrmap_weights_{i}')[0, cells[i], ::max(tree.nt_wt // 8, 1), :, 0].get() for (i, tree) in enumerate(trees)]
 
         for (i, tree) in enumerate(trees):
-            # [cell, time cell of the weights, subband], for the first profile
-            x = ctx.get_global(f'unweighted_dd_variance_{i}')[0, cells[i], :, :, 0].get().astype(np.float64)
+            x = variances[i].astype(np.float64)
             times = nt * k + (np.arange(tree.nt_wt) + 0.5) * nt / tree.nt_wt
             power[i] += [np.sum(x, axis=1), np.sum(x * times[:, None], axis=1)]
 
-            # [cell, step, subband], for the first profile
-            w = ctx.get_global(f'snrmap_weights_{i}')[0, cells[i], ::max(tree.nt_wt // 8, 1), :, 0].get()
+            w = weights[i]
             y = np.where(w > 0, np.where(w > 0, w, 1)**-2.0 / baseline[i][cells[i]][:, None] - 1, 0)
             excess[i] += [np.sum(y, axis=1), np.sum(y * (nt*k + 512 * (np.arange(8) + 0.5) - 16)[:, None], axis=1)]
 
@@ -450,7 +454,7 @@ def _test_yaml(rng):
         t = transform_from_yaml_dict(d, params)
         assert (t.to_yaml_dict() == d) and not hasattr(t, 'map')           # it is not computed by the constructor
         source = ToyGlobalSource(params, {'N_out': ((geometry[1], t.nt_padded // 32), 'float32')})
-        PipelineContext(Pipeline([source, t]), make_plan(*geometry, config=config))
+        init_context(Pipeline([source, t]), make_plan(*geometry, config=config))
         assert t.to_yaml_dict() == d
         return t
 
@@ -496,6 +500,7 @@ def _test_refusals():
     stream = _Stream(geometry, config, **kwargs)
     stream.launch(np.ones((2048, 128)), 0)
     expect_raise(RuntimeError, stream.launch, np.ones((2048, 128)), 2, match='expected (ctx.ichunk, ctx.ibatch) = (1, 0), got (2, 0)')
+    stream.launch(np.ones((2048, 128)), 1)
 
 
 ####################################   entry point   ####################################

@@ -56,6 +56,9 @@ void JointFitTransform::initialize_checked(PipelineContext &ctx)
         throw runtime_error(ss.str());
     }
 
+    if (seed)
+        require_aligned_t0(ctx);
+
     _fit = make_unique<const JointSplineFit> (class_name, nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
                                               settings, settings.max_iterations);
     xassert_eq(_fit->nt_window, nt_window);
@@ -78,11 +81,8 @@ void JointFitTransform::_launch(Array<float> &intensity, Array<uint> &rfi_mask, 
                                 StageTimer *timer, map<string, Array<float>> *kept, const Array<int> &force_fail) const
 {
     FitWindowArgs args;
-    if (seed) {
-        require_beam_ids_and_t0(ctx);
-        xassert_eq(long(ctx.beam_ids.size()), nbeams);
+    if (seed)
         args.noise = FitNoise { *seed, ctx.beam_ids, ctx.t0 };
-    }
     args.intensity = intensity;
     args.rfi_mask = rfi_mask;
     args.stream = stream;

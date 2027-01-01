@@ -395,16 +395,9 @@ class ChimeOfflineDedisperser:
         fpc = int(first.fpga_counts_per_sample)
         (free0, total) = cp.cuda.runtime.memGetInfo()
 
-        if self._plan is None:
-            self._plan = self.pipeline.make_plan(self.dedispersion_config, input_freq_descending=True)
-        chain = self.pipeline.clone()
-        pipe = ChimePipelineRunner(chain, self._plan, self.prescale)
-        ctx = pipe.ctx
-        ChimeRunWriter.check_globals(chain, ctx)
-
         # The prelude's length is computed from the selected chunks, not the processed ones, so
         # that runs of the same files with and without postpadding have the same prelude.
-        nprelude = self._prelude_chunks(nchunks_tot, chain.prelude_timescale)
+        nprelude = self._prelude_chunks(nchunks_tot, self.pipeline.prelude_timescale)
 
         # The prelude's files are the data's first n, played backwards, and its timestamps end
         # at b0, where the data start. n is a whole number of chunks and b0 is aligned, so the
@@ -416,6 +409,13 @@ class ChimeOfflineDedisperser:
             raise ValueError(f'ChimeOfflineDedisperser.run(): the data start at fpga_begin={b0}, less than'
                              f' the prelude\'s length ({n} files of {span} FPGA counts) after count 0,'
                              f' so the prelude\'s timestamps would be negative')
+
+        if self._plan is None:
+            self._plan = self.pipeline.make_plan(self.dedispersion_config, input_freq_descending=True)
+        chain = self.pipeline.clone()
+        pipe = ChimePipelineRunner(chain, self._plan, self.prescale, int(first.beam_id), initial_t0=b0//fpc - nprelude*ntime)
+        ctx = pipe.ctx
+        ChimeRunWriter.check_globals(chain, ctx)
 
         # Not before the chain is known to be usable: a refused chain leaves no empty directory.
         os.makedirs(rundir, exist_ok=True)

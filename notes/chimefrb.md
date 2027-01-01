@@ -164,8 +164,8 @@ which fills it then. So it should be the last transform that changes the intensi
 (this is not enforced): a sample that a later transform masks is not filled, and a later change
 to the intensity changes its variance. Its random numbers are a function of (seed, beam
 id, channel, absolute sample index), and nothing else, so that they do not depend on where a run
-starts, or on how it is split into launches; so it refuses a launch whose beam ids or `t0` are
-unknown, or whose `t0` is not a multiple of 128. A driver gets the beam id from
+starts, or on how it is split into launches; so the first
+sample of the stream must be a multiple of 128. A driver gets the beam id from
 `MsgpackFile.beam_id`, and the time from `fpga_begin / fpga_counts_per_sample`.
 
 In a pipeline file, the filler's element holds bonsai's two timescales, `variance_timescale` and
@@ -348,8 +348,8 @@ to a driver (the class docstring has the details):
     dropped (`finish()`; N whole chunks give the results of N-1). The postpadding must be a whole
     number of files, and at most one chunk.
   - *Context.* The class constructs the chain's context, so a second stream of files needs a new chain and a new
-    `ChimePipelineRunner`. It tells the chain the files' beam id, the chunk's `t0` (from its first file, which must therefore start at a
-    whole sample), and the number of the chunk.
+    `ChimePipelineRunner`. The beam id of the files and the time of the first one are arguments of
+    the constructor, and are compared with the first file (which must start at a whole sample).
   - *Validity.* `put_file()` returns True when it has launched a chunk. The chunk's results are then valid on the class's stream until
     the next `put_file()`. The stream is the constructor's argument, by default the cupy stream that is current when the class is
     built. So a driver that does everything inside one `with stream:` (or all on the default stream) is correct

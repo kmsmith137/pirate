@@ -57,10 +57,9 @@ raises RuntimeError, naming the transform, on a violation, before running the tr
   bit means good data. Each mask channel covers ``nfreq/nfreq_coarse`` consecutive channels of the
   intensity. Either array, or both, may be modified in place; which one is the transform's
   business, stated in its docstring. The two arrays must not overlap.
-- ``ctx`` is the context that was constructed from the chain, and allocated. The caller sets
+- ``ctx`` is the context that was constructed from the chain, and allocated. It tells the transforms
   ``ctx.beam_ids``, one id per beam in [0, 2**32), and ``ctx.t0``, the absolute index of
-  the time sample ``intensity[..., 0]``, before each launch. The defaults, an empty list and -1, mean
-  "unknown", which a transform that needs them refuses. The caller also numbers the launches n = 0, 1, 2, ...:
+  the time sample ``intensity[..., 0]``. The caller numbers the launches n = 0, 1, 2, ...:
   ``(ctx.ichunk, ctx.ibatch)`` must be ``divmod(n, nbatches)``, which ``launch()`` of the chain checks.
 - ``stream`` is a cupy stream, or None for the current cupy stream. The launch is asynchronous
   on that stream. :class:`PipelineContext` has the rule for the streams of different batches.

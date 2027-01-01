@@ -416,7 +416,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "Usage::\n"
         "\n"
         "    chain = Pipeline(...)               # or any other PipelineTransform\n"
-        "    ctx = PipelineContext(chain, plan)  # initializes all transforms, in order\n"
+        "    ctx = PipelineContext(chain, plan, beam_ids, initial_t0)     # initializes all transforms, in order\n"
         "    ctx.allocate()\n"
         "\n"
         "    # The caller's arrays: one copy per slot. (With one batch, or one stream for all batches, one copy is enough.)\n"
@@ -428,7 +428,6 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "        i = n % S\n"
         "        with streams[i]:\n"
         "            (ctx.ichunk, ctx.ibatch) = divmod(n, nbatches)\n"
-        "            (ctx.beam_ids, ctx.t0) = ...        # the beams of this batch, and the time of the chunk\n"
         "            ...                                 # fill intensity[i] and rfi_mask[i]\n"
         "            chain.launch(intensity[i], rfi_mask[i], ctx)\n"
         "            a = ctx.get_global('name')          # this batch's results, valid until launch n+S\n"
@@ -440,14 +439,12 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "- The order is ``(ichunk, ibatch)`` = (0,0), (0,1), ..., (0,nbatches-1), (1,0), ... No batch is skipped or repeated.\n"
         "- Launch n is on the same CUDA stream as launch n-S. The usual choices are S streams in rotation, or one stream\n"
         "  for everything.\n"
-        "- The beams of a batch don't change, and two batches have different beams. (This is checked if ``beam_ids`` is known.)\n"
         "- A transform can only be used in one context, and a context for one stream of chunks: to start again\n"
         "  from \"no history\", make a new chain and a new context.\n"
         "\n"
         "If ``launch()`` refuses a launch, since its arguments or the attributes of the context are wrong, then nothing has\n"
         "happened, and you can correct the mistake and launch again. But after an exception in the computation (i.e. in the\n"
-        "``launch_checked()`` of a transform), the context can't be used any more. This includes the case that a transform needs\n"
-        "``beam_ids`` or ``t0``, and they are unknown.\n"
+        "``launch_checked()`` of a transform), the context can't be used any more.\n"
         "\n"
         "**Reading the results.** ``ctx[a]`` is the array that the :class:`PipelineArray` ``a`` describes: a cupy array which\n"
         "is a view of the context's memory. After launch n, this and :meth:`get_global` return the arrays of this launch.\n"
@@ -467,12 +464,8 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "\n"
         "Attributes that are set before each launch, to tell the transforms about the chunk and the batch:\n"
         "\n"
-        "- ``t0`` (int) -- absolute index (counted from FPGA count 0) of the time sample ``intensity[:,:,0]``;\n"
-        "  -1 (the default) means unknown.\n"
-        "- ``beam_ids`` (list of int) -- one per beam; empty (the default) means unknown. Assign a new list:\n"
-        "  ``ctx.beam_ids.append(...)`` has no effect, since python gets a copy.\n"
         "- ``ichunk`` (int) -- number of the chunk, counted from the start of the stream: 0 (the default), 1, 2, ...\n"
-        "- ``ibatch`` (int) -- number of the batch, from 0 (the default) to nbatches-1. These two must always be right.\n"
+        "- ``ibatch`` (int) -- number of the batch, from 0 (the default) to nbatches-1.\n"
         "\n"
         "For ``initialize_checked()`` of a container, i.e. a transform that runs others (:class:`PipelineContainerBase`):\n"
         "\n"
@@ -482,6 +475,9 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
+        "- ``t0`` (int), ``beam_ids`` (list of int, length B) -- the time and the beams of the last launch, or of the one in progress: the\n"
+        "  absolute index (counted from FPGA count 0) of the time sample ``intensity[:,:,0]``, and the ids of the beams.\n"
+        "- ``initial_t0``, ``beam_ids_per_gpu`` -- the constructor's arguments.\n"
         "- ``cuda_device_id`` (int) -- the CUDA device that was current at construction. The chain runs there.\n"
         "- ``is_allocated`` (bool).\n"
         "- ``scratch_nbytes``, ``persistent_nbytes``, ``global_nbytes`` (int) -- sizes of the memory blocks for ONE batch. The\n"
@@ -490,11 +486,16 @@ void register_vibe_coded_bindings(pybind11::module &m)
 
         // keep_alive<1,2>: the python object of the context keeps the chain. So the chain, which also has GPU memory, is destroyed after the
         // context's destructor has waited for the GPU.
-        .def(py::init<PipelineTransform &, const std::shared_ptr<DedispersionPlan> &>(), py::arg("chain"), py::arg("plan").none(false),
+        .def(py::init<PipelineTransform &, const std::shared_ptr<DedispersionPlan> &, const std::vector<long> &, long>(),
+            py::arg("chain"), py::arg("plan").none(false), py::arg("beam_ids"), py::arg("initial_t0"),
             py::keep_alive<1, 2>(),
             "Initializes the chain (a :class:`PipelineTransform`) with a :class:`~pirate_frb.DedispersionPlan`, see\n"
             ":meth:`PipelineTransform.initialize`. The chain runs on the CUDA device that is current now. The context's own memory is\n"
-            "not allocated yet.")
+            "not allocated yet.\n"
+            "\n"
+            "``beam_ids`` has one id for each of the ``beams_per_gpu`` beams, all different, in [0, 2**32), and in any order. The first\n"
+            "``beams_per_batch`` are batch 0, and so on. ``initial_t0`` is the absolute index (counted from FPGA count 0) of the first\n"
+            "time sample of chunk 0. Then chunk k starts at ``t0 = initial_t0 + k * nt_unpadded``.")
 
         .def("allocate", &PipelineContext::allocate, py::call_guard<py::gil_scoped_release>(),
             "Allocates the GPU memory, and zeroes the persistent arrays. To be called once, with ``cuda_device_id`` as\n"
@@ -521,8 +522,10 @@ void register_vibe_coded_bindings(pybind11::module &m)
             },
             py::arg("stream_ptr"), py::call_guard<py::gil_scoped_release>())
 
-        .def_readwrite("t0", &PipelineContext::t0)
-        .def_readwrite("beam_ids", &PipelineContext::beam_ids)
+        .def_readonly("beam_ids_per_gpu", &PipelineContext::beam_ids_per_gpu)
+        .def_readonly("initial_t0", &PipelineContext::initial_t0)
+        .def_readonly("t0", &PipelineContext::t0)
+        .def_readonly("beam_ids", &PipelineContext::beam_ids)
         .def_readwrite("ichunk", &PipelineContext::ichunk)
         .def_readwrite("ibatch", &PipelineContext::ibatch)
         .def_readwrite("scratch_pos", &PipelineContext::scratch_pos)
@@ -801,8 +804,8 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "output is depends on the subclass. If the transform changes the intensity, then it also clears the RFI mask, so that later\n"
         "transforms know about it. (Nothing else changes the RFI mask.)\n"
         "\n"
-        "**Simulated noise.** Some subclasses use random numbers. They have a ``seed``, and then ``launch()`` needs\n"
-        "``ctx.beam_ids`` and ``ctx.t0``, a multiple of 128. There can be at most 64 beams. The noise is a function of (seed, beam id,\n"
+        "**Simulated noise.** Some subclasses use random numbers. They have a ``seed``, and then ``nt_unpadded`` and the\n"
+        "context's ``initial_t0`` must be multiples of 128. There can be at most 64 beams. The noise is a function of (seed, beam id,\n"
         "channel, absolute time sample), the same one as in :class:`~pirate_frb.chimefrb.BonsaiMaskFiller`.\n"
         "\n"
         "**Geometry.** ``nfreq/nfreq_coarse`` is 16 or 1, and ``nfreq`` a multiple of 16. ``nfreq_intervals`` is 1 to 7, and at most\n"

@@ -39,9 +39,8 @@ import numpy as np
 from . import GpuPolynomialDetrender
 from .ReferencePolynomialDetrender import (ReferencePolynomialDetrender, legendre, z_grid)
 from ..utils import atomic_print
-from ..vibe_coded.testutils import default_rng as _default_rng, fill_masked_samples, make_context, random_good_samples, make_params, make_plan
-from .testutils import BASE_KINDS, random_weight_base
-from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
+from ..vibe_coded.testutils import default_rng as _default_rng, fill_masked_samples, random_good_samples, make_params, make_plan
+from .testutils import BASE_KINDS, TransformRunner, random_weight_base
 
 
 # The production chain's three instances are one configuration, (polydeg, epsilon,
@@ -318,18 +317,6 @@ def _same(a, b):
     return (a == b) | (np.isnan(a) & np.isnan(b))
 
 
-def _run_gpu(cp, det, ctx, intensity, good):
-    """Run one GpuPolynomialDetrender on numpy inputs, and return (intensity, good) after the launch.
-
-    'good' is a bool mask with det.nfreq_coarse channels."""
-    gi = cp.asarray(intensity)          # copies: the kernel works in place on both
-    gm = cp.asarray(pack_rfi_mask(good))
-    det.launch(gi, gm, ctx)
-    ctx.ichunk += 1
-    cp.cuda.get_current_stream().synchronize()
-    return (cp.asnumpy(gi), unpack_rfi_mask(cp.asnumpy(gm)))
-
-
 def random_geometry_r(rng):
     """Draw (M, nfreq, nfreq_coarse, nwindow), with r = nfreq/nfreq_coarse in {1, 2, 3, 16}."""
     (M, nfreq_coarse, nwindow) = random_geometry(rng)
@@ -351,7 +338,7 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     """One randomized comparison of GpuPolynomialDetrender against ReferencePolynomialDetrender."""
 
     try:
-        import cupy as cp
+        import cupy     # noqa: F401
     except ImportError:
         if verbose:
             atomic_print('    test_polynomial_detrender: cupy not available, skipped')
@@ -386,9 +373,9 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
            f' M={M}, nfreq={nfreq}, nfreq_coarse={nfreq_coarse}, nwindow={nwindow}, at_threshold={at_threshold})')
 
     det = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_window, W)
-    ctx = make_context(det, make_plan(M, nfreq, nfreq_coarse, T))
-    assert ctx.scratch_nbytes > 0
-    (gi, good_out) = _run_gpu(cp, det, ctx, intensity, good)
+    run = TransformRunner(det, make_plan(M, nfreq, nfreq_coarse, T))
+    assert run.ctx.scratch_nbytes > 0
+    (gi, good_out) = run(intensity, good)
 
     def rows(a):
         return a.reshape(a.shape[0], a.shape[1], nwindow, nt_window)
@@ -444,20 +431,20 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
         assert np.isnan(rows(gi)[sel]).all(), f'NaN at a good sample did not give an all-NaN row {tag}'
 
     # ---- Run-to-run bit identity, and warps_per_block as a pure occupancy knob.
-    (gi2, good2) = _run_gpu(cp, det, ctx, intensity, good)
+    (gi2, good2) = run(intensity, good)
     assert _same(gi2, gi).all() and np.array_equal(good2, good_out), f'not reproducible {tag}'
     W2 = WARP_COUNTS[(WARP_COUNTS.index(W) + 1 + int(rng.integers(3))) % len(WARP_COUNTS)]
     det2 = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_window, W2)
-    ctx2 = make_context(det2, make_plan(M, nfreq, nfreq_coarse, T))
-    (gi2, good2) = _run_gpu(cp, det2, ctx2, intensity, good)
+    run2 = TransformRunner(det2, make_plan(M, nfreq, nfreq_coarse, T))
+    (gi2, good2) = run2(intensity, good)
     assert _same(gi2, gi).all() and np.array_equal(good2, good_out), f'warps_per_block {W} vs {W2} differ {tag}'
 
     # ---- The r channels that share a mask channel are fit exactly as if each had a mask channel
     # of its own. This holds bit for bit, near the threshold of the gate too.
     if r > 1:
         det1 = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_window, W)
-        ctx1 = make_context(det1, make_plan(M, nfreq, nfreq, T))
-        (gi2, good2) = _run_gpu(cp, det1, ctx1, intensity, fine)
+        run1 = TransformRunner(det1, make_plan(M, nfreq, nfreq, T))
+        (gi2, good2) = run1(intensity, fine)
         assert _same(gi2, gi).all(), f'the intensity at r={r} differs from r=1 with the mask repeated {tag}'
         assert np.array_equal(good2, np.repeat(good_out, r, axis=1)), \
             f'the mask at r={r} differs from r=1 with the mask repeated {tag}'
@@ -469,17 +456,16 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     flat_i = np.ascontiguousarray(intensity.reshape(M * nfreq, T)[fperm][None])
     flat_g = np.ascontiguousarray(good.reshape(M * nfreq_coarse, T)[perm][None])
     det_flat = GpuPolynomialDetrender(make_params(T, 0), polydeg, epsilon, nt_window, W)
-    ctx_flat = make_context(det_flat, make_plan(1, M * nfreq, M * nfreq_coarse, T))
-    (gi2, good2) = _run_gpu(cp, det_flat, ctx_flat, flat_i, flat_g)
+    run_flat = TransformRunner(det_flat, make_plan(1, M * nfreq, M * nfreq_coarse, T))
+    (gi2, good2) = run_flat(flat_i, flat_g)
     assert _same(gi2[0], gi.reshape(M * nfreq, T)[fperm]).all() and \
         np.array_equal(good2[0], good_out.reshape(M * nfreq_coarse, T)[perm]), f'rows are not independent {tag}'
 
     # ---- Windows are independent: the first window alone gives the same answer.
     if nwindow > 1:
         det_w0 = GpuPolynomialDetrender(make_params(nt_window, 0), polydeg, epsilon, nt_window, W)
-        ctx_w0 = make_context(det_w0, make_plan(M, nfreq, nfreq_coarse, nt_window))
-        (gi2, good2) = _run_gpu(cp, det_w0, ctx_w0, np.ascontiguousarray(intensity[:, :, :nt_window]),
-                                np.ascontiguousarray(good[:, :, :nt_window]))
+        run_w0 = TransformRunner(det_w0, make_plan(M, nfreq, nfreq_coarse, nt_window))
+        (gi2, good2) = run_w0(intensity[:, :, :nt_window], good[:, :, :nt_window])
         assert _same(gi2, gi[:, :, :nt_window]).all() and np.array_equal(good2, good_out[:, :, :nt_window]), \
             f'window 0 alone differs from window 0 of the full launch {tag}'
 
@@ -487,7 +473,7 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     # departure from the old code): put zeros there instead, and compare at the good samples.
     if junk.any():
         zeroed = np.where(junk, np.float32(0), intensity)
-        (gi2, good2) = _run_gpu(cp, det, ctx, zeroed, good)
+        (gi2, good2) = run(zeroed, good)
         assert _same(gi2, gi)[fine].all() and np.array_equal(good2, good_out), \
             f'the intensity at a masked sample leaked {tag}'
 

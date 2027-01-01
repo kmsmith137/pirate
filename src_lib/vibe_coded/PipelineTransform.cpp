@@ -61,6 +61,15 @@ shared_ptr<DedispersionPlan> PipelineTransform::make_plan_for_timing(long nbeams
 }
 
 
+vector<long> PipelineTransform::make_beam_ids_for_timing(long nbeams)
+{
+    vector<long> ret(nbeams);
+    for (long b = 0; b < nbeams; b++)
+        ret[b] = b;
+    return ret;
+}
+
+
 // -------------------------------------------------------------------------------------------------
 //
 // Constructor
@@ -230,22 +239,12 @@ void PipelineTransform::require_single_batch() const
 }
 
 
-void PipelineTransform::require_beam_ids_and_t0(const PipelineContext &ctx) const
+void PipelineTransform::require_aligned_t0(const PipelineContext &ctx) const
 {
-    stringstream ss;
-    ss << class_name << ".launch(): ";
-
-    if (ctx.beam_ids.empty() || (ctx.t0 < 0))
-        ss << "expected known PipelineContext.beam_ids and PipelineContext.t0, got " << ctx.beam_ids.size() << " beam_ids"
-           << " and t0=" << ctx.t0 << " (-1 is unknown): the fill noise is a function of the beam id and the absolute time"
-           << " sample, and a default would repeat the same noise in every chunk";
-    else if (ctx.t0 % 128)
-        ss << "expected PipelineContext.t0 to be a multiple of 128 (the samples that share one call of the random number"
-           << " generator), got t0=" << ctx.t0;
-    else
-        return;
-
-    throw runtime_error(ss.str());
+    if ((ctx.initial_t0 % 128) || (nt_unpadded % 128))
+        throw runtime_error(class_name + ": the first time sample of every chunk must be a multiple of 128 (the samples that share one call of the"
+                            " random number generator). So initial_t0 of the PipelineContext and nt_unpadded must be multiples of 128, got initial_t0="
+                            + to_string(ctx.initial_t0) + ", nt_unpadded=" + to_string(nt_unpadded));
 }
 
 
@@ -298,15 +297,6 @@ void PipelineTransform::_check_launch_args(const Array<float> &intensity, const 
     check_gpu_array(rfi_mask, {nbeams, nfreq_coarse, nt_padded/32}, "rfi_mask", where);
     if (_overlaps(intensity, rfi_mask))
         fail("'rfi_mask' overlaps 'intensity'");
-
-    if (!ctx.beam_ids.empty() && (long(ctx.beam_ids.size()) != nbeams))
-        fail("expected PipelineContext.beam_ids to be empty (unknown) or to have length nbeams=" + to_string(nbeams)
-             + ", got length " + to_string(ctx.beam_ids.size()));
-    for (long id: ctx.beam_ids)
-        if ((id < 0) || (id >= (1L << 32)))
-            fail("expected PipelineContext.beam_ids to be in [0, 2^32), got " + to_string(id));
-    if (ctx.t0 < -1)
-        fail("expected PipelineContext.t0 to be -1 (unknown) or >= 0, got " + to_string(ctx.t0));
 }
 
 

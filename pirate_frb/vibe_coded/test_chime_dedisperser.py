@@ -34,15 +34,15 @@ MEASURED, by mutating the code: the iterations out of 20 (seed 137) that fail.
 
 import numpy as np
 
-from . import Pipeline, PipelineContext
+from . import Pipeline
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, ReferenceDedisperser
 from ..GpuDedisperser import GpuDedisperser
 from ..core import BumpAllocator
 from ..tests.utils import SlowKernels, free_stream_memory, random_streams
 from ..utils import atomic_print
 from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
-from .testutils import (ToyGlobalSource, default_rng as _default_rng, draw_within_budget, make_context, make_params, make_plan, merge_zones,
-                        random_nt_postpadding, weight_arrays)
+from .testutils import (ToyGlobalSource, default_rng as _default_rng, draw_within_budget, init_context, make_context, make_params, make_plan,
+                        merge_zones, random_nt_postpadding, run_batch, weight_arrays)
 
 
 # Tolerance of unweighted_dd_variance_{i}, relative, against a float64 computation from the sb_out of ReferenceDedisperser, which is float32, and
@@ -74,7 +74,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     - There are a few random sets of weights, and every launch uses a random one. So a weight change must take effect in exactly this launch.
     - If the config can have the output unweighted_dd_variance, then the GpuDedisperser computes it, and the ChimeDedisperser in most runs. The
       other outputs must not depend on this.
-    - Sometimes, a launch with a wrong ``ctx.ichunk`` comes first. It must be refused, and change nothing.
+    - Sometimes, a batch with a wrong ``ichunk`` comes first. It must be refused, and change nothing.
 
     Parameters
     ----------
@@ -117,8 +117,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     (streams, stream_names) = random_streams(rng, S)
     slow = SlowKernels(rng, 2 * nlaunches, 0.1)
     noise = cp.random.RandomState(int(rng.integers(1 << 31)))
-    intensity = cp.empty((S, B, nfreq, nt_in + nt_postpadding), dtype=cp.float32)
-    rfi_mask = cp.zeros((S, B, 1, (nt_in + nt_postpadding) // 32), dtype=cp.uint32)
+    rfi_mask = cp.zeros((B, 1, (nt_in + nt_postpadding) // 32), dtype=cp.uint32)
     trees = plan.trees
     tag = (f'r={int(config.toplevel_tree_rank)}, npri={int(plan.num_primary_trees)}, ntrees={cd.ntrees},'
            f' subbands={list(config.frequency_subband_counts)}, host ringbuf segments={int(plan.mega_ringbuf.host_global_nseg)},'
@@ -128,38 +127,42 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
 
     # The input of all launches, or of the first few, if it is large. It is computed before the loop, since cupy's random numbers would make the streams wait.
     ninputs = min(nlaunches, max(1, 4 * MAX_INPUT_SAMPLES // (B * nfreq * nt_in)))
-    inputs = [noise.standard_normal((B, nfreq, nt_in), dtype=cp.float32) for _ in range(ninputs)]
+    inputs = cp.full((ninputs, B, nfreq, nt_in + nt_postpadding), cp.nan, dtype=cp.float32)
+    for x in inputs:
+        x[:, :, :nt_in] = noise.standard_normal((B, nfreq, nt_in), dtype=cp.float32)
     cp.cuda.Device().synchronize()
+
+    def launch_wrong_chunk(x, ichunk, ibatch):
+        with run_batch(ctx, x, rfi_mask, ichunk=ichunk, ibatch=ibatch) as b:
+            chain.launch(b.intensity, b.rfi_mask, ctx)
 
     checks = []
     for n in range(nlaunches):
         (ichunk, ibatch) = divmod(n, nbatches)
-        (x, k) = (intensity[n % S], int(rng.integers(nsets)))
+        (x, k) = (inputs[n % ninputs], int(rng.integers(nsets)))
+        source.values = {f'snrmap_weights_{i}': wt for (i, wt) in enumerate(wt_sets[k])}
         with streams[n % S]:
             slow.maybe()
-            x[...] = cp.nan
-            x[:, :, :nt_in] = inputs[n % ninputs]
-            source.values = {f'snrmap_weights_{i}': wt for (i, wt) in enumerate(wt_sets[k])}
-            ctx.poison_for_test()
             if rng.uniform() < 0.1:
-                (ctx.ichunk, ctx.ibatch) = (ichunk + int(rng.choice([-1, 1])), ibatch)
-                _expect_raise(RuntimeError, chain.launch, x, rfi_mask[n % S], ctx, match='expected (ctx.ichunk, ctx.ibatch) =')
-            (ctx.ichunk, ctx.ibatch) = (ichunk, ibatch)
-            chain.launch(x, rfi_mask[n % S], ctx)
+                wrong = ichunk + int(rng.choice([-1, 1]))
+                _expect_raise(RuntimeError, launch_wrong_chunk, x, wrong, ibatch, match='expected (ctx.ichunk, ctx.ibatch) =')
 
-            slow.maybe()
-            want = {'coarse_snr': [cp.empty((B, t.ndm_out, t.nt_out), dtype=cp.float32) for t in trees],
-                    'argmax_token': [cp.empty((B, t.ndm_out, t.nt_out), dtype=cp.uint32) for t in trees]}
-            variance = [cp.empty(shape, dtype=cp.float32) for shape in cd.wt_shapes] if gdd_has_variance else None
-            gdd.launch(x[:, :, :nt_in], wt_sets[k], want['coarse_snr'], want['argmax_token'], variance, ichunk, ibatch)
+            with run_batch(ctx, x, rfi_mask, ichunk=ichunk, ibatch=ibatch) as b:
+                chain.launch(b.intensity, b.rfi_mask, ctx)
 
-            if cd_has_variance and (nbatches % S == 0):           # otherwise, the context doesn't allow to read this array
-                want['unweighted_dd_variance'] = variance
-            for (name, arrays) in want.items():
-                for (itree, a) in enumerate(arrays):
-                    got = ctx.get_global(f'{name}_{itree}')
-                    assert (got.shape, got.dtype) == (a.shape, a.dtype), (name, itree, got.shape, got.dtype, a.shape, a.dtype)
-                    checks.append((cp.count_nonzero(got != a), f'chunk {ichunk}, batch {ibatch}, tree {itree}: elements of {name}'))
+                slow.maybe()
+                want = {'coarse_snr': [cp.empty((B, t.ndm_out, t.nt_out), dtype=cp.float32) for t in trees],
+                        'argmax_token': [cp.empty((B, t.ndm_out, t.nt_out), dtype=cp.uint32) for t in trees]}
+                variance = [cp.empty(shape, dtype=cp.float32) for shape in cd.wt_shapes] if gdd_has_variance else None
+                gdd.launch(b.intensity[:, :, :nt_in], wt_sets[k], want['coarse_snr'], want['argmax_token'], variance, ichunk, ibatch)
+
+                if cd_has_variance and (nbatches % S == 0):       # otherwise, the context doesn't allow to read this array
+                    want['unweighted_dd_variance'] = variance
+                for (name, arrays) in want.items():
+                    for (itree, a) in enumerate(arrays):
+                        got = ctx.get_global(f'{name}_{itree}')
+                        assert (got.shape, got.dtype) == (a.shape, a.dtype), (name, itree, got.shape, got.dtype, a.shape, a.dtype)
+                        checks.append((cp.count_nonzero(got != a), f'chunk {ichunk}, batch {ibatch}, tree {itree}: elements of {name}'))
 
     cp.cuda.Device().synchronize()
     for (ndiff, what) in checks:
@@ -239,7 +242,7 @@ def _test_rejects(config, rng):
         plan = make_plan(*G[:3], int(config.time_samples_per_chunk), config=config, complete=True)
         params = make_params(*G[3:])
         chain = Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params, unweighted_dd_variance=flag)])
-        _expect_raise(exc, PipelineContext, chain, plan, match=match)
+        _expect_raise(exc, init_context, chain, plan, match=match)
 
     # Chunks of another length than in the config.
     flag = bool(rng.integers(2))
@@ -431,10 +434,11 @@ def test_unweighted_dd_variance(iteration=0, rng=None):
                 w[single[i]] = 1
             weights.append(w)
         source.values = {f'snrmap_weights_{i}': w[None] for (i, w) in enumerate(weights)}
-        ctx.poison_for_test()
-        ctx.ichunk = k
         x = rng.normal(size=(1, G[1], nt)).astype(np.float32)
-        chain.launch(cp.asarray(x), cp.zeros((1, 1, nt // 32), dtype=cp.uint32), ctx)
+        with run_batch(ctx, x, np.zeros((1, 1, nt // 32), dtype=np.uint32), ichunk=k) as b:
+            chain.launch(b.intensity, b.rfi_mask, ctx)
+            snrs = [cp.asnumpy(ctx.get_global(f'coarse_snr_{i}')) for i in range(cd.ntrees)]
+            variances = [cp.asnumpy(ctx.get_global(f'unweighted_dd_variance_{i}')) for i in range(cd.ntrees)]
         np.asarray(rdd.input_array)[...] = x
         rdd.dedisperse(k, 0)
 
@@ -444,10 +448,10 @@ def test_unweighted_dd_variance(iteration=0, rng=None):
             sb = np.concatenate([history[i], np.asarray(rdd.out_sb[i])[0]], axis=2)
             history[i] = sb[:, :, -history[i].shape[2]:]
             if i in single:
-                _check_single_weight(tree, int(cd.dd.Dcores[i]), sb, cp.asnumpy(ctx.get_global(f'coarse_snr_{i}'))[0], single[i], where)
+                _check_single_weight(tree, int(cd.dd.Dcores[i]), sb, snrs[i][0], single[i], where)
                 nsingle += 1
 
-            got = cp.asnumpy(ctx.get_global(f'unweighted_dd_variance_{i}'))
+            got = variances[i]
             assert (got.shape, got.dtype) == ((1, ndm_wt, nt_wt, N, P), np.float32), (where, got.shape, got.dtype)
 
             # Some of the DM cells, since numpy is slow. The kernels have 9 * max_width samples in total.

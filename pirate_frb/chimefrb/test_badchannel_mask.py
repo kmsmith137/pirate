@@ -27,11 +27,10 @@ would pass here. That is what misc/chimefrb/spot_checks/rfi_badchannel_mask/ is 
 import numpy as np
 
 from . import GpuBadChannelMask, ReferenceBadChannelMask
-from ..vibe_coded import PipelineContext
 from .ReferenceBadChannelMask import FUDGE, badchannel_keep
 from ..utils import atomic_print
-from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_context, random_good_samples,
-                                    make_params, make_plan)
+from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, init_context, make_context,
+                                    make_params, make_plan, random_good_samples, run_batch)
 from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
 
 
@@ -197,14 +196,13 @@ def _check_kernel(cp, rng, verbose):
     good = random_good_samples(rng, B, nfreq_coarse, T)
     intensity = fill_masked_samples(rng, rng.standard_normal(size=(B, F, T)).astype(np.float32),
                                     np.repeat(good, r, axis=1))
-    i_gpu = cp.asarray(intensity)
-    m_gpu = cp.asarray(pack_rfi_mask(good))
     assert (ctx.scratch_nbytes, ctx.persistent_nbytes, ctx.global_nbytes) == (0, 0, 0)
-    g.launch(i_gpu, m_gpu, ctx)
+    with run_batch(ctx, intensity, pack_rfi_mask(good), ichunk=0) as b:
+        g.launch(b.intensity, b.rfi_mask, ctx)
 
-    got = cp.asnumpy(m_gpu)
+    (got_intensity, got) = (b.intensity.get(), b.rfi_mask.get())
     want = pack_rfi_mask(ReferenceBadChannelMask(c['keep']).apply(good.astype(np.float32)) != 0)
-    assert_same_bits(cp.asnumpy(i_gpu), intensity, 'GpuBadChannelMask modified the intensity')
+    assert_same_bits(got_intensity, intensity, 'GpuBadChannelMask modified the intensity')
 
     if not np.array_equal(got, want):
         (b, f, t) = np.argwhere(unpack_rfi_mask(got) != unpack_rfi_mask(want))[0]
@@ -379,7 +377,7 @@ def _check_keep(cp, rng, verbose):
     # C++ forces the same two roundings the python does (see BadChannelMask.cu). The keep array
     # is at the resolution of the mask, which is all that matters here.
     g = GpuBadChannelMask(make_params(32, 0), ranges)
-    PipelineContext(g, make_plan(1, nfreq, nfreq, 32, freq_range=(flo, fhi)))
+    init_context(g, make_plan(1, nfreq, nfreq, 32, freq_range=(flo, fhi)))
     cxx = cp.asnumpy(g.keep)
     if not np.array_equal(cxx, got):
         f = int(np.flatnonzero(cxx != got)[0])
@@ -432,11 +430,11 @@ def _check_production(cp):
 
     # The production chain: 16384 channels of intensity and 1024 of the mask, which is masked
     # in exactly those 129 channels.
-    m = cp.full((1, 1024, 2), 0xffffffff, dtype=cp.uint32)
-    g.launch(cp.zeros((1, 16384, 64), dtype=cp.float32), m, ctx)
+    with run_batch(ctx, np.zeros((1, 16384, 64), dtype=np.float32), np.full((1, 1024, 2), 0xffffffff, dtype=np.uint32), ichunk=0) as b:
+        g.launch(b.intensity, b.rfi_mask, ctx)
     good = np.ones((1, 1024, 64), dtype=bool)
     good[:, expected == 0] = False
-    assert np.array_equal(cp.asnumpy(m), pack_rfi_mask(good)), 'the production bad-channel mask has changed'
+    assert np.array_equal(b.rfi_mask.get(), pack_rfi_mask(good)), 'the production bad-channel mask has changed'
 
     def masked(ranges):
         return list(np.flatnonzero(badchannel_keep(ranges, 1024, 400.0, 800.0) == 0))
@@ -449,7 +447,7 @@ def _check_production(cp):
 
     # The lower half of the band alone, with the same channels: they are masked as in the whole band.
     g = GpuBadChannelMask(make_params(64, 0), PRODUCTION_MASK_RANGES)
-    PipelineContext(g, make_plan(1, 8192, 512, 64, freq_range=(400.0, 600.0)))
+    init_context(g, make_plan(1, 8192, 512, 64, freq_range=(400.0, 600.0)))
     assert np.array_equal(cp.asnumpy(g.keep), expected[512:]), 'the production ranges at 400-600 MHz'
 
 
@@ -479,19 +477,18 @@ def _check_arguments(cp):
     ctx = make_context(g, make_plan(2, 16, 8, 64))
     assert g.nmasked == 1 and np.array_equal(cp.asnumpy(g.keep), [1, 1, 1, 1, 1, 0, 1, 1])
 
-    i = cp.zeros((2, 16, 64), dtype=cp.float32)
-    m = cp.zeros((2, 8, 2), dtype=cp.uint32)
-    s = dict(ctx=ctx)
-    _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 9, 2), dtype=cp.uint32), **s)     # wrong nfreq_coarse
-    _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 3), dtype=cp.uint32), **s)     # wrong nt_padded/32
-    _expect_raise(RuntimeError, g.launch, i, cp.zeros((16, 2), dtype=cp.uint32), **s)       # 2-d
-    _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 4), dtype=cp.uint32)[:, :, ::2], **s)
-    _expect_raise(RuntimeError, g.launch, cp.zeros((3, 16, 64), dtype=cp.float32), m, **s)  # wrong nbeams
-    _expect_raise(RuntimeError, g.launch, i, cp.asnumpy(m), **s)                            # host
-    _expect_raise(TypeError, g.launch, i, cp.zeros((2, 8, 64), dtype=cp.float32), **s,      # float32 weights
-                  match='expects dtype uint32')
-    _expect_raise(RuntimeError, g.launch, i, i.ravel()[:m.size].view(cp.uint32).reshape(m.shape), **s)   # overlap
-    g.launch(i, m, ctx)
+    with run_batch(ctx, np.zeros((2, 16, 64), dtype=np.float32), np.zeros((2, 8, 2), dtype=np.uint32), ichunk=0) as b:
+        (i, m, s) = (b.intensity, b.rfi_mask, dict(ctx=ctx))
+        _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 9, 2), dtype=cp.uint32), **s)     # wrong nfreq_coarse
+        _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 3), dtype=cp.uint32), **s)     # wrong nt_padded/32
+        _expect_raise(RuntimeError, g.launch, i, cp.zeros((16, 2), dtype=cp.uint32), **s)       # 2-d
+        _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 4), dtype=cp.uint32)[:, :, ::2], **s)
+        _expect_raise(RuntimeError, g.launch, cp.zeros((3, 16, 64), dtype=cp.float32), m, **s)  # wrong nbeams
+        _expect_raise(RuntimeError, g.launch, i, cp.asnumpy(m), **s)                            # host
+        _expect_raise(TypeError, g.launch, i, cp.zeros((2, 8, 64), dtype=cp.float32), **s,      # float32 weights
+                      match='expects dtype uint32')
+        _expect_raise(RuntimeError, g.launch, i, i.ravel()[:m.size].view(cp.uint32).reshape(m.shape), **s)   # overlap
+        g.launch(b.intensity, b.rfi_mask, ctx)
 
 
 # -------------------------------------------------------------------------------------------------

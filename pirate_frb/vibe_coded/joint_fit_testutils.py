@@ -21,7 +21,7 @@ import scipy.linalg
 
 from . import JointSplineFitSettings, Pipeline
 from .ReferenceJointSplineFit import RCOND, basis_matrix, gram_matrices, joint_detrend_cg, per_sample
-from .testutils import fill_masked_samples, make_context, make_params, make_plan, random_good_samples, random_seed_beam_time, ToyGlobalSource
+from .testutils import fill_masked_samples, make_context, make_params, make_plan, random_good_samples, random_seed_beam_time, run_batch, ToyGlobalSource
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
@@ -148,7 +148,7 @@ def random_stream(rng, nfits=1, noise=False, large=False, sigma_range=1.0, max_o
       postpadding of the first), their masks are different, as in a real chain. ``kinds``: the MASK_KINDS of the beams.
     - ``fail``: bool, shape (nchunks, nbeams, nfits), the joint fits that are treated as failed. All False in most streams.
     - ``max_iterations``: the solver's limit, 1 or 2 in some streams (so that fits really fail), else 0 (the default).
-    - ``seed``, ``beam_ids``, ``t0``: for simulated noise. If t0 = 0, then the first lookback is before the time origin.
+    - ``seed``, ``beam_ids``, ``t0``: for simulated noise. ``t0`` is that of the first chunk. If it is 0, then the first lookback is before the time origin.
 
     In half of the streams, some beams have a NaN or an infinity at a good sample. It can be in the postpadding of one chunk, and so also
     in the next chunk, and in the lookback of the next one."""
@@ -177,7 +177,10 @@ def random_stream(rng, nfits=1, noise=False, large=False, sigma_range=1.0, max_o
     max_iterations = int(rng.integers(1, 3)) if (rng.uniform() < 0.2) else 0
     (seed, _, t0) = random_seed_beam_time(rng)
     t0 = 0 if (rng.uniform() < 0.15) else t0
-    beam_ids = [random_seed_beam_time(rng)[1] for _ in range(B)]
+    beam_ids = []
+    while len(beam_ids) < B:
+        beam_id = random_seed_beam_time(rng)[1]
+        beam_ids += [beam_id] * (beam_id not in beam_ids)          # they must be different
     seed = max(seed, 1)                      # 0 would mean "no seed"
     return types.SimpleNamespace(geometry=g, large=large, data=data, sigma=sigma, masks=masks, kinds=kinds, fail=fail, max_iterations=max_iterations,
                                  seed=seed, beam_ids=beam_ids, t0=t0)
@@ -419,18 +422,24 @@ class ChunkCheck:
 
 
 def read_counters(t, ctx):
-    """The counters of a transform with a joint spline fit, as a dict of numpy arrays: ``flag_counts`` etc."""
+    """The counters of a transform with a joint spline fit, as a dict of numpy arrays: ``flag_counts`` etc. To be called inside a run_batch()."""
     import cupy as cp
 
     names = ['flag_counts', 'iteration_counts', 'failed_counts', 'limit_counts'] + ['floored_counts'] * hasattr(t, 'pa_floored_counts')
     return {name: cp.asnumpy(ctx[getattr(t, f'pa_{name}')]) for name in names}
 
 
-def _launch_chunk(rng, s, k, t, source, ctx, arrays):
-    """Chunk k of the stream s through the transform t. Returns the input and the results, as numpy arrays:
+# The names of all globals that the transforms with a joint spline fit read or create.
+GLOBAL_NAMES = ('V', 'W', 'N_out')
+
+
+def _launch_chunk(rng, s, k, t, source, ctx, arrays, state):
+    """Chunk k of the stream s through the transform t. ``arrays`` and ``state`` are those of check_stream(). Returns the input and the results, as
+    numpy arrays:
 
     ``intensity``, the input, with junk at bad samples; ``x`` and ``mask``, what the transform has made of the intensity and the RFI mask;
-    ``kept``, a dict with the intermediate results; and ``counts``, a dict with the increase of every counter."""
+    ``kept``, a dict with the intermediate results; ``globals``, a dict with all globals; ``state``, the persistent state after the chunk, or None;
+    and ``counts``, a dict with the increase of every counter."""
     import cupy as cp
 
     (B, F, C, U, P, h, nf) = s.geometry
@@ -438,14 +447,23 @@ def _launch_chunk(rng, s, k, t, source, ctx, arrays):
     if 'W' in arrays:
         used = used & (per_sample(arrays['W'][k])[:, :, h:] > 0)          # a sample with weight 0 is a bad sample
     intensity = fill_masked_samples(rng, s.data[:, :, k*U:(k+1)*U + P].astype(np.float32), used)
-    (x, m, before) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(s.masks[k])), read_counters(t, ctx))
     source.values.update({name: a[k] for (name, a) in arrays.items()})
-    source.launch(x, m, ctx)
-    kept = t.launch_for_test(x, m, ctx, force_fail=(s.fail[k] if s.fail[k].any() else None))
+    pa_state = None if (state is None) else getattr(t, state[0])
+
+    with run_batch(ctx, intensity, pack_rfi_mask(s.masks[k]), ichunk=k) as b:
+        if (state is not None) and (k == 0):
+            ctx[pa_state][...] = cp.asarray(state[2], dtype=cp.float32)
+        before = read_counters(t, ctx)
+        source.launch(b.intensity, b.rfi_mask, ctx)
+        kept = t.launch_for_test(b.intensity, b.rfi_mask, ctx, force_fail=(s.fail[k] if s.fail[k].any() else None))
+        counts = {name: n - before[name] for (name, n) in read_counters(t, ctx).items()}
+        all_globals = {name: cp.asnumpy(ctx.get_global(name)) for name in GLOBAL_NAMES if ctx.has_global(name)}
+        state_after = None if (state is None) else cp.asnumpy(ctx[pa_state])
+
     for (name, a) in arrays.items():
-        assert np.array_equal(cp.asnumpy(ctx.get_global(name)), a[k]), f'{type(t).__name__}: the global {name} has changed, {s.geometry}'
-    return types.SimpleNamespace(intensity=intensity, x=cp.asnumpy(x), mask=unpack_rfi_mask(cp.asnumpy(m)), kept={name: cp.asnumpy(a) for (name, a) in kept.items()},
-                                 counts={name: n - before[name] for (name, n) in read_counters(t, ctx).items()})
+        assert np.array_equal(all_globals[name], a[k]), f'{type(t).__name__}: the global {name} has changed, {s.geometry}'
+    return types.SimpleNamespace(intensity=intensity, x=cp.asnumpy(b.intensity), mask=unpack_rfi_mask(cp.asnumpy(b.rfi_mask)),
+                                 kept={name: cp.asnumpy(a) for (name, a) in kept.items()}, globals=all_globals, state=state_after, counts=counts)
 
 
 def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None, own_tolerance=None, measure=None, plan=None):
@@ -473,26 +491,21 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
         If given, a record per chunk and beam is appended, and no tolerance is asserted.
     plan : DedispersionPlan or None
         Initializes ``t``. None means CHIME's sample length and band."""
-    import cupy as cp
-
     (B, F, C, U, P, h, nf) = g = s.geometry
     limit = t.settings.max_iterations
     source = ToyGlobalSource(t.params, {name: (a[0].shape[1:], 'float32') for (name, a) in arrays.items()})
-    ctx = make_context(Pipeline([source, t]), geometry_plan(g) if (plan is None) else plan)
-    ctx.beam_ids = s.beam_ids
+    ctx = make_context(Pipeline([source, t]), geometry_plan(g) if (plan is None) else plan, s.beam_ids, s.t0)
 
     (exact, own_exact) = (ExactFits(), ExactFits())
     (ref, own_ref) = (make_reference(exact), make_reference(own_exact))
     pstate = [ref.initial_pstate() for _ in range(B)]
     if state is not None:
-        ctx[getattr(t, state[0])][...] = cp.asarray(state[2], dtype=cp.float32)
         pstate = [dict(q, **{state[1]: x.astype(np.float64)}) for (q, x) in zip(pstate, state[2])]
     (own_pstate, own_size) = (list(pstate), np.zeros(B))
     own_ok = np.full(B, (own_tolerance is not None) and not s.large)       # whether every window so far was well constrained
 
     for (k, good) in enumerate(s.masks):
-        ctx.t0 = s.t0 + k*U
-        r = _launch_chunk(rng, s, k, t, source, ctx, arrays)
+        r = _launch_chunk(rng, s, k, t, source, ctx, arrays, state)
 
         for b in range(B):
             (flags, iterations, failed, limits) = (r.counts[f'{name}_counts'][b] for name in ('flag', 'iteration', 'failed', 'limit'))
@@ -504,14 +517,14 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
             # All results of the kernels: intermediate results, output, state, and the globals that the transform has created.
             got = dict(r.kept, x=r.x)
             if state is not None:
-                got[state[1]] = cp.asnumpy(ctx[getattr(t, state[0])])
+                got[state[1]] = r.state
             got = {name: a[b].astype(np.float64) for (name, a) in got.items()}
-            created = lambda name: cp.asnumpy(ctx.get_global(name)[b]).astype(np.float64)
+            created = lambda name: r.globals[name][b].astype(np.float64)
 
             # The reference. It calls c for every intermediate result, and for the output.
             exact.fits.clear()
             c = ChunkCheck(where, k, b, got, exact.fits, flags, iterations, compare, record)
-            args = dict(u=(None if (t.seed is None) else ref.uniform(s.seed, s.beam_ids[b], ctx.t0)), fail=fail,
+            args = dict(u=(None if (t.seed is None) else ref.uniform(s.seed, s.beam_ids[b], s.t0 + k*U)), fail=fail,
                         **{name: a[k][b].astype(np.float64) for (name, a) in arrays.items()})
             had_lookback = bool(pstate[b]['m'].any())
             out = ref.apply(r.intensity[b], good[b], pstate[b], keep=c, **args)
@@ -550,7 +563,6 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
                 record.update(well=[fit.well for fit in exact.fits], finite=all(fit.finite for fit in exact.fits), lookback=had_lookback,
                               must_converge=[fit.must_converge(limit) for fit in exact.fits], floored=int(r.counts.get('floored_counts', [0]*B)[b]))
                 measure.append(record)
-        ctx.poison_for_test()
 
 
 def _check_counters(fits, limit, flags, iterations, failed, limits, where):

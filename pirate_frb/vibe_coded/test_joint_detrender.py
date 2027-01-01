@@ -15,11 +15,11 @@ The fit is tested in test_joint_spline_fit.py, and the yaml form and the argumen
 
 import numpy as np
 
-from . import AspirationalVarianceEstimator, JointDetrender, JointSplineFitSettings, Pipeline, PipelineContext, ReferenceJointDetrender, RfiMaskPipeline
+from . import AspirationalVarianceEstimator, JointDetrender, JointSplineFitSettings, Pipeline, ReferenceJointDetrender, RfiMaskPipeline
 from .joint_fit_testutils import (LARGE_EVERY, NUM_STREAMS, STREAM_NCHUNKS, ExactFit, check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask,
                                   random_stream, random_weights, read_counters, variance_bound)
 from .ReferenceJointSplineFit import RCOND, joint_detrend, per_sample
-from .testutils import default_rng, expect_raise, fill_masked_samples, make_context, make_plan, ToyGlobalSource
+from .testutils import assert_same_bits, default_rng, expect_raise, fill_masked_samples, init_context, make_context, make_plan, run_batch, ToyGlobalSource
 from .utils import pack_rfi_mask
 
 
@@ -88,17 +88,16 @@ def _launch_with_weights(x, good, W, geometry, **kwargs):
     counters are from read_counters().
 
     The global with the weights can have any name."""
-    import cupy as cp
-
     (B, F, C, U, P, h, nf) = geometry
     params = geometry_params(geometry)
     source = ToyGlobalSource(params, {'my_weights': ((F, (h + U + P) // 32), 'float32')})
     source.values['my_weights'] = np.float32(1.0) if (W is None) else W
     t = JointDetrender(params, weights=(None if (W is None) else 'my_weights'), **kwargs)
     chain = Pipeline([source, t])
-    (x, ctx) = (cp.array(x, dtype=cp.float32), make_context(chain, geometry_plan(geometry)))
-    chain.launch(x, cp.asarray(pack_rfi_mask(good)), ctx)
-    return (cp.asnumpy(x), read_counters(t, ctx))
+    ctx = make_context(chain, geometry_plan(geometry))
+    with run_batch(ctx, x.astype(np.float32), pack_rfi_mask(good), ichunk=0) as b:
+        chain.launch(b.intensity, b.rfi_mask, ctx)
+        return (b.intensity.get(), read_counters(t, ctx))
 
 
 def check_iteration_limit(rng):
@@ -169,8 +168,6 @@ def check_in_rfi_removal(rng):
     """Inside an RfiMaskPipeline, as in the RFI removal, JointDetrender works on a downsampled copy of the intensity.
 
     A failed fit then clears the RFI mask of the surrounding chain, and the intensity there is unchanged."""
-    import cupy as cp
-
     (B, C, h) = (3, int(rng.choice([32, 64])), 32)
     (F, U, P) = (C * int(rng.choice([2, 16])), h * int(rng.integers(1, 4)), h)
     t = JointDetrender(geometry_params((B, C, C, U, P, h, int(rng.integers(1, 3)))), settings=JointSplineFitSettings(max_iterations=1))
@@ -178,15 +175,15 @@ def check_in_rfi_removal(rng):
     good = rng.uniform(size=(B, C, U + P)) >= rng.uniform(0.2, 0.5, size=(B, 1, 1))
     good[0] = True                                         # for this mask, one iteration is enough. For the others it isn't
     d = rng.normal(size=(B, F, U + P)) + rng.uniform(-10, 10, size=(B, F, 1))
-    x0 = cp.asarray(fill_masked_samples(rng, d.astype(np.float32), np.repeat(good, F // C, axis=1)))
-    (x, m) = (x0.copy(), cp.asarray(pack_rfi_mask(good)))
+    x0 = fill_masked_samples(rng, d.astype(np.float32), np.repeat(good, F // C, axis=1))
     ctx = make_context(chain, make_plan(B, F, C, U))
-    chain.launch(x, m, ctx)
-    failed = (read_counters(t, ctx)['failed_counts'][:, 0] > 0)
+    with run_batch(ctx, x0, pack_rfi_mask(good), ichunk=0) as b:
+        chain.launch(b.intensity, b.rfi_mask, ctx)
+        failed = (read_counters(t, ctx)['failed_counts'][:, 0] > 0)
     where = f'JointDetrender in an RfiMaskPipeline, {(B, F, C, U, P)}'
     assert not failed[0] and failed[1:].any(), f'{where}: failed={failed}'
-    assert np.array_equal(m.get(), pack_rfi_mask(good & ~failed[:, None, None])), f'{where}: RFI mask'
-    assert (x.view(cp.uint32) == x0.view(cp.uint32)).all(), f'{where}: the intensity has changed'
+    assert np.array_equal(b.rfi_mask.get(), pack_rfi_mask(good & ~failed[:, None, None])), f'{where}: RFI mask'
+    assert_same_bits(b.intensity.get(), x0, f'{where}: the intensity has changed')
 
 
 def check_with_variance_estimator(rng):
@@ -194,19 +191,17 @@ def check_with_variance_estimator(rng):
 
     It is refused if the weights are missing, or if the two transforms have different splines: the weights must start with the detrender's window. The noise has a different rms and offset in every
     channel. Some channels are dead, and there is a NaN: there, the estimator gives W = 0."""
-    import cupy as cp
-
     (h, F) = (int(rng.choice([128, 256])), 64 * int(rng.integers(2, 5)))
     (B, F, C, U, P) = (int(rng.integers(1, 3)), F, F // int(rng.choice([1, 16])), 1280, 256)
     g = (B, F, C, U, P, h, int(rng.integers(1, 7)))
     (params, plan) = (geometry_params(g), geometry_plan(g))
     estimator = lambda params: AspirationalVarianceEstimator(params, max_drift=1.0, max_sigma=0.2, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0)
     detrender = lambda: JointDetrender(params, weights='W')
-    expect_raise(RuntimeError, PipelineContext, detrender(), plan, match="global 'W'")
+    expect_raise(RuntimeError, init_context, detrender(), plan, match="global 'W'")
     expect_raise(ValueError, Pipeline, [estimator(params.replace(detrender_nt_node=h + 32)), detrender()], match='detrender_nt_node')
     # Without splines, the estimator makes weights that start with the chunk.
     no_splines = params.replace(detrender_nt_node=0, detrender_nfreq_intervals=0)
-    expect_raise(RuntimeError, PipelineContext, Pipeline([estimator(no_splines), detrender()]), plan, match="global 'W'")
+    expect_raise(RuntimeError, init_context, Pipeline([estimator(no_splines), detrender()]), plan, match="global 'W'")
 
     t = detrender()
     chain = Pipeline([estimator(params), t])
@@ -218,12 +213,12 @@ def check_with_variance_estimator(rng):
         x = (rms * rng.normal(size=(B, F, U + P)) + offset).astype(np.float32)
         x[0, int(rng.integers(0, F)), int(rng.integers(0, U))] = np.nan
         good = rng.uniform(size=(B, C, U + P)) < 0.8
-        (x, before) = (cp.asarray(x), read_counters(t, ctx))
-        ctx.ichunk = k
-        chain.launch(x, cp.asarray(pack_rfi_mask(good)), ctx)
-        counts = read_counters(t, ctx)
+        with run_batch(ctx, x, pack_rfi_mask(good), ichunk=k) as b:
+            before = read_counters(t, ctx)
+            chain.launch(b.intensity, b.rfi_mask, ctx)
+            counts = read_counters(t, ctx)
+            (x, V, W) = (a.get().astype(np.float64) for a in (b.intensity, ctx.get_global('V'), ctx.get_global('W')))
         flagged = counts['flag_counts'] > before['flag_counts']             # (nbeams, 1): fits that have not converged in this chunk
-        (x, V, W) = (cp.asnumpy(a).astype(np.float64) for a in (x, ctx.get_global('V'), ctx.get_global('W')))
         (V, W) = (per_sample(a[:, :, h//32:]) for a in (V, W))
         X = W * np.repeat(good, F // C, axis=1)
         assert (x[X == 0] == 0).all() and (np.mean(x[X > 0] != 0) > 0.999), where          # (a residual can be exactly 0 by chance)

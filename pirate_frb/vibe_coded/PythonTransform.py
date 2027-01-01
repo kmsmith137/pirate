@@ -99,10 +99,9 @@ class PythonTransform(PipelineTransform):
       divide by zero.
     - The arrays, ``ctx[...]`` included, are VIEWS (new python objects on the same memory), so
       write through them -- ``rfi_mask &= ...``, ``intensity += c`` -- and never rebind them.
-    - ``ctx.beam_ids`` is a list with one id per beam, or empty if the caller doesn't know them, and
-      ``ctx.t0`` the absolute index of the chunk's first time sample, or -1. A transform that needs
-      them must refuse unknown ones. ``ctx.ichunk`` counts the chunks 0, 1, 2, ..., from the start of the stream, and ``ctx.ibatch``
-      the batches of a chunk. These two are always right, since the context checks them. See :class:`PipelineContext`.
+    - ``ctx.beam_ids`` is a list with one id per beam, and ``ctx.t0`` the absolute index of the chunk's
+      first time sample. ``ctx.ichunk`` counts the chunks 0, 1, 2, ..., from the start of the stream, and ``ctx.ibatch``
+      the batches of a chunk. See :class:`PipelineContext`.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
       stream, in order with everything else in the chain. Do not synchronize: other batches, on other
       streams, would have to wait.

@@ -104,15 +104,13 @@ struct PipelineArray
 // How to use it:
 //
 //   Pipeline chain(...);                  // or any other PipelineTransform
-//   PipelineContext ctx(chain, plan);     // initializes all transforms, in order: PipelineTransform::initialize(plan)
+//   PipelineContext ctx(chain, plan, beam_ids, initial_t0);     // initializes all transforms, in order: PipelineTransform::initialize(plan)
 //   ctx.allocate();
 //
 //   for (long n = 0; n < nchunks * nbatches; n++) {
 //       long i = n % S;
 //       ctx.ichunk = n / nbatches;
 //       ctx.ibatch = n % nbatches;
-//       ctx.beam_ids = ...;               // of this batch
-//       ctx.t0 = ...;
 //       chain.launch(intensity[i], rfi_mask[i], ctx, stream[i]);
 //       Array<float> a = ctx.get_global<float> ("name");    // this batch's results, valid until launch n+S
 //   }
@@ -126,15 +124,12 @@ struct PipelineArray
 //   - Launch n is on the same cuda stream as launch n-S. The usual choices are S streams in rotation, or one
 //     stream for everything.
 //
-//   - The beams of a batch don't change, and two batches have different beams. (This is checked if 'beam_ids' is known.)
-//
 //   - A transform can only be used in one context, and a context for one stream of chunks: to start again
 //     from "no history", make a new chain and a new context.
 //
 // If launch() refuses a launch, since its arguments or the members of the context are wrong, then nothing has
 // happened, and the caller can correct the mistake and launch again. But after an exception in the computation (i.e. in
-// PipelineTransform::launch_checked()), the context can't be used any more. This includes the case that a transform needs 'beam_ids' or
-// 't0', and they are unknown.
+// PipelineTransform::launch_checked()), the context can't be used any more.
 //
 // READING THE RESULTS. After launch n, ctx[...] and get_global() return the arrays of this launch. (Before the first launch,
 // they return the arrays of slot 0 and batch 0, e.g. to look at the shapes.) The caller can keep them, and read them
@@ -156,7 +151,11 @@ struct PipelineContext
     // reference to the chain, only its address, to recognize it. (In python, it does. In C++, the caller must not destroy the chain while the
     // GPU is using its memory.) Throws an exception if chain.initialize() does, or if a transform
     // attaches a persistent global, and nobody creates it.
-    PipelineContext(PipelineTransform &chain, const std::shared_ptr<DedispersionPlan> &plan);
+    //
+    //   beam_ids_per_gpu   length beams_per_gpu, all different, in [0, 2^32), in any order. The first beams_per_batch are batch 0, and so on.
+    //   initial_t0         absolute index (counted from FPGA count 0) of the first time sample of chunk 0, >= 0.
+    PipelineContext(PipelineTransform &chain, const std::shared_ptr<DedispersionPlan> &plan,
+                    const std::vector<long> &beam_ids_per_gpu, long initial_t0);
 
     // Waits for everything that is queued on the device, before the memory is freed.
     ~PipelineContext();
@@ -189,12 +188,16 @@ struct PipelineContext
 
     bool has_global(const std::string &name) const;
 
-    // What the transforms are told about the chunk and the batch, besides the data. Set by the caller before each launch. The first two can
-    // be unknown. But 'ichunk' and 'ibatch' must always be right.
-    long t0 = -1;                  // absolute index (counted from FPGA count 0) of time sample intensity[:,:,0]. -1 = unknown
-    std::vector<long> beam_ids;    // length nbeams. Empty = unknown
+    const std::vector<long> beam_ids_per_gpu;      // the constructor's arguments
+    const long initial_t0;
+
+    // What the transforms are told about the chunk and the batch, besides the data. The caller sets the first two before each launch.
     long ichunk = 0;               // number of the chunk, counted from the start of the stream: 0, 1, 2, ...
     long ibatch = 0;               // number of the batch, 0 <= ibatch < nbatches
+
+    // Set by the launch. Before the first one, they are those of chunk 0 and batch 0.
+    long t0;                       // absolute index of time sample intensity[:,:,0], i.e. initial_t0 + ichunk * nt_unpadded
+    std::vector<long> beam_ids;    // of this batch, length nbeams
 
     // The rest is for initialize_checked() of a transform that runs other transforms, such as Pipeline and
     // RfiMaskPipeline in python.
@@ -228,6 +231,7 @@ private:
     const long _nbeams;            // length of the beam axis of all arrays: beams_per_batch of the plan
     const long _nbatches;          // beams_per_gpu / beams_per_batch
     const long _num_slots;         // num_active_batches of the plan
+    const long _nt_unpadded;       // of the chain
     bool _declaring = false;       // true while the constructor calls PipelineTransform::initialize()
     bool _allocated = false;
 
@@ -236,7 +240,6 @@ private:
     bool _in_launch = false;       // true during a launch of the chain. Stays true if the computation throws an exception
     long _curr_slot = 0;           // what ctx[...] returns: the slot and the batch of the launch in progress, or of the last one
     long _curr_batch = 0;
-    std::vector<std::vector<long>> _batch_beam_ids;  // for each batch, the last 'beam_ids' that were not empty
     std::vector<unsigned long long> _stream_ids;     // see check_launch_stream() in utils.hpp
     std::unique_ptr<CudaEventRingbuf> _launch_events;       // recorded at the end of each launch
 
@@ -285,7 +288,7 @@ private:
     void _begin_launch(const PipelineTransform &t, cudaStream_t stream);
     void _end_launch(const PipelineTransform &t, cudaStream_t stream);
 
-    void _check_beam_ids(const std::string &caller) const;     // for _begin_launch()
+    void _set_t0_and_beam_ids();     // from 'ichunk' and 'ibatch'
 
     ksgpu::Array<void> _view(const PipelineArray<void> &a) const;
 

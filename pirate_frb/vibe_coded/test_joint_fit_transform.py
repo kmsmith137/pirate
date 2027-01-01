@@ -5,12 +5,11 @@ Dispatched from ``python -m pirate_frb test --vibe``.
 ``test_joint_fit_transform()`` runs the subclasses of JointFitTransform in pirate_frb.vibe_coded through the same checks. Those in
 pirate_frb.chimefrb go through them in chimefrb/test_bonsai_joint_fit_transforms.py. The checks:
 
-  - the arguments: what the constructor refuses (_check_arguments());
+  - the arguments: what the constructor and the initialization refuse (_check_arguments());
   - the settings of the solver (_check_settings());
   - the yaml form, and what the reader refuses (_check_yaml());
   - the globals that the transform reads and creates (_check_globals());
-  - launch(), launch_timed() and launch_for_test() do the same, and the counters (_check_launches());
-  - a launch that is refused changes nothing (_check_refused_launches()).
+  - launch(), launch_timed() and launch_for_test() do the same, and the counters (_check_launches()).
 
 A new subclass is added to the table TRANSFORMS, here or in the chimefrb file. What a transform computes is tested in its own file
 (test_joint_detrender.py, test_cautious_detrender.py), and the fit in test_joint_spline_fit.py.
@@ -22,9 +21,9 @@ import numpy as np
 import yaml
 
 from ..utils import atomic_print
-from . import CautiousDetrender, JointDetrender, JointFitTransform, JointSplineFitSettings, Pipeline, PipelineContext
+from . import CautiousDetrender, JointDetrender, JointFitTransform, JointSplineFitSettings, Pipeline
 from .joint_fit_testutils import read_counters
-from .testutils import ToyGlobalSource, default_rng as _default_rng, expect_raise, make_context, make_params, make_plan, make_transform
+from .testutils import ToyGlobalSource, default_rng as _default_rng, expect_raise, init_context, make_context, make_params, make_plan, make_transform, run_batch
 from .utils import pack_rfi_mask, transform_from_yaml_dict, yaml_string
 
 
@@ -81,14 +80,13 @@ def _check_arguments(name, spec):
         geometry = [bad.pop(k, v) for (k, v) in g.items()]
         args = {**dict(nt_node=64, nfreq_intervals=2), **bad}
         if later:
-            expect_raise(exc, PipelineContext, _make(spec, geometry, **args), make_plan(*geometry), match=match)
+            expect_raise(exc, init_context, _make(spec, geometry, **args), make_plan(*geometry), match=match)
         else:
             expect_raise(exc, lambda: _make(spec, geometry, **args), match=match)
 
-    def allowed(geometry, *args, **kwargs):
+    def initialize(geometry, *args, initial_t0=0, **kwargs):
         t = _make(spec, geometry, *args, **kwargs)
-        PipelineContext(Pipeline(_make_source(spec, geometry, args[0]) + [t]), make_plan(*geometry))
-        return t
+        init_context(Pipeline(_make_source(spec, geometry, args[0]) + [t]), make_plan(*geometry), initial_t0=initial_t0)
 
     (cls, own_args) = (spec['cls'], spec['args'])
     refused(RuntimeError, f"{cls.__name__}: the parameters 'detrender_nt_node' and 'detrender_nfreq_intervals'", nt_node=0, nfreq_intervals=0)
@@ -105,20 +103,22 @@ def _check_arguments(name, spec):
     refused(RuntimeError, 'multiple of 16', later=True, nfreq=72, nfreq_coarse=72)
     refused(TypeError, 'incompatible', settings=16)
 
-    # With simulated noise, nt_unpadded must be a multiple of 128.
+    # With simulated noise, nt_unpadded and the time of the first sample must be multiples of 128.
     has_noise = 'seed' in own_args
     geometry = (2, 64, 64, 64, 64)
     if has_noise:
         expect_raise(RuntimeError, _make, spec, geometry, 64, 2, match='multiple of 128')
+        expect_raise(RuntimeError, initialize, list(g.values()), 64, 2, initial_t0=64, match='multiple of 128')
     else:
-        allowed(geometry, 64, 2)
+        initialize(geometry, 64, 2)
+        initialize(list(g.values()), 64, 2, initial_t0=64)
 
     # And there can be at most 64 beams.
-    allowed((64, 64, 64, 128, 64), 64, 2)
+    initialize((64, 64, 64, 128, 64), 64, 2)
     if has_noise:
         refused(RuntimeError, 'at most 64 beams', later=True, nbeams=65)
     else:
-        allowed((65, 64, 64, 128, 64), 64, 2)
+        initialize((65, 64, 64, 128, 64), 64, 2)
     for (k, v) in own_args.items():
         if isinstance(v, float):
             refused(TypeError, 'incompatible', **{k: str(v)})
@@ -126,7 +126,7 @@ def _check_arguments(name, spec):
         refused(RuntimeError, k, **{k: bad})
     if 'variance_timescale' in own_args:
         refused(RuntimeError, 'var_weight', later=True, variance_timescale=0.1)
-    allowed(list(g.values()), 64, 2, **{k: v for (k, v) in dict(mask_fill_variance_floor=1.0).items() if k in own_args})      # this is at the limit
+    initialize(list(g.values()), 64, 2, **{k: v for (k, v) in dict(mask_fill_variance_floor=1.0).items() if k in own_args})      # this is at the limit
 
     # In C++, true would be 1.
     t = _make(spec, list(g.values()), 64, 2)
@@ -171,7 +171,7 @@ def _check_yaml(rng, name, spec):
     values.update({k: d[k] for k in cls.yaml_keys})
     for k in ('nt_node', 'nfreq_intervals', *args):
         assert getattr(t, k) == values[k], f'{name}: {k} = {getattr(t, k)}, not {values[k]}'
-    PipelineContext(Pipeline(_make_source(spec, g, params.detrender_nt_node) + [t]), plan)
+    init_context(Pipeline(_make_source(spec, g, params.detrender_nt_node) + [t]), plan)
     assert (t.dt_sample, t.freq_range) == (1.0e-3 * plan.config.time_sample_ms, (lo, 2 * lo)) and (t.to_yaml_dict() == d), name
 
     def refused(d, match):
@@ -199,12 +199,12 @@ def _check_globals(name, spec):
     plan = make_plan(*g)
     make_chain = lambda n: Pipeline(_make_source(spec, g, 64) + [_make(spec, g, 64, 2) for _ in range(n)])
     for x in spec['reads']:
-        expect_raise(RuntimeError, PipelineContext, _make(spec, g, 64, 2), plan, match=f"global '{x}'")
+        expect_raise(RuntimeError, init_context, _make(spec, g, 64, 2), plan, match=f"global '{x}'")
     chain = make_chain(1)
-    ctx = PipelineContext(chain, plan)
+    ctx = init_context(chain, plan)
     for x in spec['creates']:
         assert ctx.has_global(x), f'{name}: no global {x}'
-        expect_raise(RuntimeError, PipelineContext, make_chain(2), plan, match="can't create global")
+        expect_raise(RuntimeError, init_context, make_chain(2), plan, match="can't create global")
     assert np.isclose(chain.prelude_timescale, spec.get('prelude', 0.0), rtol=1.0e-12, atol=0), f'{name}: {chain.prelude_timescale}'
 
 
@@ -215,8 +215,6 @@ SAME_LAUNCH_TOL = 1.0e-3
 
 def _check_launches(rng, name, spec):
     """launch(), launch_timed() and launch_for_test() give the same output and the same counts, for two chunks. And which stages are timed."""
-    import cupy as cp
-
     (nt_node, nf, B) = (32 * int(rng.integers(1, 3)), int(rng.integers(1, 4)), int(rng.integers(1, 4)))
     (F, U, P) = (16 * int(rng.integers(3, 9)), 128 * int(rng.integers(1, 3)), nt_node * int(rng.integers(1, 3)))
     g = (B, F, F // int(rng.choice([1, 16])), U, P)
@@ -225,21 +223,21 @@ def _check_launches(rng, name, spec):
     for method in ('launch', 'launch_timed', 'launch_for_test'):
         t = _make(spec, g, nt_node, nf)
         source = _make_source(spec, g, nt_node)
-        ctx = make_context(Pipeline(source + [t]), make_plan(*g))
-        ctx.beam_ids = [7 + b for b in range(B)]
+        ctx = make_context(Pipeline(source + [t]), make_plan(*g), beam_ids=[7 + b for b in range(B)])
         runs.append((method, t, source, ctx))
 
     for k in range(2):
-        x0 = cp.asarray(rng.normal(size=(B, F, U + P)) + rng.uniform(-5, 5, size=(B, F, 1)), dtype=cp.float32)
-        m0 = cp.asarray(pack_rfi_mask(rng.uniform(size=(B, g[2], U + P)) < 0.9))
+        x0 = (rng.normal(size=(B, F, U + P)) + rng.uniform(-5, 5, size=(B, F, 1))).astype(np.float32)
+        m0 = pack_rfi_mask(rng.uniform(size=(B, g[2], U + P)) < 0.9)
+        all_counts = []
         where = f'{name}: chunk {k}, {g}, nt_node={nt_node}, nfreq_intervals={nf}'
         for (method, t, source, ctx) in runs:
-            (x, m) = (x0.copy(), m0.copy())
-            ctx.t0 = k * U
-            for s in source:
-                s.launch(x, m, ctx)
-            ret = getattr(t, method)(x, m, ctx)
-            (x, m) = (cp.asnumpy(x), cp.asnumpy(m))
+            with run_batch(ctx, x0, m0, ichunk=k) as b:
+                for s in source:
+                    s.launch(b.intensity, b.rfi_mask, ctx)
+                ret = getattr(t, method)(b.intensity, b.rfi_mask, ctx)
+                all_counts.append(read_counters(t, ctx))
+            (x, m) = (b.intensity.get(), b.rfi_mask.get())
             if method == 'launch':
                 (x1, m1) = (x, m)
             assert np.array_equal(m, m1) and (np.abs(x - x1).max() <= SAME_LAUNCH_TOL * max(np.abs(x1).max(), 1.0)), \
@@ -250,32 +248,12 @@ def _check_launches(rng, name, spec):
                     assert {f'fit{i}.{s}' for s in ('prologue', 'setup', 'factor', 'pass1', 'solve')} <= set(ret), f'{where}: {list(ret)}'
                 assert (list(ret)[-1] == 'finish') and all(0 <= ms < 1000 for ms in ret.values()), f'{where}: {ret}'
 
-    all_counts = [read_counters(t, ctx) for (_, t, _, ctx) in runs]
+    # The counts of both chunks together, for each of the three methods.
     for counter in ('flag_counts', 'iteration_counts', 'failed_counts', 'limit_counts'):
         n = [counts[counter] for counts in all_counts]
         assert all((a.shape == (B, nfits)) and (a.dtype == np.int64) and (a >= 0).all() for a in n), f'{where}: {counter}: {n[0].shape}, {n[0].dtype}'
         assert (counter == 'iteration_counts') or all((a == n[0]).all() for a in n), f'{where}: {counter}: {n}'
     assert (all_counts[0]['iteration_counts'] > 0).any(), f'{where}: no iterations'
-
-
-def _check_refused_launches(rng, name, spec):
-    """For a transform that makes simulated noise: if the context doesn't say which chunk it is, then the launch is refused. It doesn't change its
-    arguments. After that, the context can't be used any more."""
-    import cupy as cp
-
-    g = (B, F, C, U, P) = (2, 64, int(rng.choice([4, 64])), 128, 32)
-    x0 = cp.asarray(rng.normal(size=(B, F, U + P)), dtype=cp.float32)
-    m0 = cp.asarray(pack_rfi_mask(rng.uniform(size=(B, C, U + P)) < 0.9))
-
-    for (beam_ids, t0, match) in (([], 0, 'expected known'), ([0, 1], -1, 'expected known'), ([0, 1], 64, 'multiple of 128')):
-        chain = Pipeline(_make_source(spec, g, 32) + [_make(spec, g, 32, 1)])
-        ctx = make_context(chain, make_plan(*g))
-        (x, m) = (x0.copy(), m0.copy())
-        (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
-        expect_raise(RuntimeError, chain.launch, x, m, ctx, match=match)
-        assert (x == x0).all() and (m == m0).all(), f'{name}: a refused launch has changed its arguments, beam_ids={beam_ids}, t0={t0}, {g}'
-        (ctx.beam_ids, ctx.t0) = ([0, 1], 0)
-        expect_raise(RuntimeError, chain.launch, x, m, ctx, match='an earlier launch has thrown an exception')
 
 
 def check_transforms(iteration, rng, transforms):
@@ -287,8 +265,6 @@ def check_transforms(iteration, rng, transforms):
             _check_globals(name, spec)
         _check_yaml(rng, name, spec)
         _check_launches(rng, name, spec)
-        if 'seed' in spec['args']:
-            _check_refused_launches(rng, name, spec)
 
 
 def test_joint_fit_transform(iteration=0, rng=None):
@@ -337,16 +313,15 @@ def time_transforms(transforms, cases):
             for s in source:
                 s.values.update({x: (variance if (x == 'V') else 1 / variance) for x in s.values})
             ctx = make_context(Pipeline(source + [t]), make_plan(*g))
-            ctx.beam_ids = [0]
             times = []
             for i in range(niter):
-                (x, m) = (noise[:, :F].copy(), good.copy())
-                ctx.t0 = i * U
-                for s in source:
-                    s.launch(x, m, ctx)
-                times.append(t.launch_timed(x, m, ctx))
+                with run_batch(ctx, noise[:, :F], good, ichunk=i) as b:
+                    for s in source:
+                        s.launch(b.intensity, b.rfi_mask, ctx)
+                    times.append(t.launch_timed(b.intensity, b.rfi_mask, ctx))
+                    counts = read_counters(t, ctx)
             ms = {stage: float(np.median([dt[stage] for dt in times[nwarmup:]])) for stage in times[0]}
-            iterations = ', '.join(f'{n / niter:.1f}' for n in read_counters(t, ctx)['iteration_counts'][0])
+            iterations = ', '.join(f'{n / niter:.1f}' for n in counts['iteration_counts'][0])
             lines.append(f'  {name}, {F} channels, mask {what}: {sum(ms.values()):.2f} ms per launch, {iterations} iterations')
             lines.append('      ' + ', '.join(f'{stage} {x:.2f}' for (stage, x) in ms.items()))
     atomic_print('\n'.join(lines))

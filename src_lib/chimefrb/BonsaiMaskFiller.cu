@@ -90,6 +90,8 @@ BonsaiMaskFiller::BonsaiMaskFiller(const Params &params_, double variance_timesc
 
 void BonsaiMaskFiller::initialize_checked(PipelineContext &ctx)
 {
+    require_aligned_t0(ctx);
+
     // The rates are checked before the kernel is constructed, so that a bad rate is reported in terms of the timescales.
     var_weight = checked_var_weight(class_name, dt_sample, variance_timescale);
     w_clamp = w_clamp_from_timescale(dt_sample, reweighting_timescale);
@@ -103,10 +105,6 @@ void BonsaiMaskFiller::initialize_checked(PipelineContext &ctx)
 
 void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    // PipelineTransform::launch() has checked the arrays, and that beam_ids and t0 are valid or unknown. What is
-    // left is that the kernel needs them.
-    require_beam_ids_and_t0(ctx);
-
     Array<float> state = ctx[pa_state];
     Array<float> V = ctx[pa_V];
     Array<float> W = ctx[pa_W];

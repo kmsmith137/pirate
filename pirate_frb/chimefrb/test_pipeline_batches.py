@@ -39,7 +39,7 @@ from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, PrimaryTree
 from ..tests.utils import SlowKernels, free_stream_memory, random_streams
 from ..utils import atomic_print
 from ..vibe_coded.testutils import (default_rng as _default_rng, make_context, make_params, make_plan, merge_zones, pack_rfi_mask,
-                                    random_batches, random_good_samples)
+                                    random_batches, random_good_samples, run_batch)
 
 
 class _ToyWeights(PythonTransform):
@@ -206,26 +206,20 @@ class _Case:
         """Runs the pipeline for some batches, with one context. Returns {(ichunk, batch): {name of the output: cupy array}}."""
         import cupy as cp
 
-        (B, F, C, U, P) = self.geometry
+        (_, _, _, U, P) = self.geometry
         pipeline = self.make_pipeline(slow)
-        ctx = make_context(pipeline, self.plan(len(batches), S))
-        intensity = cp.empty((S, B, F, U + P), dtype=cp.float32)
-        rfi_mask = cp.empty((S, B, C, (U + P) // 32), dtype=cp.uint32)
+        ctx = make_context(pipeline, self.plan(len(batches), S), sum((self.beam_ids[i] for i in batches), []), self.t0)
         names = [x for x in ('extracted_rfi_mask', 'V', 'W', 'N_out') if ctx.has_global(x)]
         names += [f'{x}_{i}' for x in ('snrmap_weights', 'coarse_snr', 'argmax_token') for i in range(pipeline.dedispersion_plan.ntrees)]
         cp.cuda.Device().synchronize()
 
         ret = {}
         for n in range(self.nchunks * len(batches)):
-            (i, (k, j)) = (n % S, divmod(n, len(batches)))
-            b = batches[j]
-            with streams[i]:
-                intensity[i] = self.intensity[b][:, :, k*U:(k+1)*U+P]
-                rfi_mask[i] = self.masks[b][k]
-                ctx.poison_for_test()
-                (ctx.ichunk, ctx.ibatch, ctx.beam_ids, ctx.t0) = (k, j, self.beam_ids[b], self.t0 + k*U)
-                pipeline.launch(intensity[i], rfi_mask[i], ctx)
-                ret[k, b] = {'intensity': intensity[i].copy(), **{x: ctx.get_global(x).copy() for x in names}}
+            (k, j) = divmod(n, len(batches))
+            i = batches[j]
+            with run_batch(ctx, self.intensity[i][:, :, k*U:(k+1)*U+P], self.masks[i][k], ichunk=k, ibatch=j, stream=streams[n % S]) as b:
+                pipeline.launch(b.intensity, b.rfi_mask, ctx)
+                ret[k, i] = {'intensity': b.intensity.copy(), **{x: ctx.get_global(x).copy() for x in names}}
         cp.cuda.Device().synchronize()
         return ret
 
@@ -263,32 +257,31 @@ def _check_overlap(rng):
     For each pipeline: after a slow kernel and a launch on one stream, a kernel on another stream must finish first."""
     import cupy as cp
 
-    (a, b) = (cp.cuda.Stream(), cp.cuda.Stream())      # not non-blocking ones, which don't have this problem
+    streams = (cp.cuda.Stream(), cp.cuda.Stream())      # not non-blocking ones, which don't have this problem
     for name in _Case.PIPELINES:
         case = _Case(rng, name, (2, 2))
         (B, F, C, U, P) = case.geometry
         pipeline = case.make_pipeline(None)
-        ctx = make_context(pipeline, case.plan(2, 2))
+        ctx = make_context(pipeline, case.plan(2, 2), case.beam_ids[0] + case.beam_ids[1], case.t0)
         (intensity, rfi_mask) = (cp.zeros((B, F, U + P), dtype=cp.float32), cp.zeros((B, C, (U + P) // 32), dtype=cp.uint32))
         slow = SlowKernels(rng, 1, 1)
         for n in range(5):                      # the first launches are slow, since cupy compiles its kernels
-            (ctx.ichunk, ctx.ibatch, ctx.beam_ids, ctx.t0) = (n // 2, n % 2, case.beam_ids[n % 2], case.t0 + (n // 2) * U)
-            with (a, b)[n % 2]:
+            with run_batch(ctx, intensity, rfi_mask, ichunk=n//2, ibatch=n%2, stream=streams[n % 2]) as b:
                 if n == 4:
                     cp.cuda.Device().synchronize()
                     slow.launch(300.0)
-                    slow_done = a.record()
-                pipeline.launch(intensity, rfi_mask, ctx)
+                    slow_done = streams[0].record()
+                pipeline.launch(b.intensity, b.rfi_mask, ctx)
         if slow_done.done:
             # The launch has waited for the slow kernel. This happens if more kernels are queued than fit into cuda's queue (about 1000).
             # CautiousSnrmapWeights has so many, if there are many trees and subbands. The other transforms may not wait.
             assert name == 'cautious', f'test_pipeline_batches: {name}: a launch waits for the GPU'
             continue
-        with b:
+        with streams[1]:
             cp.zeros(10)
-        b.synchronize()
+        streams[1].synchronize()
         assert not slow_done.done, f'test_pipeline_batches: {name}: a launch on one stream makes another stream wait'
-        a.synchronize()
+        streams[0].synchronize()
 
 
 def test_pipeline_batches(iteration=0, rng=None):

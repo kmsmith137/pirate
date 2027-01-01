@@ -185,10 +185,10 @@ the order of the chain, and `ctx.allocate()` then allocates the memory. So a tra
 context, and a context to one stream of chunks, which are launched in order, by one thread at a time. To
 start again from "no history", e.g. for other beams, make a new chain and a new context. The context also
 tells the transforms which chunk and which beams it is: `ctx.beam_ids`, and `ctx.t0`, the absolute index (counted from FPGA
-count 0) of the time sample `intensity[..., 0]`, the first of the chunk. The driver sets
-them before each launch; either may be unknown, and a transform that needs them then raises an
-exception. The driver also sets `ctx.ichunk`, which counts the chunks 0, 1, 2, ..., from the start of the
-stream, and `ctx.ibatch`, the number of the batch. These are not optional.
+count 0) of the time sample `intensity[..., 0]`, the first of the chunk. They follow from the
+constructor's arguments `beam_ids` (one for each beam of the GPU) and `initial_t0` (the time of the first sample of chunk 0). The driver sets
+`ctx.ichunk`, which counts the chunks 0, 1, 2, ..., from the start of the
+stream, and `ctx.ibatch`, the number of the batch, before each launch.
 
 ### Batches of beams
 
@@ -204,9 +204,8 @@ is for chunk `n // nbatches` and batch `n % nbatches`. Up to S batches can be in
   - Persistent arrays are protected by an event: launch n waits for launch n-nbatches, the last one for the same batch. (If nbatches is a multiple
     of S, then it was on the same stream anyway. If not, then the driver can't read persistent arrays, see `PipelineContext`.)
 
-`launch()` of the chain raises an exception if a batch is skipped or repeated, if the launch is on the wrong stream, or if `ctx.beam_ids` are not the
-beams of this batch. Then nothing has happened, and the driver can correct its mistake. But after an exception in the computation (in the `launch_checked()` of a
-transform), the context can't be used any more. (This includes the case that a transform needs `ctx.beam_ids` or `ctx.t0`, and they are unknown.) The tests are `pirate_frb/vibe_coded/test_pipeline_context.py`, with toy transforms, slow kernels and random streams, and
+`launch()` of the chain raises an exception if a batch is skipped or repeated, or if the launch is on the wrong stream. Then nothing has happened, and the driver can correct its mistake. But after an exception in the computation (in the `launch_checked()` of a
+transform), the context can't be used any more. The tests are `pirate_frb/vibe_coded/test_pipeline_context.py`, with toy transforms, slow kernels and random streams, and
 `pirate_frb/chimefrb/test_pipeline_batches.py`, with the real ones.
 
 ### The GPU of a chain

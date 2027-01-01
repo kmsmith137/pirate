@@ -3,6 +3,8 @@
 Also used by 'pirate_frb dev coverage'."""
 
 import collections
+import contextlib
+import types
 
 import numpy as np
 
@@ -299,14 +301,40 @@ def assert_same_bits(got, want, what):
                              f' got {got[i]!r}, want {want[i]!r}')
 
 
-def make_context(t, plan):
-    """An allocated PipelineContext for the transform t and a DedispersionPlan, with scratch and globals full of NaNs.
+def init_context(t, plan, beam_ids=None, initial_t0=0):
+    """A PipelineContext for the transform t and a DedispersionPlan, not allocated. This initializes t. The beam ids are 0, 1, 2, ... by default."""
+    return PipelineContext(t, plan, list(range(plan.config.beams_per_gpu)) if (beam_ids is None) else beam_ids, initial_t0)
+
+
+def make_context(t, plan, beam_ids=None, initial_t0=0):
+    """Same as init_context(), and allocates the context.
 
     Once per transform: a fresh start needs a new transform."""
-    ctx = PipelineContext(t, plan)
+    ctx = init_context(t, plan, beam_ids, initial_t0)
     ctx.allocate()
-    ctx.poison_for_test()
     return ctx
+
+
+@contextlib.contextmanager
+def run_batch(ctx, intensity, rfi_mask, *, ichunk, ibatch=0, stream=None):
+    """One batch of the context 'ctx', for tests. Everything that is done with the context's arrays must be inside::
+
+        with run_batch(ctx, intensity, rfi_mask, ichunk=k) as b:
+            ctx[t.pa_state][...] = ...                # optional: changes the state of a transform, e.g. before chunk 0
+            t.launch(b.intensity, b.rfi_mask, ctx)    # the whole chain, or elements of it one after another
+            V = ctx.get_global('V').get()             # results
+
+    'intensity' and 'rfi_mask' are numpy or cupy arrays, which are copied: the launch works on b.intensity and b.rfi_mask. Before that, the memory of
+    the context, except for persistent arrays, is filled with NaNs. The batches of a context must come in order: ichunk = 0, 1, 2, ...
+
+    'stream' is made current. None means the current stream."""
+    import cupy as cp
+
+    stream = cp.cuda.get_current_stream() if (stream is None) else stream
+    with stream:
+        (ctx.ichunk, ctx.ibatch) = (ichunk, ibatch)
+        ctx.poison_for_test()
+        yield types.SimpleNamespace(intensity=cp.array(intensity, order='C'), rfi_mask=cp.array(rfi_mask, order='C'))
 
 
 class ToyGlobalSource(PythonTransform):
@@ -420,9 +448,6 @@ class ToyClockTransform(PythonTransform):
     chunk's postpadding gets the values that the next chunk's first samples get. Since 8191 is
     prime, any shift of t0 by less than 8191 samples (a neighbouring chunk's t0, say) changes
     every sample. The mask is not touched, and there is no state.
-
-    Refuses unknown beam ids or ``t0`` with a RuntimeError: a driver that launches
-    without them fails loudly here.
     """
 
     PERIOD = 8191
@@ -442,9 +467,6 @@ class ToyClockTransform(PythonTransform):
         return ((s[None, :] * 37 + b[:, None] * 101) % n).astype(cp.float32) * cp.float32(1.0 / 8192)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
-        if (len(ctx.beam_ids) == 0) or (ctx.t0 < 0):
-            raise RuntimeError(f'ToyClockTransform: expected known beam_ids and t0, got beam_ids={ctx.beam_ids},'
-                               f' t0={ctx.t0}: the caller did not set them')
         intensity += self.clock(ctx.beam_ids, ctx.t0)[:, None, :]
 
     def to_yaml_dict(self):

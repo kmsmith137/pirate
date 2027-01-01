@@ -43,7 +43,8 @@ import harness
 from pirate_frb.chimefrb.ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from pirate_frb.chimefrb.test_polynomial_detrender import (gate_bracket, random_weights,
                                                            random_intensity)
-from pirate_frb.vibe_coded.utils import make_placeholder_plan, pack_rfi_mask, unpack_rfi_mask
+from pirate_frb.chimefrb.testutils import TransformRunner
+from pirate_frb.vibe_coded.utils import make_placeholder_plan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 137
@@ -171,10 +172,10 @@ def main():
 
     gpu = None
     try:
-        import cupy as cp
+        import cupy     # noqa: F401
         from pirate_frb.chimefrb import GpuPolynomialDetrender
-        from pirate_frb.vibe_coded import PipelineTransformParams, PipelineContext
-        gpu = (cp, GpuPolynomialDetrender)
+        from pirate_frb.vibe_coded import PipelineTransformParams
+        gpu = GpuPolynomialDetrender
     except ImportError:
         t.note("GpuPolynomialDetrender or cupy not available: comparing the numpy reference only")
 
@@ -195,16 +196,10 @@ def main():
 
         # The GPU takes an RFI mask, which can express weights 0 and 1 only.
         if (gpu is not None) and (axis == 'time') and np.all((x[1] == 0) | (x[1] == 1)):
-            (cp, Gpu) = gpu
             params = PipelineTransformParams(nt_unpadded=T, nt_postpadding=0)
-            det = Gpu(params, polydeg, epsilon, nt_window)
-            gi = cp.asarray(x[0][None])
-            gm = cp.asarray(pack_rfi_mask(x[1][None] > 0))
-            ctx = PipelineContext(det, make_placeholder_plan(1, F, F, T))
-            ctx.allocate()
-            det.launch(gi, gm, ctx)
-            cp.cuda.get_current_stream().synchronize()
-            (gi, gw) = (cp.asnumpy(gi)[0], unpack_rfi_mask(cp.asnumpy(gm))[0].astype(np.float32))
+            run = TransformRunner(gpu(params, polydeg, epsilon, nt_window), make_placeholder_plan(1, F, F, T))
+            (gi, good) = run(x[0][None], x[1][None] > 0)
+            (gi, gw) = (gi[0], good[0].astype(np.float32))
             gpu_masked = compare(t, "GPU vs reference", x, gi, gw, ref, model)
             # And the two float32 codes directly against each other, where both fit.
             fit_check(t, "GPU vs old", ref, x, x[0].astype(np.float64) - gi,

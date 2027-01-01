@@ -27,12 +27,11 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 import numpy as np
 
 from . import GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper
-from ..vibe_coded import (ExamplePythonTransform, GpuNestedBoxClipper, PythonTransform, PipelineTransform, PipelineTransformParams, Pipeline,
-                          PipelineContext, RfiMaskPipeline)
+from ..vibe_coded import (ExamplePythonTransform, GpuNestedBoxClipper, PythonTransform, PipelineTransform, PipelineTransformParams, Pipeline, RfiMaskPipeline)
 from ..utils import atomic_print
-from ..vibe_coded.testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, make_context, make_params, make_plan,
+from ..vibe_coded.testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, init_context, make_params, make_plan,
                                     random_good_samples)
-from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
+from .testutils import TransformRunner
 
 
 def _expect_raise(exc, f, *args, **kwds):
@@ -90,15 +89,6 @@ def _random_leaves(rng, B, C, T):
     ]
 
 
-def _launch(cp, t, ctx, intensity, good):
-    """Launch 't' on numpy inputs; returns (intensity, good) after the launch."""
-    gi = cp.asarray(intensity)
-    gm = cp.asarray(pack_rfi_mask(good))
-    t.launch(gi, gm, ctx)
-    cp.cuda.get_current_stream().synchronize()
-    return (cp.asnumpy(gi), unpack_rfi_mask(cp.asnumpy(gm)))
-
-
 def _random_data(rng, B, F, C, T):
     """Noisy intensity with a few outliers, and a random mask at C channels.
 
@@ -110,7 +100,7 @@ def _random_data(rng, B, F, C, T):
     return (intensity, good)
 
 
-def _check_padded_against_unpadded(cp, rng, verbose):
+def _check_padded_against_unpadded(rng, verbose):
     """Check 1 of the module docstring, on every leaf and on a production-shaped container."""
 
     (B, F, C, U, P) = random_geometry(rng)
@@ -122,13 +112,13 @@ def _check_padded_against_unpadded(cp, rng, verbose):
     for (name, make) in _random_leaves(rng, B, C, T):
         (t_pad, t_flat) = (make(U, P), make(T, 0))
         assert (t_pad.nt_padded, t_flat.nt_padded) == (T, T), f'{name} {tag}'
-        (c_pad, c_flat) = (make_context(t_pad, make_plan(B, C, C, U)), make_context(t_flat, make_plan(B, C, C, T)))
-        assert c_pad.scratch_nbytes == c_flat.scratch_nbytes, f'{name} {tag}: scratch_nbytes differs'
+        (run_pad, run_flat) = (TransformRunner(t_pad, make_plan(B, C, C, U)), TransformRunner(t_flat, make_plan(B, C, C, T)))
+        assert run_pad.ctx.scratch_nbytes == run_flat.ctx.scratch_nbytes, f'{name} {tag}: scratch_nbytes differs'
         for attr in ('T_ds', 'wrms_L', 'wrms_R', 'channels_per_range', 'solve_threads'):
             if hasattr(t_pad, attr):
                 assert getattr(t_pad, attr) == getattr(t_flat, attr), f'{name} {tag}: {attr} differs'
-        (i1, g1) = _launch(cp, t_pad, c_pad, intensity, good)
-        (i2, g2) = _launch(cp, t_flat, c_flat, intensity, good)
+        (i1, g1) = run_pad(intensity, good)
+        (i2, g2) = run_flat(intensity, good)
         assert_same_bits(i1, i2, f'{name} {tag}: intensity at (U, P) vs (U+P, 0)')
         assert np.array_equal(g1, g2), f'{name} {tag}: mask at (U, P) vs (U+P, 0)'
 
@@ -143,11 +133,10 @@ def _check_padded_against_unpadded(cp, rng, verbose):
 
     seed = int(rng.integers(0, 2**31))
     (intensity, good) = _random_data(rng, B, F, C, T)
-    (p_pad, p_flat) = (chain(U, P), chain(T, 0))
-    (c_pad, c_flat) = (make_context(p_pad, make_plan(B, F, C, U)), make_context(p_flat, make_plan(B, F, C, T)))
-    assert c_pad.scratch_nbytes == c_flat.scratch_nbytes, f'Pipeline {tag}: scratch_nbytes differs'
-    (i1, g1) = _launch(cp, p_pad, c_pad, intensity, good)
-    (i2, g2) = _launch(cp, p_flat, c_flat, intensity, good)
+    (run_pad, run_flat) = (TransformRunner(chain(U, P), make_plan(B, F, C, U)), TransformRunner(chain(T, 0), make_plan(B, F, C, T)))
+    assert run_pad.ctx.scratch_nbytes == run_flat.ctx.scratch_nbytes, f'Pipeline {tag}: scratch_nbytes differs'
+    (i1, g1) = run_pad(intensity, good)
+    (i2, g2) = run_flat(intensity, good)
     assert_same_bits(i1, i2, f'Pipeline {tag}: intensity at (U, P) vs (U+P, 0)')
     assert np.array_equal(g1, g2), f'Pipeline {tag}: mask at (U, P) vs (U+P, 0)'
 
@@ -160,7 +149,7 @@ def _check_padded_against_unpadded(cp, rng, verbose):
     (U2, P2) = (32 * int(rng.integers(1, 257)), 32 * int(rng.integers(1, 129)))
     (s_pad, s_flat) = (GpuSplineDetrender(make_params(U2, P2), 6, 3.0e-4),
                        GpuSplineDetrender(make_params(U2 + P2, 0), 6, 3.0e-4))
-    (c_pad, c_flat) = (PipelineContext(s_pad, make_plan(1, nfreq, nfreq, U2)), PipelineContext(s_flat, make_plan(1, nfreq, nfreq, U2 + P2)))
+    (c_pad, c_flat) = (init_context(s_pad, make_plan(1, nfreq, nfreq, U2)), init_context(s_flat, make_plan(1, nfreq, nfreq, U2 + P2)))
     for attr in ('channels_per_range', 'nfrange', 'solve_threads'):
         assert getattr(s_pad, attr) == getattr(s_flat, attr), \
             f'GpuSplineDetrender at (nfreq, U, P) = ({nfreq}, {U2}, {P2}): {attr} differs from (U+P, 0)'
@@ -193,7 +182,7 @@ def _check_keyword_construction(rng):
         GpuNestedBoxClipper(outer=(8, 32), inner=(4, 8), sigma=4.0, lags=None, memory=None, **common),
     ]
     plan = make_plan(B, C, C, U)
-    contexts = [PipelineContext(chain=t, plan=plan) for t in made]
+    contexts = [init_context(t, plan) for t in made]
     for t in made:
         assert geometry(t) == want, f'{type(t).__name__} built by keyword: geometry {geometry(t)}, want {want}'
     assert all(ctx.persistent_nbytes == 0 for ctx in contexts), 'every transform here keeps no state between chunks'
@@ -234,9 +223,9 @@ def _check_constructor_args():
 
         # A mask that is coarser than the intensity.
         if name in ('GpuIntensityClipper', 'GpuStdDevClipper', 'GpuNestedBoxClipper', 'ExamplePythonTransform'):
-            _expect_raise(RuntimeError, PipelineContext, make(make_params(64, 0)), make_plan(B, C, C // 2, 64))
+            _expect_raise(RuntimeError, init_context, make(make_params(64, 0)), make_plan(B, C, C // 2, 64))
         else:
-            PipelineContext(make(make_params(64, 0)), make_plan(B, C, C // 2, 64))
+            init_context(make(make_params(64, 0)), make_plan(B, C, C // 2, 64))
 
     _expect_raise(TypeError, PipelineTransformParams, nt_unpadded=64)                # no default for nt_postpadding
     _expect_raise(TypeError, PipelineTransformParams, 64, 0)                         # keywords only
@@ -254,7 +243,7 @@ def test_transform_geometry(iteration=0, rng=None, verbose=False):
     checks."""
 
     try:
-        import cupy as cp
+        import cupy     # noqa: F401
     except ImportError:
         if verbose:
             atomic_print('    test_transform_geometry: cupy not available, skipped')
@@ -262,7 +251,7 @@ def test_transform_geometry(iteration=0, rng=None, verbose=False):
 
     rng = _default_rng(rng)
 
-    _check_padded_against_unpadded(cp, rng, verbose)
+    _check_padded_against_unpadded(rng, verbose)
     _check_keyword_construction(rng)
 
     if iteration == 0:

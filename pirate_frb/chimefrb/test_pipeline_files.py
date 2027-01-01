@@ -24,10 +24,10 @@ import textwrap
 import numpy as np
 
 from . import MsgpackFile, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimePipelineRunner
-from ..vibe_coded import ChimeDedisperser, Pipeline, PipelineContext, PythonTransform
+from ..vibe_coded import ChimeDedisperser, Pipeline, PythonTransform
 from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
-from ..vibe_coded.testutils import default_rng as _default_rng, expect_raise
+from ..vibe_coded.testutils import default_rng as _default_rng, expect_raise, init_context
 from ..vibe_coded.utils import _registered_transforms, import_transform_file, register_transform, yaml_string
 
 
@@ -150,9 +150,9 @@ def _check_random_pipeline(rng, tmp):
     if search:
         has_filler = any(isinstance(t, BonsaiMaskFiller) for t in p.transforms)
         if not (has_filler and has_variance):
-            expect_raise(RuntimeError, PipelineContext, p, plan, match=("'unweighted_dd_variance_0'" if has_filler else "'V'"))
+            expect_raise(RuntimeError, init_context, p, plan, match=("'unweighted_dd_variance_0'" if has_filler else "'V'"))
             p = Pipeline(p.clone().transforms[:-2])
-    PipelineContext(p, plan)
+    init_context(p, plan)
     assert (p.nbeams, p.nfreq, p.nfreq_coarse, p.nt_unpadded, p.nt_postpadding) == G, tag
     for q in (p, p.clone()):
         assert q.to_yaml_dict() == {**d, 'transforms': transforms[:len(p.transforms)]}, tag
@@ -251,7 +251,7 @@ def _check_errors(tmp):
         config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML['dedisperser_nosb.yml'])          # 4096 samples per chunk
         (config.beams_per_batch, config.beams_per_gpu, config.num_active_batches) = (n, ngpu, active)
         p = read()
-        PipelineContext(p, p.make_plan(config, input_freq_descending=True))
+        init_context(p, p.make_plan(config, input_freq_descending=True))
         assert (p.nbeams, p.nbatches, p.num_active_batches) == (n, ngpu // n, active)
 
     # import_transform_file().
@@ -340,8 +340,8 @@ def _check_module(rng, tmp):
         sys.modules.pop(name, None)
 
     pipeline = Pipeline.from_yaml_dict(d)
-    pipe = ChimePipelineRunner(pipeline, pipeline.make_plan(dd, input_freq_descending=True), 1.0)
     files = make_file_sequence(rng, fpch * nchunks, nfreq_coarse, nupfreq, nt_coarse, ifile0)
+    pipe = ChimePipelineRunner(pipeline, pipeline.make_plan(dd, input_freq_descending=True), 1.0, files[0].beam_id, ifile0 * nt)
     avg = np.zeros((1, nfreq))
     with TempMsgpackFiles(files, rng) as filenames:
         files = [MsgpackFile.read(f) for f in filenames]

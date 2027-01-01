@@ -18,14 +18,14 @@ import numpy as np
 
 from ..pirate_pybind11 import DedispersionPlan
 from ..utils import atomic_print
-from ..vibe_coded import ExamplePythonTransform, Pipeline, PipelineContext, RfiMaskPipeline
-from ..vibe_coded.test_pipeline import (NO_SEED, NO_SPLINES, _ToyFlags, _count_transforms, _flags, _run, check_late_attributes,
-                                        check_missing_params)
-from ..vibe_coded.testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, make_context, make_params,
+from ..vibe_coded import ExamplePythonTransform, Pipeline, RfiMaskPipeline
+from ..vibe_coded.test_pipeline import (NO_SEED, NO_SPLINES, _ToyFlags, _count_transforms, _flags, check_late_attributes, check_missing_params)
+from ..vibe_coded.testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_params,
                                     make_plan, weight_arrays)
 from ..vibe_coded.utils import transform_from_yaml_dict
 from . import (BonsaiMaskFiller, CautiousVarianceEstimator, ChimePipelineRunner, GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
                GpuSplineDetrender, GpuStdDevClipper, MaskFillingJointDetrender)
+from .testutils import TransformRunner
 
 
 def _check_arguments():
@@ -47,9 +47,9 @@ def _check_arguments():
         expect_raise(ValueError, transform_from_yaml_dict, d, make_params(64, 0), match='nt_chunk')
 
     # A clipper at a geometry where its mask would be coarser than its intensity.
-    expect_raise(RuntimeError, PipelineContext, transform_from_yaml_dict(clip, make_params(T, 0)), make_plan(*G), match='RfiMaskPipeline')
+    expect_raise(RuntimeError, init_context, transform_from_yaml_dict(clip, make_params(T, 0)), make_plan(*G), match='RfiMaskPipeline')
     t = transform_from_yaml_dict(clip, make_params(T, 0))
-    PipelineContext(t, make_plan(B, C, C, T))
+    init_context(t, make_plan(B, C, C, T))
     assert isinstance(t, GpuStdDevClipper)
 
 
@@ -92,13 +92,13 @@ def _check_runner_plans():
     ascending = DedispersionPlan(config)
     no_kernels = DedispersionPlan(config, gpu_kernels=False, input_freq_descending=True)
     for flags in ((False, False), (True, False), (True, True)):
-        ChimePipelineRunner(chain=_ToyFlags(params, *flags), plan=complete, prescale=1.0)
+        ChimePipelineRunner(chain=_ToyFlags(params, *flags), plan=complete, prescale=1.0, beam_id=0, initial_t0=0)
     for (plan, weights, match) in ((minimal, True, '_ToyFlags: expected a dedispersion plan with'), (ascending, True, 'input_freq_descending=false'),
                                    (no_kernels, True, 'gpu_kernels=false'), (complete, False, 'implies')):
-        expect_raise(RuntimeError, ChimePipelineRunner, _ToyFlags(params, weights, True), plan, 1.0, match=match)
+        expect_raise(RuntimeError, ChimePipelineRunner, _ToyFlags(params, weights, True), plan, 1.0, 0, 0, match=match)
 
 
-def _check_real_transforms(cp, rng):
+def _check_real_transforms(rng):
     """One smoke launch of a chain of the real transforms, in the production's shape.
 
     Not a correctness check: the transforms have their own tests. It catches a geometry mistake, which
@@ -124,7 +124,7 @@ def _check_real_transforms(cp, rng):
     good = (rng.uniform(size=(B, C, T)) < 0.9)
     intensity = fill_masked_samples(rng, intensity, np.repeat(good, F // C, axis=1))
 
-    (gi, gg) = _run(cp, p, make_context(p, make_plan(B, F, C, U)), intensity, good)
+    (gi, gg) = TransformRunner(p, make_plan(B, F, C, U))(intensity, good)
     assert np.isfinite(gi[np.repeat(gg, F // C, axis=1)]).all(), 'the real chain produced non-finite output'
     assert (~gg).sum() > (~good).sum(), 'the real chain masked nothing'
     assert not (gg & ~good).any(), 'a masked sample became good'
@@ -259,7 +259,7 @@ def _check_config_files(verbose=False):
     for path in rfi_files:
         d = read_yaml(path)
         chain = transform_from_yaml_dict(d, make_params(4096, 1024, nt_node=512, nfreq_intervals=6))
-        PipelineContext(chain, make_plan(1, 16384, 1024, 4096))
+        init_context(chain, make_plan(1, 16384, 1024, 4096))
         assert chain.to_yaml_dict() == d, f'{path}: the chain built from the file has a different yaml form'
         if os.path.basename(path).startswith('rfi_21_03_07_'):
             clippers.append([t for t in d['transforms'] if (t['class_name'] != 'GpuNestedBoxClipper') and ('Detrender' not in t['class_name'])])
@@ -271,7 +271,7 @@ def _check_config_files(verbose=False):
         plan = DedispersionPlan(DedispersionConfig.from_yaml(path), input_freq_descending=True)
         plans.append(plan)
         params = make_params(4096, 0)
-        PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params, unweighted_dd_variance=True)]), plan)
+        init_context(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params, unweighted_dd_variance=True)]), plan)
 
     for path in pipelines:
         pipeline = Pipeline.read_yaml_file(path)
@@ -283,13 +283,13 @@ def _check_config_files(verbose=False):
             chain = pipeline.clone()
             assert chain.uses_dedispersion_kernels, path
             if ('BonsaiSnrmapWeights' in classes) and any(pt.num_early_triggers for pt in trees):
-                expect_raise(ValueError, PipelineContext, chain, plan, match='expected no early triggers')
+                expect_raise(ValueError, init_context, chain, plan, match='expected no early triggers')
             elif ('CautiousSnrmapWeights' in classes) and any(pt.wt_dm_downsampling != 64 for pt in trees):
-                expect_raise(RuntimeError, PipelineContext, chain, plan, match='wt_dm_downsampling=')
+                expect_raise(RuntimeError, init_context, chain, plan, match='wt_dm_downsampling=')
             elif ('AspirationalSnrmapWeights' in classes) and any((pt.wt_time_downsampling << i) != 512 for (i, pt) in enumerate(trees)):
-                expect_raise(ValueError, PipelineContext, chain, plan, match='time resolution of 512')
+                expect_raise(ValueError, init_context, chain, plan, match='time resolution of 512')
             else:
-                PipelineContext(chain, plan)
+                init_context(chain, plan)
                 assert chain.to_yaml_dict() == d, path
                 want = _PRELUDE_TIMESCALES.get(os.path.basename(path))
                 assert want in (None, chain.prelude_timescale), f'{path}: prelude_timescale={chain.prelude_timescale}, expected {want}'
@@ -306,7 +306,7 @@ def _check_config_files(verbose=False):
 
         assert [type(t) for t in pipeline.transforms[-2:]] == [BonsaiSnrmapWeights, ChimeDedisperser], path
         chain = Pipeline(pipeline.clone().transforms[:-2])
-        ctx = PipelineContext(chain, good[-1])
+        ctx = init_context(chain, good[-1])
         assert ctx.has_global('V') and ctx.has_global('W'), path
         (scratch, persistent) = _CHAIN_NBYTES[os.path.basename(path)]
         assert (ctx.scratch_nbytes <= scratch) and (ctx.persistent_nbytes <= persistent), \
@@ -317,11 +317,10 @@ def test_real_pipelines(iteration=0, rng=None, verbose=False):
     """See the module docstring."""
     rng = _default_rng(rng)
     if iteration == 0:
-        import cupy as cp
         _check_config_files(verbose)
         _check_fail_fast()
         _check_arguments()
         _check_params()
         _check_late_attributes()
         _check_runner_plans()
-        _check_real_transforms(cp, rng)
+        _check_real_transforms(rng)

@@ -99,9 +99,8 @@ namespace vibe_coded {
 //
 // The context also says which chunk and which beams it is: PipelineContext::beam_ids, and PipelineContext::t0, the
 // absolute index of the time sample intensity[:,:,0], the first of the chunk. (Postpadding sample
-// j is then t0 + nt_unpadded + j, the index the next chunk gives it.) Either can be unknown; a transform
-// that needs them throws an exception then. And PipelineContext::ichunk counts the chunks 0, 1, 2, ..., from the start of the
-// stream, and PipelineContext::ibatch the batches of a chunk. These are always known, and launch() of the chain checks them.
+// j is then t0 + nt_unpadded + j, the index the next chunk gives it.) And PipelineContext::ichunk counts the chunks 0, 1, 2, ..., from
+// the start of the stream, and PipelineContext::ibatch the batches of a chunk.
 //
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, and launch(), which checks its arguments and then calls the virtual
@@ -225,6 +224,9 @@ struct PipelineTransform
     // with CHIME's values for everything else.
     static std::shared_ptr<DedispersionPlan> make_plan_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded);
 
+    // Same, the other arguments of the constructor of PipelineContext: beam ids 0, 1, ..., nbeams-1. (For initial_t0, use 0.)
+    static std::vector<long> make_beam_ids_for_timing(long nbeams);
+
     // For the initialize_checked() of a transform whose mask must have the resolution of the intensity: throws
     // std::runtime_error if nfreq != nfreq_coarse.
     void require_full_resolution_mask() const;
@@ -233,9 +235,10 @@ struct PipelineTransform
     // std::runtime_error if nbatches > 1.
     void require_single_batch() const;
 
-    // For the launch_checked() of a transform that draws random numbers, which are a function of the beam id and the absolute time
-    // sample: throws std::runtime_error if the context's beam_ids or t0 are unknown, or if t0 is not a multiple of 128.
-    void require_beam_ids_and_t0(const PipelineContext &ctx) const;
+    // For the initialize_checked() of a transform that draws random numbers, which are a function of the beam id and the absolute time
+    // sample. 128 samples share one call of the random number generator. So this throws std::runtime_error unless the first sample of every
+    // chunk is a multiple of 128, i.e. both PipelineContext::initial_t0 and nt_unpadded are.
+    void require_aligned_t0(const PipelineContext &ctx) const;
 
     // How long the transform needs to settle, in seconds, if it starts with all persistent arrays zero. For example, the time constant
     // of its slowest running average. 0 if it settles within a chunk. A driver of saved data runs the chain for twice this time
@@ -268,8 +271,8 @@ struct PipelineTransform
     //               intensity at a masked sample can be anything, including NaN.
     //
     //   ctx         the context that this transform was initialized with, i.e. the one that was
-    //               constructed from the chain that contains it. The caller sets ctx.beam_ids, ctx.t0,
-    //               ctx.ichunk and ctx.ibatch before each launch of the chain. In launch n = 0, 1, 2, ..., ctx.ichunk must be
+    //               constructed from the chain that contains it. The caller sets ctx.ichunk and ctx.ibatch before
+    //               each launch of the chain. In launch n = 0, 1, 2, ..., ctx.ichunk must be
     //               (n / nbatches), and ctx.ibatch must be (n % nbatches).
     //
     //   stream      launch n must be on the same stream as launch (n - num_active_batches).

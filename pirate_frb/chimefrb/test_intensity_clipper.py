@@ -43,10 +43,10 @@ from ..vibe_coded import GpuWiDownsamplingKernel, GpuWrmsKernel
 from .ReferenceIntensityClipper import intensity_clip
 from ..vibe_coded.test_wrms_kernel import EPS32, MARGIN
 from ..utils import atomic_print
-from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_context, plant_degenerate_rows,
+from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, plant_degenerate_rows,
                                     random_wi_pair, make_params, make_plan)
-from .testutils import random_good
-from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
+from .testutils import TransformRunner, random_good
+from ..vibe_coded.utils import pack_rfi_mask
 
 
 WARP_COUNTS = [4, 8, 16, 32]
@@ -176,20 +176,14 @@ def random_arrays(rng, B, F, T):
     return (x.intensity.astype(np.float32), random_good(rng, x.weights > 0))
 
 
-def _run_gpu(cp, ic, ctx, in_i, good):
+def _run_gpu(run, in_i, good):
     """Run one GpuIntensityClipper on numpy inputs; returns the output mask.
 
-    'good' is a bool mask. The output mask is returned as weights: float32, 1 at a good sample and 0 at a masked one."""
+    'run' is a TransformRunner, and 'good' a bool mask. The output mask is returned as weights: float32, 1 at a good sample and 0 at a masked one."""
 
-    g_i = cp.asarray(in_i)
-    g_m = cp.asarray(pack_rfi_mask(good))
-
-    ic.launch(g_i, g_m, ctx)
-    ctx.ichunk += 1
-    cp.cuda.get_current_stream().synchronize()
-
-    assert_same_bits(cp.asnumpy(g_i), in_i, 'GpuIntensityClipper modified the intensity')
-    return unpack_rfi_mask(cp.asnumpy(g_m)).astype(np.float32)
+    (out_i, out_good) = run(in_i, good)
+    assert_same_bits(out_i, in_i, 'GpuIntensityClipper modified the intensity')
+    return out_good.astype(np.float32)
 
 
 def _run_pipeline(cp, ic, in_i, good):
@@ -347,9 +341,9 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
     W64 = in_w.astype(np.float64)
 
     ic = GpuIntensityClipper(make_params(T, 0), axis, sigma, Df, Dt, niter, iter_sigma, two_pass, warps)
-    ctx = make_context(ic, make_plan(B, F, F, T))
-    assert (ic.nfreq_coarse == F) and (ctx.scratch_nbytes > 0)
-    w_gpu = _run_gpu(cp, ic, ctx, in_i, good)
+    run = TransformRunner(ic, make_plan(B, F, F, T))
+    assert (ic.nfreq_coarse == F) and (run.ctx.scratch_nbytes > 0)
+    w_gpu = _run_gpu(run, in_i, good)
 
     # Check 1 (the main one): the statistic comes from the GPU, the clip from numpy.
     # Both sides start from a bit-identical (mean, var), so this works at every niter --
@@ -364,11 +358,11 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
     # what validates the downsample, the statistic and the axis reshaping as a unit; it is
     # confined to niter=1 because bracketing does not propagate through refinements.
     if niter == 1:
-        (ic1, ctx1, w1, m1, v1) = (ic, ctx, w_gpu, mean, var)
+        (ic1, run1, w1, m1, v1) = (ic, run, w_gpu, mean, var)
     else:
         ic1 = GpuIntensityClipper(make_params(T, 0), axis, sigma, Df, Dt, 1, iter_sigma, two_pass, warps)
-        ctx1 = make_context(ic1, make_plan(B, F, F, T))
-        w1 = _run_gpu(cp, ic1, ctx1, in_i, good)
+        run1 = TransformRunner(ic1, make_plan(B, F, F, T))
+        w1 = _run_gpu(run1, in_i, good)
         (_, m1, v1) = _run_pipeline(cp, ic1, in_i, good)
 
     sb = _sigma_bracket(ic1.wrms_L, two_pass, sigma, m1, v1)
@@ -384,9 +378,8 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
     # transpose plumbing, and it needs no reference at all.
     if (Df == 1) and (Dt == 1) and (axis == 'freq'):
         ic_t = GpuIntensityClipper(make_params(F, 0), 'time', sigma, 1, 1, niter, iter_sigma, two_pass, warps)
-        ctx_t = make_context(ic_t, make_plan(B, T, T, F))
-        w_t = _run_gpu(cp, ic_t, ctx_t, np.ascontiguousarray(np.swapaxes(in_i, 1, 2)),
-                       np.ascontiguousarray(np.swapaxes(good, 1, 2)))
+        run_t = TransformRunner(ic_t, make_plan(B, T, T, F))
+        w_t = _run_gpu(run_t, np.swapaxes(in_i, 1, 2), np.swapaxes(good, 1, 2))
         assert np.array_equal(np.swapaxes(w_t, 1, 2), w_gpu), \
             "axis 'freq' disagrees with 'time' on the transposed input"
 
@@ -408,12 +401,12 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
         if w2 == warps:
             continue
         ic2 = GpuIntensityClipper(make_params(T, 0), axis, sigma, Df, Dt, niter, iter_sigma, two_pass, w2)
-        ctx2 = make_context(ic2, make_plan(B, F, F, T))
-        assert np.array_equal(_run_gpu(cp, ic2, ctx2, in_i, good), w_gpu), \
+        run2 = TransformRunner(ic2, make_plan(B, F, F, T))
+        assert np.array_equal(_run_gpu(run2, in_i, good), w_gpu), \
             f'warps_per_block {warps} vs {w2}: different result'
 
     # Structural check 4: determinism. Catches races and uninitialized scratch.
-    assert np.array_equal(_run_gpu(cp, ic, ctx, in_i, good), w_gpu), \
+    assert np.array_equal(_run_gpu(run, in_i, good), w_gpu), \
         'GpuIntensityClipper is not deterministic'
 
     # Structural check 5: a bit of the mask is only ever cleared, never set.
@@ -422,16 +415,16 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
     # Structural check 6: the intensity at a masked sample is unused, whatever it holds: NaN,
     # infinities and large numbers (testutils.fill_masked_samples()).
     junk = fill_masked_samples(rng, in_i, good)
-    assert np.array_equal(_run_gpu(cp, ic, ctx, junk, good), w_gpu), \
+    assert np.array_equal(_run_gpu(run, junk, good), w_gpu), \
         'the intensity at a masked sample changed the result'
 
     # Structural check 7: B is a spectator. The only axis we added ourselves, and the
     # check is nearly free.
     if B > 1:
         ic1b = GpuIntensityClipper(make_params(T, 0), axis, sigma, Df, Dt, niter, iter_sigma, two_pass, warps)
-        ctx1b = make_context(ic1b, make_plan(1, F, F, T))
+        run1b = TransformRunner(ic1b, make_plan(1, F, F, T))
         for b in range(B):
-            w_b = _run_gpu(cp, ic1b, ctx1b, in_i[b:b+1], good[b:b+1])
+            w_b = _run_gpu(run1b, in_i[b:b+1], good[b:b+1])
             assert np.array_equal(w_b[0], w_gpu[b]), f'beam {b} depends on the other beams'
 
     # Structural check 8: the reference's T = N*nt_window really is N independent calls.
@@ -445,7 +438,7 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
         big_i = np.concatenate([in_i, j_i], axis=2)
         big_w = np.concatenate([in_w, j_good.astype(np.float32)], axis=2)
 
-        w2 = _run_gpu(cp, ic1, ctx1, j_i, j_good)
+        w2 = _run_gpu(run1, j_i, j_good)
         (_, m2, v2) = _run_pipeline(cp, ic1, j_i, j_good)
         sb2 = max(sb, _sigma_bracket(ic1.wrms_L, two_pass, sigma, m2, v2))
 

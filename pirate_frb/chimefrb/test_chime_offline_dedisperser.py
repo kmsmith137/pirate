@@ -83,9 +83,9 @@ import weakref
 import numpy as np
 import yaml
 
-from ..vibe_coded import Pipeline, PipelineContext
+from ..vibe_coded import Pipeline
 from ..utils import atomic_print
-from ..vibe_coded.testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_plan, weight_arrays
+from ..vibe_coded.testutils import ToyGlobalSource, default_rng as _default_rng, init_context, make_context, make_params, make_plan, run_batch, weight_arrays
 from .testutils import ToyCautiousWeights, ToySnrmapWeights
 
 
@@ -125,7 +125,7 @@ def random_search_config(rng):
             plan = DedispersionPlan(config, input_freq_descending=True)
             params = make_params(fpch * nt, 0)
             dedisperser = ChimeDedisperser(params, unweighted_dd_variance=True)
-            PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), dedisperser]), plan)
+            init_context(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), dedisperser]), plan)
             nclip = ChimeTreeAdapter(config).nclip
         except (RuntimeError, ValueError):
             continue
@@ -306,10 +306,10 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
     f = chain.transforms[-1]
     assert isinstance(f, BonsaiMaskFiller), f'expected the chain to end in its filler, got {f!r}'
     plan = make_plan(1, nfreq, nfreq_coarse, ntime, config=config)
-    oracle = OracleChain(cp, Pipeline(list(chain.transforms[:-1])), plan, fpch)
+    oracle = OracleChain(cp, Pipeline(list(chain.transforms[:-1])), plan, fpch, beam_id, t_prelude)
     # The filler's own rates (not from_timescales()): the comparison stays exact.
     f = BonsaiMaskFiller(f.params, f.variance_timescale, f.reweighting_timescale)
-    PipelineContext(f, plan)
+    init_context(f, plan)
     filler = BonsaiMaskFillingKernel(nfreq, nfreq_coarse, ntime, f.var_weight, f.w_clamp, f.seed)
     state = filler.make_state()
 
@@ -324,11 +324,10 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
         The chain sees the postpadding too, and the filler only the chunk. Returns
         (x, masks, state, the chunk's files)."""
         cs = seq[fpch*g : fpch*g + fpch + p]
-        t0 = t_prelude + g * ntime
-        (masks, gi, gm) = oracle.launch(*decode_chunk([c for (c, _) in cs], prescale, [rev for (_, rev) in cs]),
-                                        beam_id, t0)
+        (masks, out) = oracle.launch(*decode_chunk([c for (c, _) in cs], prescale, [rev for (_, rev) in cs]), g)
+        (gi, gm) = (cp.asarray(out['intensity'][0, :, :ntime]), cp.asarray(out['rfi_mask'][0, :, :ntime//32]))
         x = cp.empty((1, nfreq, ntime), dtype=cp.float32)
-        filler.launch(x[0], state, gi[0, :, :ntime], gm[0, :, :ntime//32], beam_id, t0)
+        filler.launch(x[0], state, gi, gm, beam_id, t_prelude + g * ntime)
         return (x, masks, cp.asnumpy(state), [c for (c, _) in cs[:fpch]])
 
     rw = ReferenceBonsaiSnrmapWeights(config, nfreq_bins=nfreq_bins, nbins=nbins) if (toy is None) else None
@@ -347,22 +346,23 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
         (x, masks, state_h, chunk) = front_end(g)
         weights = rw.weights if (toy is None) else toy.values(g)[0]               # in force for chunk g
         source.values = {f'snrmap_weights_{i}': w for (i, w) in enumerate(weights)}
-        ctx.poison_for_test()
-        ctx.ichunk = g
-        dd_chain.launch(x, rfi_mask, ctx)
+        with run_batch(ctx, x, rfi_mask, ichunk=g) as b:
+            dd_chain.launch(b.intensity, b.rfi_mask, ctx)
+            names = ('snrmap_weights', 'coarse_snr', 'argmax_token') + ('unweighted_dd_variance',) * has_variance
+            out = {name: [ctx.get_global(f'{name}_{i}').copy() for i in range(cd.ntrees)] for name in names}
         if toy is None:
             vbar = variance_record(state_h[0], state_h[2], nfreq_bins)
-            rw.update(vbar, [ctx.get_global(f'unweighted_dd_variance_{i}') for i in range(cd.ntrees)])
+            rw.update(vbar, out['unweighted_dd_variance'])
         if g < nprelude:
             ret['prelude_masks'].append(_mask_diff(masks, [c.rfi_mask for c in chunk], True))
             continue
 
         # The run directory has the data chunks only.
         for itree in range(cd.ntrees):
-            ret['coarse_snr'][itree].append(cp.asnumpy(ctx.get_global(f'coarse_snr_{itree}')[0]))
-            ret['argmax_token'][itree].append(cp.asnumpy(ctx.get_global(f'argmax_token_{itree}')[0]))
+            ret['coarse_snr'][itree].append(cp.asnumpy(out['coarse_snr'][itree][0]))
+            ret['argmax_token'][itree].append(cp.asnumpy(out['argmax_token'][itree][0]))
             if has_variance:
-                nmsq = normalized_mean_square(ctx.get_global(f'unweighted_dd_variance_{itree}'), ctx.get_global(f'snrmap_weights_{itree}'))
+                nmsq = normalized_mean_square(out['unweighted_dd_variance'][itree], out['snrmap_weights'][itree])
                 ret['nmsq'][itree].append(cp.asnumpy(nmsq).astype(np.float32))
         ret['masks'].append(_mask_diff(masks, [c.rfi_mask for c in chunk], False))
         ret['rfimask'] += masks
@@ -690,7 +690,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     if toy_class is not None:
         toy = toy_class(make_params(ntime, chain.nt_postpadding),
                         toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
-        PipelineContext(toy, make_plan(1, nfreq, config.zone_nfreq_coarse[0], ntime, config=config))        # for _by_hand()
+        init_context(toy, make_plan(1, nfreq, config.zone_nfreq_coarse[0], ntime, config=config))        # for _by_hand()
     has_variance = (toy is None) or bool(rng.uniform() < 0.5)
     filenames_arg = [None, {}, {'pipeline': 'p.yml', 'dedispersion': '/a/d.yml'}][int(rng.integers(3))]
     new = lambda chain, **kw: ChimeOfflineDedisperser(search_pipeline(chain, nfreq_bins, nbins, toy, unweighted_dd_variance=has_variance, **kw), config,

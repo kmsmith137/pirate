@@ -104,8 +104,7 @@ class PipelineTransformInjections:
     The context also says which chunk and which beams it is: ``ctx.beam_ids``, and ``ctx.t0``, the absolute index
     (counted from FPGA count 0) of the time sample ``intensity[..., 0]``, the first of the chunk.
     (Postpadding sample j is then ``t0 + nt_unpadded + j``, the index the next chunk gives it.)
-    Either may be unknown; a transform that needs them raises an exception then. And ``ctx.ichunk`` counts the chunks 0, 1, 2, ...,
-    from the start of the stream, and ``ctx.ibatch`` the batches of a chunk. These are always known, and ``launch()`` of the chain checks them.
+    And ``ctx.ichunk`` counts the chunks 0, 1, 2, ..., from the start of the stream, and ``ctx.ibatch`` the batches of a chunk.
 
     **Batches.** One transform processes all beams of a GPU, in batches: each launch is for one chunk and one batch, and the chunk is
     repeated for every batch. A batch can start on another CUDA stream, before the GPU has finished the batch before. The context
@@ -186,8 +185,7 @@ class PipelineTransformInjections:
             (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask` has the format).
         ctx : PipelineContext
             The context that was constructed from this transform, or from the chain that contains it,
-            and allocated. Its ``beam_ids``, ``t0``, ``ichunk`` and ``ibatch`` describe the chunk and the batch, and
-            are set by the caller. In launch n = 0, 1, 2, ... of the chain, ``(ichunk, ibatch)`` must be ``divmod(n, nbatches)``.
+            and allocated. Its ``ichunk`` and ``ibatch``, the numbers of the chunk and the batch, are set by the caller. In launch n = 0, 1, 2, ... of the chain, ``(ichunk, ibatch)`` must be ``divmod(n, nbatches)``.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream. Launch n of the chain must be on the same stream as
             launch ``n - num_active_batches``. The arrays must be ready on this stream: the launch doesn't wait for other streams.
@@ -197,7 +195,7 @@ class PipelineTransformInjections:
         RuntimeError
             If the transform has not been initialized; if the current CUDA device is not ``cuda_device_id``; if an array has the wrong shape, is
             not C-contiguous, is not on the GPU, is not aligned, or overlaps the other one; if ``ctx`` is not
-            allocated, or if its ``beam_ids``, ``t0``, ``ichunk`` or ``ibatch`` are invalid; if this transform's arrays were
+            allocated, or if its ``ichunk`` or ``ibatch`` are wrong; if this transform's arrays were
             declared in another context; or if a rule for the launches is broken, see :class:`PipelineContext`.
         TypeError
             If an argument is not a cupy array, or has the wrong dtype.

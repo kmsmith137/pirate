@@ -43,10 +43,10 @@ import gc
 
 import numpy as np
 
-from . import PythonTransform, PipelineContext
+from . import PythonTransform
 from ..utils import atomic_print
 from ..tests.utils import SlowKernels, free_stream_memory, random_streams
-from .testutils import default_rng as _default_rng, make_params, make_plan, random_batches
+from .testutils import default_rng as _default_rng, init_context, make_params, make_plan, random_batches
 
 
 # The geometry of every toy, without the number of beams. It doesn't matter, since the arrays have random shapes.
@@ -61,9 +61,9 @@ _ALIGNMENT = 128
 # Toy transforms.
 
 
-def _new_context(t, nbeams=2, **batches):
+def _new_context(t, nbeams=2, beam_ids=None, initial_t0=0, **batches):
     """A PipelineContext for the transform t, at the geometry of our toys. 'batches' has nbatches and num_active_batches, which are 1 by default."""
-    return PipelineContext(t, make_plan(nbeams, *_GEOMETRY, **batches))
+    return init_context(t, make_plan(nbeams, *_GEOMETRY, **batches), beam_ids, initial_t0)
 
 
 class _Values:
@@ -74,9 +74,10 @@ class _Values:
 
     The comparisons are done on the GPU. finish() waits for them, and raises an exception if one has failed."""
 
-    def __init__(self, rng, nbatches, slow):
-        (self.rng, self.slow) = (rng, slow)
-        self.batches = [{} for _ in range(nbatches)]
+    def __init__(self, rng, beam_ids, initial_t0, slow):
+        """'beam_ids' has one list for each batch."""
+        (self.rng, self.beam_ids, self.initial_t0, self.slow) = (rng, beam_ids, initial_t0, slow)
+        self.batches = [{} for _ in beam_ids]
         self.count = 0          # number of values that were written
         self.checks = []
 
@@ -133,6 +134,8 @@ class _Toy(PythonTransform):
             return
         (v, batch) = (self.values, self.values.batches[ctx.ibatch])
         where = f'launch (ichunk, ibatch) = ({ctx.ichunk}, {ctx.ibatch})'
+        (got, want) = ((ctx.beam_ids, ctx.t0), (v.beam_ids[ctx.ibatch], v.initial_t0 + ctx.ichunk * self.nt_unpadded))
+        assert got == want, f'{where}: (beam_ids, t0) = {got}, expected {want}'
 
         for (pa, key, creator) in self.arrays():
             if pa.persistent or not creator:
@@ -355,7 +358,9 @@ class _Driver:
     def __init__(self, cp, rng, root, nbeams, nbatches, num_active_batches):
         (self.cp, self.rng, self.root) = (cp, rng, root)
         (self.nbatches, self.S) = (nbatches, num_active_batches)
-        self.ctx = _new_context(root, nbeams, nbatches=nbatches, num_active_batches=num_active_batches)
+        ids = [int(x) for x in rng.choice(1000, size=nbeams * nbatches, replace=False)]
+        initial_t0 = int(rng.integers(1 << 40))
+        self.ctx = _new_context(root, nbeams, ids, initial_t0, nbatches=nbatches, num_active_batches=num_active_batches)
         (self.streams, names) = random_streams(rng, self.S)
         self.toys = list(_walk(root))
 
@@ -366,17 +371,13 @@ class _Driver:
 
         # The expected time in slow kernels is 0.1 seconds.
         slow = SlowKernels(rng, 5 * self.nlaunches * len(self.toys), 0.1)
-        self.values = _Values(rng, nbatches, slow)
+        self.values = _Values(rng, [ids[b*nbeams:(b+1)*nbeams] for b in range(nbatches)], initial_t0, slow)
         for t in self.toys:
             t.values = self.values
 
         (nfreq, nfreq_coarse, nt, _) = _GEOMETRY
         self.intensity = self.make_intensity((nbeams, nfreq, nt), 4 * int(rng.integers(3)))
         self.rfi_mask = cp.zeros((nbeams, nfreq_coarse, nt // 32), dtype=cp.uint32)
-
-        # Half of the time, the beams are known.
-        ids = [int(x) for x in rng.choice(1000, size=nbeams * nbatches, replace=False)] if (rng.uniform() < 0.5) else None
-        self.beam_ids = [ids[b*nbeams:(b+1)*nbeams] if ids else [] for b in range(nbatches)]
 
         # If this is false, then the driver can only read persistent arrays during a launch.
         self.can_read_persistent = (nbatches % self.S == 0)
@@ -390,7 +391,6 @@ class _Driver:
     def set_members(self, n):
         """Sets the members of the context for launch n."""
         (self.ctx.ichunk, self.ctx.ibatch) = divmod(n, self.nbatches)
-        self.ctx.beam_ids = self.beam_ids[n % self.nbatches]
 
     def launch(self, stream, intensity=None):
         self.root.launch(self.intensity if (intensity is None) else intensity, self.rfi_mask, self.ctx, stream=stream)
@@ -398,10 +398,9 @@ class _Driver:
     def make_mistake(self, n):
         """Instead of launch n, a launch with a mistake."""
         (ctx, rng, S, nbatches) = (self.ctx, self.rng, self.S, self.nbatches)
-        (known, stream, intensity) = (bool(self.beam_ids[0]), self.streams[n % S], self.intensity)
+        (stream, intensity) = (self.streams[n % S], self.intensity)
 
-        kinds = ['order', 'alignment'] + ['stream'] * (n >= S) + ['new beams'] * (known and (n >= nbatches)) + ['beams of another batch'] * (known and (0 < n < nbatches))
-        kind = str(rng.choice(kinds))
+        kind = str(rng.choice(['order', 'alignment'] + ['stream'] * (n >= S)))
         if kind == 'order':
             m = (n + int(rng.choice([-1, 1]))) if (rng.uniform() < 0.5) else int(rng.integers(0, n + 2*nbatches))
             (ctx.ichunk, ctx.ibatch) = divmod(m + (m == n), nbatches) if (rng.uniform() < 0.8) else (n + nbatches, 0)
@@ -409,19 +408,10 @@ class _Driver:
         elif kind == 'alignment':
             intensity = self.make_intensity(intensity.shape, 4 * int(rng.integers(3)) + int(rng.integers(1, 4)))
             match = "array 'intensity' is not aligned to 16 bytes"
-        elif kind == 'stream':
+        else:
             others = [s for s in self.streams if s.ptr != stream.ptr] + [self.cp.cuda.Stream()]
             stream = others[int(rng.integers(len(others)))]
             match = f'launch {n} must be on the same cuda stream as launch {n-S}'
-        elif kind == 'new beams':
-            ctx.beam_ids = [x + 1000 for x in ctx.beam_ids]
-            match = f'as in the last launch for ctx.ibatch={n % nbatches}'
-        else:
-            b = int(rng.integers(n))
-            # All beams of the other batch, or only one.
-            k = int(rng.integers(len(ctx.beam_ids)))
-            ctx.beam_ids = self.beam_ids[b] if (rng.uniform() < 0.5) else (ctx.beam_ids[:k] + self.beam_ids[b][k:k+1] + ctx.beam_ids[k+1:])
-            match = f'has a beam of ctx.ibatch={b}'
 
         count = self.values.count
         _expect(lambda: self.launch(stream, intensity), match)
@@ -712,10 +702,15 @@ def _check_errors(cp):
     ctx.poison_for_test()
     assert (ctx.scratch_nbytes, ctx.persistent_nbytes, ctx.global_nbytes) == (0, 0, 0)
 
-    # What the caller sets for each chunk.
-    assert (ctx.t0, ctx.beam_ids) == (-1, [])
-    (ctx.t0, ctx.beam_ids) = (1 << 40, [3, 7])
-    assert (ctx.t0, ctx.beam_ids) == (1 << 40, [3, 7])
+    # The beam ids: one for each beam of the GPU, all different, in [0, 2^32). And initial_t0 >= 0.
+    for (beam_ids, t0, match) in (([0], 0, 'got 1 beam ids'), ([0, 1], 0, 'got 2 beam ids'), (list(range(7)), 0, 'got 7 beam ids'), ([0, 1, 2, 3, -1, 5], 0, '[0, 2^32), got -1'),
+                                  ([1 << 32, 1, 2, 3, 4, 5], 0, '[0, 2^32), got 4294967296'), ([5, 1, 2, 3, 4, 5], 0, '5 comes twice'), (None, -1, 'got -1')):
+        _expect(lambda: _new_context(_A(), 2, beam_ids, t0, nbatches=3), match)
+    ctx = _new_context(_A(), 2, [7, 3, (1 << 32) - 1, 0, 1, 2], 1 << 60, nbatches=3)
+    assert (ctx.beam_ids_per_gpu, ctx.initial_t0) == ([7, 3, (1 << 32) - 1, 0, 1, 2], 1 << 60)
+    assert (ctx.beam_ids, ctx.t0) == ([7, 3], 1 << 60)
+
+    # What the caller sets for each launch.
     assert (ctx.ichunk, ctx.ibatch) == (0, 0)
     (ctx.ichunk, ctx.ibatch) = (1 << 40, 5)
     assert (ctx.ichunk, ctx.ibatch) == (1 << 40, 5)

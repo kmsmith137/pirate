@@ -22,7 +22,7 @@ class Pipeline(PipelineContainerBase):
         pipeline = Pipeline.read_yaml_file('configs/chimefrb/pipeline_fake_bonsai.yml')
         config = DedispersionConfig.from_yaml('configs/chimefrb/dedisperser_nosb.yml')
         plan = pipeline.make_plan(config, input_freq_descending=True)
-        ctx = PipelineContext(pipeline, plan)
+        ctx = PipelineContext(pipeline, plan, beam_ids, initial_t0)
         ctx.allocate()
         for (ctx.ichunk, (intensity, rfi_mask)) in enumerate(chunks):
             pipeline.launch(intensity, rfi_mask, ctx)

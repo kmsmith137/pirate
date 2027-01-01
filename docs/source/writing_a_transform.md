@@ -130,11 +130,11 @@ needs a dedispersion plan, which also says what the data look like:
 ```python
 chain = Pipeline.read_yaml_file('my_pipeline.yml')
 config = DedispersionConfig.from_yaml('dedisperser_nosb.yml')
-ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True))
+ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True), [beam_id], initial_t0)
 ctx.allocate()
 # In time order, and ichunk = 0, 1, 2, ... The arrays have nt_padded samples: a chunk and its postpadding.
-for (ichunk, (intensity, rfi_mask, t0)) in enumerate(chunks):
-    (ctx.beam_ids, ctx.t0, ctx.ichunk) = ([beam_id], t0, ichunk)
+for (ichunk, (intensity, rfi_mask)) in enumerate(chunks):
+    ctx.ichunk = ichunk
     chain.launch(intensity, rfi_mask, ctx)
     var = ctx.get_global('channel_var')        # valid until the next launch
 ```

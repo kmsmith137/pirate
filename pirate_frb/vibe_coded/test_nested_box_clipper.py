@@ -15,10 +15,10 @@ import numpy as np
 import yaml
 
 from ..utils import atomic_print
-from . import GpuNestedBoxClipper, PipelineContext
+from . import GpuNestedBoxClipper
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper, box_significance
 from .testutils import (assert_same_bits, default_rng as _default_rng, draw_within_budget, fill_masked_samples,
-                        make_context, random_good_samples, make_params, make_transform)
+                        init_context, make_context, random_good_samples, make_params, make_transform, run_batch)
 from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, unpack_rfi_mask
 
 
@@ -192,18 +192,6 @@ def significance_tolerance(outer, inner, sigma, lags):
     return 1.0e-6 * (np.sqrt(nterms) + sigma)
 
 
-def _run_gpu(cp, clipper, ctx, intensity, good):
-    """Launch on numpy inputs, with scratch arrays full of NaNs. Returns the new mask, as a bool array."""
-    gi = cp.asarray(intensity)
-    gm = cp.asarray(pack_rfi_mask(good))
-    ctx.poison_for_test()
-    clipper.launch(gi, gm, ctx)
-    ctx.ichunk += 1
-    cp.cuda.get_current_stream().synchronize()
-    assert_same_bits(cp.asnumpy(gi), intensity, 'GpuNestedBoxClipper modified the intensity')
-    return unpack_rfi_mask(cp.asnumpy(gm))
-
-
 def _check_against_reference(cp, rng, args, nchunks, verbose):
     """One random stream of chunks through the GPU class and the two references.
 
@@ -236,15 +224,18 @@ def _check_against_reference(cp, rng, args, nchunks, verbose):
     (ngood, nmasked, nrounding) = (0, 0, 0)
     for k in range(nchunks):
         (intensity, good) = random_chunk(rng, B, F, T, gain)
-        got = _run_gpu(cp, clipper, ctx, intensity, good)
+        with run_batch(ctx, intensity, pack_rfi_mask(good), ichunk=k) as b:
+            clipper.launch(b.intensity, b.rfi_mask, ctx)
+            average = None if (args['memory'] is None) else cp.asnumpy(ctx[clipper.pa_average])
+        assert_same_bits(cp.asnumpy(b.intensity), intensity, 'GpuNestedBoxClipper modified the intensity')
+        got = unpack_rfi_mask(cp.asnumpy(b.rfi_mask))
         (good_lo, state_lo) = ref_lo.apply(intensity, good, state_lo)
         (good_hi, state_hi) = ref_hi.apply(intensity, good, state_hi)
 
         nbad = int((good_lo & ~got).sum() + (got & ~good_hi).sum())
         assert nbad == 0, f'chunk {k}: {nbad} of {got.size} samples are masked by one of the GPU and the reference only ({args})'
-        if args['memory'] is not None:
-            m = cp.asnumpy(ctx[clipper.pa_average])
-            assert np.all((m <= state_lo + state_tol) & (m >= state_hi - state_tol)), f'chunk {k}: wrong running average ({args})'
+        if average is not None:
+            assert np.all((average <= state_lo + state_tol) & (average >= state_hi - state_tol)), f'chunk {k}: wrong running average ({args})'
 
         ngood += int(good.sum())
         nmasked += int((good & ~got).sum())
@@ -261,7 +252,7 @@ def _check_yaml(args):
     d = yaml.safe_load(yaml.safe_dump(c.to_yaml_dict()))
     assert d == c.to_yaml_dict()
     c2 = GpuNestedBoxClipper.from_yaml_dict(d, make_params(*args['geometry'][3:]))
-    PipelineContext(c, plan)
+    init_context(c, plan)
     assert c.prelude_timescale == (0 if (args['memory'] is None) else args['memory'][0])
     for (k, v) in args.items():
         if k in ('geometry', 'dt_sample'):

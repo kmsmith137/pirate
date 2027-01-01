@@ -202,7 +202,7 @@ void GpuIntensityClipper::time_selected()
 
         GpuIntensityClipper probe(params, c.axis, c.sigma, c.Df, c.Dt,
                                   c.niter, c.iter_sigma, two_pass);
-        PipelineContext probe_ctx(probe, plan);      // (initializes it)
+        PipelineContext probe_ctx(probe, plan, make_beam_ids_for_timing(B), 0);      // (initializes it)
         GpuWrmsKernel wprobe(probe.wrms_L, c.niter, c.iter_sigma, two_pass);
 
         // Predicted global memory traffic. With I the full-resolution intensity, M the mask
@@ -235,7 +235,7 @@ void GpuIntensityClipper::time_selected()
         for (long W: warp_counts) {
             GpuIntensityClipper ic(params, c.axis, c.sigma, c.Df, c.Dt,
                                    c.niter, c.iter_sigma, two_pass, W);
-            PipelineContext ctx(ic, plan);
+            PipelineContext ctx(ic, plan, make_beam_ids_for_timing(B), 0);
             ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);

@@ -42,8 +42,8 @@ from . import (AspirationalVarianceEstimator, CautiousDetrender, ExamplePythonTr
 from .utils import _registered_transforms, pack_rfi_mask, register_transform, transform_from_yaml_dict, unpack_rfi_mask
 from ..utils import atomic_print
 from .cpp_transforms import GpuWiDownsamplingKernel
-from .testutils import (ToyGlobalSource, ToyStatefulTransform, default_rng as _default_rng, expect_raise, fill_masked_samples, make_context,
-                        make_params, make_plan, random_good_samples, random_nt_postpadding)
+from .testutils import (ToyGlobalSource, ToyStatefulTransform, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_context,
+                        make_params, make_plan, random_good_samples, random_nt_postpadding, run_batch)
 
 
 # -------------------------------------------------------------------------------------------------
@@ -340,14 +340,17 @@ def random_data(rng, p):
     return (intensity, good)
 
 
-def _run(cp, pipeline, ctx, intensity, good):
-    """Launch on numpy inputs; returns (intensity, good) after the launch."""
-    gi = cp.asarray(intensity)
-    gm = cp.asarray(pack_rfi_mask(good))
-    pipeline.launch(gi, gm, ctx)
-    ctx.ichunk += 1
-    cp.cuda.get_current_stream().synchronize()
-    return (cp.asnumpy(gi), unpack_rfi_mask(cp.asnumpy(gm)))
+def _launch(t, ctx, intensity, rfi_mask, ichunk=0):
+    """One batch: launches t on copies of the two arrays (numpy or cupy). Returns the two cupy arrays after the launch."""
+    with run_batch(ctx, intensity, rfi_mask, ichunk=ichunk) as b:
+        t.launch(b.intensity, b.rfi_mask, ctx)
+    return (b.intensity, b.rfi_mask)
+
+
+def _run(pipeline, ctx, intensity, good, ichunk=0):
+    """Same as _launch(), for numpy arrays and a bool mask: returns (intensity, good) after the launch."""
+    (gi, gm) = _launch(pipeline, ctx, intensity, pack_rfi_mask(good), ichunk)
+    return (gi.get(), unpack_rfi_mask(gm.get()))
 
 
 def _assert_equal(got, want, what):
@@ -380,10 +383,10 @@ def _check_arguments():
     expect_raise(TypeError, Pipeline, [add, 'not a transform'])
     expect_raise(ValueError, RfiMaskPipeline, [])
     rfi = lambda: RfiMaskPipeline([_ToyAdd(make_params(T, 0), 1)])
-    PipelineContext(rfi(), make_plan(*G))
-    expect_raise(ValueError, PipelineContext, rfi(), make_plan(B, C, C, T), match='nfreq == nfreq_coarse')       # nothing to downsample
-    expect_raise(ValueError, PipelineContext, RfiMaskPipeline([rfi()]), make_plan(*G), match='nfreq == nfreq_coarse')
-    expect_raise(ValueError, PipelineContext, rfi(), make_plan(B, 96, 48, T), match='multiple of 32')
+    init_context(rfi(), make_plan(*G))
+    expect_raise(ValueError, init_context, rfi(), make_plan(B, C, C, T), match='nfreq == nfreq_coarse')       # nothing to downsample
+    expect_raise(ValueError, init_context, RfiMaskPipeline([rfi()]), make_plan(*G), match='nfreq == nfreq_coarse')
+    expect_raise(ValueError, init_context, rfi(), make_plan(B, 96, 48, T), match='multiple of 32')
     expect_raise(TypeError, Pipeline, [add, _DuckTransform(make_params(*G[3:]))])                          # not a PipelineTransform
 
     # A container refuses elements that see the same arrays (nt_padded) but split them
@@ -423,65 +426,63 @@ def _check_base_class(cp):
     # The arrays are (B, F, T) with T = U + P = nt_padded: a transform with postpadding sees it.
     (B, F, C, U, P) = (2, 64, 16, 96, 32)
     T = U + P
-    intensity = cp.zeros((B, F, T), dtype=cp.float32)
-    rfi_mask = cp.full((B, C, T // 32), 0xffffffff, dtype=cp.uint32)
+    intensity = np.zeros((B, F, T), dtype=np.float32)
+    rfi_mask = np.full((B, C, T // 32), 0xffffffff, dtype=np.uint32)
 
     # Two launches: the state persists.
     plan = make_plan(B, F, C, U)
     spy = _ToySpy(make_params(U, P))
     ctx = make_context(spy, plan)
     stream = cp.cuda.Stream()
-    (ctx.beam_ids, ctx.t0) = ([7, 11], 3 * 4096)
     for n in (1, 2):
-        ctx.ichunk = n - 1
-        spy.launch(intensity, rfi_mask, ctx, stream=stream)
-        stream.synchronize()
-        assert spy.seen is not None, 'a python launch_checked() was not called'
-        assert spy.seen['stream_ptr'] == stream.ptr, 'launch_checked() did not run with the launch stream current'
-        assert spy.seen['mask_dtype'] == cp.uint32
-        assert spy.seen['ptrs'] == (intensity.data.ptr, rfi_mask.data.ptr), \
-            'launch_checked() did not receive views of the caller\'s arrays'
-        assert spy.seen['ctx'] is ctx, 'launch_checked() did not receive the caller\'s context'
-        assert (ctx[spy.pa_count] == n).all(), f'pstate after {n} launch(es): {ctx[spy.pa_count]}'
+        with run_batch(ctx, intensity, rfi_mask, ichunk=n-1, stream=stream) as b:
+            spy.launch(b.intensity, b.rfi_mask, ctx)
+            assert spy.seen is not None, 'a python launch_checked() was not called'
+            assert spy.seen['stream_ptr'] == stream.ptr, 'launch_checked() did not run with the launch stream current'
+            assert spy.seen['mask_dtype'] == cp.uint32
+            assert spy.seen['ptrs'] == (b.intensity.data.ptr, b.rfi_mask.data.ptr), \
+                'launch_checked() did not receive views of the caller\'s arrays'
+            assert spy.seen['ctx'] is ctx, 'launch_checked() did not receive the caller\'s context'
+            assert (ctx[spy.pa_count] == n).all(), f'pstate after {n} launch(es): {ctx[spy.pa_count]}'
 
-    # Failed checks are RuntimeErrors from C++, worded for a python reader, naming the class.
-    try:
-        spy.launch(intensity, cp.ones((B, C, T // 64), dtype=cp.uint32), ctx)
-    except RuntimeError as e:
-        msg = str(e)
-        assert msg.startswith('_ToySpy.launch():') and "'rfi_mask'" in msg and '(2, 16, 4)' in msg, msg
-    else:
-        raise AssertionError('a wrong-shaped mask was accepted')
-    expect_raise(RuntimeError, spy.launch, intensity,
-                  intensity.ravel()[:rfi_mask.size].view(cp.uint32).reshape(rfi_mask.shape), ctx,
-                  match="'rfi_mask' overlaps 'intensity'")
-    expect_raise(RuntimeError, spy.launch, intensity, cp.asnumpy(rfi_mask), ctx)                   # host array
-    expect_raise(TypeError, spy.launch, intensity, cp.ones((B, C, T // 32), dtype=cp.float32), ctx,
-                  match='expects dtype uint32')                                                     # weights
-    expect_raise(TypeError, spy.launch, intensity, rfi_mask, match='ctx')
-    expect_raise(TypeError, spy.launch, intensity, rfi_mask, None)
+    # Failed checks are RuntimeErrors from C++, worded for a python reader, naming the class. After them, the right launch works.
+    with run_batch(ctx, intensity, rfi_mask, ichunk=2, stream=stream) as b:
+        try:
+            spy.launch(b.intensity, cp.ones((B, C, T // 64), dtype=cp.uint32), ctx)
+        except RuntimeError as e:
+            msg = str(e)
+            assert msg.startswith('_ToySpy.launch():') and "'rfi_mask'" in msg and '(2, 16, 4)' in msg, msg
+        else:
+            raise AssertionError('a wrong-shaped mask was accepted')
+        expect_raise(RuntimeError, spy.launch, b.intensity,
+                      b.intensity.ravel()[:rfi_mask.size].view(cp.uint32).reshape(rfi_mask.shape), ctx,
+                      match="'rfi_mask' overlaps 'intensity'")
+        expect_raise(RuntimeError, spy.launch, b.intensity, rfi_mask, ctx)                             # host array
+        expect_raise(TypeError, spy.launch, b.intensity, cp.ones((B, C, T // 32), dtype=cp.float32), ctx,
+                      match='expects dtype uint32')                                                     # weights
+        expect_raise(TypeError, spy.launch, b.intensity, b.rfi_mask, match='ctx')
+        expect_raise(TypeError, spy.launch, b.intensity, b.rfi_mask, None)
 
-    # Not initialized. The context: not allocated; or another transform's, where this one hasn't declared its array.
+        # A transform that is not initialized, or that was initialized with another context.
+        other = _ToySpy(make_params(U, P))
+        expect_raise(RuntimeError, other.launch, b.intensity, b.rfi_mask, ctx, match='_ToySpy.launch(): the transform has not been initialized')
+        other_ctx = init_context(other, plan)
+        expect_raise(RuntimeError, other.launch, b.intensity, b.rfi_mask, ctx, match='another PipelineContext')
+
+        spy.launch(b.intensity, b.rfi_mask, ctx)
+        assert (ctx[spy.pa_count] == 3).all(), f'pstate after refused launches: {ctx[spy.pa_count]}'
+
+    expect_raise(RuntimeError, _launch, other, other_ctx, intensity, rfi_mask, match='allocate()')
+
+    # The largest beam id, and a large t0.
     other = _ToySpy(make_params(U, P))
-    expect_raise(RuntimeError, other.launch, intensity, rfi_mask, ctx, match='_ToySpy.launch(): the transform has not been initialized')
-    expect_raise(RuntimeError, other.launch, intensity, rfi_mask, PipelineContext(other, plan), match='allocate()')
-    expect_raise(RuntimeError, other.launch, intensity, rfi_mask, ctx, match='another PipelineContext')
-
-    # beam_ids is empty or has one id per beam, in [0, 2^32); t0 is -1 or >= 0. After a refused launch, the context still works.
-    other = _ToySpy(make_params(U, P))
-    ctx = make_context(other, plan)
-    for (beam_ids, t0, match) in (([0], 0, 'length'), ([0, 1, 2], 0, 'length'), ([0, -1], 0, '2^32'),
-                                  ([1 << 32, 0], 0, '2^32'), ([0, 1], -2, 't0')):
-        (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
-        expect_raise(RuntimeError, other.launch, intensity, rfi_mask, ctx, match=match)
-    (ctx.beam_ids, ctx.t0) = ([(1 << 32) - 1, 0], 1 << 62)
-    other.launch(intensity, rfi_mask, ctx)
+    _launch(other, make_context(other, plan, beam_ids=[(1 << 32) - 1, 0], initial_t0=(1 << 62)), intensity, rfi_mask)
     assert (other.seen['beam_ids'], other.seen['t0']) == ([(1 << 32) - 1, 0], 1 << 62), other.seen
 
     # The stubs a subclass must replace, reached through the trampoline (launch_checked) or
     # directly (to_yaml_dict).
     bare = PythonTransform(make_params(U, P))
-    expect_raise(NotImplementedError, bare.launch, intensity, rfi_mask, make_context(bare, plan))
+    expect_raise(NotImplementedError, _launch, bare, make_context(bare, plan), intensity, rfi_mask)
     expect_raise(NotImplementedError, bare.to_yaml_dict)
 
     # A python class that subclasses the C++ base directly, skipping PythonTransform, is
@@ -495,7 +496,7 @@ def _check_base_class(cp):
             raise AssertionError('a launch_checked() defined outside PythonTransform was called')
 
     for t in (PipelineTransform('Bare', make_params(U, P)), _Direct()):
-        expect_raise(RuntimeError, t.launch, intensity, rfi_mask, make_context(t, plan), match='PythonTransform')
+        expect_raise(RuntimeError, _launch, t, make_context(t, plan), intensity, rfi_mask, match='PythonTransform')
         assert (t.nbeams, t.nfreq, t.nfreq_coarse, t.nt_unpadded, t.nt_postpadding, t.nt_padded) == (B, F, C, U, P, T), repr(t)
 
     # check_yaml_keys() by name: the class's own name, exactly the given keys.
@@ -515,8 +516,8 @@ def _check_launch_arguments(cp, rng):
     """What every element of a nested chain is told about the chunk, over several chunks.
 
     The chain is a Pipeline holding spies, a nested Pipeline of spies, and an RfiMaskPipeline holding
-    spies and a Pipeline of one more, in a random order. Every spy gets the chunk's beam_ids and t0
-    (sometimes unknown), and runs on the launch stream."""
+    spies and a Pipeline of one more, in a random order. Every spy gets the chunk's beam_ids and t0,
+    and runs on the launch stream."""
 
     (B, C, r) = (int(rng.integers(1, 4)), 32, 2)
     F = r * C
@@ -524,33 +525,29 @@ def _check_launch_arguments(cp, rng):
     T = U + P
     spies = lambda: [_ToySpy(make_params(U, P)) for _ in range(int(rng.integers(1, 3)))]
 
-    (a, b, c, d) = (spies(), spies(), spies(), spies())
-    elements = a + [Pipeline(b), RfiMaskPipeline(c + [Pipeline(d)])]
+    (s1, s2, s3, s4) = (spies(), spies(), spies(), spies())
+    all_spies = s1 + s2 + s3 + s4
+    elements = s1 + [Pipeline(s2), RfiMaskPipeline(s3 + [Pipeline(s4)])]
     chain = Pipeline([elements[k] for k in rng.permutation(len(elements))])
-    ctx = make_context(chain, make_plan(B, F, C, U))
     stream = cp.cuda.Stream()
 
-    intensity = cp.zeros((B, F, T), dtype=cp.float32)
-    rfi_mask = cp.full((B, C, T // 32), 0xffffffff, dtype=cp.uint32)
+    intensity = np.zeros((B, F, T), dtype=np.float32)
+    rfi_mask = np.full((B, C, T // 32), 0xffffffff, dtype=np.uint32)
     nchunks = int(rng.integers(2, 4))
     beam_ids = [int(x) for x in rng.integers(0, 1 << 32, size=B)]
+    initial_t0 = int(rng.integers(0, 1 << 46))
+    ctx = make_context(chain, make_plan(B, F, C, U), beam_ids, initial_t0)
     for k in range(nchunks):
-        known = bool(rng.uniform() < 0.75)
-        ctx.beam_ids = beam_ids if known else []
-        ctx.t0 = (int(rng.integers(0, 1 << 40)) * U) if known else -1
-        ctx.ichunk = k
-        chain.launch(intensity, rfi_mask, ctx, stream=stream)
-        for t in a + b + c + d:
-            got = (t.seen['beam_ids'], t.seen['t0'], t.seen['stream_ptr'])
-            want = (ctx.beam_ids, ctx.t0, stream.ptr)
-            assert got == want, f'_check_launch_arguments: chunk {k}: (beam_ids, t0, stream) = {got}, want {want}'
-
-    stream.synchronize()
-    for t in a + b + c + d:
-        assert (ctx[t.pa_count] == nchunks).all(), '_check_launch_arguments: a spy\'s pstate was overwritten'
+        with run_batch(ctx, intensity, rfi_mask, ichunk=k, stream=stream) as b:
+            chain.launch(b.intensity, b.rfi_mask, ctx)
+            for t in all_spies:
+                got = (t.seen['beam_ids'], t.seen['t0'], t.seen['stream_ptr'])
+                want = (beam_ids, initial_t0 + k*U, stream.ptr)
+                assert got == want, f'_check_launch_arguments: chunk {k}: (beam_ids, t0, stream) = {got}, want {want}'
+                assert (ctx[t.pa_count] == k + 1).all(), '_check_launch_arguments: a spy\'s pstate was overwritten'
 
 
-def _check_globals(cp):
+def _check_globals():
     """Which transforms share globals: those of a Pipeline, including a Pipeline inside it.
 
     The transforms of an RfiMaskPipeline have their own, so the same name is another array there, unless
@@ -560,19 +557,22 @@ def _check_globals(cp):
     (B, F, C, T) = (1, 64, 32, 32)
     params = make_params(T, 0)
     plan = make_plan(B, F, C, T)
+    zeros = (np.zeros((B, F, T), dtype=np.float32), np.zeros((B, C, T // 32), dtype=np.uint32))
+
     (r1, r2, r3) = (_ToyGlobal(params), _ToyGlobal(params), _ToyGlobal(params))
     chain = Pipeline([Pipeline([_ToyGlobal(params, value=1)]),
                       RfiMaskPipeline([_ToyGlobal(params, value=2), Pipeline([r1])]),
                       Pipeline([r2]), r3])
     ctx = make_context(chain, plan)
-    chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
+    with run_batch(ctx, *zeros, ichunk=0) as b:
+        chain.launch(b.intensity, b.rfi_mask, ctx)
+        assert ctx.get_global('x').get().tolist() == [[1]*3]
     assert (r1.seen, r2.seen, r3.seen) == ([2]*3, [1]*3, [1]*3), (r1.seen, r2.seen, r3.seen)
-    assert ctx.get_global('x').get().tolist() == [[1]*3]
 
     # A global doesn't pass from a pipeline to an RfiMaskPipeline inside it, or the other way.
-    expect_raise(RuntimeError, PipelineContext, Pipeline([_ToyGlobal(params, value=1), RfiMaskPipeline([_ToyGlobal(params)])]), plan,
+    expect_raise(RuntimeError, init_context, Pipeline([_ToyGlobal(params, value=1), RfiMaskPipeline([_ToyGlobal(params)])]), plan,
                   match="no global 'x'")
-    expect_raise(RuntimeError, PipelineContext, Pipeline([RfiMaskPipeline([_ToyGlobal(params, value=1)]), _ToyGlobal(params)]), plan,
+    expect_raise(RuntimeError, init_context, Pipeline([RfiMaskPipeline([_ToyGlobal(params, value=1)]), _ToyGlobal(params)]), plan,
                   match="no global 'x'")
 
     # An exported global does pass from an RfiMaskPipeline to later transforms outside, and to the caller. The
@@ -581,10 +581,11 @@ def _check_globals(cp):
     inner = [_ToyGlobal(params, value=1), Pipeline([_ToyGlobal(params, value=2, export=True)]), r1]
     chain = Pipeline([Pipeline([RfiMaskPipeline(inner)]), r2])
     ctx = make_context(chain, plan)
-    chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
+    with run_batch(ctx, *zeros, ichunk=0) as b:
+        chain.launch(b.intensity, b.rfi_mask, ctx)
+        assert ctx.get_global('x').get().tolist() == [[2]*3]
     assert (r1.seen, r2.seen) == ([1]*3, [2]*3), (r1.seen, r2.seen)
-    assert ctx.get_global('x').get().tolist() == [[2]*3]
-    expect_raise(RuntimeError, PipelineContext, RfiMaskPipeline([_ToyGlobal(params, value=1, export=True), _ToyGlobal(params)]), plan,
+    expect_raise(RuntimeError, init_context, RfiMaskPipeline([_ToyGlobal(params, value=1, export=True), _ToyGlobal(params)]), plan,
                   match="no global 'x'")
 
     # A persistent global inside an RfiMaskPipeline. A reader before the creator sees zeros, then what the creator wrote in the
@@ -593,8 +594,7 @@ def _check_globals(cp):
     chain = Pipeline([RfiMaskPipeline([r1, w1, r2])])
     ctx = make_context(chain, plan)
     for (k, want) in enumerate((0, 5, 6)):
-        ctx.ichunk = k
-        chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
+        _launch(chain, ctx, *zeros, ichunk=k)
         assert (r1.seen, r2.seen) == ([want]*3, [w1.value]*3), (want, w1.value, r1.seen, r2.seen)
         w1.value = 6
 
@@ -624,13 +624,10 @@ def _check_stateful_toys(cp, rng):
     ctx = make_context(p, make_plan(B, F, C, U))
 
     def alone(t):
-        """A copy of the toy 't', as a function that launches it."""
+        """A copy of the toy 't', as a function that launches it: (intensity, mask, ichunk) -> (intensity, mask)."""
         t2 = type(t).from_yaml_dict(t.to_yaml_dict(), t.params)
         ctx2 = make_context(t2, t.dedispersion_plan)
-        def launch(i, m, k):
-            ctx2.ichunk = k
-            t2.launch(i, m, ctx2)
-        return launch
+        return lambda i, m, k: _launch(t2, ctx2, i, m, ichunk=k)
 
     launch_alone = {id(t): alone(t) for t in inner + outer if not isinstance(t, RfiMaskPipeline)}
     downsampler = GpuWiDownsamplingKernel(r, 1, False)
@@ -640,20 +637,17 @@ def _check_stateful_toys(cp, rng):
     for k in range(int(rng.integers(2, 5))):
         (intensity, good) = random_data(rng, p)
         any_good |= bool(good.any())
-        (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
-        (hi, hm) = (gi.copy(), gm.copy())
-
-        ctx.ichunk = k
-        p.launch(gi, gm, ctx)
+        (hi, hm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
+        (gi, gm) = _launch(p, ctx, hi, hm, ichunk=k)
 
         for t in outer:
             if isinstance(t, RfiMaskPipeline):
                 i_ds = cp.empty((B, C, T), dtype=cp.float32)
                 downsampler.launch_masked(i_ds, None, hi, hm)
                 for u in inner:
-                    launch_alone[id(u)](i_ds, hm, k)
+                    (i_ds, hm) = launch_alone[id(u)](i_ds, hm, k)
             else:
-                launch_alone[id(t)](hi, hm, k)
+                (hi, hm) = launch_alone[id(t)](hi, hm, k)
 
         _assert_equal(cp.asnumpy(gi), cp.asnumpy(hi), f'{tag}: chunk {k} intensity')
         assert np.array_equal(cp.asnumpy(gm), cp.asnumpy(hm)), f'{tag}: chunk {k} mask'
@@ -675,42 +669,42 @@ def _check_devices(cp):
     plan = make_plan(B, F, C, T)
     t = _ToySpy(make_params(T, 0))
     p = Pipeline([t])
-    ctx = PipelineContext(p, plan)
+    ctx = init_context(p, plan)
     assert t.cuda_device_id == p.cuda_device_id == ctx.cuda_device_id == here, (t.cuda_device_id, here)
 
     ndev = cp.cuda.runtime.getDeviceCount()
     if ndev < 2:
         return
 
-    def arrays():
-        return (cp.zeros((B, F, T), dtype=cp.float32), cp.full((B, C, T // 32), 0xffffffff, dtype=cp.uint32))
-
+    arrays = (np.zeros((B, F, T), dtype=np.float32), np.full((B, C, T // 32), 0xffffffff, dtype=np.uint32))
     other = (here + 1) % ndev
     t = _ToySpy(make_params(T, 0))
     p = Pipeline([GpuNestedBoxClipper(make_params(T, 0), (16, 16), (16, 1), 4.5, None, None), t])       # the first one is C++
     with cp.cuda.Device(other):
         ctx = make_context(p, plan)
-        p.launch(*arrays(), ctx)                # its own device: fine
-        cp.cuda.get_current_stream().synchronize()
+        _launch(p, ctx, *arrays, ichunk=0)      # its own device: fine
     assert (t.cuda_device_id, p.cuda_device_id) == (other, other)
 
     # Launched with 'here' current, on arrays that live there too (the conversion of a cupy
     # array to a C++ one already refuses an array from another device). What fails is the
     # transform's own memory, which is on 'other': without the check, an illegal memory access.
-    for x in (t, p):
-        try:
-            x.launch(*arrays(), ctx)
-        except RuntimeError as e:
-            assert f'current CUDA device is {here}' in str(e) and f'device {other}' in str(e), str(e)
-        else:
-            raise AssertionError(f'{type(x).__name__} launched on device {here}, initialized on {other}')
+    with cp.cuda.Device(other), run_batch(ctx, *arrays, ichunk=1) as b:
+        with cp.cuda.Device(here):
+            arrays_here = [cp.asarray(a) for a in arrays]
+            for x in (t, p):
+                expect_raise(RuntimeError, x.launch, *arrays_here, ctx,
+                              match=f'the current CUDA device is {here}, but the transform was initialized on device {other}')
 
-    t = _ToySpy(make_params(T, 0))
-    PipelineContext(t, plan)
-    expect_raise(RuntimeError, t.launch, *arrays(), ctx, match='PipelineContext is on CUDA device')
+            # A transform of this device, with a context of the other one.
+            u = _ToySpy(make_params(T, 0))
+            init_context(u, plan)
+            expect_raise(RuntimeError, u.launch, *arrays_here, ctx, match='PipelineContext is on CUDA device')
+
+        p.launch(b.intensity, b.rfi_mask, ctx)      # the refused launches have changed nothing
+        assert (ctx[t.pa_count] == 2).all()
 
 
-def _check_container_base(cp):
+def _check_container_base():
     """PipelineContainerBase: the base class of a transform that runs other transforms.
 
     With a container that is not one of the two in pirate_frb.vibe_coded."""
@@ -727,7 +721,7 @@ def _check_container_base(cp):
     assert back.to_yaml_dict() == d, "a caller's own container did not round-trip through yaml"
 
     # It runs: (i + 2) * 3, through the container, on the caller's arrays.
-    (gi, _) = _run(cp, back, make_context(back, make_plan(*G)), np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
+    (gi, _) = _run(back, make_context(back, make_plan(*G)), np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
     _assert_equal(gi, 9.0 * np.ones((B, F, T), dtype=np.float32), 'intensity through _ToyContainer')
 
     # Containers are PipelineContainerBase; leaf transforms are not.
@@ -875,7 +869,7 @@ def _check_initialize(rng):
     rfi = RfiMaskPipeline([Pipeline([u])])
     chain = Pipeline([t, rfi])
     assert not any(x.is_initialized for x in (t, u, rfi, chain))
-    PipelineContext(chain, plan)
+    init_context(chain, plan)
     for (x, nfreq) in ((t, F), (u, C), (rfi, F), (chain, F)):
         assert x.is_initialized and (x.nbeams, x.nfreq, x.nfreq_coarse, x.nt_unpadded, x.nt_postpadding, x.nt_padded) == (B, nfreq, C, U, P, U + P), x
         assert x.freq_range == (lo, 2*lo) and np.isclose(x.dt_sample, dt, rtol=1.0e-15, atol=0), x
@@ -890,12 +884,12 @@ def _check_initialize(rng):
             setattr(config, k, v)
         bad = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
         for make in (lambda: _ToyAdd(params, 1.0), lambda: Pipeline([RfiMaskPipeline([_ToyAdd(params, 1.0)])])):
-            expect_raise(RuntimeError, PipelineContext, make(), bad, match=match)
+            expect_raise(RuntimeError, init_context, make(), bad, match=match)
 
     refused('nt_unpadded to be time_samples_per_chunk', time_samples_per_chunk=2*U)
     refused('single frequency zone', zone_nfreq=[F//2, F//2], zone_nfreq_coarse=[C//2, C//2], zone_freq_edges=[lo, 1.5*lo, 2*lo])
-    expect_raise(TypeError, PipelineContext, _ToyAdd(params, 1.0), None)
-    expect_raise(TypeError, PipelineContext, _ToyAdd(params, 1.0), plan.config)
+    expect_raise(TypeError, PipelineContext, _ToyAdd(params, 1.0), None, [0], 0)
+    expect_raise(TypeError, PipelineContext, _ToyAdd(params, 1.0), plan.config, list(range(B)), 0)
     expect_raise(TypeError, PipelineContext, _ToyAdd(params, 1.0))
 
     # The flags of a container, at two depths.
@@ -915,7 +909,7 @@ def _check_initialize(rng):
         chain = Pipeline(elements[::-1] if rng.integers(2) else elements)
         assert _flags(elements[0]) == _flags(chain) == (weights, kernels)
         assert _flags(elements[1]) == (False, False)
-        PipelineContext(chain, complete if kernels else minimal)
+        init_context(chain, complete if kernels else minimal)
         if weights:
             expect_raise(ValueError, check_no_search, chain, 'my_file.yml', match='my_file.yml: the chain has a transform')
         else:
@@ -925,11 +919,11 @@ def _check_initialize(rng):
     for (plan, weights, match) in ((minimal, True, '_ToyFlags: expected a dedispersion plan with'), (ascending, True, 'input_freq_descending=false'),
                                    (no_kernels, True, 'gpu_kernels=false'), (complete, False, 'implies')):
         make = lambda: _ToyFlags(params, weights, True)
-        expect_raise(RuntimeError, PipelineContext, make(), plan, match=match)
-        expect_raise(RuntimeError, PipelineContext, Pipeline([_ToyAdd(params, 1.0), make()]), plan, match=match.replace('_ToyFlags', 'Pipeline'))
+        expect_raise(RuntimeError, init_context, make(), plan, match=match)
+        expect_raise(RuntimeError, init_context, Pipeline([_ToyAdd(params, 1.0), make()]), plan, match=match.replace('_ToyFlags', 'Pipeline'))
         if plan is not complete:
             dedisperser = ChimeDedisperser(params, unweighted_dd_variance=bool(rng.integers(2)))
-            expect_raise(RuntimeError, PipelineContext, dedisperser, plan, match='ChimeDedisperser: expected a dedispersion plan with')
+            expect_raise(RuntimeError, init_context, dedisperser, plan, match='ChimeDedisperser: expected a dedispersion plan with')
 
     # The search needs the data at full resolution.
     expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(params, 1.0), _ToyFlags(params, True, False)], match='_ToyFlags is a part of the search')
@@ -956,9 +950,9 @@ def check_late_attributes(transforms, late_attributes):
 
         if name == 'CautiousDetrender':                  # it needs a global 'V'
             source = ToyGlobalSource(t.params, {'V': ((64, 36), 'float32')})
-            PipelineContext(Pipeline([source, t]), plan)
+            init_context(Pipeline([source, t]), plan)
         else:
-            PipelineContext(t, plan)
+            init_context(t, plan)
         for k in late:
             assert getattr(t, k) is not None, (name, k)
         assert repr(t).startswith(f'{name}(nbeams=1, nfreq=64, nfreq_coarse=64, nt_unpadded=1024, nt_postpadding=128'), repr(t)
@@ -978,7 +972,7 @@ def _check_late_attributes():
     check_late_attributes(transforms, {'CautiousDetrender': ('kappa',), 'AspirationalVarianceEstimator': ('line_halfwidth', 'nfreq_local')})
 
 
-def _check_example_transform(cp, rng):
+def _check_example_transform(rng):
     """ExamplePythonTransform on Gaussian data with eight planted 10-sigma outliers.
 
     The eight are masked, nothing within 2.5 sigma of its row mean is, the intensity is untouched, and
@@ -996,7 +990,7 @@ def _check_example_transform(cp, rng):
 
     ex = ExamplePythonTransform(make_params(T, 0), sigma=3.0)
     ctx = make_context(ex, make_plan(B, F, F, T))
-    (gi, gg) = _run(cp, ex, ctx, intensity, good)
+    (gi, gg) = _run(ex, ctx, intensity, good)
 
     assert np.array_equal(gi, intensity), 'ExamplePythonTransform modified the intensity'
     assert (~gg[planted]).all(), 'a planted 10-sigma outlier was not masked'
@@ -1004,13 +998,13 @@ def _check_example_transform(cp, rng):
     assert gg[d < 2.5].all(), 'a sample within 2.5 sigma of its row mean was masked'
 
     good[0, 0, 5] = False
-    (_, gg0) = _run(cp, ex, ctx, intensity, good)
+    (_, gg0) = _run(ex, ctx, intensity, good, ichunk=1)
     poisoned = intensity.copy()
     poisoned[0, 0, 5] = np.nan
-    (_, gg1) = _run(cp, ex, ctx, poisoned, good)
+    (_, gg1) = _run(ex, ctx, poisoned, good, ichunk=2)
     assert np.array_equal(gg0, gg1), 'a NaN at a masked sample changed the result'
 
-    expect_raise(RuntimeError, PipelineContext, ExamplePythonTransform(make_params(T, 0)), make_plan(B, F, F // 2, T))    # nfreq_coarse != nfreq
+    expect_raise(RuntimeError, init_context, ExamplePythonTransform(make_params(T, 0)), make_plan(B, F, F // 2, T))    # nfreq_coarse != nfreq
 
     d = ex.to_yaml_dict()
     assert transform_from_yaml_dict(d, make_params(T, 0)).to_yaml_dict() == d
@@ -1042,7 +1036,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     tag = f'({p!r})'
 
     # (a) The pipeline against its prediction.
-    (gi, gg) = _run(cp, p, ctx, intensity, good)
+    (gi, gg) = _run(p, ctx, intensity, good)
     _assert_equal(gi, want_i, f'intensity {tag}')
     _assert_equal(gg, want_g, f'mask {tag}')
 
@@ -1055,7 +1049,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     assert p2.to_yaml_dict() == d, f'yaml round trip changed the pipeline {tag}'
     ctx2 = make_context(p2, make_plan(*shape))
     assert ctx2.scratch_nbytes == ctx.scratch_nbytes
-    (gi, gg) = _run(cp, p2, ctx2, intensity, good)
+    (gi, gg) = _run(p2, ctx2, intensity, good)
     _assert_equal(gi, want_i, f'intensity after yaml round trip {tag}')
     _assert_equal(gg, want_g, f'mask after yaml round trip {tag}')
 
@@ -1066,14 +1060,14 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     if iteration == 0:
         _check_arguments()
         _check_base_class(cp)
-        _check_globals(cp)
-        _check_container_base(cp)
+        _check_globals()
+        _check_container_base()
         _check_register_transform()
         _check_devices(cp)
         _check_params(rng)
         _check_initialize(rng)
         _check_late_attributes()
-        _check_example_transform(cp, rng)
+        _check_example_transform(rng)
 
     if verbose:
         atomic_print(f'    test_pipeline: {p!r}: {int((good & ~want_g).sum())} of {int(good.sum())} good samples'

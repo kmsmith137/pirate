@@ -48,7 +48,8 @@ import harness
 
 from pirate_frb.chimefrb import ReferenceSplineDetrender
 from pirate_frb.chimefrb.test_spline_detrender import random_intensity, random_weights
-from pirate_frb.vibe_coded.utils import make_placeholder_plan, pack_rfi_mask
+from pirate_frb.chimefrb.testutils import TransformRunner
+from pirate_frb.vibe_coded.utils import make_placeholder_plan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -100,11 +101,12 @@ def main():
                 t.note(line.strip())
 
     try:
-        import cupy as cp
+        import cupy     # noqa: F401
         from pirate_frb.chimefrb import GpuSplineDetrender
-        from pirate_frb.vibe_coded import PipelineTransformParams, PipelineContext
+        from pirate_frb.vibe_coded import PipelineTransformParams
+        have_gpu = True
     except ImportError:
-        cp = None
+        have_gpu = False
         t.note("cupy not available: comparing the numpy reference only")
 
     rng = np.random.default_rng(SEED)
@@ -142,15 +144,11 @@ def main():
                              " rescaling, the reference is float64")
 
         # The GPU takes an RFI mask, which can express weights 0 and 1 only.
-        if (cp is not None) and np.all((x[1] == 0) | (x[1] == 1)):
+        if have_gpu and np.all((x[1] == 0) | (x[1] == 1)):
             params = PipelineTransformParams(nt_unpadded=NT, nt_postpadding=0)
-            det = GpuSplineDetrender(params, nbins, epsilon)
-            gi = cp.asarray(x[0][None, :, :])
-            ctx = PipelineContext(det, make_placeholder_plan(1, nfreq, nfreq, NT))
-            ctx.allocate()
-            det.launch(gi, cp.asarray(pack_rfi_mask(x[1][None, :, :] > 0)), ctx)
-            cp.cuda.get_current_stream().synchronize()
-            base_gpu = x[0].astype(np.float64) - cp.asnumpy(gi)[0]
+            run = TransformRunner(GpuSplineDetrender(params, nbins, epsilon), make_placeholder_plan(1, nfreq, nfreq, NT))
+            (gi, _) = run(x[0][None, :, :], x[1][None, :, :] > 0)
+            base_gpu = x[0].astype(np.float64) - gi[0]
 
             split_note("GPU vs old", base_gpu)
             t.check_allclose("baseline, GPU (%d, %d)" % (nfreq, nbins), base_gpu, base_old,

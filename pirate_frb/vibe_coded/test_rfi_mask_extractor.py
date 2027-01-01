@@ -15,10 +15,10 @@ all nt_padded samples, and the extractor must copy the mask of the chunk only.
 
 import numpy as np
 
-from . import PythonTransform, Pipeline, PipelineContext, RfiMaskExtractor, RfiMaskPipeline
+from . import PythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline
 from ..utils import atomic_print
 from .utils import pack_rfi_mask, register_transform, unpack_rfi_mask
-from .testutils import default_rng as _default_rng, make_context, random_good_samples, random_nt_postpadding, make_params, make_plan
+from .testutils import default_rng as _default_rng, init_context, make_context, random_good_samples, random_nt_postpadding, make_params, make_plan, run_batch
 
 
 @register_transform
@@ -99,28 +99,27 @@ def random_intensity(rng, shape):
     return intensity
 
 
-def _run(cp, pipeline, g, intensity, good):
+def _run(pipeline, g, intensity, good, names=()):
     """Launch a newly constructed pipeline on numpy inputs. 'g' is the geometry (B, F, C, U, P).
 
-    Returns (intensity, good, ctx) after the launch. make_context() fills the globals with junk, so a
-    word that the extractor doesn't write is visible."""
-    gi = cp.asarray(intensity)
-    gm = cp.asarray(pack_rfi_mask(good))
+    Returns numpy arrays (intensity, good, masks) after the launch, where 'masks' has the globals with the given names. run_batch()
+    fills the globals with junk before the launch, so a word that the extractor doesn't write is visible."""
     ctx = make_context(pipeline, make_plan(*g))
-    pipeline.launch(gi, gm, ctx)
-    cp.cuda.get_current_stream().synchronize()
-    return (cp.asnumpy(gi), unpack_rfi_mask(cp.asnumpy(gm)), ctx)
+    with run_batch(ctx, intensity, pack_rfi_mask(good), ichunk=0) as b:
+        pipeline.launch(b.intensity, b.rfi_mask, ctx)
+        masks = [ctx.get_global(name).get() for name in names]
+    return (b.intensity.get(), unpack_rfi_mask(b.rfi_mask.get()), masks)
 
 
-def _check_mask(cp, got, want_mask, nt_unpadded, tag):
-    """'got' (cupy) is what an extractor has created, where the mask was 'want_mask' (bool, all nt_padded samples)."""
-    (got, want) = (cp.asnumpy(got), packed_reference(want_mask, nt_unpadded))
+def _check_mask(got, want_mask, nt_unpadded, tag):
+    """'got' (numpy) is what an extractor has created, where the mask was 'want_mask' (bool, all nt_padded samples)."""
+    want = packed_reference(want_mask, nt_unpadded)
     assert (got.shape, got.dtype) == (want.shape, want.dtype), f'{tag}: got {got.shape} {got.dtype}, expected {want.shape}'
     bad = (got != want)
     assert not bad.any(), f'{tag}: {int(bad.sum())} of {bad.size} mask words differ'
 
 
-def _check_plain(cp, rng, verbose):
+def _check_plain(rng, verbose):
     """Checks an extractor between two masking transforms, in a plain Pipeline.
 
     The first is a clipper. The Pipeline has r = nfreq/nfreq_coarse channels of intensity per mask channel
@@ -139,20 +138,21 @@ def _check_plain(cp, rng, verbose):
     g = (B, F, C, T, P)
     tag = f'plain (B,F,nfreq_coarse,T,P)=({B},{F},{C},{T},{P})'
 
-    (gi, gg, ctx) = _run(cp, Pipeline([ToyClipper(make_params(*g[3:])), RfiMaskExtractor(make_params(*g[3:])), ToyMaskEveryOther(make_params(*g[3:]))]), g, intensity, good)
-    (gi2, gg2, _) = _run(cp, Pipeline([ToyClipper(make_params(*g[3:])), ToyMaskEveryOther(make_params(*g[3:]))]), g, intensity, good)
+    params = make_params(*g[3:])
+    (gi, gg, (mask,)) = _run(Pipeline([ToyClipper(params), RfiMaskExtractor(params), ToyMaskEveryOther(params)]), g, intensity, good, ['extracted_rfi_mask'])
+    (gi2, gg2, _) = _run(Pipeline([ToyClipper(params), ToyMaskEveryOther(params)]), g, intensity, good)
     assert np.array_equal(gi, gi2) and np.array_equal(gg, gg2), f'{tag}: the extractor modified the data'
 
     # The mask at the extractor: a mask channel is clipped where any of its r channels is.
     want_mask = good & ~(intensity > 130.0).reshape(B, C, r, T + P).any(axis=2)
-    _check_mask(cp, ctx.get_global('extracted_rfi_mask'), want_mask, T, tag)
+    _check_mask(mask, want_mask, T, tag)
 
     if verbose:
         atomic_print(f'    test_rfi_mask_extractor: {tag}: ok')
 
 
 class ToyReadMask(PythonTransform):
-    """Attaches the global 'array_name', and keeps a copy of what it reads in the attribute 'seen'."""
+    """Attaches the global 'array_name', and keeps a numpy copy of what it reads in the attribute 'seen'."""
 
     def __init__(self, params, array_name):
         super().__init__(params)
@@ -162,10 +162,10 @@ class ToyReadMask(PythonTransform):
         self.pa = self.attach_global(ctx, self.array_name, (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32')
 
     def launch_checked(self, intensity, rfi_mask, ctx):
-        self.seen = ctx[self.pa].copy()
+        self.seen = ctx[self.pa].get()
 
 
-def _check_sub_pipeline(cp, rng, verbose):
+def _check_sub_pipeline(rng, verbose):
     """Checks extractors inside and outside of an RfiMaskPipeline.
 
     There are two in the RfiMaskPipeline, before and after a clipper, and one in the Pipeline around it,
@@ -192,16 +192,16 @@ def _check_sub_pipeline(cp, rng, verbose):
     p = Pipeline([RfiMaskPipeline(inner), ToyMaskEveryOther(make_params(*G[3:])), RfiMaskExtractor(make_params(*G[3:]), array_name='last')] + readers)
     tag = f'sub-pipeline (B,F,nfreq_coarse,T,P)=({B},{F},{C},{T},{P})'
 
-    (gi, gg, ctx) = _run(cp, p, G, intensity, good)
+    (gi, gg, masks) = _run(p, G, intensity, good, [t.array_name for t in readers])
     assert np.array_equal(gi, intensity), f'{tag}: RfiMaskPipeline modified the full-resolution intensity'
 
     clipped = good & ~(coarse > 130.0)
     want_out = clipped.copy()
     want_out[:, 1::2, :] = False
     assert np.array_equal(gg, want_out), f'{tag}: the chain\'s output mask is wrong'
-    for (t, want) in zip(readers, (good, clipped, want_out)):
-        _check_mask(cp, t.seen, want, T, f'{tag}, {t.array_name!r} read in the chain')
-        _check_mask(cp, ctx.get_global(t.array_name), want, T, f'{tag}, {t.array_name!r} read by the caller')
+    for (t, mask, want) in zip(readers, masks, (good, clipped, want_out)):
+        _check_mask(t.seen, want, T, f'{tag}, {t.array_name!r} read in the chain')
+        _check_mask(mask, want, T, f'{tag}, {t.array_name!r} read by the caller')
 
     if verbose:
         atomic_print(f'    test_rfi_mask_extractor: {tag}: ok')
@@ -215,9 +215,9 @@ def _check_names():
     params = make_params(*G[3:])
     name = RfiMaskExtractor.DEFAULT_ARRAY_NAME
 
-    _expect_raise(RuntimeError, PipelineContext, RfiMaskPipeline([RfiMaskExtractor(params), ToyReadMask(params, name)]), plan)
-    _expect_raise(RuntimeError, PipelineContext, Pipeline([RfiMaskExtractor(params), RfiMaskExtractor(params)]), plan)
-    _expect_raise(RuntimeError, PipelineContext, Pipeline([RfiMaskPipeline([RfiMaskExtractor(params)]), RfiMaskExtractor(params)]), plan)
+    _expect_raise(RuntimeError, init_context, RfiMaskPipeline([RfiMaskExtractor(params), ToyReadMask(params, name)]), plan)
+    _expect_raise(RuntimeError, init_context, Pipeline([RfiMaskExtractor(params), RfiMaskExtractor(params)]), plan)
+    _expect_raise(RuntimeError, init_context, Pipeline([RfiMaskPipeline([RfiMaskExtractor(params)]), RfiMaskExtractor(params)]), plan)
     for bad in ('', None, 3):
         _expect_raise(ValueError, RfiMaskExtractor, params, array_name=bad)
 
@@ -238,7 +238,7 @@ def _check_yaml():
 
     p2 = Pipeline.from_yaml_dict(d)
     assert p2.to_yaml_dict() == d
-    PipelineContext(p2, make_plan(B, F, C, T))
+    init_context(p2, make_plan(B, F, C, T))
     (e1, _, e2) = p2.transforms[0].transforms
     assert (e1.array_name, e2.array_name) == ('before', 'extracted_rfi_mask')
     for e in (e1, e2):
@@ -260,7 +260,7 @@ def test_rfi_mask_extractor(iteration=0, rng=None, verbose=False):
     the names and the yaml form."""
 
     try:
-        import cupy as cp
+        import cupy  # noqa: F401
     except ImportError:
         if verbose:
             atomic_print('    test_rfi_mask_extractor: cupy not available, skipped')
@@ -269,8 +269,8 @@ def test_rfi_mask_extractor(iteration=0, rng=None, verbose=False):
     rng = _default_rng(rng)
 
     for _ in range(2):
-        _check_plain(cp, rng, verbose)
-    _check_sub_pipeline(cp, rng, verbose)
+        _check_plain(rng, verbose)
+    _check_sub_pipeline(rng, verbose)
 
     if iteration == 0:
         _check_names()

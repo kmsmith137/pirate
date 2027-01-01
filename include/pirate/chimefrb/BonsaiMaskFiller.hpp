@@ -42,8 +42,8 @@ using namespace vibe_coded;
 // sample that a later transform masks is not filled, and after a later change to the intensity,
 // W^2 V is no longer the predicted variance of the chain's output.
 //
-// The fill noise is a function of (seed, beam id, channel, absolute time sample), so launch() needs
-// PipelineContext::beam_ids and t0 (unknown ones are refused), and t0 must be a multiple of 128.
+// The fill noise is a function of (seed, beam id, channel, absolute time sample). PipelineContext::initial_t0 must be
+// a multiple of 128.
 //
 // The parameters are bonsai's timescales, in seconds, with the length of a time sample dt_sample
 // (BonsaiMaskFillingKernel.from_timescales() in python computes the same two rates):
@@ -87,8 +87,6 @@ struct BonsaiMaskFiller : public PipelineTransform
     //   intensity   shape (nbeams, nfreq, nt_padded). Filled in place on the first nt_unpadded
     //               samples; the postpadding is not touched.
     //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32). Read only.
-    //
-    // Throws if the context's beam_ids or t0 are unknown, or if t0 is not a multiple of 128.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 

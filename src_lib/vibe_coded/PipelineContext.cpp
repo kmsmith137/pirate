@@ -7,6 +7,7 @@
 #include "../../include/pirate/utils.hpp"     // check_launch_stream()
 
 #include <atomic>
+#include <set>
 #include <algorithm>
 #include <sstream>
 #include <ksgpu/xassert.hpp>
@@ -42,18 +43,43 @@ static int _current_device()
 }
 
 
-PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<DedispersionPlan> &plan) :
+// For the constructor.
+static void _check_beam_ids(const vector<long> &beam_ids, long beams_per_gpu)
+{
+    if (long(beam_ids.size()) != beams_per_gpu)
+        throw runtime_error("PipelineContext: expected one beam id for each of the beams_per_gpu=" + to_string(beams_per_gpu)
+                            + " beams of the dedispersion plan, got " + to_string(beam_ids.size()) + " beam ids");
+
+    set<long> known;
+    for (long id: beam_ids) {
+        if ((id < 0) || (id >= (1L << 32)))
+            throw runtime_error("PipelineContext: expected beam ids in [0, 2^32), got " + to_string(id));
+        if (!known.insert(id).second)
+            throw runtime_error("PipelineContext: expected different beam ids, but " + to_string(id) + " comes twice");
+    }
+}
+
+
+PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<DedispersionPlan> &plan,
+                                 const vector<long> &beam_ids_per_gpu_, long initial_t0_) :
     cuda_device_id(_current_device()),
+    beam_ids_per_gpu(beam_ids_per_gpu_),
+    initial_t0(initial_t0_),
     _context_id(_new_context_id()),
     _chain(&chain),
     // (Without a plan, initialize() throws an exception.)
     _nbeams(plan ? plan->config.beams_per_batch : 0),
     _nbatches(plan ? xdiv(plan->config.beams_per_gpu, plan->config.beams_per_batch) : 0),
     _num_slots(plan ? plan->config.num_active_batches : 0),
-    _batch_beam_ids(_nbatches),
+    _nt_unpadded(chain.nt_unpadded),
     _stream_ids(_num_slots),
     _globals(1)
 {
+    if (plan)
+        _check_beam_ids(beam_ids_per_gpu, plan->config.beams_per_gpu);
+    if (initial_t0 < 0)
+        throw runtime_error("PipelineContext: expected initial_t0 >= 0, got " + to_string(initial_t0));
+
     _declaring = true;
     chain.initialize(plan, *this);
     _declaring = false;
@@ -61,6 +87,7 @@ PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<Dedi
     if (_globals.size() != 1)
         throw runtime_error("PipelineContext: a transform in this chain calls push_globals() without pop_globals()");
     _check_none_waiting("PipelineContext");
+    _set_t0_and_beam_ids();
 }
 
 
@@ -335,22 +362,10 @@ Array<void> PipelineContext::_view(const PipelineArray<void> &a) const
 }
 
 
-void PipelineContext::_check_beam_ids(const string &caller) const
+void PipelineContext::_set_t0_and_beam_ids()
 {
-    if (beam_ids.empty())
-        return;
-
-    for (long b = 0; b < _nbatches; b++) {
-        const vector<long> &known = _batch_beam_ids.at(b);
-        if (known.empty())
-            continue;
-        if ((b == ibatch) && (beam_ids != known))
-            throw runtime_error(caller + ": expected ctx.beam_ids=" + tuple_str(known) + " as in the last launch for ctx.ibatch=" + to_string(b)
-                                + ", got " + tuple_str(beam_ids) + ". The persistent arrays of a batch belong to its beams");
-        if ((b != ibatch) && (find_first_of(beam_ids.begin(), beam_ids.end(), known.begin(), known.end()) != beam_ids.end()))
-            throw runtime_error(caller + ": ctx.beam_ids=" + tuple_str(beam_ids) + " for ctx.ibatch=" + to_string(ibatch) + " has a beam of"
-                                + " ctx.ibatch=" + to_string(b) + ", which has beam_ids=" + tuple_str(known) + ". Every batch must have its own beams");
-    }
+    t0 = initial_t0 + ichunk * _nt_unpadded;
+    beam_ids.assign(beam_ids_per_gpu.begin() + ibatch * _nbeams, beam_ids_per_gpu.begin() + (ibatch+1) * _nbeams);
 }
 
 
@@ -360,6 +375,8 @@ void PipelineContext::_begin_launch(const PipelineTransform &t, cudaStream_t str
         if (!_in_launch && (_nbatches > 1))
             throw runtime_error(t.class_name + ".launch(): this transform is an element of a chain, and was launched alone. This is only possible"
                                 " if there is one batch of beams, got nbatches=" + to_string(_nbatches));
+        if (!_in_launch)
+            _set_t0_and_beam_ids();
         return;
     }
 
@@ -379,14 +396,10 @@ void PipelineContext::_begin_launch(const PipelineTransform &t, cudaStream_t str
         throw runtime_error(ss.str());
     }
 
-    _check_beam_ids(caller);
-
     // The last check, since it remembers the stream.
     check_launch_stream(stream, _nlaunches, _stream_ids, cuda_device_id, caller);
 
-    if (!beam_ids.empty())
-        _batch_beam_ids.at(ibatch) = beam_ids;
-
+    _set_t0_and_beam_ids();
     _in_launch = true;
     _curr_slot = _nlaunches % _num_slots;
     _curr_batch = ibatch;

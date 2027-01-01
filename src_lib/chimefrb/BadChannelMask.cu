@@ -230,7 +230,7 @@ void GpuBadChannelMask::time_selected()
     for (int which = 0; which < 4; which++) {
         vector<pair<double,double>> ranges = _timing_ranges(F, which, band);
         GpuBadChannelMask probe(params, ranges);
-        PipelineContext probe_ctx(probe, plan);      // (initializes it)
+        PipelineContext probe_ctx(probe, plan, make_beam_ids_for_timing(B), 0);      // (initializes it)
 
         // Predicted traffic: the masked channels, written once. Nothing is read but 'keep'.
         const double nbytes = 4.0 * B * (T/32) * probe.nmasked;
@@ -243,7 +243,7 @@ void GpuBadChannelMask::time_selected()
 
         for (long W: warp_counts) {
             GpuBadChannelMask bcm(params, ranges, W);
-            PipelineContext ctx(bcm, plan);
+            PipelineContext ctx(bcm, plan, make_beam_ids_for_timing(B), 0);
             ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);

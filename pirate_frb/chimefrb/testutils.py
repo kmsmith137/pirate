@@ -3,8 +3,8 @@
 import numpy as np
 
 from ..vibe_coded import PythonTransform
-from ..vibe_coded.testutils import random_good_samples
-from ..vibe_coded.utils import register_transform
+from ..vibe_coded.testutils import make_context, random_good_samples, run_batch
+from ..vibe_coded.utils import pack_rfi_mask, register_transform, unpack_rfi_mask
 from .ChimeTreeAdapter import ChimeTreeAdapter
 
 
@@ -55,6 +55,26 @@ def random_good(rng, good):
         return good.copy()
     other = random_good_samples(rng, *good.shape)
     return other if (u < 2/3) else (good & other)
+
+
+class TransformRunner:
+    """Launches one transform on numpy arrays. It constructs and allocates a context for the transform ``t``, ``run.ctx``::
+
+        run = TransformRunner(t, plan)
+        (intensity_out, good_out) = run(intensity, good)
+
+    ``good`` is the RFI mask as a bool array (True = good data) of shape (nbeams, nfreq_coarse, nt_padded), and so is ``good_out``.
+    It can be called many times, and each call is the next chunk. So this is for transforms without a state, for which
+    the calls are independent."""
+
+    def __init__(self, t, plan):
+        (self.t, self.ctx, self.nchunks) = (t, make_context(t, plan), 0)
+
+    def __call__(self, intensity, good):
+        with run_batch(self.ctx, intensity, pack_rfi_mask(good), ichunk=self.nchunks) as b:
+            self.t.launch(b.intensity, b.rfi_mask, self.ctx)
+        self.nchunks += 1
+        return (b.intensity.get(), unpack_rfi_mask(b.rfi_mask.get()))
 
 
 @register_transform

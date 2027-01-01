@@ -39,7 +39,8 @@ from .test_detrended_varmap import _map_config, _random_map_config, _random_nois
 from .AspirationalSnrmapWeights import AspirationalSnrmapWeights
 from .ReferenceAspirationalSnrmapWeights import ReferenceAspirationalSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
-from .testutils import default_rng as _default_rng, expect_raise, make_context, make_params, make_plan, make_transform, ToyGlobalSource
+from .testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, make_context, make_params, make_plan, make_transform,
+                        run_batch)
 from .utils import pack_rfi_mask, transform_from_yaml_dict
 
 
@@ -100,7 +101,9 @@ class _Stream:
 
     def launch(self, good, V, W, ichunk):
         """One chunk. 'good' is a bool array of shape (nfreq_coarse, nt_unpadded). V and W have shape (nfreq, nt_unpadded/32), and the
-        transform gets nan for the times before and after the chunk. Returns the weights as numpy arrays [dc, tc, n, p]."""
+        transform gets nan for the times before and after the chunk. Returns the weights as numpy arrays [dc, tc, n, p].
+
+        Also sets self.surviving_shares to the factors q of this chunk, one numpy array [ncells, n, p] per tree."""
         import cupy as cp
 
         lo = self.weights.nt_node // 32
@@ -111,22 +114,19 @@ class _Stream:
         mask = np.zeros((1, len(good), self.intensity.shape[2]), dtype=bool)
         mask[0, :, :good.shape[1]] = good
         mask[0, :, good.shape[1]:] = np.random.randint(2)            # the postpadding must not matter
-        self.mask = cp.asarray(pack_rfi_mask(mask))
-        saved = self.mask.copy()
+        mask = cp.asarray(pack_rfi_mask(mask))
 
-        self.ctx.ichunk = ichunk
-        self.ctx.poison_for_test()
-        self.chain.launch(self.intensity, self.mask, self.ctx)
-        assert bool(cp.all(self.mask == saved))
-        out = [self.ctx.get_global(f'snrmap_weights_{i}')[0].get() for i in range(self.weights.ntrees)]
-        for (w, shape) in zip(out, self.weights.wt_shapes):
+        (t, ctx) = (self.weights, self.ctx)
+        with run_batch(ctx, self.intensity, mask, ichunk=ichunk) as b:
+            self.chain.launch(b.intensity, b.rfi_mask, ctx)
+            out = [ctx.get_global(f'snrmap_weights_{i}')[0].get() for i in range(t.ntrees)]
+            # The transform doesn't keep the factors q, so they are computed again.
+            shares = t._surviving_shares(*t._average_over_vbins(b.rfi_mask, ctx))
+            self.surviving_shares = [q.get().astype(np.float64) for q in shares]
+        assert bool(cp.all(b.rfi_mask == mask))
+        for (w, shape) in zip(out, t.wt_shapes):
             assert (w.shape == shape[1:]) and np.all(np.isfinite(w)) and np.all(w >= 0)
         return out
-
-    def surviving_shares(self):
-        """The factors q in the last launch, one numpy array [ncells, n, p] per tree. They are computed again, since the transform doesn't keep them."""
-        t = self.weights
-        return [q.get().astype(np.float64) for q in t._surviving_shares(*t._average_over_vbins(self.mask, self.ctx))]
 
 
 def _random_stream(rng, config):
@@ -194,7 +194,7 @@ def _test_against_loops(rng):
 
         # The factor q is compared separately, for all outputs. With few channels, it is a sum with large cancellations, and less accurate. And if
         # V or W is not finite, then one channel seems to have all the noise, and q is meaningless in the others.
-        for (i, q) in enumerate(stream.surviving_shares()):
+        for (i, q) in enumerate(stream.surviving_shares):
             if all(np.all(np.isfinite(x)) for x in chunk[1:]):
                 worst_q = max(worst_q, np.max(np.abs(q - ref.q[i])))
             ref.q[i] = q
@@ -346,7 +346,7 @@ def _test_burst(rng, stream):
     for k in range(nchunks):
         chunk = v[:, 128*k:128*(k+1)]
         w = stream.launch(ones, 1/chunk, chunk, k)[i][d * repeat, :, n, p].astype(np.float64)      # so that W^2 V = v
-        cq = float(t.c[d, n, p]) * stream.surviving_shares()[i][d, n, p]
+        cq = float(t.c[d, n, p]) * stream.surviving_shares[i][d, n, p]
         Y.append(np.where(w > 0, 1 / (np.where(w > 0, w, 1)**2 * cq), 0))
     Y = np.concatenate(Y)                                            # one variance per time cell, without the factors c and q
 
@@ -515,6 +515,7 @@ def _test_refusals(rng):
     stream = _Stream(geometry, config, **kwargs)
     stream.launch(*chunk, 0)
     expect_raise(RuntimeError, stream.launch, *chunk, 2, match='expected (ctx.ichunk, ctx.ibatch) = (1, 0), got (2, 0)')
+    stream.launch(*chunk, 1)
 
 
 ####################################   6. a failed fit of the detrender   ####################################
@@ -552,19 +553,18 @@ def _test_failed_fits(rng):
         good = cp.asarray(pack_rfi_mask(rng.random((1, geometry[2], nt + geometry[4])) < 0.8))
         weights = []
         for (((estimator, detrender, snrmap_weights), ctx), forced) in zip(runs, (True, False)):
-            (x, m) = (intensity.copy(), good.copy())
-            ctx.ichunk = k
-            estimator.launch(x, m, ctx)
-            if fail[k] and not forced:
-                m[:] = 0
-            detrender.launch_for_test(x, m, ctx, force_fail=[[int(fail[k] and forced)]])
-            assert bool((x == 0).all()) == bool(fail[k]), f'{geometry}: the output of chunk {k}, {fail=}'
-            snrmap_weights.launch(x, m, ctx)
-            weights.append([ctx.get_global(f'snrmap_weights_{i}').get() for i in range(snrmap_weights.ntrees)])
-        for (a, b) in zip(*weights):
-            assert np.all(np.isfinite(a)) and np.all(a >= 0), f'{geometry}: weights after a failed fit, chunk {k}, {fail=}'
-            assert np.allclose(a, b, rtol=1.0e-5, atol=0), f'{geometry}: a failed fit is not the same as a masked chunk, chunk {k}, {fail=}'
-            npositive += np.sum(a > 0)
+            with run_batch(ctx, intensity, good, ichunk=k) as b:
+                estimator.launch(b.intensity, b.rfi_mask, ctx)
+                if fail[k] and not forced:
+                    b.rfi_mask[...] = 0
+                detrender.launch_for_test(b.intensity, b.rfi_mask, ctx, force_fail=[[int(fail[k] and forced)]])
+                assert bool((b.intensity == 0).all()) == bool(fail[k]), f'{geometry}: the output of chunk {k}, {fail=}'
+                snrmap_weights.launch(b.intensity, b.rfi_mask, ctx)
+                weights.append([ctx.get_global(f'snrmap_weights_{i}').get() for i in range(snrmap_weights.ntrees)])
+        for (x, y) in zip(*weights):
+            assert np.all(np.isfinite(x)) and np.all(x >= 0), f'{geometry}: weights after a failed fit, chunk {k}, {fail=}'
+            assert np.allclose(x, y, rtol=1.0e-5, atol=0), f'{geometry}: a failed fit is not the same as a masked chunk, chunk {k}, {fail=}'
+            npositive += np.sum(x > 0)
     return f'{nfreq=}, {nchunks} chunks of {nt} samples, {fail.sum()} failed fits: {npositive} positive weights'
 
 

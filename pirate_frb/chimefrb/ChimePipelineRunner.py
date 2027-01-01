@@ -20,7 +20,7 @@ from ..vibe_coded.RfiMaskExtractor import RfiMaskExtractor
 class ChimePipelineRunner:
     """Runs a chain of transforms on one beam's stream of :class:`MsgpackFile` objects. Usage::
 
-        pipe = ChimePipelineRunner(chain, plan, 1.0e-4)    # constructs and allocates the chain's context, pipe.ctx
+        pipe = ChimePipelineRunner(chain, plan, 1.0e-4, beam_id, initial_t0)    # constructs and allocates the chain's context, pipe.ctx
         for file in files:                                 # in time order
             if pipe.put_file(file):                        # True: a chunk was launched
                 snr = pipe.ctx.get_global('coarse_snr_0')
@@ -38,9 +38,9 @@ class ChimePipelineRunner:
     stream's last chunk is never launched: :meth:`finish` drops it, and any partial chunk, and :attr:`nfiles_dropped` says
     how many files that were.
 
-    Files must arrive without gaps, and have the same parameters. The first file of every chunk must start at a whole
-    sample (``fpga_begin`` a multiple of ``fpga_counts_per_sample``, as in every CHIME file). By default, it must also be
-    aligned the way the CHIME L1 server aligned its 4096-sample chunks: ``ifile % files_per_chunk == 0``, with
+    Files must arrive without gaps, and have the same parameters. The first one must start at a whole
+    sample (``fpga_begin`` a multiple of ``fpga_counts_per_sample``, as in every CHIME file). By default, the first file of every chunk must
+    be aligned the way the CHIME L1 server aligned its 4096-sample chunks: ``ifile % files_per_chunk == 0``, with
     ``ifile = fpga_begin // (fpga_counts_per_sample * nt_per_file)``. All of this is checked.
 
     The RFI mask has one channel per coarse channel of the files (``nfreq_coarse``), which must be the chain's
@@ -49,8 +49,7 @@ class ChimePipelineRunner:
 
     **The context.** A chain belongs to one :class:`~pirate_frb.vibe_coded.PipelineContext`, which this class constructs, and keeps state from
     chunk to chunk. So a second stream of files (another beam, or data after a gap) needs a new chain and a new
-    ChimePipelineRunner. Before each launch, the class sets ``ctx.beam_ids``, ``ctx.t0`` and ``ctx.ichunk``, which is 0 for
-    the first chunk of the stream.
+    ChimePipelineRunner. Before each launch, the class sets ``ctx.ichunk``, which is 0 for the first chunk of the stream.
 
     **RFI masks.** If the chain has an RfiMaskExtractor with the default ``array_name`` (``has_rfimask``), its mask
     can be taken with :meth:`get_rfimask`, one file at a time, in the format of the masks in CHIME's data files. Then
@@ -99,9 +98,8 @@ class ChimePipelineRunner:
     - ``intensity`` -- (1, nfreq, nt_padded) float32 cupy array, and ``rfi_mask`` -- (1,
       nfreq_coarse, nt_padded//32) uint32 cupy array: the current chunk (the last one launched) and its postpadding, as the
       chain has left them.
-    - ``beam_id`` (int) -- the beam id of every file; None until the first file.
-    - ``chunk_t0`` (int) -- the absolute index of the current chunk's first sample,
-      ``fpga_begin / fpga_counts_per_sample`` of its first file. None until the first chunk is launched.
+    - ``beam_id`` (int), ``initial_t0`` (int) -- the constructor's arguments.
+    - ``chunk_t0`` (int) -- the absolute index of the current chunk's first sample. None until the first chunk is launched.
     - ``nt_per_file``, ``files_per_chunk``, ``files_postpadding`` -- samples per file, files per chunk and files of
       postpadding; None until the first file, which fixes them (and the parameters every later file must match).
     - ``nfiles_put``, ``nfiles_got`` (the files whose mask was taken with :meth:`get_rfimask`), ``nchunks_launched``,
@@ -110,7 +108,7 @@ class ChimePipelineRunner:
       :meth:`finish` is called.
     """
 
-    def __init__(self, chain, plan, prescale, *, stream=None, check_alignment=True, cuda_device_id=None):
+    def __init__(self, chain, plan, prescale, beam_id, initial_t0, *, stream=None, check_alignment=True, cuda_device_id=None):
         """Create a ChimePipelineRunner.
 
         Parameters
@@ -128,6 +126,10 @@ class ChimePipelineRunner:
             ``scale``), the way the CHIME L1 server's ``intensity_prescale`` did. No default:
             pass 1e-4 to reproduce the real-time masks, 1 to see whether they reproduce
             without it.
+        beam_id : int
+            The beam id of all files.
+        initial_t0 : int
+            The absolute index of the first sample of the first file, ``fpga_begin / fpga_counts_per_sample``.
         stream : cupy.cuda.Stream or None, optional
             Where all of the class's GPU work is queued (see the class docstring),
             on the device ``cuda_device_id``. None means the stream that is current on that
@@ -168,7 +170,7 @@ class ChimePipelineRunner:
 
         self.cuda_device_id = int(cp.cuda.Device().id) if (cuda_device_id is None) else int(cuda_device_id)
         with cp.cuda.Device(self.cuda_device_id):
-            self.ctx = PipelineContext(chain, plan)       # initializes the chain, so its geometry is known below
+            self.ctx = PipelineContext(chain, plan, [beam_id], initial_t0)       # initializes the chain, so its geometry is known below
 
         self.chain = chain
         self.nbeams = 1
@@ -188,13 +190,9 @@ class ChimePipelineRunner:
         self._next_fpga_begin = None   # where the next file must start
         self._dqk = None
         self._g_scales = self._g_offsets = self._g_data = None
-        self.beam_id = None
+        (self.beam_id, self.initial_t0) = (int(beam_id), int(initial_t0))
 
-        # Producer side only. The absolute time of each chunk's first sample, recorded at its first file and
-        # taken when the chunk is launched: with postpadding, the next chunk's first file has been put by
-        # then, so two chunks are in assembly at once.
-        self._t0_by_chunk = {}
-        # Also producer side only: whether the previous put_file() launched a chunk whose postpadding must be
+        # Producer side only: whether the previous put_file() launched a chunk whose postpadding must be
         # decoded again.
         self._redecode = False
 
@@ -304,7 +302,6 @@ class ChimePipelineRunner:
         self.nt_per_file = nt
         self.files_per_chunk = fpch
         self.files_postpadding = p
-        self.beam_id = file.beam_id
         self._first = dict(beam_id=file.beam_id, nupfreq=file.nupfreq, nt_per_packet=file.nt_per_packet,
                            fpga_counts_per_sample=file.fpga_counts_per_sample, nt=file.nt,
                            nfreq_coarse=file.nfreq_coarse, binning=file.binning)
@@ -313,8 +310,8 @@ class ChimePipelineRunner:
         """Checks a file (the i-th of the stream) against the ones before it.
 
         The checks: the arrays are present, the parameters match the first file's, it starts where the
-        previous one ended, and (at a chunk start) it starts at a whole sample and is aligned. At a
-        chunk start, also records the chunk's absolute time."""
+        previous one ended, and (at a chunk start) it is aligned. The first file must have the constructor's
+        ``beam_id`` and ``initial_t0``."""
 
         who = 'ChimePipelineRunner.put_file()'
         if file.metadata_only:
@@ -324,6 +321,12 @@ class ChimePipelineRunner:
                              f' undownsampled files (binning 1) can be run through the chain')
 
         if self._first is None:
+            # The chain is told the time of every chunk, which must be exact: for example, BonsaiMaskFiller's random numbers
+            # are a function of it. The files are consecutive, so the first one determines all others.
+            if (file.beam_id != self.beam_id) or (file.fpga_begin != self.initial_t0 * file.fpga_counts_per_sample):
+                raise ValueError(f'{who}: expected the first file to have beam_id={self.beam_id} and to start at the time sample'
+                                 f' initial_t0={self.initial_t0} (fpga_begin={self.initial_t0 * file.fpga_counts_per_sample}), but'
+                                 f' {file.filename!r} has beam_id={file.beam_id} and fpga_begin={file.fpga_begin}')
             self._initialize(file)
         else:
             for (key, want) in self._first.items():
@@ -339,8 +342,7 @@ class ChimePipelineRunner:
                              f' previous file ended at {self._next_fpga_begin} (a gap of {gap:g}'
                              f' files); files must be consecutive')
 
-        (k, j) = divmod(i, self.files_per_chunk)
-        if self.check_alignment and (j == 0):
+        if self.check_alignment and (i % self.files_per_chunk == 0):
             ifile = self._ifile(file)
             if ifile % self.files_per_chunk != 0:
                 raise ValueError(f'{who}: {file.filename!r} (ifile={ifile}) starts a chunk, but'
@@ -348,17 +350,6 @@ class ChimePipelineRunner:
                                  f' the L1 server aligned its chunks to ifile % {self.files_per_chunk}'
                                  f' == 0, so the masks would not correspond. Start the stream at an'
                                  f' aligned file, or pass check_alignment=False')
-
-        if j == 0:
-            # The chain is launched with the chunk's absolute sample index t0, which must be
-            # exact: a transform may depend on it (BonsaiMaskFiller's random numbers are a
-            # function of it, and it checks that t0 is a multiple of 128 itself).
-            fpc = file.fpga_counts_per_sample
-            if file.fpga_begin % fpc != 0:
-                raise ValueError(f'{who}: {file.filename!r} starts a chunk at fpga_begin={file.fpga_begin},'
-                                 f' which is not a multiple of fpga_counts_per_sample={fpc}, so the'
-                                 f' chunk has no absolute sample index t0 for the chain')
-            self._t0_by_chunk[k] = int(file.fpga_begin // fpc)
 
     # ---------------------------------------------------------------------------------
     #
@@ -506,17 +497,12 @@ class ChimePipelineRunner:
                         while self.has_rfimask and (self._chunks_consumed < b):
                             self._raise_if_unusable('put_file')
                             self._cond.wait()
-                    # Chunk b's own t0, taken BEFORE the launch: with postpadding, chunk b+1's first file has
-                    # been put by now, and 'chunk_t0' still holds chunk b-1's.
-                    t0 = self._t0_by_chunk.pop(b)
-                    self.ctx.beam_ids = [self.beam_id]
-                    self.ctx.t0 = t0
                     self.ctx.ichunk = b
                     self.chain.launch(self.intensity, self.rfi_mask, self.ctx, stream=s)
                     self._event.record(s)       # for get_rfimask(), which waits for the whole chain
                     self._redecode = (p > 0)
                     with self._cond:
-                        self.chunk_t0 = t0
+                        self.chunk_t0 = self.ctx.t0
                         self._chunks_launched += 1
                         self._cond.notify_all()
 

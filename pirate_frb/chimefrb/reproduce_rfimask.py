@@ -147,7 +147,8 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
     import cupy as cp
     with cp.cuda.Device(gpu):
         stream = cp.cuda.Stream(non_blocking=True)
-    pipe = ChimePipelineRunner(chain, plan, prescale, stream=stream, cuda_device_id=gpu)
+    first = MsgpackFile.read(paths[0], metadata_only=True)
+    pipe = ChimePipelineRunner(chain, plan, prescale, first.beam_id, first.fpga_begin // first.fpga_counts_per_sample, stream=stream, cuda_device_id=gpu)
 
     # The producer: reads the files and puts them into the driver, passing each file's saved mask to the
     # consumer through a queue (the MsgpackFile itself is dropped once put_file() returns).

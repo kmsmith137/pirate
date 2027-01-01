@@ -44,7 +44,7 @@ import numpy as np
 
 from . import MsgpackFile, MsgpackReader, BonsaiMaskFiller, ChimePipelineRunner
 from ..vibe_coded import ChimeDedisperser, ExamplePythonTransform, PythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline
-from ..vibe_coded.testutils import ToyClockTransform, ToyStatefulTransform, make_context, make_params, make_plan
+from ..vibe_coded.testutils import ToyClockTransform, ToyStatefulTransform, make_context, make_params, make_plan, run_batch
 from ..core import SlabAllocator
 from ..utils import atomic_print
 from .test_msgpack_file import FileContents, random_file_data
@@ -263,35 +263,31 @@ def decode_chunk(files, prescale, reverse=False):
 class OracleChain:
     """The oracle's side of a run: a second copy of the chain, with its own state.
 
-    It has its own context, with the DedispersionPlan 'plan'. 'fpch' is the number of files per
+    It has its own context, with the DedispersionPlan 'plan', for the given beam and time of the first sample. 'fpch' is the number of files per
     chunk."""
 
-    def __init__(self, cp, pipeline, plan, fpch):
+    def __init__(self, cp, pipeline, plan, fpch, beam_id, initial_t0):
         self.cp = cp
         self.fpch = fpch
         self.chain = pipeline.clone()
-        self.ctx = make_context(self.chain, plan)
+        self.ctx = make_context(self.chain, plan, [beam_id], initial_t0)
 
-    def launch(self, intensity, good, beam_id, t0):
+    def launch(self, intensity, good, ichunk):
         """Launches the chain on one chunk and its postpadding, and returns its output.
 
-        The arrays are numpy (intensity, good) from decode_chunk(), and the chain is launched with the given
-        beam_id and t0 (the absolute index of the chunk's first sample). Returns (masks, intensity,
-        rfi_mask): the per-file masks of the chunk (numpy; an empty list if the chain has
-        no extractor), and the chain's output with the postpadding, cupy arrays of shapes (1,
-        nfreq, nt_padded) and (1, nfreq_coarse, nt_padded//32). The chain's globals are then in
-        'ctx'."""
-        cp = self.cp
-        (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
-        (self.ctx.beam_ids, self.ctx.t0) = ([beam_id], t0)
-        self.ctx.poison_for_test()
-        self.chain.launch(gi, gm, self.ctx)
-        self.ctx.ichunk += 1
-        cp.cuda.get_current_stream().synchronize()
-        if not self.ctx.has_global('extracted_rfi_mask'):
-            return ([], gi, gm)
-        mask = cp.asnumpy(self.ctx.get_global('extracted_rfi_mask'))[0].view(np.uint8)      # (nfreq_coarse, nt_unpadded/8)
-        return (np.split(mask, self.fpch, axis=1), gi, gm)
+        The arrays are numpy (intensity, good) from decode_chunk(). Returns (masks, outputs): the per-file
+        masks of the chunk (numpy; an empty list if the chain has no extractor), and a dict of numpy arrays. It has the chain's output with the
+        postpadding, 'intensity' (1, nfreq, nt_padded) and 'rfi_mask' (1, nfreq_coarse, nt_padded//32), and the globals 'V' and 'W' if
+        there is a mask filler."""
+        ctx = self.ctx
+        with run_batch(ctx, intensity, pack_rfi_mask(good), ichunk=ichunk) as b:
+            self.chain.launch(b.intensity, b.rfi_mask, ctx)
+            outputs = {'intensity': b.intensity.get(), 'rfi_mask': b.rfi_mask.get()}
+            outputs.update({name: ctx.get_global(name).get() for name in ('V', 'W') if ctx.has_global(name)})
+            if not ctx.has_global('extracted_rfi_mask'):
+                return ([], outputs)
+            mask = ctx.get_global('extracted_rfi_mask').get()[0].view(np.uint8)      # (nfreq_coarse, nt_unpadded/8)
+        return (np.split(mask, self.fpch, axis=1), outputs)
 
 
 def _compare(got, want, tag):
@@ -301,8 +297,8 @@ def _compare(got, want, tag):
 
 
 def _compare_gpu(cp, got, want, tag):
-    """Bitwise, NaN included (a NaN must be the same NaN, in the same place)."""
-    (g, w) = (cp.asnumpy(got), cp.asnumpy(want))
+    """Bitwise, NaN included (a NaN must be the same NaN, in the same place). 'got' is a cupy array."""
+    (g, w) = (cp.asnumpy(got), want)
     assert (g.shape, g.dtype) == (w.shape, w.dtype), f'{tag}: got {g.shape} {g.dtype}, want {w.shape} {w.dtype}'
     bad = (g.view(np.uint32) != w.view(np.uint32))
     assert not bad.any(), f'{tag}: {int(bad.sum())} of {bad.size} elements differ'
@@ -439,17 +435,17 @@ def check_run(cp, rng, verbose):
 
     with TempMsgpackFiles(files, rng) as filenames:
         if stream_mode == 'explicit':
-            pipe = ChimePipelineRunner(chain, plan, prescale, stream=s)
+            pipe = ChimePipelineRunner(chain, plan, prescale, beam_id, ifile0 * nt, stream=s)
         else:
             with stream_context():
-                pipe = ChimePipelineRunner(chain, plan, prescale)
+                pipe = ChimePipelineRunner(chain, plan, prescale, beam_id, ifile0 * nt)
         assert pipe.has_rfimask == pipe.ctx.has_global('extracted_rfi_mask'), tag
         nmasks = nproc * fpch if pipe.has_rfimask else 0
         assert pipe.stream.ptr == (s.ptr if (s is not None) else cp.cuda.get_current_stream().ptr), tag
         assert pipe.cuda_device_id == cp.cuda.Device().id, tag
         assert (pipe.nfreq, pipe.nfreq_coarse, pipe.nt_unpadded, pipe.nt_postpadding, pipe.nt_per_file, pipe.files_per_chunk) == \
             (nfreq, nfreq_coarse, U, P, None, None), tag
-        assert (pipe.beam_id, pipe.chunk_t0) == (None, None)
+        assert (pipe.beam_id, pipe.initial_t0, pipe.chunk_t0) == (beam_id, ifile0 * nt, None)
         assert pipe.ctx.has_global('V') == pipe.ctx.has_global('W') == (filler is not None), tag
 
         if two_threads:
@@ -473,21 +469,21 @@ def check_run(cp, rng, verbose):
 
         # The oracle's copy of the chain (filler included) has its own context, one
         # each for the whole sequence, starting at zero.
-        oracle = OracleChain(cp, pipeline, plan, fpch)
+        oracle = OracleChain(cp, pipeline, plan, fpch, beam_id, ifile0 * nt)
         for k in range(nproc):
             t0 = ifile0 * nt + k * fpch * nt
             chunk = [MsgpackFile.read(fn) for fn in filenames[fpch*k : fpch*k + fpch + p]]      # with the postpadding
-            (masks, intensity, rfi_mask) = oracle.launch(*decode_chunk(chunk, prescale), beam_id, t0)
+            (masks, outputs) = oracle.launch(*decode_chunk(chunk, prescale), k)
             for (j, want) in enumerate(masks):
                 _compare(got[k*fpch + j], want, f'{tag} chunk {k} file {j}')
 
             (s_t0, s_beam, s_intensity, s_mask, s_V, s_W) = snaps[k]
             assert (s_t0, s_beam) == (t0, beam_id), f'{tag} chunk {k}: (chunk_t0, beam_id) = {(s_t0, s_beam)}, expected {(t0, beam_id)}'
-            _compare_gpu(cp, s_intensity, intensity, f'{tag} chunk {k} intensity')
-            _compare_gpu(cp, s_mask, rfi_mask, f'{tag} chunk {k} rfi_mask')
+            _compare_gpu(cp, s_intensity, outputs['intensity'], f'{tag} chunk {k} intensity')
+            _compare_gpu(cp, s_mask, outputs['rfi_mask'], f'{tag} chunk {k} rfi_mask')
             if filler is not None:
-                _compare_gpu(cp, s_V, oracle.ctx.get_global('V'), f'{tag} chunk {k} V')
-                _compare_gpu(cp, s_W, oracle.ctx.get_global('W'), f'{tag} chunk {k} W')
+                _compare_gpu(cp, s_V, outputs['V'], f'{tag} chunk {k} V')
+                _compare_gpu(cp, s_W, outputs['W'], f'{tag} chunk {k} W')
 
     if verbose:
         atomic_print(f'    test_chime_pipeline_runner: {tag}: ok')
@@ -505,11 +501,12 @@ def check_errors(cp, rng):
     chain = lambda: Pipeline([RfiMaskExtractor(make_params(fpch * nt, 0))])
 
     plan = make_plan(1, nfreq, nfreq_coarse, fpch * nt)
-    new = lambda c, x=1.0, **kwargs: ChimePipelineRunner(c, plan, x, **kwargs)
+    first = (7, 4 * fpch * nt)          # beam_id and initial_t0 of the files below
+    new = lambda c, x=1.0, first=first, **kwargs: ChimePipelineRunner(c, plan, x, *first, **kwargs)
 
     # Construction.
-    _expect_raise(ValueError, ChimePipelineRunner, chain(), make_plan(2, nfreq, nfreq_coarse, fpch * nt), 1.0)           # nbeams
-    _expect_raise(RuntimeError, ChimePipelineRunner, chain(), make_plan(1, nfreq, nfreq_coarse, 2 * fpch * nt), 1.0)     # another chunk length
+    _expect_raise(ValueError, ChimePipelineRunner, chain(), make_plan(2, nfreq, nfreq_coarse, fpch * nt), 1.0, *first)           # nbeams
+    _expect_raise(RuntimeError, ChimePipelineRunner, chain(), make_plan(1, nfreq, nfreq_coarse, 2 * fpch * nt), 1.0, *first)     # another chunk length
     _expect_raise(ValueError, new, Pipeline([RfiMaskExtractor(make_params(fpch * nt, fpch * nt + nt))]))            # P > U
     _expect_raise(ValueError, new, chain(), 0.0)                                              # prescale
     _expect_raise(TypeError, new, 'not a chain')
@@ -525,8 +522,8 @@ def check_errors(cp, rng):
         pipe = new(chain(), stream=s_other, cuda_device_id=other)
         assert pipe.cuda_device_id == pipe.ctx.cuda_device_id == pipe.chain.cuda_device_id == other
 
-    # The arguments after prescale are keyword-only.
-    _expect_raise(TypeError, ChimePipelineRunner, chain(), plan, 1.0, None)
+    # The arguments after initial_t0 are keyword-only.
+    _expect_raise(TypeError, ChimePipelineRunner, chain(), plan, 1.0, *first, None)
 
     # Without an extractor of the default name, there are no masks to take.
     for c in (Pipeline([ToyChunkSpy(make_params(fpch * nt, 0))]),
@@ -547,8 +544,7 @@ def check_errors(cp, rng):
     with TempMsgpackFiles(files + [other, wide, odd], rng) as names:
         read = lambda i: MsgpackFile.read(names[i])
 
-        # A chunk must start at a whole sample, since the chain gets its absolute time t0: with
-        # a filler or without one.
+        # The first file must start at a whole sample: with a filler or without one.
         G = (1, nfreq, nfreq_coarse, fpch * nt, 0)
         for c in (chain(), Pipeline([RfiMaskExtractor(make_params(*G[3:])), BonsaiMaskFiller(make_params(*G[3:], seed=137), 10.0, 1.0)])):
             pipe = new(c)
@@ -565,18 +561,23 @@ def check_errors(cp, rng):
         _expect_raise(RuntimeError, pipe.finish)
 
         # Misaligned first file, unless the check is off.
-        _expect_raise(ValueError, new(chain()).put_file, read(1))
-        pipe = new(chain(), check_alignment=False)
+        second = (7, first[1] + nt)
+        _expect_raise(ValueError, new(chain(), first=second).put_file, read(1))
+        pipe = new(chain(), first=second, check_alignment=False)
         pipe.put_file(read(1))
         pipe.put_file(read(2))
         assert pipe.get_rfimask().shape == (nfreq_coarse, nt // 8)
 
         # A chain whose mask does not have one channel per coarse channel; one whose postpadding
         # is not a whole number of files.
-        pipe = ChimePipelineRunner(chain(), make_plan(1, nfreq, nfreq, fpch * nt), 1.0)
+        pipe = ChimePipelineRunner(chain(), make_plan(1, nfreq, nfreq, fpch * nt), 1.0, *first)
         _expect_raise(ValueError, pipe.put_file, read(0))
         pipe = new(Pipeline([RfiMaskExtractor(make_params(fpch * nt, 32))]))
         _expect_raise(ValueError, pipe.put_file, read(0))
+
+        # A first file with another beam id or time than the constructor was told.
+        for wrong in ((8, first[1]), second):
+            _expect_raise(ValueError, new(chain(), first=wrong).put_file, read(0))
 
         # Another beam; other parameters; the wrong channel count; metadata only; a partial chunk.
         _expect_raise(ValueError, new(chain()).put_file, read(len(files) + 1))

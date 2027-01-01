@@ -25,7 +25,7 @@ from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimat
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 from .test_bonsai_mask_filling_kernel import TOL_VD, TOL_W, random_state
 from ..vibe_coded.test_cautious_detrender import COVARIANCE_MAX_SAMPLES, keep_into, random_reference, random_variances
-from ..vibe_coded.testutils import default_rng, make_context, random_good_samples
+from ..vibe_coded.testutils import default_rng, make_context, random_good_samples, run_batch
 from ..vibe_coded.utils import pack_rfi_mask
 
 
@@ -366,27 +366,28 @@ def check_invisibility(rng, measure=None):
         return
     gen = cp.random.RandomState(int(rng.integers(0, 2**32)))
 
-    def run_batch(goods, beam_ids, t0):
+    def run_beams(goods, beam_ids, t0):
         """For B1 beams: the output of the second chunk; and per beam, whether a fit failed."""
         (t, plan) = filler_from_rates(geometry, 1.0e-9, 1.0e-9, 0.01, seed)
-        ctx = make_context(t, plan)
+        ctx = make_context(t, plan, beam_ids, t0)
         assert_rates(t, 1.0e-9, 1.0e-9)
-        ctx[t.pa_state][...] = cp.asarray(state)
-        ctx.beam_ids = beam_ids
         tail = None
         for (k, good) in enumerate(goods):
             d = gen.standard_normal((B1, F, T), dtype=cp.float32) * cp.asarray(np.sqrt(var), dtype=cp.float32)[None, :, None]
             if tail is not None:
                 d[:, :, :T-U] = tail                               # the previous chunk's postpadding
-            tail = d[:, :, U:].copy()
-            (ctx.t0, ctx.ichunk) = (t0 + k*U, k)
-            t.launch(d, cp.asarray(pack_rfi_mask(np.broadcast_to(good, (B1, C, T)))), ctx)
-        return (d[:, :, :U].astype(cp.float64), read_counters(t, ctx)['failed_counts'].any(axis=1))
+            tail = d[:, :, U:]
+            with run_batch(ctx, d, pack_rfi_mask(np.broadcast_to(good, (B1, C, T))), ichunk=k) as b:
+                if k == 0:
+                    ctx[t.pa_state][...] = cp.asarray(state)
+                t.launch(b.intensity, b.rfi_mask, ctx)
+                failed = read_counters(t, ctx)['failed_counts'].any(axis=1)
+        return (b.intensity[:, :, :U].astype(cp.float64), failed)
 
     def run(goods):
         """The same for all B beams."""
         t0 = 128 * int(rng.integers(1, 2**30))
-        (d, failed) = zip(*[run_batch(goods, list(range(b, b + B1)), t0) for b in range(0, B, B1)])
+        (d, failed) = zip(*[run_beams(goods, list(range(b, b + B1)), t0) for b in range(0, B, B1)])
         return (cp.concatenate(d), np.concatenate(failed))
 
     (x, failed_x) = run(masks)

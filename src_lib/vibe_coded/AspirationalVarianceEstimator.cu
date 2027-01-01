@@ -452,7 +452,7 @@ void AspirationalVarianceEstimator::time_selected()
     const long F = 16384, C = 1024, U = 4096, P = 1024, T = U + P;
 
     AspirationalVarianceEstimator t(Params::make_for_timing(U, P), 0.5, 0.15, 0.1, 3.0e-4, -1.0);
-    PipelineContext ctx(t, make_plan_for_timing(1, F, C, U));
+    PipelineContext ctx(t, make_plan_for_timing(1, F, C, U), make_beam_ids_for_timing(1), 0);
     ctx.allocate();
 
     Array<float> intensity({1,F,T}, af_gpu);

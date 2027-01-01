@@ -1970,7 +1970,8 @@ def cfrb_json2yaml(args):
             j = json.load(f)
         d = pipeline_yaml_from_legacy_json(j, args.nfreq, args.nfreq_coarse, nt_unpadded=args.nt_unpadded, nt_postpadding=args.nt_postpadding)
         # Initializes the pipeline, only to see whether it can run at this geometry.
-        PipelineContext(Pipeline.from_yaml_dict(d), make_placeholder_plan(1, args.nfreq, args.nfreq_coarse, d['nt_unpadded']))
+        PipelineContext(Pipeline.from_yaml_dict(d), make_placeholder_plan(1, args.nfreq, args.nfreq_coarse, d['nt_unpadded']),
+                        beam_ids=[0], initial_t0=0)
     except (ValueError, RuntimeError) as e:
         sys.exit(f'pirate_frb cfrb json2yaml: {args.json_file}: {e}')
 
@@ -2102,7 +2103,7 @@ def cfrb_time_pipeline(args):
         try:
             chain = pipeline.clone()
             (config.beams_per_gpu, config.beams_per_batch, config.num_active_batches) = (nbeams * nbatches, nbeams, S)
-            ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True))
+            ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True), list(range(nbeams * nbatches)), initial_t0=0)
         except (ValueError, RuntimeError) as e:
             hint = ' (--ntransforms N leaves out the last transforms)' if (nbeams * nbatches > 1) else ''
             sys.exit(f'pirate_frb cfrb time_pipeline: {e}{hint}')
@@ -2129,8 +2130,7 @@ def cfrb_time_pipeline(args):
                 with streams[i]:
                     for (dst, src) in ((intensity[i], intensity0), (rfi_mask[i], rfi_mask0)):
                         cp.cuda.runtime.memcpyAsync(dst.data.ptr, src.data.ptr, src.nbytes, d2d, streams[i].ptr)
-                    (ctx.ichunk, ctx.ibatch, ctx.t0) = (ichunk, ibatch, ichunk * nt_unpadded)
-                    ctx.beam_ids = list(range(ibatch * nbeams, (ibatch + 1) * nbeams))
+                    (ctx.ichunk, ctx.ibatch) = (ichunk, ibatch)
                     chain.launch(intensity[i], rfi_mask[i], ctx)
 
         one_chunk(0)

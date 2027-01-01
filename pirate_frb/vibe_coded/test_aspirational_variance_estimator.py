@@ -12,9 +12,9 @@ import numpy as np
 import yaml
 
 from ..pirate_pybind11 import DedispersionConfig
-from . import AspirationalVarianceEstimator, Pipeline, PipelineContext, ReferenceAspirationalVarianceEstimator
-from .testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, make_context, make_params, make_plan,
-                        make_transform)
+from . import AspirationalVarianceEstimator, Pipeline, ReferenceAspirationalVarianceEstimator
+from .testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_context, make_params,
+                        make_plan, make_transform, run_batch)
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, channel_frequencies, pack_rfi_mask, transform_from_yaml_dict, yaml_string
 
 
@@ -124,6 +124,18 @@ def random_estimator_stream(rng):
 # two and not in the other, then this also changes the medians, so nothing is compared at its time in the beam.
 
 
+def _launch(t, ctx, intensity, rfi_mask, ichunk):
+    """One chunk. The arguments are cupy arrays. Checks that the launch doesn't change them. Returns (V, W, local median, band median) as numpy arrays."""
+    import cupy as cp
+
+    with run_batch(ctx, intensity, rfi_mask, ichunk=ichunk) as b:
+        t.launch(b.intensity, b.rfi_mask, ctx)
+        ret = [cp.asnumpy(a) for a in (ctx.get_global('V'), ctx.get_global('W'), ctx[t.pa_local_median], ctx[t.pa_band_median])]
+    assert (b.intensity.view(cp.uint32) == intensity.view(cp.uint32)).all() and (b.rfi_mask == rfi_mask).all(), \
+        f'aspirational estimator: the input has changed, chunk {ichunk}, shape {intensity.shape}'
+    return ret
+
+
 def check_estimator_stream(prob, measure=None):
     """Run one random_estimator_stream() through AspirationalVarianceEstimator, and check it.
 
@@ -144,13 +156,7 @@ def check_estimator_stream(prob, measure=None):
     for (k, good) in enumerate(prob['masks']):
         intensity = prob['intensity'][:, :, (k*U):((k+1)*U + P)]
         x = cp.asarray(fill_masked_samples(_default_rng(), intensity, np.repeat(good, F//C, axis=1)))
-        m = cp.asarray(pack_rfi_mask(good))
-        (x0, m0) = (x.copy(), m.copy())
-        ctx.ichunk = k
-        t.launch(x, m, ctx)
-        assert (x.view(cp.uint32) == x0.view(cp.uint32)).all() and (m == m0).all(), f'aspirational estimator: the input has changed, {g}'
-        (V, W, local, band) = (cp.asnumpy(a) for a in (ctx.get_global('V'), ctx.get_global('W'), ctx[t.pa_local_median], ctx[t.pa_band_median]))
-        ctx.poison_for_test()
+        (V, W, local, band) = _launch(t, ctx, x, cp.asarray(pack_rfi_mask(good)), k)
 
         for b in range(B):
             where = f'chunk {k}, beam {b}, geometry={g}, args={args}'
@@ -246,9 +252,10 @@ def _check_yaml(rng):
     ctx = make_context(chain, plan)
     assert chain.prelude_timescale == t.prelude_timescale == 0
     assert (t.dt_sample, t.freq_range) == (CHIME_DT_SAMPLE, (lo, 2*lo))
-    x = cp.asarray(rng.normal(size=(g[0], F, g[3] + g[4])), dtype=cp.float32)
-    chain.launch(x, cp.full((g[0], g[2], (g[3] + g[4]) // 32), 0xffffffff, dtype=cp.uint32), ctx)
-    (V, W) = (cp.asnumpy(ctx.get_global(name)).astype(np.float64) for name in ('V', 'W'))
+    x = rng.normal(size=(g[0], F, g[3] + g[4])).astype(np.float32)
+    with run_batch(ctx, x, np.full((g[0], g[2], (g[3] + g[4]) // 32), 0xffffffff, dtype=np.uint32), ichunk=0) as b:
+        chain.launch(b.intensity, b.rfi_mask, ctx)
+        (V, W) = (cp.asnumpy(ctx.get_global(name)).astype(np.float64) for name in ('V', 'W'))
     assert V.shape == W.shape == (g[0], F, (nt_lookback + g[3] + g[4]) // 32)
     (freqs, i) = (channel_frequencies(plan.config), V.shape[2] // 2)
     assert (freqs.shape == (F,)) and (np.diff(freqs) < 0).all() and np.isclose(freqs.mean(), 1.5*lo, rtol=1.0e-12)
@@ -256,7 +263,7 @@ def _check_yaml(rng):
 
     other = ToyGlobalSource(make_params(1024, 128), {'V': ((64, 36), 'float32')})
     chain = Pipeline([other, AspirationalVarianceEstimator(make_params(1024, 128), 0.5, 0.15, 0.1, 0.0, 0.0)])
-    expect_raise(RuntimeError, PipelineContext, chain, make_plan(1, 64, 64, 1024), match="AspirationalVarianceEstimator: can't create global 'V', since ToyGlobalSource")
+    expect_raise(RuntimeError, init_context, chain, make_plan(1, 64, 64, 1024), match="AspirationalVarianceEstimator: can't create global 'V', since ToyGlobalSource")
 
 
 def _check_channel_frequencies(rng):
@@ -275,9 +282,9 @@ def _check_refusals():
     ok = dict(nt_node=512, nfreq_intervals=1, max_drift=0.5, max_sigma=0.15, min_V_local=0.1, min_V_band=3.0e-4, alpha=-1.0)
     make = lambda g=g, **kw: (lambda: make_transform(AspirationalVarianceEstimator, g, **{**ok, **kw}))
     (t, plan) = make()()
-    PipelineContext(t, plan)
+    init_context(t, plan)
     assert t.line_halfwidth == 25
-    PipelineContext(*make(min_V_local=0.0, min_V_band=0.0, nt_node=0, nfreq_intervals=0)())
+    init_context(*make(min_V_local=0.0, min_V_band=0.0, nt_node=0, nfreq_intervals=0)())
     (nan, inf) = (float('nan'), float('inf'))
     for (k, bad) in (('max_drift', 0.0), ('max_drift', inf), ('max_sigma', 0.0), ('min_V_local', 1.0),
                      ('min_V_local', -0.1), ('min_V_band', nan), ('alpha', nan), ('nt_node', 48),
@@ -287,7 +294,7 @@ def _check_refusals():
     for (args, match) in ((make(max_drift=30.0), 'max_drift'), (make(nt_node=544), 'too short'),       # one vbin more than the chunk has
                           (make(max_drift=0.1), 'too short'), (make((2, 96, 6, 32*41, 32)), 'nfreq'),
                           (make((2, 1088, 68, 32*41, 32), freq_range=(400.0, 426.0)), 'too narrow')):
-        expect_raise(RuntimeError, PipelineContext, *args(), match=match)
+        expect_raise(RuntimeError, init_context, *args(), match=match)
     expect_raise(TypeError, make(alpha='-1'))
 
 
