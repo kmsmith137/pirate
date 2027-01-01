@@ -34,7 +34,7 @@ import yaml
 from . import ChimeDedisperser, Pipeline, PipelineContext
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, PrimaryTree
 from ..utils import atomic_print
-from ..varmap.tests import _map_config, _random_map_config, _random_noise, _variance_by_loops
+from .test_detrended_varmap import _map_config, _random_map_config, _random_noise, _variance_by_loops
 from .CautiousSnrmapWeights import CautiousSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
 from .testutils import default_rng as _default_rng, expect_raise, make_context, make_params, make_plan, make_transform, ToyGlobalSource
@@ -227,7 +227,7 @@ def _exact_response(t, itree, dc, n, p, t_out, nvbin):
     """
 
     import cupy as cp
-    from ..varmap.DetrendedResponse import lag_function
+    from .DetrendedResponse import lag_function
     from ..varmap.PfVarianceConvolver import PfVarianceConvolver
     from .ReferenceJointSplineFit import basis_matrix
 

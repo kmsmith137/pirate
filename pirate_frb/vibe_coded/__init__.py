@@ -58,6 +58,11 @@ from .ChimeDedisperser import ChimeDedisperser
 from .CautiousSnrmapWeights import CautiousSnrmapWeights
 from .AspirationalSnrmapWeights import AspirationalSnrmapWeights
 
+# The variance of the dedisperser's output, with a detrender in front of the dedisperser: what the two transforms above are built on. The
+# variance map without a detrender is in pirate_frb.varmap.
+from .DetrendedVarianceMap import DetrendedVarianceMap
+from .DetrenderLossTable import DetrenderLossTable
+
 # The numpy references. What those with a joint spline fit share (the splines, the exact
 # fits, and one chunk of a transform) is in ReferenceJointSplineFit.py. It is not re-exported, and neither are the
 # standalone functions in these files.

@@ -1,7 +1,7 @@
 """Tests of AspirationalSnrmapWeights, and of its tables (SweepWeightTables).
 
 Dispatched from ``python -m pirate_frb test --vibe``. Needs a GPU. The factor q, the share of the noise that survives the detrender, has
-a test of its own ('test --varmap', test_detrender_loss_table.py).
+a test of its own (test_detrender_loss_table.py).
 
   1. Against plain loops (_test_against_loops), in every iteration. A small random config, and random V, W and RFI mask that change with
      time: gaps, dead channels, chunks without data, and sometimes nan or inf. A few random elements of the weights are compared with
@@ -33,9 +33,9 @@ from . import AspirationalVarianceEstimator, JointDetrender, Pipeline
 from ..fast_varmap import compute_detrender_free_varcoarse
 from ..pirate_pybind11 import DedispersionConfig, PrimaryTree
 from ..utils import atomic_print
-from ..varmap.DetrendedResponse import lag_function
+from .DetrendedResponse import lag_function
 from ..varmap.PfVarianceConvolver import PfVarianceConvolver
-from ..varmap.tests import _map_config, _random_map_config, _random_noise
+from .test_detrended_varmap import _map_config, _random_map_config, _random_noise
 from .AspirationalSnrmapWeights import AspirationalSnrmapWeights
 from .ReferenceAspirationalSnrmapWeights import ReferenceAspirationalSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML

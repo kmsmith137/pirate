@@ -14,8 +14,8 @@ import numpy as np
 import scipy.sparse
 
 from ..fast_varmap import compute_detrender_free_varcoarse
-from ..varmap import DetrenderLossTable
-from ..varmap.DetrendedResponse import lag_function
+from .DetrenderLossTable import DetrenderLossTable
+from .DetrendedResponse import lag_function
 
 
 NT_CELL = 512                # samples in a time cell of the peak-finding weights
@@ -101,7 +101,7 @@ class SweepWeightTables:
 
     Attributes (read-only):
 
-    - ``loss`` -- the :class:`~pirate_frb.varmap.DetrenderLossTable`, from which q is computed.
+    - ``loss`` -- the :class:`~pirate_frb.vibe_coded.DetrenderLossTable`, from which q is computed.
     - ``group_matrix`` (3*256, nfreq) -- a scipy.sparse matrix, float32: element (256*a + j, F) is ``g_jF rho_a(F)``.
     - ``trees`` -- one namespace per tree, see below.
 

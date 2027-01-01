@@ -1,11 +1,12 @@
-"""Test of DetrenderLossTable, part of 'pirate_frb test --varmap' (see tests.py)."""
+"""Test of DetrenderLossTable, part of 'pirate_frb test --vibe' (see tests.py)."""
 
 import numpy as np
 
 from .DetrenderLossTable import DetrenderLossTable
 from .ExactDetrendedRows import ExactDetrendedRows
-from .PfVarianceConvolver import PfVarianceConvolver
-from .tests import _explicit_detrended_row, _make_test_config, _random_detrender, _random_map_config, _random_noise, _rng
+from ..varmap.PfVarianceConvolver import PfVarianceConvolver
+from ..varmap.tests import _make_test_config, _rng
+from .test_detrended_varmap import _explicit_detrended_row, _random_detrender, _random_map_config, _random_noise
 from ..utils import atomic_print
 
 

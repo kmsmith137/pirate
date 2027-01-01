@@ -573,7 +573,7 @@ ports. The theory is in `notes/tex_sections/introduction.tex` and
     filled with noise of variance V, and every channel is scaled to a variance `N_out` that we choose, and that changes over
     about 8 s. At last, it detrends with equal weights in all channels. This step is the same linear operation in every
     chunk. So the variance of every dedispersed output is a fixed function of the global `N_out`.
-  - `CautiousSnrmapWeights` (python, one beam per batch) evaluates this function, with `pirate_frb.varmap.DetrendedVarianceMap`. A pulse can
+  - `CautiousSnrmapWeights` (python, one beam per batch) evaluates this function, with `pirate_frb.vibe_coded.DetrendedVarianceMap`. A pulse can
     take 4 minutes to cross the band, and each channel must contribute the `N_out` of the time when the pulse was there. So
     the transform keeps the last 4.4 minutes of `N_out`, as sums over 256 groups of channels, in steps of 512 samples. The
     weights change from step to step, i.e. 8 times per chunk.
@@ -597,7 +597,7 @@ ports. The theory is in `notes/tex_sections/introduction.tex` and `notes/tex_sec
   - `AspirationalSnrmapWeights` (python, one beam per batch) predicts the variance of every dedispersed output from the RFI mask, `V` and
     `W`. It adds up the noise along the dispersion sweep, from sums over 256 groups of channels that it keeps for the last 40 s (in
     steps of 32 samples, for the first tree) and 4.4 minutes (128 samples, for the others). Then it multiplies by the share of the noise
-    that survives the detrender (`pirate_frb.varmap.DetrenderLossTable`), which depends on W. In the first tree, this share is
+    that survives the detrender (`pirate_frb.vibe_coded.DetrenderLossTable`), which depends on W. In the first tree, this share is
     computed in every chunk. It reads the noise of an ordinary beam from a file in
     `pirate_frb/vibe_coded/data/`. `DetrenderLossTable` is approximate, and small corrections make it exact for that beam.
 

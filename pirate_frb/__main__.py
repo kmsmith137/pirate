@@ -18,6 +18,8 @@ from . import pirate_pybind11
 from . import casm
 from . import chime
 from .vibe_coded import test_wi_downsampling_kernel as vibe_wi_tests
+from .vibe_coded import test_detrended_varmap as vibe_dvm_tests
+from .vibe_coded import test_detrender_loss_table as vibe_dlt_tests
 from .vibe_coded import test_wrms_kernel as vibe_wrms_tests
 from .vibe_coded import test_nested_box_clipper as vibe_nb_tests
 from .vibe_coded import test_joint_detrender as vibe_jd_tests
@@ -182,10 +184,10 @@ def parse_test(subparsers):
     parser.add_argument('--casm', action='store_true', help='Runs some casm tests')
     parser.add_argument('--zomb', action='store_true', help='Runs "zombie" tests (code that I wrote during protoyping that may never get used)')
     parser.add_argument('--dd', action='store_true', help='Runs GpuDedisperser.test_random(), and the randomized DedispersionConfig tests')
-    parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (VarianceMap's index arithmetic, row tables and factorization, the SparseTile and PfVarianceConvolver primitives, the C++ ports against the python, and the variances with a detrender in front of the dedisperser), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
+    parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (VarianceMap's index arithmetic, row tables and factorization, the SparseTile and PfVarianceConvolver primitives, and the C++ ports against the python), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--vibe', action='store_true',
-                        help='Runs the tests of pirate_frb.vibe_coded, with the pipelines and the transforms that are not ports of old CHIME code: the pipeline classes; the GPU transforms and kernels, most of them against a numpy reference; the spline fits of the detrenders, also against the theory, and for RFI masks that cause numerical problems; the dedisperser, and the transforms that compute its weights from the noise')
+                        help='Runs the tests of pirate_frb.vibe_coded, with the pipelines and the transforms that are not ports of old CHIME code: the pipeline classes; the GPU transforms and kernels, most of them against a numpy reference; the spline fits of the detrenders, also against the theory, and for RFI masks that cause numerical problems; the dedisperser, and the transforms that compute its weights from the noise; and the variance map for a dedisperser with a detrender in front of it')
     parser.add_argument('--cfrb', action='store_true',
                         help='Runs the tests of pirate_frb.chimefrb, with the ports of the old CHIME search, and the programs that search CHIME data: the readers of the data files; the ported transforms and kernels, most of them against a numpy reference; the normalization of the old search; the yaml files in configs/chimefrb/; a search of simulated data; and the tools that read and compare runs. This is built on pirate_frb.vibe_coded, so after a change there, use both --vibe and --cfrb')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
@@ -379,6 +381,8 @@ def test(args):
             vibe_cdd_tests.test_normalized_mean_square(i)
             vibe_csw_tests.test_cautious_snrmap_weights(i)
             vibe_asw_tests.test_aspirational_snrmap_weights(i)
+            vibe_dvm_tests.test_detrended_varmap(i)
+            vibe_dlt_tests.test_detrender_loss_table()
 
         if run_all_tests or args.cfrb:
             chimefrb_tests.test_msgpack_file(i)

@@ -7,7 +7,7 @@ The test is test_cautious_snrmap_weights.py.
 
 import numpy as np
 
-from ..varmap import DetrendedVarianceMap
+from .DetrendedVarianceMap import DetrendedVarianceMap
 from .PythonTransform import PythonTransform
 from .utils import get_search_config, register_transform
 
@@ -48,7 +48,7 @@ class CautiousSnrmapWeights(PythonTransform):
     It comes after a detrender that scales every channel to a noise variance of its own choice, ``N_out``, and then
     subtracts smooth splines with equal weights in all channels. The dedisperser comes next. In such a chain, the
     variance of every output is a fixed function of ``N_out``, which is
-    :class:`~pirate_frb.varmap.DetrendedVarianceMap`. So the weights are a prediction, and need no feedback from the
+    :class:`~pirate_frb.vibe_coded.DetrendedVarianceMap`. So the weights are a prediction, and need no feedback from the
     dedisperser's output. The intensity and the RFI mask are not used.
 
     **Globals** (see :class:`PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
@@ -74,7 +74,7 @@ class CautiousSnrmapWeights(PythonTransform):
       ``DedispersionPlan.compute_steady_state_it0()``. (Up to 33 seconds in the first tree and 258 seconds in the last
       one, at CHIME's size.)
     - where the subband has too little noise of its own to trust the prediction, or where ``N_out`` is not finite: see
-      :meth:`DetrendedVarianceMap.flag() <pirate_frb.varmap.DetrendedVarianceMap.flag>`.
+      :meth:`DetrendedVarianceMap.flag() <pirate_frb.vibe_coded.DetrendedVarianceMap.flag>`.
     - in DM cells whose middle is below ``dm_min``.
 
     One beam per batch, and any number of batches. It doesn't wait for the GPU.
@@ -97,7 +97,7 @@ class CautiousSnrmapWeights(PythonTransform):
     The rest is only defined after the initialization:
 
     - ``config`` -- the DedispersionConfig.
-    - ``map`` -- the :class:`~pirate_frb.varmap.DetrendedVarianceMap`, with its arrays in host memory.
+    - ``map`` -- the :class:`~pirate_frb.vibe_coded.DetrendedVarianceMap`, with its arrays in host memory.
     - ``ntrees`` (int), ``wt_shapes`` (list of tuple) -- number of trees, shapes of the globals
       ``snrmap_weights_{i}``.
     - ``nsteps`` (int) -- steps of 512 samples per chunk.
@@ -118,7 +118,7 @@ class CautiousSnrmapWeights(PythonTransform):
         params : PipelineTransformParams
             ``nt_unpadded`` must be a multiple of 512, and it must have the splines of the detrender. The dedispersion config
             must have one beam per batch. Early triggers and any set of subbands are allowed. See
-            :class:`~pirate_frb.varmap.DetrendedVarianceMap` for the other requirements on the config.
+            :class:`~pirate_frb.vibe_coded.DetrendedVarianceMap` for the other requirements on the config.
         guard : bool
             Whether to raise the predicted variance by an amount that matters if few channels have most of the noise.
         dm_min : float
@@ -251,7 +251,7 @@ class CautiousSnrmapWeights(PythonTransform):
         """The noise states that the last launch has added, for diagnostics. To be called between this launch and the next one.
 
         Returns a view of shape (nq, 256, nsteps). See :meth:`DetrendedVarianceMap.noise_state()
-        <pirate_frb.varmap.DetrendedVarianceMap.noise_state>`."""
+        <pirate_frb.vibe_coded.DetrendedVarianceMap.noise_state>`."""
         return ctx[self.pa_group_sums][0][:, :, self._ring_slice(ctx.ichunk)]
 
 

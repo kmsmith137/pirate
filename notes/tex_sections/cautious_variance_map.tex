@@ -19,11 +19,11 @@ with a fixed matrix $A$. In this section, $L$ is the dedisperser alone, as befor
 approximation to $A$ that takes 3 seconds to compute, starting from nothing but the config and the parameters of the detrender, and in
 which the 16384 numbers $v_F$ enter only through 512 sums.
 
-{\bf Where the code is.} In {\tt pirate\_frb/varmap}, the python class {\tt DetrendedVarianceMap} is
+{\bf Where the code is.} In {\tt pirate\_frb/vibe\_coded}, the python class {\tt DetrendedVarianceMap} is
 the map. The class {\tt ExactDetrendedRows} computes single variances without approximation, for
 tests. Both start from the arrays of {\tt DetrendedResponse}. In the {\tt cautious} pipeline, the transform {\tt
 CautiousSnrmapWeights} uses the map to compute the
-peak-finder's weights (\S\ref{ssec:lr_weights}). It is in {\tt pirate\_frb/chimefrb}. The sizes and accuracies below are for
+peak-finder's weights (\S\ref{ssec:lr_weights}). It is in {\tt pirate\_frb/vibe\_coded}, too. The sizes and accuracies below are for
 CHIME ({\tt chime\_sb2\_et.yml}, 10 trees, $N_{\rm freq} = 16384$), unless stated otherwise. (This config has time samples of 1 ms. In
 real CHIME data, they are 0.983 ms, and all DMs are 2\% lower.)
 
@@ -956,7 +956,7 @@ small GPU kernels.
 \begin{itemize}
 \item {\em The accuracy is measured, not proved.} The half sample in (\ref{eq:lr_dcross}), the
   factor 1.1, the 8 points, the number of nodes and the thresholds of the flag were chosen by trial.
-  A new config or a new detrender needs a new test. The unit test ({\tt pirate\_frb test --varmap})
+  A new config or a new detrender needs a new test. The unit test ({\tt pirate\_frb test --vibe})
   compares random outputs with the exact variances of {\tt ExactDetrendedRows}, for the config and the detrender of CHIME's
   pipeline. ({\tt ExactDetrendedRows} is tested against explicit matrices, at a small size.)
 \item {\em The guard is not a bound.} If a few channels at random places carry all the noise of the

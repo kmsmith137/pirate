@@ -19,7 +19,8 @@ import scipy.fft
 import scipy.signal
 import scipy.sparse
 
-from .PfVarianceConvolver import PfVarianceConvolver
+from ..varmap.PfVarianceConvolver import PfVarianceConvolver
+from .ReferenceJointSplineFit import basis_matrix
 
 
 def lag_function(r, f, delta):
@@ -35,7 +36,6 @@ def lag_function(r, f, delta):
 def _orthonormal_splines(n, nintervals):
     """An orthonormal basis of the detrender's splines on n samples, shape (n, 2*(nintervals+1))."""
 
-    from ..vibe_coded.ReferenceJointSplineFit import basis_matrix    # lazy: chimefrb imports this package
 
     (q, r) = np.linalg.qr(basis_matrix(n, nintervals))
     d = np.abs(np.diag(r))

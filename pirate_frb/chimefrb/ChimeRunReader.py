@@ -121,7 +121,7 @@ class ChimeRunReader:
       frequency first.
     - ``group_sums.npy`` -- ``(nchunks, nq, 256, nsteps)`` float32: what the weights are computed from. These are nq (2 or 3)
       sums over each of 256 groups of channels, for every step of 512 samples:
-      :meth:`DetrendedVarianceMap.noise_state() <pirate_frb.varmap.DetrendedVarianceMap.noise_state>`.
+      :meth:`DetrendedVarianceMap.noise_state() <pirate_frb.vibe_coded.DetrendedVarianceMap.noise_state>`.
 
     With an :class:`AspirationalSnrmapWeights`, there are no other files. Its weights are not saved.
 

@@ -458,8 +458,8 @@ file & content \\
 \midrule
 {\tt vibe\_coded/AspirationalSnrmapWeights.py} & the transform: steps A, B, E with cupy, launches C and D \\
 {\tt vibe\_coded/SweepWeightTables.py} & all tables; the file {\tt typical\_noise} \\
-{\tt varmap/DetrenderLossTable.py} & $q$: its tables, the noise state, the exact $q$, the factor $\chi$. Knows nothing about CHIME \\
-{\tt varmap/DetrendedResponse.py} & $\tilde A_{\gamma p}$, $w_{fF}$, $g_{jF}$, the lag function. Shared with the {\tt cautious} pipeline \\
+{\tt vibe\_coded/DetrenderLossTable.py} & $q$: its tables, the noise state, the exact $q$, the factor $\chi$. Knows nothing about CHIME \\
+{\tt vibe\_coded/DetrendedResponse.py} & $\tilde A_{\gamma p}$, $w_{fF}$, $g_{jF}$, the lag function. Shared with the {\tt cautious} pipeline \\
 {\tt SweepWeightKernels.hpp}, {\tt .cu} & steps C and D: {\tt launch\_sweep\_sums()}, {\tt launch\_sweep\_weights()} \\
 {\tt vibe\_coded/ReferenceAspirationalSnrmapWeights.py} & all steps in numpy, one element at a time \\
 \bottomrule

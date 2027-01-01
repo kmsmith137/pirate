@@ -531,6 +531,12 @@ PYFILES = \
   pirate_frb/vibe_coded/CautiousSnrmapWeights.py \
   pirate_frb/vibe_coded/AspirationalSnrmapWeights.py \
   pirate_frb/vibe_coded/SweepWeightTables.py \
+  pirate_frb/vibe_coded/DetrendedResponse.py \
+  pirate_frb/vibe_coded/DetrendedVarianceMap.py \
+  pirate_frb/vibe_coded/DetrenderLossTable.py \
+  pirate_frb/vibe_coded/ExactDetrendedRows.py \
+  pirate_frb/vibe_coded/test_detrended_varmap.py \
+  pirate_frb/vibe_coded/test_detrender_loss_table.py \
   pirate_frb/vibe_coded/utils.py \
   pirate_frb/vibe_coded/test_aspirational_snrmap_weights.py \
   pirate_frb/vibe_coded/test_aspirational_variance_estimator.py \
@@ -560,17 +566,12 @@ PYFILES = \
   pirate_frb/core/FrbSnrMap.py \
   pirate_frb/core/SlabAllocator.py \
   pirate_frb/varmap/__init__.py \
-  pirate_frb/varmap/DetrendedResponse.py \
-  pirate_frb/varmap/DetrendedVarianceMap.py \
-  pirate_frb/varmap/DetrenderLossTable.py \
-  pirate_frb/varmap/ExactDetrendedRows.py \
   pirate_frb/varmap/PfVarianceConvolver.py \
   pirate_frb/varmap/SparseTile.py \
   pirate_frb/varmap/VarianceMap.py \
   pirate_frb/varmap/brute_force.py \
   pirate_frb/varmap/detrender_free.py \
   pirate_frb/varmap/mc.py \
-  pirate_frb/varmap/test_detrender_loss_table.py \
   pirate_frb/varmap/tests.py \
   pirate_frb/fast_varmap/__init__.py \
   pirate_frb/fast_varmap/test_fast_varmap.py \
