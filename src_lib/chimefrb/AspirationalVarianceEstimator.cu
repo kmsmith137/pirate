@@ -1,6 +1,6 @@
 #include "../../include/pirate/chimefrb/AspirationalVarianceEstimator.hpp"
 #include "../../include/pirate/chimefrb/MaskFillKernels.hpp"  // mf_launch_median()
-#include "../../include/pirate/chimefrb/bonsai_device.hpp"    // warp_sum()
+#include "../../include/pirate/chimefrb/device_inlines.hpp"    // warp_sum()
 
 #include <cmath>
 #include <sstream>

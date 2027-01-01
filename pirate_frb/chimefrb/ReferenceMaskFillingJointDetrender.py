@@ -1,33 +1,15 @@
 """Numpy reference for MaskFillingJointDetrender, in float64, written for clarity rather than speed.
 
-Also :func:`noise_model`, which :class:`ReferenceCautiousDetrender` uses, too. The theory is in
+The theory is in
 notes/tex_sections/detrending_implementation.tex.
 """
 
 import numpy as np
 
-from .ReferenceBonsaiMaskFillingKernel import VBIN, ReferenceBonsaiMaskFillingKernel
+from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
+from .ReferenceCautiousDetrender import noise_model
 from .ReferenceJointSplineFit import ReferenceJointFitTransform, joint_detrend
-
-
-def noise_model(V, V_end, variance_floor):
-    """The noise model of the fit that comes before a mask fill, ``(vbar, w2, amplitude)``.
-
-    ``V`` is the noise variance of every channel and vbin (32 samples in time), and ``V_end`` (nfreq,) its values at the end of the chunk. 0
-    means that there is no estimate. ``vbar`` is the lower median of the positive values in ``V_end``. The fit works with the
-    variance ``Nhat = max(V, variance_floor * vbar)``, or ``Nhat = vbar`` where V = 0. The other two have the shape of V:
-
-    - ``w2 = vbar/Nhat``, the weights of the fit, before the mask;
-    - ``amplitude = sqrt(3 (2 Nhat - V))``. The noise n'' that is added to the fit's input is this times a random number in [-1, 1], so
-      its variance is ``2 Nhat - V``.
-
-    All are 0 if no channel has an estimate."""
-    v = np.sort(V_end[V_end > 0])
-    vbar = v[(len(v) - 1) // 2] if len(v) else 0.0
-    if vbar == 0:
-        return (vbar, np.zeros(V.shape), np.zeros(V.shape))
-    nhat = np.where(V > 0, np.maximum(V, variance_floor * vbar), vbar)
-    return (vbar, vbar / nhat, np.sqrt(3 * (2 * nhat - V)))
+from .reference_inlines import VBIN
 
 
 class ReferenceMaskFillingJointDetrender(ReferenceJointFitTransform):

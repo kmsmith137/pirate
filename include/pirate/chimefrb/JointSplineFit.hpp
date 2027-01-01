@@ -170,7 +170,7 @@ struct FitGeometry
 
 
 // Which simulated noise a launch uses. It is a function of (seed, beam id, channel, absolute time sample), so a sample gets the
-// same noise in every launch and transform (fill_uniform() in bonsai_device.hpp).
+// same noise in every launch and transform (fill_uniform() in device_inlines.hpp).
 struct FitNoise
 {
     static constexpr long max_nbeams = 64;     // the kernels get the beam ids as an argument of this size

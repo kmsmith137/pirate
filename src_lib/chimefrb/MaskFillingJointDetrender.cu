@@ -2,6 +2,7 @@
 #include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
 #include "../../include/pirate/chimefrb/MaskFillKernels.hpp"
 #include "../../include/pirate/chimefrb/bonsai_device.hpp"
+#include "../../include/pirate/chimefrb/device_inlines.hpp"
 
 #include <sstream>
 #include <ksgpu/cuda_utils.hpp>

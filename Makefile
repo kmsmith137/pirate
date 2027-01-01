@@ -470,6 +470,7 @@ PYFILES = \
   pirate_frb/chimefrb/ReferenceStdDevClipper.py \
   pirate_frb/chimefrb/ReferenceWiDownsamplingKernel.py \
   pirate_frb/chimefrb/ReferenceWrmsKernel.py \
+  pirate_frb/chimefrb/reference_inlines.py \
   pirate_frb/chimefrb/PipelineContainerBase.py \
   pirate_frb/chimefrb/PythonTransform.py \
   pirate_frb/chimefrb/cpp_transforms.py \
@@ -717,6 +718,7 @@ HFILES = \
   include/pirate/chimefrb/WiDownsamplingKernel.hpp \
   include/pirate/chimefrb/WrmsKernel.hpp \
   include/pirate/chimefrb/bonsai_device.hpp \
+  include/pirate/chimefrb/device_inlines.hpp \
   include/pirate/chimefrb/rfi_mask.hpp \
   include/pirate/loose_ends/bitvec.hpp \
   include/pirate/loose_ends/cpu_downsample.hpp \

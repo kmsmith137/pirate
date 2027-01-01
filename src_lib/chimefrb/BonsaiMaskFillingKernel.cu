@@ -1,5 +1,6 @@
 #include "../../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
 #include "../../include/pirate/chimefrb/bonsai_device.hpp"
+#include "../../include/pirate/chimefrb/device_inlines.hpp"
 
 #include <cmath>
 #include <vector>
@@ -39,8 +40,8 @@ namespace chimefrb {
 // The state update is computed redundantly by all 32 lanes. The lanes must agree exactly, since
 // only lane 0 writes the state back, and the result must not depend on how the data are split
 // into launches. This works because every quantity in the update is a function of values that
-// are bitwise equal on all lanes, starting with the output of warp_sum(). (The update, warp_sum()
-// and the random number generator are in bonsai_device.hpp.)
+// are bitwise equal on all lanes, starting with the output of warp_sum(). (The update is in
+// bonsai_device.hpp, warp_sum() and the random number generator are in device_inlines.hpp.)
 //
 // The optional outputs Vout, Wout (null pointers if not wanted) get V and W after every vbin. Lane
 // (s % 32) keeps the values of vbin s, and the warp stores 32 vbins at once.
@@ -99,7 +100,7 @@ mask_filling_kernel(float *out, float *state, const float *intensity, const uint
         // This lane processes absolute time samples 128*q + 32*j + lane, with 0 <= j < 4. The
         // Philox counter is 64 bits of time (32*q + lane), 32 bits of frequency, and 32 bits of
         // beam, and 'j' selects one of the four random words. Must be kept in sync with
-        // fill_uniform() in pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py.
+        // fill_uniform() in pirate_frb/chimefrb/reference_inlines.py.
 
         const uint64_t c = ((t0 + t) >> 2) + lane;
         const uint4 r4 = philox4x32_10(make_uint4(uint(c), uint(c >> 32), uint(f), beam_id), key);

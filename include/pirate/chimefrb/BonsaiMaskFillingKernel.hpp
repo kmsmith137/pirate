@@ -48,7 +48,7 @@ namespace chimefrb {
 //
 //   - Random numbers are a function of (seed, beam_id, channel, absolute time sample). So the
 //     output is reproducible, and does not depend on how the data are split into launches. It
-//     agrees with fill_uniform() in pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py.
+//     agrees with fill_uniform() in pirate_frb/chimefrb/reference_inlines.py.
 //
 // The old code's random numbers come from a sequential generator, seeded from the operating
 // system, so the filled samples agree with the old code only statistically. The old code also

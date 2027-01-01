@@ -101,30 +101,11 @@ void BonsaiMaskFiller::initialize_checked(PipelineContext &ctx)
 }
 
 
-void BonsaiMaskFiller::check_beam_ids_and_t0(const string &class_name, const vector<long> &beam_ids, long t0)
-{
-    stringstream ss;
-    ss << class_name << ".launch(): ";
-
-    if (beam_ids.empty() || (t0 < 0))
-        ss << "expected known PipelineContext.beam_ids and PipelineContext.t0, got " << beam_ids.size() << " beam_ids"
-           << " and t0=" << t0 << " (-1 is unknown): the fill noise is a function of the beam id and the absolute time"
-           << " sample, and a default would repeat the same noise in every chunk";
-    else if (t0 % 128)
-        ss << "expected PipelineContext.t0 to be a multiple of 128 (the samples that share one call of the random number"
-           << " generator), got t0=" << t0;
-    else
-        return;
-
-    throw runtime_error(ss.str());
-}
-
-
 void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     // PipelineTransform::launch() has checked the arrays, and that beam_ids and t0 are valid or unknown. What is
-    // left are the kernel's own rules, checked here so that the messages name the transform.
-    check_beam_ids_and_t0(class_name, ctx.beam_ids, ctx.t0);
+    // left is that the kernel needs them.
+    require_beam_ids_and_t0(ctx);
 
     Array<float> state = ctx[pa_state];
     Array<float> V = ctx[pa_V];

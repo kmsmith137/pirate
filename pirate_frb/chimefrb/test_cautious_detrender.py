@@ -22,10 +22,10 @@ import numpy as np
 from . import CautiousDetrender, JointSplineFitSettings
 from .joint_fit_testutils import (EPS32, LARGE_EVERY, NUM_STREAMS, STREAM_NCHUNKS, DenseProjection, check_stream, exact_tolerance, geometry_params, geometry_plan,
                                   random_stream)
-from .ReferenceCautiousDetrender import ReferenceCautiousDetrender
+from .ReferenceCautiousDetrender import ReferenceCautiousDetrender, noise_model
 from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
 from .ReferenceJointSplineFit import basis_matrix, joint_detrend, per_sample
-from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender, noise_model
+from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 from .testutils import default_rng, draw_within_budget, fill_masked_samples, random_good_samples
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE
 

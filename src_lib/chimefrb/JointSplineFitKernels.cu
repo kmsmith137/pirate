@@ -39,7 +39,7 @@
 // sums over channels, so results are not reproducible bit for bit.
 
 #include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
-#include "../../include/pirate/chimefrb/bonsai_device.hpp"
+#include "../../include/pirate/chimefrb/device_inlines.hpp"
 
 #include <algorithm>
 #include <ksgpu/cuda_utils.hpp>   // CUDA_CALL, CUDA_PEEK

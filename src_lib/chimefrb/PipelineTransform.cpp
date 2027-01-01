@@ -229,6 +229,25 @@ void PipelineTransform::require_single_batch() const
 }
 
 
+void PipelineTransform::require_beam_ids_and_t0(const PipelineContext &ctx) const
+{
+    stringstream ss;
+    ss << class_name << ".launch(): ";
+
+    if (ctx.beam_ids.empty() || (ctx.t0 < 0))
+        ss << "expected known PipelineContext.beam_ids and PipelineContext.t0, got " << ctx.beam_ids.size() << " beam_ids"
+           << " and t0=" << ctx.t0 << " (-1 is unknown): the fill noise is a function of the beam id and the absolute time"
+           << " sample, and a default would repeat the same noise in every chunk";
+    else if (ctx.t0 % 128)
+        ss << "expected PipelineContext.t0 to be a multiple of 128 (the samples that share one call of the random number"
+           << " generator), got t0=" << ctx.t0;
+    else
+        return;
+
+    throw runtime_error(ss.str());
+}
+
+
 // -------------------------------------------------------------------------------------------------
 //
 // launch(). The messages are written the way the python side of the code writes them

@@ -13,7 +13,7 @@ The theory is in notes/tex_sections/detrending_joint_spline_fit.tex.
 
 import numpy as np
 
-from .ReferenceBonsaiMaskFillingKernel import VBIN, fill_uniform
+from .reference_inlines import VBIN, fill_uniform
 from .utils import _array_module
 
 

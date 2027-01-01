@@ -2,8 +2,9 @@
 
 import numpy as np
 
-from .ReferenceBonsaiMaskFillingKernel import VBIN, ReferenceBonsaiMaskFillingKernel
+from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 from .ReferenceJointSplineFit import ReferenceJointFitTransform, joint_detrend
+from .reference_inlines import VBIN
 
 
 class ReferenceCautiousVarianceEstimator(ReferenceJointFitTransform):

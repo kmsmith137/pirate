@@ -1,5 +1,4 @@
 #include "../../include/pirate/chimefrb/JointFitTransform.hpp"
-#include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
 #include "../../include/pirate/inlines.hpp"   // xdiv()
 
 #include <sstream>
@@ -75,21 +74,15 @@ void JointFitTransform::initialize_checked(PipelineContext &ctx)
 }
 
 
-// Throws if the context doesn't say which chunk it is.
-static FitNoise _noise_from_context(const string &class_name, uint64_t seed, long nbeams, const PipelineContext &ctx)
-{
-    BonsaiMaskFiller::check_beam_ids_and_t0(class_name, ctx.beam_ids, ctx.t0);
-    xassert_eq(long(ctx.beam_ids.size()), nbeams);
-    return { seed, ctx.beam_ids, ctx.t0 };
-}
-
-
 void JointFitTransform::_launch(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream,
                                 StageTimer *timer, map<string, Array<float>> *kept, const Array<int> &force_fail) const
 {
     FitWindowArgs args;
-    if (seed)
-        args.noise = _noise_from_context(class_name, *seed, nbeams, ctx);
+    if (seed) {
+        require_beam_ids_and_t0(ctx);
+        xassert_eq(long(ctx.beam_ids.size()), nbeams);
+        args.noise = FitNoise { *seed, ctx.beam_ids, ctx.t0 };
+    }
     args.intensity = intensity;
     args.rfi_mask = rfi_mask;
     args.stream = stream;

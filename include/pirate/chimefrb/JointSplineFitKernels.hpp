@@ -90,7 +90,7 @@ struct JdArgs
     const float *W;           // (B, F, NWW), or (F, NWW) for all beams if W_beam_stride is 0
     long W_beam_stride;
 
-    // Simulated noise, from the random field fill_uniform() (bonsai_device.hpp), at absolute time s0 + t for
+    // Simulated noise, from the random field fill_uniform() (device_inlines.hpp), at absolute time s0 + t for
     // window sample t.
     uint2 key;
     uint beam_ids[jd_nbeams_noise];    // the first B are used

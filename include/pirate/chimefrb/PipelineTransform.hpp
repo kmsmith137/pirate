@@ -233,6 +233,10 @@ struct PipelineTransform
     // std::runtime_error if nbatches > 1.
     void require_single_batch() const;
 
+    // For the launch_checked() of a transform that draws random numbers, which are a function of the beam id and the absolute time
+    // sample: throws std::runtime_error if the context's beam_ids or t0 are unknown, or if t0 is not a multiple of 128.
+    void require_beam_ids_and_t0(const PipelineContext &ctx) const;
+
     // How long the transform needs to settle, in seconds, if it starts with all persistent arrays zero. For example, the time constant
     // of its slowest running average. 0 if it settles within a chunk. A driver of saved data runs the chain for twice this time
     // before it uses the output, on a "prelude". (For the transforms, the prelude is data like any other, and its first chunk is

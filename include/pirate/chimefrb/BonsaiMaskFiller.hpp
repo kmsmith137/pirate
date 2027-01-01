@@ -90,15 +90,13 @@ struct BonsaiMaskFiller : public PipelineTransform
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 
-    // The rules and formulas above, for transforms that also run bonsai's estimator and draw its noise
-    // (MaskFillingJointDetrender): the checks on nt_unpadded and the times, the two rates (var_weight
-    // is checked), and launch()'s checks on beam_ids and t0. They throw std::runtime_error, with
-    // messages prefixed by 'class_name'.
+    // The rules and formulas above, for transforms that also run bonsai's estimator (MaskFillingJointDetrender,
+    // CautiousVarianceEstimator): the checks on nt_unpadded and the times, and the two rates (var_weight
+    // is checked). They throw std::runtime_error, with messages prefixed by 'class_name'.
     static void check_timescales(const std::string &class_name, const Params &params, double variance_timescale,
                                  double reweighting_timescale);
     static double checked_var_weight(const std::string &class_name, double dt_sample, double variance_timescale);
     static double w_clamp_from_timescale(double dt_sample, double reweighting_timescale);
-    static void check_beam_ids_and_t0(const std::string &class_name, const std::vector<long> &beam_ids, long t0);
 
 private:
     // One kernel for every beam: its launches differ only in their arrays and beam id. Null before initialize().
