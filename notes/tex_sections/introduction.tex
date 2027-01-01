@@ -56,7 +56,7 @@ The dashed arrow is only present in some prototype pipelines.}
 \begin{itemize}
 
 \item
-Starting from the raw intensity $I_{Ft}$, compute a boolean RFI mask $M_{\bar F t}$.
+Starting from the raw intensity $I_{Ft}$, where $F$ is a frequency channel and $t$ is a time sample, compute a boolean RFI mask $M_{\bar F t}$.
 The RFI mask is downsampled in frequency, relative to the intensity (e.g.\ in CHIME we use $N_{\rm freq}=16384$
 for $I_{Ft}$ and $N_{\rm freq}=1024$ for $M_{\bar F t}$).
 

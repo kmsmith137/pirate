@@ -25,15 +25,15 @@
 % HOW TO READ THESE NOTES (for agents)
 %
 % This file is the toplevel document. The text is in notes/tex_sections/*.tex, one file per section.
-% All sections together are ~450 KB (more than 150,000 tokens), so don't read everything. Instead:
+% All sections together are ~420 KB (about 140,000 tokens), so don't read everything. Instead:
 %
 %   1. Read this file. Before each \input, a comment says what the section contains, which code it
 %      belongs to, and when it is worth reading. File sizes are given, as a rough guide to the cost
 %      (3 KB is about 1000 tokens).
 %   2. Read the sections that your task needs, each one completely. "Needs" lists sections that the
 %      section builds on. You can often skip these, and only look up single definitions.
-%   3. To look up a symbol, use the "Summary of notation" appendices. To find a \ref{...}, search for
-%      its \label{...} in notes/tex_sections/.
+%   3. To find a \ref{...}, search for its \label{...} in notes/tex_sections/. Symbols are defined in the
+%      section that uses them, or in the sections listed under "Needs". The most common ones are below.
 %
 % In all sections, F is a frequency channel, and f is a "tree-freq" channel (equally spaced in dispersion
 % delay, starting at the highest frequency). The exception is f as a label for "frequency" (as opposed to
@@ -73,24 +73,6 @@
 % -------------------------------------------------------------------------------------------------
 
 \newcommand{\cfnotes}[1]{{\em chimefrb.pdf}, ``#1''}
-
-% \notationtable{title}{rows}: used in the "Summary of notation" appendices. The minipage keeps the
-% title on the same page as its table.
-\newcommand{\notationtable}[2]{%
-\par\bigskip\noindent
-\begin{minipage}{\textwidth}
-{\bf #1}
-\begin{center}
-\small
-\begin{tabular}{p{0.16\textwidth} p{0.65\textwidth} p{0.08\textwidth}}
-\toprule
-Symbol & Meaning & \S \\
-\midrule
-#2
-\bottomrule
-\end{tabular}
-\end{center}
-\end{minipage}}
 
 \title{Notes on the ``pirate'' FRB search}
 \author{Kendrick Smith}
@@ -420,40 +402,5 @@ Symbol & Meaning & \S \\
 % (dedispersion_implementation.tex), and Propositions L1 and L3 in cautious_variance_map.tex.
 % -------------------------------------------------------------------------------------------------
 \input{tex_sections/aspirational_snrmap_weights}
-
-\clearpage
-
-% -------------------------------------------------------------------------------------------------
-% tex_sections/notation_detrending.tex (5 KB)
-%
-% APPENDIX: SUMMARY OF NOTATION for the sections on detrending, and for introduction.tex.
-%
-% One table, with the section that defines each symbol. Read it together with any of these sections.
-% -------------------------------------------------------------------------------------------------
-\input{tex_sections/notation_detrending}
-
-\clearpage
-
-% -------------------------------------------------------------------------------------------------
-% tex_sections/notation_dedispersion.tex (8 KB)
-%
-% APPENDIX: SUMMARY OF NOTATION for the two sections on dedispersion, their derivations, and the grouper.
-%
-% Several short tables, by topic. Read it together with any of these sections.
-% -------------------------------------------------------------------------------------------------
-\input{tex_sections/notation_dedispersion}
-
-\clearpage
-
-% -------------------------------------------------------------------------------------------------
-% tex_sections/notation_variance_map.tex (18 KB)
-%
-% APPENDIX: SUMMARY OF NOTATION for the sections on the variance map (including the two on the cautious and the
-% aspirational pipeline).
-%
-% Several tables, by section. The last one lists the letters that have more than one meaning.
-% Read it together with any of these sections.
-% -------------------------------------------------------------------------------------------------
-\input{tex_sections/notation_variance_map}
 
 \end{document}
