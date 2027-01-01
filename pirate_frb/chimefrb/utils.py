@@ -1,7 +1,7 @@
 """The interface every chimefrb transform follows, and the helpers behind it.
 
 The helpers: turning a yaml ``class_name`` into a class, and the yaml file functions. Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`, for the bit-packed
-RFI mask, and :func:`average_rows`, the mean over the time series that share a peak-finding weight.
+RFI mask.
 
 WHAT A TRANSFORM IS. A subclass of :class:`PipelineTransform`, which is anything a
 :class:`Pipeline` or :class:`RfiMaskPipeline` can run. Most are C++. A transform written in python subclasses
@@ -260,53 +260,6 @@ def unpack_rfi_mask(rfi_mask, nfreq=None):
                          f' channels, got nfreq={nfreq} and rfi_mask.shape={rfi_mask.shape}')
 
     return xp.repeat(good, nfreq // rfi_mask.shape[-2], axis=-2)
-
-
-# -------------------------------------------------------------------------------------------------
-#
-# Peak-finding weights
-
-
-def average_rows(tree, x):
-    """The mean of ``x`` over the rows of a dedispersed array that share a peak-finding weight.
-
-    A row is one time series: row ``c*M + m`` is ``sb_out[b, c, m]``, where ``sb_out`` is the array of shape
-    (nbeams, Dpf, M, nt_ds) in :class:`ChimeDedisperser`, with ``Dpf`` coarse DMs and ``M`` pairs (subband, fine DM).
-    The rows of one subband, in ``Dpf / ndm_wt`` consecutive coarse DMs, share their weights.
-
-    The result is deterministic, also on the GPU.
-
-    Parameters
-    ----------
-    tree : DedispersionTree
-        From ``DedispersionPlan.trees``.
-    x : numpy.ndarray or cupy.ndarray
-        Shape (Dpf*M, ..., P): one value per row and peak-finding profile, with any number of axes in between (e.g. time).
-
-    Returns
-    -------
-    numpy.ndarray or cupy.ndarray
-        The same kind of array as ``x``: float64, shape (ndm_wt, ..., N, P), where N is the number of subbands.
-    """
-
-    xp = _array_module(x, 'x')
-    fs = tree.frequency_subbands
-    (M, N, P, ndm_wt) = (int(fs.M), int(fs.N), int(tree.nprofiles), int(tree.ndm_wt))
-    Dpf = 1 << (int(tree.tree_rank) - int(fs.pf_rank))
-    if (x.ndim < 2) or (x.shape[0] != Dpf*M) or (x.shape[-1] != P):
-        raise ValueError(f'average_rows: expected x of shape ({Dpf*M}, ..., {P}), got {x.shape}')
-
-    # The values of m are ordered by subband: subband n is the range from mbase[n] to mbase[n+1].
-    m_to_n = np.asarray(fs.m_to_n, dtype=np.int64)
-    assert (Dpf % ndm_wt == 0) and np.all(np.diff(m_to_n) >= 0) and (m_to_n[-1] == N-1), (Dpf, ndm_wt, m_to_n)
-    mbase = [int(m) for m in np.searchsorted(m_to_n, np.arange(N + 1))]
-
-    # First over coarse DMs, then over m. These are plain reductions, and not atomic adds (cupyx.scatter_add), whose
-    # order would change from call to call.
-    nc = Dpf // ndm_wt
-    a = x.reshape((ndm_wt, nc, M) + x.shape[1:]).sum(axis=1, dtype=np.float64)          # (ndm_wt, M, ..., P)
-    means = [a[:, m0:m1].sum(axis=1) / (nc * (m1-m0)) for (m0, m1) in zip(mbase[:-1], mbase[1:])]
-    return xp.stack(means, axis=-2)
 
 
 # -------------------------------------------------------------------------------------------------

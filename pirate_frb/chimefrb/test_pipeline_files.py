@@ -164,7 +164,7 @@ def _check_random_pipeline(rng, tmp):
         if isinstance(t, BonsaiMaskFiller):
             assert (t.dt_sample, t.seed) == (float(dd.time_sample_ms) * 1e-3, seed), tag
         if isinstance(t, (BonsaiSnrmapWeights, ChimeDedisperser)):
-            assert t.config.to_yaml_string() == dd.to_yaml_string(), tag
+            assert t.dedispersion_plan.config.to_yaml_string() == dd.to_yaml_string(), tag
         if isinstance(t, ChimeDedisperser):
             assert t.unweighted_dd_variance is has_variance, tag
 

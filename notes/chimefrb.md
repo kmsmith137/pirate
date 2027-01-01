@@ -182,6 +182,7 @@ transforms treat all `nt_padded` samples alike: the clippers' statistics cover a
 **Arrays.** All arrays of a chain, except the intensity and the RFI mask, belong to a `PipelineContext`
 (`include/pirate/chimefrb/PipelineContext.hpp`, whose class comment has the details). A
 transform declares the arrays that it needs in `initialize_checked(ctx)`, and gets a `PipelineArray` for each.
+(An exception is the memory of the `GpuDedisperser` inside `ChimeDedisperser`, see below.)
 At launch time, `ctx[...]` turns a `PipelineArray` into an array. In the declaration, the shape is per beam. The array has the
 beam axis, so its shape is `(nbeams, *shape_per_beam)`.
 
@@ -425,31 +426,28 @@ index d is not a sweep of d tree samples, and their lowest DMs are not special; 
 `nclip` and the estimator's `dm_offset` handle that, and `ChimeTreeAdapter` (below) sets both.
 
 The dedisperser is `ChimeDedisperser` (`pirate_frb/chimefrb/ChimeDedisperser.py`,
-python on pirate's kernels, one beam), the last transform of a chain. It is a parallel path to `GpuDedisperser`,
-not a change to it. Up to the subband array `sb_out` that `GpuSbDedispersionKernel` writes, it
-launches the same kernels from python, on one cupy stream, as varmap's `_GpuPipeline` does; then
-it runs `GpuPeakFindingKernel` on `sb_out`, and also `GpuPfSquare`, if the variance of the output is wanted (see below).
-`GpuDedisperser` fuses that second half into `CoalescedDdKernel2`, which never writes `sb_out`, so it is faster. The speed
-does not matter offline (see the table below).
+python, one beam), the last transform of a chain. It is a thin wrapper around `GpuDedisperser`, the dedisperser of the real-time
+server. What the wrapper does:
 
-The config must be float32 (the subband kernel is float32-only), with one beam and the
-whole ring buffer on the GPU, as the files `configs/chimefrb/dedisperser_*.yml` are. The input is highest frequency first, as the mask filler writes it. The transform reads the chunk, without its postpadding, in
-place (`GpuTreeGriddingKernel` takes a frequency stride), and changes neither the intensity nor the mask. It takes the
-peak-finding weights from the globals `snrmap_weights_{i}`, and doesn't care which transform has created them: another way to compute weights
-is another transform. The weights are copied into the kernel's strided layout with cupy, on the launch stream
-(`expand_pf_weights()`; `GpuPfWeightLayout.to_gpu()`, a synchronous host loop, is only the test's reference). The outputs are the globals
-`coarse_snr_{i}` and `argmax_token_{i}`, and optionally the variance of the output (below). Nothing synchronizes. The ring buffer is a pstate array, but the kernels also have about 1 GB of their own, which
-is allocated when the context is constructed. The test, in `test --cfrb` and by hand at CHIME size, feeds the same input and
-weights, changing from chunk to chunk, to the float32 `GpuDedisperser`, and to `ReferenceDedisperser`,
-which also checks `sb_out`, and, through `ReferencePfSquare`, the variance of the output. (A second test compares this variance with its
-definition, in plain numpy.) The `coarse_snr` of
-`GpuDedisperser` agrees bit for bit with no subbands, and to a few float32 ulp with subbands,
-where the two kernels round the rows of some wide subbands differently.
+  - It makes and allocates the `GpuDedisperser` when the context is constructed. This memory (5 to 8 GB at CHIME's size) belongs to the
+    transform, and is not a part of the context.
+  - It passes the chunk to `GpuDedisperser.launch()`, without the postpadding, in place (`GpuTreeGriddingKernel` takes a frequency stride).
+    The input is highest frequency first, as the mask filler writes it. Neither the intensity nor the mask is changed.
+  - It takes the peak-finding weights from the globals `snrmap_weights_{i}`, and doesn't care which transform has created them: another
+    way to compute weights is another transform. The weights are copied into the kernel's strided layout with cupy, on the launch stream
+    (`expand_pf_weights()`; `GpuPfWeightLayout.to_gpu()`, a synchronous host loop, is only the test's reference).
+  - The outputs are the globals `coarse_snr_{i}` and `argmax_token_{i}`, and optionally the variance of the output (below).
+
+The config must be float32, like the pipeline's intensity, and have one beam. A part of the ring buffer can be on the host (a small `max_gpu_clag`), but one
+beam doesn't need this, so the files `configs/chimefrb/dedisperser_*.yml` keep all of it on the GPU. All launches of a chain must be
+on the same cuda stream (`GpuDedisperser` checks this). The test, in `test --cfrb` and by hand at CHIME size, runs the wrapper in a chain, with
+postpadding, and with weights that change from chunk to chunk, and compares it with a `GpuDedisperser` that is called directly. The outputs agree bit for
+bit. `GpuDedisperser` has its own test against `ReferenceDedisperser` (`test --dd`).
 
 **The variance of the output.** With `unweighted_dd_variance: true`, `ChimeDedisperser` also creates the globals
 `unweighted_dd_variance_{i}`. They have the shape of the weights, and each element belongs to one weight. It is the mean of
-x^2 over all rows of `sb_out` and all time samples that use this weight, where x is the peak finder's output before it is
-multiplied by the weight. For noise, x has mean zero, so this is its variance. All our pipelines measure it, for two reasons:
+x^2 over all trials that are multiplied by this weight, where x is the peak finder's output before it is
+multiplied. For noise, x has mean zero, so this is its variance. All our pipelines measure it, for two reasons:
 
   - `BonsaiSnrmapWeights` computes the weights of the next chunk from it. (The other transforms that compute weights don't need it.)
   - `ChimeRunWriter` checks the weights with it, whichever transform has computed them. It multiplies each element by the square of
@@ -462,17 +460,18 @@ this makes no difference on average. There is one restriction: `GpuPfSquare` wor
 least 32 time samples of its tree. This number is `wt_time_downsampling` in the dedispersion config. If it is smaller, then the
 initialization raises an exception.
 
-`GpuDedisperser` can compute the same variance, if the constructor argument `unweighted_dd_variance` is true. It still computes the SNR maps
-with `CoalescedDdKernel2`, so they don't change. Then it runs three more kernels for each tree: `GpuSbDedispersionKernel` (writes `sb_out`),
-`GpuPfSquare`, and `GpuPfSquareAverager` (averages over the rows that share a weight).
+`GpuDedisperser` computes the SNR maps with `CoalescedDdKernel2` in any case, so they don't depend on this option. For the variance, it runs
+three more kernels for each tree: `GpuSbDedispersionKernel` (writes the dedispersed array), `GpuPfSquare`, and `GpuPfSquareAverager` (averages over the
+rows that share a weight). (A test compares the result with its definition, in plain numpy.)
 
-The cost of both dedispersers without and with this output, per chunk of 4096 samples (4.03 s of data), on an L40S:
+The cost of the dedisperser without and with this output, per chunk of 4096 samples (4.03 s of data), on an L40S:
 
-| dedispersion file | `ChimeDedisperser`, without | `ChimeDedisperser`, with | `GpuDedisperser`, without | `GpuDedisperser`, with |
-|---|---|---|---|---|
-| `dedisperser_nosb.yml` | 10.8 ms, 6.1 GB | 14.7 ms, 6.5 GB | 7.6 ms, 5.3 GB | 13.8 ms, 6.2 GB |
-| `dedisperser_sb.yml` | 15.8 ms, 7.3 GB | 25.0 ms, 8.4 GB | 8.1 ms, 5.3 GB | 22.3 ms, 7.5 GB |
-| `dedisperser_sb2_et_wt64.yml` | 26.4 ms, 9.6 GB | 35.6 ms, 10.0 GB | 10.6 ms, 5.3 GB | 31.7 ms, 8.4 GB |
+| dedispersion file | without | with |
+|---|---|---|
+| `dedisperser_nosb.yml` | 7.4 ms, 5.3 GB | 13.8 ms, 6.3 GB |
+| `dedisperser_sb.yml` | 8.2 ms, 5.3 GB | 22.2 ms, 7.5 GB |
+| `dedisperser_sb2_et_wt64.yml` | 10.6 ms, 5.4 GB | 31.7 ms, 8.4 GB |
+| `dedisperser_sb2_et_wt16.yml` | 10.7 ms, 5.4 GB | 31.9 ms, 8.5 GB |
 
 What connects the estimator to the dedisperser is `ChimeTreeAdapter`
 (`pirate_frb/chimefrb/ChimeTreeAdapter.py`, host-side python). The estimator keeps bonsai's

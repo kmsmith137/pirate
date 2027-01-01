@@ -118,7 +118,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 :class: chimefrb-classes
 
 * - [`ChimeDedisperser`](ChimeDedisperser.md)
-  - A transform (subclass of `PythonTransform`), the last one of a chain. One beam through pirate's GPU kernels: *x*<sub>*ft*</sub> -> dedispersed trees -> peak finding with the weights &omega;<sub>*dsp*</sub> that an earlier transform has created. If asked, also the variance of the output before weighting, from which `BonsaiSnrmapWeights` computes the weights, and `ChimeRunWriter` a check of them.
+  - A transform (subclass of `PythonTransform`), the last one of a chain. One beam through pirate's `GpuDedisperser`: *x*<sub>*ft*</sub> -> dedispersed trees -> peak finding with the weights &omega;<sub>*dsp*</sub> that an earlier transform has created. If asked, also the variance of the output before weighting, from which `BonsaiSnrmapWeights` computes the weights, and `ChimeRunWriter` a check of them.
 ```
 
 ## Normalization (once per chunk)

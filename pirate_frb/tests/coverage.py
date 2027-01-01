@@ -1596,15 +1596,18 @@ def _sec_chimefrb(rep, ndraw):
         rep.rate(f'{name}: 2 to 7 DM bins', ndraw - nbins.count(1) - nbins.count(8), ndraw, (25, 65), 'the ordinary case')
         rep.rate(f'{name}: 8 DM bins', nbins.count(8), ndraw, (5, 40), 'as in the pipeline files')
 
-    # ---- The weight cells of ChimeDedisperser: unweighted_dd_variance needs multiples of 32 samples
+    # ---- The random configs for ChimeDedisperser. Its unweighted_dd_variance needs weight cells of multiples of 32 samples
 
     from ..chimefrb import test_chime_dedisperser as cddt
     from ..pirate_pybind11 import DedispersionPlan
 
     rep.section('chimefrb.test_chime_dedisperser: _draw_config(), _draw_variance_config()', subtitle=f'{ndraw} draws each',
-                consumer='test --cfrb: test_chime_dedisperser_random(), test_average_rows(); test_unweighted_dd_variance()')
-    small = [bool(cddt.small_weight_cells(cddt._draw_config(rng)[0])) for _ in range(ndraw)]
+                consumer='test --cfrb: test_chime_dedisperser_random(); test_unweighted_dd_variance()')
+    configs = [cddt._draw_config(rng)[0] for _ in range(ndraw)]
+    small = [cddt.small_weight_cells(c) for c in configs]
     rep.rate('_draw_config: a weight cell that is not a multiple of 32 samples', sum(small), ndraw, (6, 30), 'a ChimeDedisperser without unweighted_dd_variance')
+    nhost = sum(int(DedispersionPlan(c).mega_ringbuf.host_global_nseg) > 0 for c in configs)
+    rep.rate('_draw_config: a part of the ring buffer is on the host', nhost, ndraw, (20, 70), 'copies between GPU and host')
     draws = [DedispersionPlan(cddt._draw_variance_config(rng)[0], mega_ringbuf=False, gpu_kernels=False).trees for _ in range(ndraw)]
     cells = [[(int(t.nt_ds) // int(t.nt_wt), t) for t in trees] for trees in draws]
     for (label, f, band, why) in (('a cell of 32 samples', lambda n, t: n == 32, (25, 75), 'the shortest that is possible'),

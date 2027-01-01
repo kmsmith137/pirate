@@ -112,8 +112,7 @@ def random_search_config(rng):
         fpch = int(rng.integers(1, 5))
 
         config = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=0,
-                                                force_float32=True, no_host_mega_ringbuf=True,
-                                                single_beam=True)
+                                                force_float32=True, single_beam=True)
         config.zone_nfreq = [nfreq]
         config.zone_nfreq_coarse = [nfreq_coarse]
         config.zone_freq_edges = [400.0, 800.0]
@@ -124,8 +123,6 @@ def random_search_config(rng):
         try:
             config.validate()
             plan = DedispersionPlan(config, input_freq_descending=True)
-            if min(int(p.dd_rank) for p in plan.stage2_dd_kernel_params) < 3:
-                continue
             params = make_params(fpch * nt, 0)
             dedisperser = ChimeDedisperser(params, unweighted_dd_variance=True)
             PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), dedisperser]), plan)

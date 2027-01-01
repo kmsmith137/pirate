@@ -173,7 +173,7 @@ class ChimeOfflineDedisperser:
     THE TRIGGER MASK of a :class:`BonsaiSnrmapWeights` is not applied. The run directory keeps ``coarse_snr`` unmasked,
     and saves the trigger mask beside it (:meth:`ChimeRunReader.trigger_mask`).
 
-    A run takes 6 to 12 GB of GPU memory, mostly for the :class:`ChimeDedisperser`, which is
+    A run takes 7 to 11 GB of GPU memory, mostly for the :class:`ChimeDedisperser`, which is
     freed afterwards. Everything runs on one
     non-blocking stream of the run's own. A 13-minute beam takes about 20 s, and its run
     directory 1.3 GB (3 GB with early triggers), almost all of it triggers, and 100 MB the RFI masks (see

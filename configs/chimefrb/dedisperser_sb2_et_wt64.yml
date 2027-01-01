@@ -15,7 +15,7 @@ zone_freq_edges: [400, 800]
 # CHIME's real sample (chime_sb2_et.yml rounds it to 1.0), so that the trees' DM ranges are right.
 time_sample_ms: 0.98304
 
-# ChimeDedisperser runs GpuSbDedispersionKernel, which is float32-only (chime_sb2_et.yml: float16).
+# ChimeDedisperser needs float32, the dtype of the pipeline's intensity (chime_sb2_et.yml: float16).
 dtype: float32
 
 # The chunk of the RFI removal, 4096 samples (4.03 s) (chime_sb2_et.yml: 2048).
@@ -28,7 +28,7 @@ beams_per_gpu: 1
 beams_per_batch: 1
 num_active_batches: 1
 
-# The ring buffer entirely on the GPU, which ChimeDedisperser requires (chime_sb2_et.yml: 3).
+# The ring buffer entirely on the GPU. For one beam, there is enough GPU memory (chime_sb2_et.yml: 3).
 max_gpu_clag: 10000
 
 # Dedispersion tree configuration follows.

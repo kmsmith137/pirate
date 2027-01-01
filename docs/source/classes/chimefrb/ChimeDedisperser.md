@@ -7,6 +7,4 @@
 .. autofunction:: pirate_frb.chimefrb.ChimeDedisperser.strided_pf_weights
 
 .. autofunction:: pirate_frb.chimefrb.ChimeDedisperser.expand_pf_weights
-
-.. autofunction:: pirate_frb.chimefrb.utils.average_rows
 ```

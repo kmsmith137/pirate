@@ -350,11 +350,12 @@ def _test_dedisperser_times(rng, config_name):
 
         (time of the burst) + (delay between the channels of the burst and the lowest frequency of the tree's band).
 
-    Two such times are compared. The first is the mean time of the power in ChimeDedisperser's dedispersed array,
-    before the peak-finding kernels. The second is the mean time of the excess of 1/weight^2, if N_out has a peak
-    where the burst is. The weights include the average delay of 16 samples of the kernels, which is subtracted.
+    Two such times are compared. The first is the mean time of the power that comes out. It is in ChimeDedisperser's global
+    unweighted_dd_variance_{i}, for the first peak-finding profile, which is a single time sample. The second is the mean time of the
+    excess of 1/weight^2, if N_out has a peak where the burst is. The weights include the average delay of 16 samples of the kernels, which
+    is subtracted.
 
-    Measured in 28 runs: the averages over the DM cells of a (tree, subband) are between -117 and 155 samples. If the
+    Measured in 28 runs: the averages over the DM cells of a (tree, subband) are between -190 and 138 samples. If the
     weights were one step late, they would be 512 samples.
     """
 
@@ -367,7 +368,7 @@ def _test_dedisperser_times(rng, config_name):
     # The guard is not linear in N_out, and would move the mean time a little.
     t = CautiousSnrmapWeights(make_params(*geometry[3:], nt_node=512, nfreq_intervals=6), guard=False, dm_min=0.0,
                               channel_correlation=None)
-    dd = ChimeDedisperser(make_params(*geometry[3:]), unweighted_dd_variance=False)
+    dd = ChimeDedisperser(make_params(*geometry[3:]), unweighted_dd_variance=True)
     chain = Pipeline([source, t, dd])
     ctx = make_context(chain, make_plan(*geometry, config=config, complete=True))
     trees = t.map.response.plan.trees
@@ -388,9 +389,8 @@ def _test_dedisperser_times(rng, config_name):
                  if (tree.n_to_toplevel_flo(n) <= f0) and (tree.n_to_toplevel_fhi(n) >= f1)] for tree in trees]
     baseline = [t.map.variances(i, t.map.noise_state(np.ones((nfreq, 1))))[:, :, 0, 0] for i in range(len(trees))]
 
-    # Sums of (power) and (time * power): of the output, per (cell, multiplet), and of the excess of 1/weight^2, per
-    # (cell, subband).
-    power = [cp.zeros((2, ncells, tree.frequency_subbands.M)) for tree in trees]
+    # Sums of (power) and (time * power) per (cell, subband): of the output, and of the excess of 1/weight^2.
+    power = [np.zeros((2, ncells, tree.frequency_subbands.N)) for tree in trees]
     excess = [np.zeros((2, ncells, tree.frequency_subbands.N)) for tree in trees]
     (intensity, rfi_mask) = (cp.zeros((1, nfreq, 5120), dtype=cp.float32), cp.zeros((1, 1024, 160), dtype=cp.uint32))
 
@@ -406,14 +406,12 @@ def _test_dedisperser_times(rng, config_name):
         chain.launch(intensity, rfi_mask, ctx)
 
         for (i, tree) in enumerate(trees):
-            x = ctx[dd.pa_sb_out[i]][0]                                    # [coarse DM, multiplet, time]
-            rows = x.shape[0] // tree.ndm_wt                               # coarse DMs per DM cell of the weights
-            x = x[(cells[i][:, None] * rows + np.arange(rows)).reshape(-1)]**2
-            times = nt * k + (cp.arange(x.shape[2]) + 0.5) * nt / x.shape[2]
-            for (q, y) in enumerate([cp.sum(x, axis=2), x @ times.astype(cp.float32)]):
-                power[i][q] += cp.sum(y.reshape(ncells, rows, -1), axis=1)
+            # [cell, time cell of the weights, subband], for the first profile
+            x = ctx.get_global(f'unweighted_dd_variance_{i}')[0, cells[i], :, :, 0].get().astype(np.float64)
+            times = nt * k + (np.arange(tree.nt_wt) + 0.5) * nt / tree.nt_wt
+            power[i] += [np.sum(x, axis=1), np.sum(x * times[:, None], axis=1)]
 
-            # [cell, step, subband], for the first kernel
+            # [cell, step, subband], for the first profile
             w = ctx.get_global(f'snrmap_weights_{i}')[0, cells[i], ::max(tree.nt_wt // 8, 1), :, 0].get()
             y = np.where(w > 0, np.where(w > 0, w, 1)**-2.0 / baseline[i][cells[i]][:, None] - 1, 0)
             excess[i] += [np.sum(y, axis=1), np.sum(y * (nt*k + 512 * (np.arange(8) + 0.5) - 16)[:, None], axis=1)]
@@ -424,8 +422,7 @@ def _test_dedisperser_times(rng, config_name):
     (mean_err, max_err) = ([], [])
     for (i, tree) in enumerate(trees):
         for n in subbands[i]:
-            m = np.flatnonzero(np.asarray(tree.frequency_subbands.m_to_n) == n)
-            (a, b) = (power[i].get()[:, :, m].sum(axis=2), excess[i][:, :, n])
+            (a, b) = (power[i][:, :, n], excess[i][:, :, n])
             err = b[1]/b[0] - a[1]/a[0]
             mean_err.append(err.mean())
             max_err.append(np.abs(err).max())

@@ -869,8 +869,7 @@ void register_kernel_bindings(pybind11::module &m)
         "    # sb_out: shape (beams_per_batch, Dpf, M, nt), the input of a peak-finding kernel\n"
         "    sq.launch(sums, sb_out.reshape(beams_per_batch, Dpf * fs.M, nt), ibatch, stream_ptr, accumulate=False)\n"
         "    avg.launch(variance, sums, stream_ptr)\n\n"
-        "The output is the same in every bit, each time it is computed. For numpy arrays, and for\n"
-        "other axis orders, see :func:`pirate_frb.chimefrb.utils.average_rows`.")
+        "The output is the same in every bit, each time it is computed.")
           .def(py::init<const FrequencySubbands &, long, long, long, long, long, long>(),
                py::arg("fs"), py::arg("nprofiles"), py::arg("beams_per_batch"), py::arg("Dpf"),
                py::arg("ndm_wt"), py::arg("nt_wt"), py::arg("nt_per_wt"),

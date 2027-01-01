@@ -379,12 +379,8 @@ def _draw_noise_case(rng):
     record. Redrawn if the run is over budget."""
 
     for _ in range(200):
-        config = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=0, force_float32=True,
-                                                no_host_mega_ringbuf=True, single_beam=True)
-        config = merge_zones(config)
+        config = merge_zones(DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=0, force_float32=True, single_beam=True))
         plan = DedispersionPlan(config)
-        if min(int(p.dd_rank) for p in plan.stage2_dd_kernel_params) < 3:
-            continue
         if any(int(t.nt_ds) < MIN_NT_PER_WMAX * int(t.primary_tree.max_width) for t in plan.trees):
             continue
 

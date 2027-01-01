@@ -290,7 +290,7 @@ differ in `frequency_subband_counts`.
 **What it is.** A dedispersion config with 16 frequency subbands, which overlap and have different widths, and with early
 triggers: the trees and subbands of `configs/dedispersion/chime_sb2_et.yml`. An early trigger is an additional tree that only
 uses the upper part of the band, so that a pulse with a high DM is found before it reaches the lowest frequencies. There are 10
-trees instead of 4, and the dedisperser needs 10 GB of GPU memory instead of 6 to 8.
+trees instead of 4, and the dedisperser needs 8.4 GB of GPU memory instead of 6 to 8.
 
 **When to use it.** With `pipeline_cautious.yml`. The `pipeline_fake_bonsai*.yml` don't work with this file, since `BonsaiSnrmapWeights`
 can't handle early triggers, and says so.

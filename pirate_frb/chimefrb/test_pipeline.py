@@ -1229,24 +1229,22 @@ def _check_config_files(verbose=False):
             else:
                 PipelineContext(chain, plan)
                 assert chain.to_yaml_dict() == d, path
-                good.append((chain, plan))
+                want = _PRELUDE_TIMESCALES.get(os.path.basename(path))
+                assert want in (None, chain.prelude_timescale), f'{path}: prelude_timescale={chain.prelude_timescale}, expected {want}'
+                good.append(plan)       # and not the chain, which has several GB of GPU memory
         assert len(good) >= 2, f'{path}: refuses nearly all dedispersion files'
-        (chain, plan) = good[-1]
 
-        leaves = [x for t in chain.transforms for x in getattr(t, 'transforms', [t])]
+        leaves = [x for t in pipeline.transforms for x in getattr(t, 'transforms', [t])]
         for t in leaves:
             assert _flags(t) == _SEARCH_TRANSFORMS.get(type(t).__name__, (False, False)), (path, t)
-        assert _flags(chain) == (True, True), path
-
-        want = _PRELUDE_TIMESCALES.get(os.path.basename(path))
-        assert want in (None, chain.prelude_timescale), f'{path}: prelude_timescale={chain.prelude_timescale}, expected {want}'
+        assert _flags(pipeline) == (True, True), path
 
         if os.path.basename(path) not in _CHAIN_NBYTES:
             continue
 
-        assert [type(t) for t in chain.transforms[-2:]] == [BonsaiSnrmapWeights, ChimeDedisperser], path
+        assert [type(t) for t in pipeline.transforms[-2:]] == [BonsaiSnrmapWeights, ChimeDedisperser], path
         chain = Pipeline(pipeline.clone().transforms[:-2])
-        ctx = PipelineContext(chain, plan)
+        ctx = PipelineContext(chain, good[-1])
         assert ctx.has_global('V') and ctx.has_global('W'), path
         (scratch, persistent) = _CHAIN_NBYTES[os.path.basename(path)]
         assert (ctx.scratch_nbytes <= scratch) and (ctx.persistent_nbytes <= persistent), \

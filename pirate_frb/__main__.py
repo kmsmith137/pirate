@@ -390,7 +390,6 @@ def test(args):
             chimefrb_cve_tests.test_chime_variance_estimator(i)
             chimefrb_ctm_tests.test_chime_transfer_matrix(i)
             chimefrb_cdd_tests.test_chime_dedisperser_random(i)
-            chimefrb_cdd_tests.test_average_rows(i)
             chimefrb_cdd_tests.test_unweighted_dd_variance(i)
             chimefrb_cdd_tests.test_normalized_mean_square(i)
             chimefrb_cta_tests.test_chime_tree_adapter(i)
@@ -2075,7 +2074,11 @@ def cfrb_time_pipeline(args):
     print(f'{"nbeams":>7} {"scratch":>10} {"total":>9} {"per chunk":>11} {"real-time beams/GPU":>21}')
 
     d2d = cp.cuda.runtime.memcpyDeviceToDevice
-    stream = cp.cuda.get_current_stream()
+
+    # As in ChimeOfflineDedisperser. On the default stream, kernels can't overlap with the dedisperser's copies between GPU and host (if the
+    # dedispersion file puts a part of the ring buffer on the host).
+    stream = cp.cuda.Stream(non_blocking=True)
+    stream.use()
 
     for nbeams in args.nbeams:
         try:

@@ -11,7 +11,41 @@ E[m] = T V on Gaussian noise.
 import numpy as np
 
 from .ChimeVarianceRingbuf import make_delim
-from .utils import average_rows
+
+
+def average_rows(tree, x):
+    """The mean of ``x`` over the rows of the dedispersed array that share a peak-finding weight.
+
+    The dedispersed array has ``Dpf`` coarse DMs, and ``M`` pairs (subband, fine DM). A row is one time series: row ``c*M + m`` has coarse
+    DM ``c`` and pair ``m``. The rows of one subband, in ``Dpf / ndm_wt`` consecutive coarse DMs, share their weights.
+
+    Parameters
+    ----------
+    tree : DedispersionTree
+        From ``DedispersionPlan.trees``.
+    x : numpy.ndarray
+        Shape (Dpf*M, P): one value per row and peak-finding profile.
+
+    Returns
+    -------
+    numpy.ndarray
+        Float64, shape (ndm_wt, N, P), where N is the number of subbands.
+    """
+
+    fs = tree.frequency_subbands
+    (M, N, P, ndm_wt) = (int(fs.M), int(fs.N), int(tree.nprofiles), int(tree.ndm_wt))
+    Dpf = 1 << (int(tree.tree_rank) - int(fs.pf_rank))
+    if x.shape != (Dpf*M, P):
+        raise ValueError(f'average_rows: expected x of shape ({Dpf*M}, {P}), got {x.shape}')
+
+    # The values of m are ordered by subband: subband n is the range from mbase[n] to mbase[n+1].
+    m_to_n = np.asarray(fs.m_to_n, dtype=np.int64)
+    assert (Dpf % ndm_wt == 0) and np.all(np.diff(m_to_n) >= 0) and (m_to_n[-1] == N-1), (Dpf, ndm_wt, m_to_n)
+    mbase = np.searchsorted(m_to_n, np.arange(N + 1))
+
+    nc = Dpf // ndm_wt
+    a = x.reshape(ndm_wt, nc, M, P).sum(axis=1, dtype=np.float64)           # (ndm_wt, M, P)
+    return np.stack([a[:, m0:m1].sum(axis=1) / (nc * (m1-m0)) for (m0, m1) in zip(mbase[:-1], mbase[1:])], axis=1)
 
 
 class ChimeTransferMatrix:
@@ -51,7 +85,7 @@ class ChimeTransferMatrix:
       least one weight cell, or the constructor raises.
     - T and m are both MEANS OVER THE ROWS of a (DM bin, subband) pair, where a row is one time
       series of the dedispersed array. They are computed in two steps, first over the rows of each
-      weight cell (:func:`~pirate_frb.chimefrb.utils.average_rows`), then over the weight cells of the bin,
+      weight cell (:func:`~pirate_frb.chimefrb.ChimeTransferMatrix.average_rows`), then over the weight cells of the bin,
       which all have the same number of rows of a given subband. For the full band, there is one row
       per fine DM, so this is bonsai's mean over DM indices. A lower subband has fewer, coarser rows.
 
