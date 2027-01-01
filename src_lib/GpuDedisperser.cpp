@@ -16,7 +16,7 @@
 #include "../include/pirate/varmap.hpp"
 #include "../include/pirate/constants.hpp"  // xdiv(), pow2()
 #include "../include/pirate/inlines.hpp"  // xdiv(), pow2()
-#include "../include/pirate/utils.hpp"    // safe_memcpy_*, GpuSyncGuard
+#include "../include/pirate/utils.hpp"    // safe_memcpy_*, GpuSyncGuard, check_launch_stream()
 
 #include <ksgpu/rand_utils.hpp>
 #include <ksgpu/test_utils.hpp>
@@ -986,7 +986,7 @@ void GpuDedisperser::launch(const Array<void> &input, const vector<Array<void>> 
         CudaSetDevice set_device(params.cuda_device_id);
 
         _begin_launch(ichunk, ibatch);
-        _check_launch_stream(ichunk * nbatches + ibatch, stream);
+        check_launch_stream(stream, ichunk * nbatches + ibatch, launch_stream_ids, params.cuda_device_id, "GpuDedisperser::launch()");
         _check_input(input, "launch");
         _check_weights(weights, "launch");
         _check_outputs(coarse_snr, argmax_token, "launch");
@@ -1026,39 +1026,6 @@ void GpuDedisperser::_begin_launch(long ichunk, long ibatch)
 
     this->launch_in_progress = true;
     this->next_seq_id++;
-}
-
-
-void GpuDedisperser::_check_launch_stream(long seq_id, cudaStream_t stream)
-{
-    unsigned long long stream_id = 0;
-    CUDA_CALL(cudaStreamGetId(stream, &stream_id));
-
-    unsigned long long &expected_id = launch_stream_ids.at(seq_id % nstreams);
-
-    if (seq_id < nstreams) {
-        // First use of this stream. Kernels on a stream of another GPU would crash, in a way that
-        // makes all later cuda calls in this process fail.
-        int stream_device = -1;
-        CUDA_CALL(cudaStreamGetDevice(stream, &stream_device));
-
-        if (stream_device != params.cuda_device_id) {
-            stringstream ss;
-            ss << "GpuDedisperser::launch(): the stream is on cuda device " << stream_device
-               << ", but the dedisperser is on cuda device " << params.cuda_device_id;
-            throw runtime_error(ss.str());
-        }
-
-        expected_id = stream_id;
-    }
-
-    if (stream_id != expected_id) {
-        stringstream ss;
-        ss << "GpuDedisperser::launch(): launch " << seq_id << " must be on the same cuda stream as launch " << (seq_id - nstreams)
-           << ", but the stream ids are " << stream_id << " and " << expected_id << ". Use either one stream for all launches, or "
-           << nstreams << " streams in rotation (the plan's num_active_batches), and don't create new streams between launches";
-        throw runtime_error(ss.str());
-    }
 }
 
 

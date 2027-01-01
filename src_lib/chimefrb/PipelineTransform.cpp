@@ -301,10 +301,10 @@ void PipelineTransform::_check_launch_args(const Array<float> &intensity, const 
 }
 
 
-void PipelineTransform::begin_launch(const Array<float> &intensity, const Array<uint> &rfi_mask, PipelineContext &ctx) const
+void PipelineTransform::begin_launch(const Array<float> &intensity, const Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     _check_launch_args(intensity, rfi_mask, ctx);
-    ctx._begin_launch(*this);
+    ctx._begin_launch(*this, stream);
 }
 
 
@@ -316,7 +316,7 @@ void PipelineTransform::end_launch(PipelineContext &ctx) const
 
 void PipelineTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    begin_launch(intensity, rfi_mask, ctx);
+    begin_launch(intensity, rfi_mask, ctx, stream);
     launch_checked(intensity, rfi_mask, ctx, stream);
     end_launch(ctx);
 }

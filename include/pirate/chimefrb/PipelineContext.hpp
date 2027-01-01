@@ -103,9 +103,22 @@ struct PipelineArray
 //       Array<float> a = ctx.get_global<float> ("name");    // valid on 'stream', until the next launch
 //   }
 //
-// A transform can only be used in one context, and a context for one stream of chunks: to start again
-// from "no history", make a new chain and a new context. Launches must be in time order, and one thread
-// at a time may use the context. If a launch throws an exception, then the context can't be used again.
+// Rules for the launches. If one is broken, then launch() throws an exception:
+//
+//   - They are in time order, and no chunk is skipped or repeated.
+//
+//   - They are all on the same cuda stream.
+//
+//   - The beams don't change. (This is checked if 'beam_ids' is known.)
+//
+//   - A transform can only be used in one context, and a context for one stream of chunks: to start again
+//     from "no history", make a new chain and a new context.
+//
+// If launch() refuses a launch, since its arguments or the members of the context are wrong, then nothing has
+// happened, and the caller can correct the mistake and launch again. But after an exception in the computation (i.e. in
+// PipelineTransform::launch_checked()), the context can't be used any more.
+//
+// One thread at a time may use the context.
 
 struct PipelineContext
 {
@@ -113,6 +126,9 @@ struct PipelineContext
     // reference to the chain, only its address, to recognize it. Throws an exception if chain.initialize() does, or if a transform
     // attaches a persistent global, and nobody creates it.
     PipelineContext(PipelineTransform &chain, const std::shared_ptr<DedispersionPlan> &plan);
+
+    // Waits for everything that is queued on the device, before the memory is freed.
+    ~PipelineContext();
 
     // Noncopyable: transforms declare their arrays in one particular context.
     PipelineContext(const PipelineContext &) = delete;
@@ -142,7 +158,7 @@ struct PipelineContext
     bool has_global(const std::string &name) const;
 
     // What the transforms are told about the chunk, besides the data. Set by the caller before each launch. The first two can
-    // be unknown. But 'ichunk' must always be right: PipelineTransform::launch() of the chain throws an exception otherwise.
+    // be unknown. But 'ichunk' must always be right.
     long t0 = -1;                  // absolute index (counted from FPGA count 0) of time sample intensity[:,:,0]. -1 = unknown
     std::vector<long> beam_ids;    // length nbeams. Empty = unknown
     long ichunk = 0;               // number of the chunk, counted from the start of the stream: 0, 1, 2, ...
@@ -174,10 +190,15 @@ private:
 
     const long _context_id;        // a different positive number for each context
     const PipelineTransform *const _chain;      // the constructor's argument. Only compared, never dereferenced: it may not exist any more
-    long _nlaunches = 0;           // launches of the chain so far
     const long _nbeams;            // length of the beam axis of all arrays: beams_per_batch of the plan
     bool _declaring = false;       // true while the constructor calls PipelineTransform::initialize()
     bool _allocated = false;
+
+    // State of the launches.
+    long _nlaunches = 0;           // launches of the chain so far
+    bool _in_launch = false;       // true during a launch of the chain. Stays true if the computation throws an exception
+    std::vector<long> _last_beam_ids;                // the last 'beam_ids' that were not empty
+    std::vector<unsigned long long> _stream_ids;     // see check_launch_stream() in utils.hpp
 
     long _scratch_nbytes = 0;      // the largest end of any scratch array
     long _persistent_nbytes = 0;   // the end of the last array (same for the next one)
@@ -216,9 +237,9 @@ private:
     void _check_none_waiting(const std::string &caller) const;
 
     // Called by every PipelineTransform, before and after its computation. They do nothing if 't' is not the chain itself, but one
-    // of its elements. _begin_launch() throws an exception if 'ichunk' is wrong. After an exception in the computation,
-    // _end_launch() is not called.
-    void _begin_launch(const PipelineTransform &t) const;
+    // of its elements. _begin_launch() throws an exception if a rule for the launches is broken, and then the context
+    // is unchanged. After an exception in the computation, _end_launch() is not called.
+    void _begin_launch(const PipelineTransform &t, cudaStream_t stream);
     void _end_launch(const PipelineTransform &t);
 
     ksgpu::Array<void> _view(const PipelineArray<void> &a) const;

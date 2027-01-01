@@ -168,6 +168,28 @@ struct GpuSyncGuard
 };
 
 
+// check_launch_stream(): for a class which is launched with up to S batches in progress at the same
+// time (GpuDedisperser, chimefrb::PipelineContext). Checks the rule that launch n must be on the same
+// cuda stream as launch (n-S).
+//
+// The usual choices are S streams in rotation, or one stream for everything. In memory with S copies,
+// where launch n uses copy (n % S), a copy is then always used on the same stream. So no other
+// synchronization is needed.
+//
+//   n            the launch number. Must be 0, 1, 2, ... in the first, second, ... launch.
+//
+//   stream_ids   state of the caller, length S. Element (n % S) is the cudaStreamGetId() of the stream
+//                of launch n. (Not its cudaStream_t, since a new stream often gets the same one as a
+//                stream that was destroyed.)
+//
+//   caller       for the error message, e.g. "GpuDedisperser::launch()".
+//
+// Throws an exception if it's the wrong stream, or if the stream is not on 'cuda_device_id'. Then
+// 'stream_ids' is unchanged, so the same launch can be checked again with another stream.
+extern void check_launch_stream(cudaStream_t stream, long n, std::vector<unsigned long long> &stream_ids,
+                                int cuda_device_id, const std::string &caller);
+
+
 // Diagnostic for 'pirate_frb dev revisit_512gb': mmap nbytes (with hugepages
 // iff use_hugepages), prefault (for 4 KiB pages only -- hugepages are
 // pre-committed by mmap), and attempt a single cudaHostRegister() on

@@ -251,11 +251,15 @@ struct PipelineTransform
     //   ctx         the context that this transform was initialized with, i.e. the one that was
     //               constructed from the chain that contains it. The caller sets ctx.beam_ids, ctx.t0,
     //               and ctx.ichunk before each launch of the chain. In the n-th launch (n = 0, 1, ...), ctx.ichunk must be n.
-    //               (If an element of the chain is launched alone, as in some tests, then this is not checked.)
+    //
+    //   stream      the same for all launches of the chain.
+    //
+    // (If an element of the chain is launched alone, as in some tests, then ctx.ichunk and the stream are not checked.)
     //
     // The intensity and the mask must not overlap, and may both be modified in place, as the subclass sees
     // fit. A failed check throws std::runtime_error with a message that names the transform and says what
-    // was expected and what was received.
+    // was expected and what was received. Then nothing has happened, and the caller can launch again. But after an exception in
+    // launch_checked(), the context can't be used any more.
     void launch(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx,
                 cudaStream_t stream) const;
 
@@ -315,7 +319,7 @@ struct PipelineTransform
 protected:
     // What launch() does before and after launch_checked(), for a subclass with another entry point. The first one makes all checks.
     // If there is an exception between the two, then end_launch() must not be called.
-    void begin_launch(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx) const;
+    void begin_launch(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const;
     void end_launch(PipelineContext &ctx) const;
 
 private:

@@ -3,11 +3,13 @@
 #include "../../include/pirate/DedispersionPlan.hpp"
 #include "../../include/pirate/constants.hpp"
 #include "../../include/pirate/inlines.hpp"   // align_up()
+#include "../../include/pirate/utils.hpp"     // check_launch_stream()
 
 #include <atomic>
 #include <sstream>
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/cuda_utils.hpp>
+#include <ksgpu/string_utils.hpp>
 
 using namespace std;
 using namespace ksgpu;
@@ -43,6 +45,7 @@ PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<Dedi
     _context_id(_new_context_id()),
     _chain(&chain),
     _nbeams(plan ? plan->config.beams_per_batch : 0),     // (without a plan, initialize() throws an exception)
+    _stream_ids(1),
     _globals(1)
 {
     _declaring = true;
@@ -52,6 +55,16 @@ PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<Dedi
     if (_globals.size() != 1)
         throw runtime_error("PipelineContext: a transform in this chain calls push_globals() without pop_globals()");
     _check_none_waiting("PipelineContext");
+}
+
+
+PipelineContext::~PipelineContext()
+{
+    // The destructor can run in any thread, for example when python cleans up. So the current device can be another one.
+    // (No CUDA_CALL, since a destructor must not throw.)
+    CudaSetDevice set_device(cuda_device_id);
+    if (_allocated)
+        cudaDeviceSynchronize();
 }
 
 
@@ -308,18 +321,40 @@ Array<void> PipelineContext::_view(const PipelineArray<void> &a) const
 }
 
 
-void PipelineContext::_begin_launch(const PipelineTransform &t) const
+void PipelineContext::_begin_launch(const PipelineTransform &t, cudaStream_t stream)
 {
-    if ((&t == _chain) && (ichunk != _nlaunches))
-        throw runtime_error(t.class_name + ".launch(): expected ctx.ichunk=" + to_string(_nlaunches) + ", got " + to_string(ichunk)
+    if (&t != _chain)
+        return;
+
+    const string caller = t.class_name + ".launch()";
+
+    if (_in_launch)
+        throw runtime_error(caller + ": an earlier launch has thrown an exception, and may have changed a part of the persistent arrays."
+                            " So this PipelineContext can't be used any more (make a new pipeline and a new context)");
+
+    if (ichunk != _nlaunches)
+        throw runtime_error(caller + ": expected ctx.ichunk=" + to_string(_nlaunches) + ", got " + to_string(ichunk)
                             + ". The code that launches the chain must number the chunks 0, 1, 2, ..., and can't skip or repeat one");
+
+    if (!beam_ids.empty() && !_last_beam_ids.empty() && (beam_ids != _last_beam_ids))
+        throw runtime_error(caller + ": expected ctx.beam_ids=" + tuple_str(_last_beam_ids) + " as in the previous launch, got "
+                            + tuple_str(beam_ids) + ". The persistent arrays belong to these beams");
+
+    // The last check, since it remembers the stream.
+    check_launch_stream(stream, _nlaunches, _stream_ids, cuda_device_id, caller);
+
+    if (!beam_ids.empty())
+        _last_beam_ids = beam_ids;
+    _in_launch = true;
 }
 
 
 void PipelineContext::_end_launch(const PipelineTransform &t)
 {
-    if (&t == _chain)
-        _nlaunches++;
+    if (&t != _chain)
+        return;
+    _in_launch = false;
+    _nlaunches++;
 }
 
 

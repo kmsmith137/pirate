@@ -184,15 +184,15 @@ class PipelineTransformInjections:
             and allocated. Its ``beam_ids``, ``t0`` and ``ichunk`` describe the chunk, and
             are set by the caller. In the n-th launch of the chain (n = 0, 1, ...), ``ichunk`` must be n.
         stream : cupy.cuda.Stream or None, optional
-            CUDA stream to use. If None, uses current cupy stream.
+            CUDA stream to use. If None, uses current cupy stream. Must be the same in all launches of the chain.
 
         Raises
         ------
         RuntimeError
             If the transform has not been initialized; if the current CUDA device is not ``cuda_device_id``; if an array has the wrong shape, is
             not C-contiguous, is not on the GPU, or overlaps the other one; if ``ctx`` is not
-            allocated, or if its ``beam_ids``, ``t0`` or ``ichunk`` are invalid; or if this transform's arrays were
-            declared in another context.
+            allocated, or if its ``beam_ids``, ``t0`` or ``ichunk`` are invalid; if this transform's arrays were
+            declared in another context; or if a rule for the launches is broken, see :class:`PipelineContext`.
         TypeError
             If an argument is not a cupy array, or has the wrong dtype.
         """

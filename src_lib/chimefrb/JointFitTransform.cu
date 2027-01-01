@@ -120,7 +120,7 @@ void JointFitTransform::launch_checked(Array<float> &intensity, Array<uint> &rfi
 map<string, Array<float>> JointFitTransform::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
                                                              cudaStream_t stream, const Array<int> &force_fail) const
 {
-    begin_launch(intensity, rfi_mask, ctx);
+    begin_launch(intensity, rfi_mask, ctx, stream);
     map<string, Array<float>> kept;
     _launch(intensity, rfi_mask, ctx, stream, nullptr, &kept, force_fail);
     end_launch(ctx);
@@ -131,7 +131,7 @@ map<string, Array<float>> JointFitTransform::launch_for_test(Array<float> &inten
 vector<pair<string,double>> JointFitTransform::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
                                                             cudaStream_t stream) const
 {
-    begin_launch(intensity, rfi_mask, ctx);
+    begin_launch(intensity, rfi_mask, ctx, stream);
     StageTimer timer(stream);
     _launch(intensity, rfi_mask, ctx, stream, &timer, nullptr, {});
     end_launch(ctx);

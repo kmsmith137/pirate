@@ -261,6 +261,45 @@ GpuSyncGuard::~GpuSyncGuard()
 
 // -------------------------------------------------------------------------------------------------
 //
+// check_launch_stream(). See utils.hpp for discussion.
+
+
+void check_launch_stream(cudaStream_t stream, long n, vector<unsigned long long> &stream_ids, int cuda_device_id, const string &caller)
+{
+    const long S = stream_ids.size();
+    xassert_gt(S, 0);
+    xassert_ge(n, 0);
+
+    unsigned long long stream_id = 0;
+    CUDA_CALL(cudaStreamGetId(stream, &stream_id));
+
+    if (n < S) {
+        // First use of this stream. Kernels on a stream of another GPU would crash, in a way that
+        // makes all later cuda calls in this process fail.
+        int stream_device = -1;
+        CUDA_CALL(cudaStreamGetDevice(stream, &stream_device));
+
+        if (stream_device != cuda_device_id) {
+            stringstream ss;
+            ss << caller << ": the stream is on cuda device " << stream_device << ", expected device " << cuda_device_id;
+            throw runtime_error(ss.str());
+        }
+
+        stream_ids[n] = stream_id;
+    }
+
+    if (stream_id != stream_ids[n % S]) {
+        stringstream ss;
+        ss << caller << ": launch " << n << " must be on the same cuda stream as launch " << (n-S)
+           << ", but the stream ids are " << stream_id << " and " << stream_ids[n % S] << ". Use either one stream for all launches, or "
+           << S << " streams in rotation (num_active_batches of the dedispersion config), and don't create new streams between launches";
+        throw runtime_error(ss.str());
+    }
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
 // revisit_512gb_inner(): diagnostic for the 'pirate_frb dev revisit_512gb'
 // subcommand. mmap nbytes, prefault if 4 KiB pages, attempt a single
 // cudaHostRegister(), report. Returns true if the register call

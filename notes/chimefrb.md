@@ -215,7 +215,11 @@ tells the transforms which chunk it is: `ctx.beam_ids`, and `ctx.t0`, the absolu
 count 0) of the time sample `intensity[..., 0]`, the first of the chunk. The driver sets
 them before each launch; either may be unknown, and a transform that needs them then raises an
 exception. The driver also sets `ctx.ichunk`, which counts the chunks 0, 1, 2, ..., from the start of the
-stream. This is not optional: `launch()` of the chain raises an exception if a chunk is skipped or repeated.
+stream. This is not optional.
+
+`launch()` of the chain raises an exception if a chunk is skipped or repeated, if `ctx.beam_ids` changes, or if the launch is on another CUDA
+stream than the one before. Then nothing has happened, and the driver can correct its mistake. But after an exception in the computation (in the `launch_checked()` of a
+transform), the context can't be used any more.
 
 The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRunWriter` writes the run directory:
 

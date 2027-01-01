@@ -272,21 +272,21 @@ def _check_refusals(cp):
         _expect_raise(RuntimeError, BonsaiMaskFiller, P5(), *args, match='BonsaiMaskFiller')
     _expect_raise(RuntimeError, PipelineContext, BonsaiMaskFiller(P5(), 0.1, 400.0), make_plan(*g), match='var_weight')     # depends on dt_sample
     f = BonsaiMaskFiller(P5(seed=2**64 - 1), *ok)
-    ctx = make_context(f, make_plan(*g))
+    make_context(f, make_plan(*g))
     assert (f.seed, f.prelude_timescale) == (2**64 - 1, 400.0)
     for bad in (-1, 2**64, 1.5, None):
         _expect_raise(TypeError, lambda: P5().replace(seed=bad))
 
-    # launch(): the filler's rules on the beam ids and t0.
+    # launch(): the filler's rules on the beam ids and t0. (After an exception, a context can't be used again.)
     (B, F, C, U, P) = g
     intensity = cp.zeros((B, F, U + P), dtype=cp.float32)
     rfi_mask = cp.zeros((B, C, (U + P) // 32), dtype=cp.uint32)
 
     def launch(beam_ids, t0):
-        def g():
-            (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
-            f.launch(intensity, rfi_mask, ctx)
-        return g
+        f = BonsaiMaskFiller(P5(), *ok)
+        ctx = make_context(f, make_plan(*g))
+        (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
+        return lambda: f.launch(intensity, rfi_mask, ctx)
 
     _expect_raise(RuntimeError, launch([], 0), match='expected known')
     _expect_raise(RuntimeError, launch([0, 1], -1), match='expected known')

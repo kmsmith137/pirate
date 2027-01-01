@@ -399,10 +399,6 @@ public:
     // stopped, and in the right order), and sets 'launch_in_progress'.
     void _begin_launch(long ichunk, long ibatch);
 
-    // Called by launch(), before any GPU work is queued. Checks the rule that each launch must use
-    // the same stream as launch (seq_id - nstreams).
-    void _check_launch_stream(long seq_id, cudaStream_t stream);
-
     // Thread-backed class pattern: helpers. Both must be called with 'mutex' held.
     void _throw_if_stopped(const char *method_name);
     void _throw_if_unallocated(const char *method_name);
@@ -430,8 +426,7 @@ public:
     long next_seq_id = 0;              // expected in the next call to launch()
     bool launch_in_progress = false;   // true while a thread is in launch()
 
-    // Length nstreams. Element (seq_id % nstreams) is the cudaStreamGetId() of the stream. We don't
-    // save the cudaStream_t, since it can be reused by cuda, after the caller destroys the stream.
+    // Length nstreams, see check_launch_stream() in utils.hpp.
     // Not protected by 'mutex': only used by the thread which has set 'launch_in_progress'.
     std::vector<unsigned long long> launch_stream_ids;
 

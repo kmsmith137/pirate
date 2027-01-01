@@ -503,15 +503,16 @@ def _check_base_class(cp):
     _expect_raise(RuntimeError, other.launch, intensity, rfi_mask, PipelineContext(other, plan), match='allocate()')
     _expect_raise(RuntimeError, other.launch, intensity, rfi_mask, ctx, match='another PipelineContext')
 
-    # beam_ids is empty or has one id per beam, in [0, 2^32); t0 is -1 or >= 0.
+    # beam_ids is empty or has one id per beam, in [0, 2^32); t0 is -1 or >= 0. After a refused launch, the context still works.
+    other = _ToySpy(make_params(U, P))
+    ctx = make_context(other, plan)
     for (beam_ids, t0, match) in (([0], 0, 'length'), ([0, 1, 2], 0, 'length'), ([0, -1], 0, '2^32'),
                                   ([1 << 32, 0], 0, '2^32'), ([0, 1], -2, 't0')):
         (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
-        _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, ctx, match=match)
+        _expect_raise(RuntimeError, other.launch, intensity, rfi_mask, ctx, match=match)
     (ctx.beam_ids, ctx.t0) = ([(1 << 32) - 1, 0], 1 << 62)
-    ctx.ichunk = 2
-    spy.launch(intensity, rfi_mask, ctx)
-    assert (spy.seen['beam_ids'], spy.seen['t0']) == ([(1 << 32) - 1, 0], 1 << 62), spy.seen
+    other.launch(intensity, rfi_mask, ctx)
+    assert (other.seen['beam_ids'], other.seen['t0']) == ([(1 << 32) - 1, 0], 1 << 62), other.seen
 
     # The stubs a subclass must replace, reached through the trampoline (launch_checked) or
     # directly (to_yaml_dict).
@@ -568,9 +569,10 @@ def _check_launch_arguments(cp, rng):
     intensity = cp.zeros((B, F, T), dtype=cp.float32)
     rfi_mask = cp.full((B, C, T // 32), 0xffffffff, dtype=cp.uint32)
     nchunks = int(rng.integers(2, 4))
+    beam_ids = [int(x) for x in rng.integers(0, 1 << 32, size=B)]
     for k in range(nchunks):
         known = bool(rng.uniform() < 0.75)
-        ctx.beam_ids = [int(x) for x in rng.integers(0, 1 << 32, size=B)] if known else []
+        ctx.beam_ids = beam_ids if known else []
         ctx.t0 = (int(rng.integers(0, 1 << 40)) * U) if known else -1
         ctx.ichunk = k
         chain.launch(intensity, rfi_mask, ctx, stream=stream)

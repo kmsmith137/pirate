@@ -8,15 +8,18 @@ are persistent, and are attached by transforms before and after their creator.
 
 The tree is launched a few times. In every launch, each array that isn't persistent gets another value from its
 creator. A persistent array gets another value from random transforms that have declared it, or from none. Each
-transform checks that it sees what was written last, or zero if nothing was. Sometimes, the test first tries to skip or repeat a
-chunk, which must be refused before any transform runs. After that, the test writes a different
+transform checks that it sees what was written last, or zero if nothing was. Sometimes, the test first makes a mistake, such as another
+stream or a chunk that is skipped, which must be refused before any transform runs. After that, the test writes a different
 value to each array, and checks that arrays with different memory keep their values.
 
-On iteration 0, also the errors: each mistake in declaring or using arrays, and the message that it should give. And
-allocate() must wait for what the transforms have queued in their initialization (_check_uploads()).
+On iteration 0, also the errors: each mistake in declaring or using arrays, and the message that it should give. After an exception in a transform, the
+context must refuse all launches. And allocate() must wait for what the transforms have queued in their initialization, and the destructor for everything
+(_check_waits()).
 
 The containers and transforms of the package are tested in their own files.
 """
+
+import gc
 
 import numpy as np
 
@@ -326,15 +329,34 @@ def _check_launches(cp, rng, ctx, root, nbeams):
     for t in _walk(root):
         t.values = values
 
+    (stream, other) = (cp.cuda.Stream(), cp.cuda.Stream())
+    beam_ids = list(range(nbeams)) if (rng.uniform() < 0.5) else []
+
     for i in range(int(rng.integers(1, 5))):
-        ctx.poison_for_test()        # must not touch the persistent arrays
-        if rng.uniform() < 0.3:
-            count = values.count
+        ctx.poison_for_test(stream)        # must not touch the persistent arrays
+        (ctx.ichunk, ctx.beam_ids) = (i, beam_ids)
+
+        # A launch with a mistake, which must be refused.
+        mistake = str(rng.choice(['none', 'chunk', 'stream', 'beams']))
+        s = stream
+        if mistake == 'chunk':
             ctx.ichunk = i + int(rng.choice([-1, 1]))
-            _expect(lambda: root.launch(intensity, rfi_mask, ctx), f'expected ctx.ichunk={i}, got {ctx.ichunk}')
+            match = f'expected ctx.ichunk={i}, got {ctx.ichunk}'
+        elif (mistake == 'stream') and (i > 0):
+            (s, match) = (other, f'launch {i} must be on the same cuda stream as launch {i-1}')
+        elif (mistake == 'beams') and (i > 0) and beam_ids:
+            ctx.beam_ids = [x + 1 for x in beam_ids]
+            match = 'as in the previous launch'
+        else:
+            match = None
+        if match is not None:
+            count = values.count
+            _expect(lambda: root.launch(intensity, rfi_mask, ctx, stream=s), match)
             assert values.count == count
-        ctx.ichunk = i
-        root.launch(intensity, rfi_mask, ctx)
+            (ctx.ichunk, ctx.beam_ids) = (i, beam_ids)
+
+        root.launch(intensity, rfi_mask, ctx, stream=stream)
+    stream.synchronize()
 
 
 def _check_random_tree(cp, rng):
@@ -591,9 +613,11 @@ def _check_errors(cp):
     assert ctx.ichunk == 1 << 40
 
 
-def _check_uploads(cp):
-    """After allocate(), everything that a transform has queued in its initialization is finished, whatever stream it was on."""
+def _check_waits(cp):
+    """After allocate(), everything that a transform has queued in its initialization is finished, whatever stream it was on. And the destructor
+    waits for all launches, since it frees the memory."""
     import time
+    from ksgpu.tests import launch_busy_wait_kernel
     stream = cp.cuda.Stream(non_blocking=True)
 
     class _SlowUpload(_Toy):
@@ -605,6 +629,33 @@ def _check_uploads(cp):
     ctx = _new_context(_SlowUpload())
     ctx.allocate()
     assert stream.done, 'test_pipeline_context: allocate() has not waited for an upload'
+
+    with stream:
+        launch_busy_wait_kernel(cp.zeros(32, dtype=cp.uint32), 0.1)
+    was_done = stream.done
+    del ctx
+    gc.collect()
+    assert stream.done and not was_done, 'test_pipeline_context: the destructor of PipelineContext has not waited for the GPU'
+
+
+def _check_exception(cp):
+    """After an exception in the computation, the context can't be used any more."""
+    (nfreq, nfreq_coarse, nt, _) = _GEOMETRY
+    (intensity, rfi_mask) = (cp.zeros((2, nfreq, nt), dtype=cp.float32), cp.zeros((2, nfreq_coarse, nt // 32), dtype=cp.uint32))
+
+    class _Fails(PythonTransform):
+        def launch_checked(self, intensity, rfi_mask, ctx):
+            if ctx.ichunk == 1:
+                raise KeyError('hello')
+
+    t = _Fails(make_params(*_GEOMETRY[2:]))
+    ctx = _new_context(t)
+    ctx.allocate()
+    t.launch(intensity, rfi_mask, ctx)
+    ctx.ichunk = 1
+    _expect(lambda: t.launch(intensity, rfi_mask, ctx), 'hello', exc=KeyError)
+    for ctx.ichunk in (1, 2):
+        _expect(lambda: t.launch(intensity, rfi_mask, ctx), '_Fails', 'an earlier launch has thrown an exception')
 
 
 def test_pipeline_context(iteration=0, rng=None, verbose=False):
@@ -620,6 +671,7 @@ def test_pipeline_context(iteration=0, rng=None, verbose=False):
     rng = _default_rng(rng)
     if iteration == 0:
         _check_errors(cp)
-        _check_uploads(cp)
+        _check_waits(cp)
+        _check_exception(cp)
     for _ in range(5):
         _check_random_tree(cp, rng)

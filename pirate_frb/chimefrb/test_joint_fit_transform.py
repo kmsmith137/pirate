@@ -268,34 +268,23 @@ def _check_launches(rng, name):
 
 
 def _check_refused_launches(rng, name):
-    """For a transform that makes simulated noise: a launch that is refused, since the context doesn't say which chunk it is, changes neither its
-    arguments nor the state."""
+    """For a transform that makes simulated noise: if the context doesn't say which chunk it is, then the launch is refused. It doesn't change its
+    arguments. After that, the context can't be used any more."""
     import cupy as cp
 
     g = (B, F, C, U, P) = (2, 64, int(rng.choice([4, 64])), 128, 32)
-    runs = []
-    for _ in range(2):
+    x0 = cp.asarray(rng.normal(size=(B, F, U + P)), dtype=cp.float32)
+    m0 = cp.asarray(pack_rfi_mask(rng.uniform(size=(B, C, U + P)) < 0.9))
+
+    for (beam_ids, t0, match) in (([], 0, 'expected known'), ([0, 1], -1, 'expected known'), ([0, 1], 64, 'multiple of 128')):
         chain = Pipeline(_make_source(name, g, 32) + [_make(name, g, 32, 1)])
-        runs.append((chain, make_context(chain, make_plan(*g))))
-    refused = ((dict(beam_ids=[], t0=0), 'expected known'), (dict(beam_ids=[0, 1], t0=-1), 'expected known'),
-               (dict(beam_ids=[0, 1], t0=64), 'multiple of 128'))
-    for k in range(2):
-        x0 = cp.asarray(rng.normal(size=(B, F, U + P)) + rng.uniform(-10, 10, size=(B, F, 1)), dtype=cp.float32)
-        m0 = cp.asarray(pack_rfi_mask(rng.uniform(size=(B, C, U + P)) < 0.9))
-        out = []
-        for ((chain, ctx), refuse) in zip(runs, (True, False)):
-            (x, m) = (x0.copy(), m0.copy())
-            ctx.ichunk = k
-            for (bad, match) in (refused if refuse else ()):
-                (ctx.beam_ids, ctx.t0) = (bad['beam_ids'], bad['t0'])
-                _expect_raise(RuntimeError, chain.launch, x, m, ctx, match=match)
-                assert (x == x0).all() and (m == m0).all(), f'{name}: a refused launch has changed its arguments, {bad}, {g}'
-            (ctx.beam_ids, ctx.t0) = ([0, 1], 128 * k)
-            chain.launch(x, m, ctx)
-            out.append((x, m))
-        ((x, m), (x2, m2)) = out
-        err = float(cp.abs(x - x2).max() / cp.abs(x2).max())
-        assert (m == m2).all() and (err < 1.0e-4), f'{name}: refused launches have changed the state: chunk {k} is off by {err:.3g}, {g}'
+        ctx = make_context(chain, make_plan(*g))
+        (x, m) = (x0.copy(), m0.copy())
+        (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
+        _expect_raise(RuntimeError, chain.launch, x, m, ctx, match=match)
+        assert (x == x0).all() and (m == m0).all(), f'{name}: a refused launch has changed its arguments, beam_ids={beam_ids}, t0={t0}, {g}'
+        (ctx.beam_ids, ctx.t0) = ([0, 1], 0)
+        _expect_raise(RuntimeError, chain.launch, x, m, ctx, match='an earlier launch has thrown an exception')
 
 
 def test_joint_fit_transform(iteration=0, rng=None):
