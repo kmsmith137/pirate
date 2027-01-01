@@ -1029,23 +1029,23 @@ def _sec_vibe_coded(rep, ndraw):
         jsft.check_solver_info(rng, measure=recs)
     rep.rate('1 or 2 iterations: the fit has failed', sum(r['failed'] for r in recs), len(recs), (50, 95), 'its residual is returned all the same')
 
-    # ---- The aspirational pipeline's variance estimator (test_aspirational_variance_estimator)
+    # ---- The variance estimator (test_intensity_variance_estimator)
 
-    from ..vibe_coded import test_aspirational_variance_estimator as avt
+    from ..vibe_coded import test_intensity_variance_estimator as ivt
 
-    rep.section('vibe_coded.test_aspirational_variance_estimator: random_estimator_stream(), check_estimator_stream()',
-                subtitle=f'the chunks of {nwin} streams through the kernels', consumer='test --vibe: test_aspirational_variance_estimator')
+    rep.section('vibe_coded.test_intensity_variance_estimator: random_estimator_stream(), check_estimator_stream()',
+                subtitle=f'the chunks of {nwin} streams through the kernels', consumer='test --vibe: test_intensity_variance_estimator')
     recs = []
     for _ in range(nwin):
-        avt.check_estimator_stream(avt.random_estimator_stream(rng), measure=recs)
-    rep.rate('no usable V at all', sum(r['empty'] for r in recs), len(recs), (3, 35), 'V = W = 0, and no medians')
-    rep.rate('more than half of the values of V usable', sum(r['usable'] > 0.5 for r in recs), len(recs), (15, 60), 'ordinary data')
+        ivt.check_estimator_stream(ivt.random_estimator_stream(rng), measure=recs)
+    rep.rate('no usable V at all', sum(r['empty'] for r in recs), len(recs), (3, 35), 'V = 0, and no medians')
+    rep.rate('V > 0 before the test for dead channels, in more than half of the vbins', sum(r['usable'] > 0.5 for r in recs), len(recs), (15, 60), 'ordinary data')
     rep.rate('a vbin with good samples and V = 0', sum(r['sigma_rule'] for r in recs), len(recs), (60, 98), 'the relative error is above max_sigma')
     rep.rate('V is the lowest possible value somewhere', sum(r['limited'] for r in recs), len(recs), (55, 97), 'instead of the line')
-    rep.rate('a vbin below the local limit', sum(r['local_rule'] for r in recs), len(recs), (35, 85), 'V > 0 and W = 0')
+    rep.rate('a vbin below the local limit', sum(r['local_rule'] for r in recs), len(recs), (35, 85), 'a dead channel: V is set to 0')
     rep.rate('a vbin below the limit of the band only', sum(r['band_rule'] for r in recs), len(recs), (8, 45), 'the same')
-    rep.rate('more than 1% of the times skipped', sum(r['skipped'] > 0.01 for r in recs), len(recs), (0, 20),
-             'sigma is at the threshold, so nothing is compared')
+    rep.rate('more than 1% of the vbins not compared', sum(r['skipped'] > 0.01 for r in recs), len(recs), (0, 20),
+             'sigma is at the threshold')
 
     # ---- Several batches of beams in one PipelineContext
 

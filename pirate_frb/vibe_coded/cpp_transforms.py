@@ -21,7 +21,7 @@ import contextlib
 
 import ksgpu
 
-from ..pirate_pybind11 import (AspirationalVarianceEstimator, CautiousDetrender, GpuNestedBoxClipper, GpuWiDownsamplingKernel, GpuWrmsKernel,
+from ..pirate_pybind11 import (CautiousDetrender, GpuNestedBoxClipper, GpuWiDownsamplingKernel, GpuWrmsKernel, IntensityVarianceEstimator,
                                JointDetrender, JointFitTransform, PipelineArray, PipelineContext, PipelineTransform, PipelineTransformParams)
 from .utils import register_transform
 
@@ -536,29 +536,29 @@ class CautiousDetrenderInjections:
 
 # -------------------------------------------------------------------------------------------------
 #
-# AspirationalVarianceEstimator: the variance of every channel at every moment, and the weights of the search.
+# IntensityVarianceEstimator: the noise variance of every channel at every moment.
 
 
-# The yaml keys of AspirationalVarianceEstimator, which are also its constructor's argument names after 'params'.
-ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS = ('max_drift', 'max_sigma', 'min_V_local', 'min_V_band', 'alpha')
+# The yaml keys of IntensityVarianceEstimator, which are also its constructor's argument names after 'params'.
+INTENSITY_VARIANCE_ESTIMATOR_YAML_KEYS = ('max_drift', 'max_sigma', 'min_V_local', 'min_V_band')
 
 
 @register_transform
-@ksgpu.inject_methods(AspirationalVarianceEstimator)
-class AspirationalVarianceEstimatorInjections:
-    # No class docstring here: AspirationalVarianceEstimator's docstring lives in the pybind11 binding
+@ksgpu.inject_methods(IntensityVarianceEstimator)
+class IntensityVarianceEstimatorInjections:
+    # No class docstring here: IntensityVarianceEstimator's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this injector adds
     # the yaml methods (utils.py).
 
     def to_yaml_dict(self):
         """The yaml form (see ``vibe_coded.utils``): the class name and the parameters."""
-        return {'class_name': 'AspirationalVarianceEstimator',
-                **{k: float(getattr(self, k)) for k in ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS}}
+        return {'class_name': 'IntensityVarianceEstimator',
+                **{k: float(getattr(self, k)) for k in INTENSITY_VARIANCE_ESTIMATOR_YAML_KEYS}}
 
     @classmethod
     def from_yaml_dict(cls, d, params):
         """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`PipelineTransformParams`).
 
         Every key is required."""
-        cls.check_yaml_keys(d, ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS)
-        return cls(params, *(d[k] for k in ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS))
+        cls.check_yaml_keys(d, INTENSITY_VARIANCE_ESTIMATOR_YAML_KEYS)
+        return cls(params, *(d[k] for k in INTENSITY_VARIANCE_ESTIMATOR_YAML_KEYS))

@@ -299,7 +299,7 @@ the time when the pulse was there (Appendix \ref{sec:lr_varmap}).
     lab/.style={font=\small, align=center, inner sep=3pt}
 ]
 \node (in) at (0,1.9) {\small raw intensity $I_{Ft}$, RFI mask $M_{\bar F t}$};
-\node[sbox] (var) at (0,0) {{\bf Variance estimation}\\[2pt] {\tt AspirationalVarianceEstimator}\\[2pt] Computes noise variance $V_{F\bar t}$,\\ data weights $W_{F\bar t}$};
+\node[sbox] (var) at (0,0) {{\bf Variance estimation}\\[2pt] {\tt IntensityVarianceEstimator},\\ {\tt AspirationalDataWeights}\\[2pt] Computes noise variance $V_{F\bar t}$,\\ data weights $W_{F\bar t}$};
 \node[sbox] (det) at (-4.0,-3.8) {{\bf Final detrend}\\[2pt] {\tt JointDetrender}\\[2pt] Computes detrended intensity $x_{Ft}$};
 \node[sbox] (wt) at (4.0,-3.8) {{\bf Snrmap weights}\\[2pt] {\tt AspirationalSnrmapWeights}\\[2pt] Computes weights $w_{\beta\bar t}$};
 \node[sbox] (dd) at (0,-7.0) {{\bf Dedispersion}\\[2pt] Computes snrmap $S_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
@@ -321,7 +321,7 @@ tree. The detrended intensity $x$ is written over $I$.}
 The stages of the {\tt aspirational} pipeline are shown in Fig.\ \ref{fig:aspirational}. The data are weighted by the inverse of
 their noise variance, and the weights may jump from one vbin to the next. Masked samples are 0. There is no simulated noise.
 
-{\bf Variance estimation.} {\tt AspirationalVarianceEstimator} works on the raw intensity. In each vbin, let $Q$ be the sum of
+{\bf Variance estimation.} {\tt IntensityVarianceEstimator} works on the raw intensity. In each vbin, let $Q$ be the sum of
 squares of the good samples, after subtracting their mean, and let $n$ be the number of good samples minus 1. Then $Q/n$ is an
 estimate of the noise variance. (We don't detrend first, since the baseline hardly changes within a vbin.) To make it less
 noisy, we fit a straight line in time to the values $Q/n$, with weights $n$, separately in every channel. The fit uses the vbins $s$

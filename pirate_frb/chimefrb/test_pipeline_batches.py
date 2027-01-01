@@ -32,8 +32,8 @@ import numpy as np
 
 from . import (BonsaiMaskFiller, CautiousVarianceEstimator, GpuIntensityClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                MaskFillingJointDetrender)
-from ..vibe_coded import (AspirationalSnrmapWeights, AspirationalVarianceEstimator, CautiousDetrender, CautiousSnrmapWeights, ChimeDedisperser,
-                          GpuNestedBoxClipper, JointDetrender, Pipeline, PythonTransform, RfiMaskExtractor, RfiMaskPipeline)
+from ..vibe_coded import (AspirationalDataWeights, AspirationalSnrmapWeights, CautiousDetrender, CautiousSnrmapWeights, ChimeDedisperser,
+                          GpuNestedBoxClipper, IntensityVarianceEstimator, JointDetrender, Pipeline, PythonTransform, RfiMaskExtractor, RfiMaskPipeline)
 from ..GpuDedisperser import GpuDedisperser
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, PrimaryTree
 from ..tests.utils import SlowKernels, free_stream_memory, random_streams
@@ -193,7 +193,7 @@ class _Case:
             transforms += [CautiousVarianceEstimator(p, 200.0, 1.0044), CautiousDetrender(p, 8.0, 0.02, -1.0),
                            CautiousSnrmapWeights(p, guard=True, dm_min=0.0, channel_correlation=None)]
         else:
-            transforms += [AspirationalVarianceEstimator(p, 2.0, 0.3, 0.1, 0.0003, -1.0), JointDetrender(p, weights='W'),
+            transforms += [IntensityVarianceEstimator(p, 2.0, 0.3, 0.1, 0.0003), AspirationalDataWeights(p, -1.0), JointDetrender(p, weights='W'),
                            AspirationalSnrmapWeights(p, min_neff=0.1, channel_correlation=None, typical_noise=self.noise_file)]
         transforms.append(ChimeDedisperser(p, unweighted_dd_variance=True))
         for k in self.slow_positions:

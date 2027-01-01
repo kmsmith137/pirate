@@ -80,15 +80,15 @@ A class that is a port of old code says so. The others are new. The numpy refere
 * - &emsp;&#8627;&nbsp;[`JointFitTransform`](classes/vibe_coded/JointFitTransform.md)
   - *Subclass.* Base class of the transforms listed under it, which all fit cubic splines in time and in frequency together. It has what they share: the splines, the data before the chunk, what happens after a failed fit, and the counters.
 * - &emsp;&emsp;&#8627;&nbsp;[`JointDetrender`](classes/vibe_coded/JointDetrender.md)
-  - *Subclass.* Subtracts the fit. Masked samples become 0. It can use weights, for example the global `W` of `AspirationalVarianceEstimator`: then every good sample counts with weight `W` in the fit, and the result is multiplied by `W`.
+  - *Subclass.* Subtracts the fit. Masked samples become 0. It can use weights, for example the global `W` of `AspirationalDataWeights`: then every good sample counts with weight `W` in the fit, and the result is multiplied by `W`.
 * - &emsp;&emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](classes/chimefrb/MaskFillingJointDetrender.md)
   - *Subclass.* The other mask filler, in place of a detrender and a `BonsaiMaskFiller`: detrends and fills the mask together (three spline fits, with `BonsaiMaskFiller`'s running variance and weight), so that the variance of the output, also after dedispersion, does not depend on the mask.
 * - &emsp;&emsp;&#8627;&nbsp;[`CautiousVarianceEstimator`](classes/chimefrb/CautiousVarianceEstimator.md)
   - *Subclass.* Estimates the noise variance of every channel, every 32 samples, for a later transform that detrends the data: a joint spline fit to remove the baseline, then bonsai's running variance. Creates the global `V`, and changes neither the intensity nor the mask.
 * - &emsp;&emsp;&#8627;&nbsp;[`CautiousDetrender`](classes/vibe_coded/CautiousDetrender.md)
   - *Subclass.* A detrender that comes after `CautiousVarianceEstimator`: subtracts a joint spline fit from the raw data, fills the mask with noise, scales every channel to a noise variance `N_out` that changes slowly in time, and detrends again with equal weights in all channels. This last step does not depend on the data or the mask, so the variance of the dedispersed output follows from `N_out`, which is a global.
-* - &emsp;&#8627;&nbsp;[`AspirationalVarianceEstimator`](classes/vibe_coded/AspirationalVarianceEstimator.md)
-  - *Subclass.* Estimates the noise variance of every channel, every 32 samples, from the raw data within 0.8 seconds, so that it can follow fast changes. Creates the globals `V` and `W`, where the weight `W` is 1/`V` times a power of the frequency, or 0 where `V` is not reliable. Changes neither the intensity nor the mask.
+* - &emsp;&#8627;&nbsp;[`IntensityVarianceEstimator`](classes/vibe_coded/IntensityVarianceEstimator.md)
+  - *Subclass.* Estimates the noise variance of every channel, every 32 samples, from the raw data within 0.8 seconds, so that it can follow fast changes. Creates the global `V`, which is 0 where the data should not be used: masked samples, dead channels, or too few good samples for an estimate. Changes neither the intensity nor the mask.
 * - &emsp;&#8627;&nbsp;[`GpuClipperBase`](classes/chimefrb/GpuClipperBase.md)
   - *Subclass.* What the two ported clippers share: the axis they clip along, optional downsampling first, and the per-row weighted statistic.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuIntensityClipper`](classes/chimefrb/GpuIntensityClipper.md)
@@ -107,6 +107,8 @@ A class that is a port of old code says so. The others are new. The numpy refere
   - *Subclass.* A worked example in fifty lines: a 3-sigma clip per channel.
 * - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](classes/vibe_coded/RfiMaskExtractor.md)
   - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); copies the mask at that point to the global `extracted_rfi_mask`.
+* - &emsp;&emsp;&#8627;&nbsp;[`AspirationalDataWeights`](classes/vibe_coded/AspirationalDataWeights.md)
+  - *Subclass.* Computes the global `W`, the weight of every channel in the search, from the global `V` of `IntensityVarianceEstimator`: 1/`V` times a power of the frequency, or 0 where `V` is 0.
 * - &emsp;&emsp;&#8627;&nbsp;[`PipelineContainerBase`](classes/vibe_coded/PipelineContainerBase.md)
   - *Subclass.* Base class of a transform that runs other transforms.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](classes/vibe_coded/Pipeline.md)

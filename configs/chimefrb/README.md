@@ -69,7 +69,7 @@ into signal-to-noise ratios:
 | `pipeline_fake_bonsai_joint_detrender.yml` | `JointDetrender`, then `BonsaiMaskFiller` | `rfi_21_03_07_nested_box.yml` |
 | `pipeline_fake_bonsai_original.yml` | as in the old CHIME search | `rfi_21_03_07_original.yml` |
 | `pipeline_cautious.yml` | `CautiousVarianceEstimator`, then `CautiousDetrender` | `rfi_21_03_07_nested_box.yml` |
-| `pipeline_aspirational.yml` | `AspirationalVarianceEstimator`, then `JointDetrender` with weights. No mask filling | `rfi_21_03_07_nested_box.yml` |
+| `pipeline_aspirational.yml` | `IntensityVarianceEstimator`, `AspirationalDataWeights`, then `JointDetrender` with weights. No mask filling | `rfi_21_03_07_nested_box.yml` |
 
 ## The files, one by one
 
@@ -249,10 +249,11 @@ following places.
 **What it is.** A pipeline that gives every channel the weight 1/(noise variance), at every moment, and predicts the peak finder's weights
 from the same variances. After the RFI removal:
 
-1. `AspirationalVarianceEstimator` estimates the noise variance V of every channel from the data within 0.8 seconds, so that V can follow a
-   sudden change. The weight is W = 1/V, times a power of the frequency. Where V can't be trusted, W is 0.
-2. `JointDetrender` subtracts a smooth baseline, fitted with the weights W, and multiplies by W (`weights: W`). Masked samples become 0.
-3. `AspirationalSnrmapWeights` adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed.
+1. `IntensityVarianceEstimator` estimates the noise variance V of every channel from the data within 0.8 seconds, so that V can follow a
+   sudden change. V = 0 means that the data should not be used: they are masked, or V can't be trusted, or the channel is dead.
+2. `AspirationalDataWeights` computes the weight W = 1/V, times a power of the frequency. Where V = 0, W is 0.
+3. `JointDetrender` subtracts a smooth baseline, fitted with the weights W, and multiplies by W (`weights: W`). Masked samples become 0.
+4. `AspirationalSnrmapWeights` adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed.
 
 Before the dedisperser, only two things are remembered for more than about a second: the noise along the dispersion sweep (up to 4.4
 minutes), and what two clippers in the rfi file have flagged (about a minute). There are no random numbers.
@@ -263,16 +264,16 @@ DM 26 to 52. At DM 0 to 26, they are 6 to 8% below 1: the predicted noise is too
 In tests with artificial masks, which removed half of the data in gaps of up to a few seconds and in many channels at once, the measured rms was
 9 to 39% below the predicted one.
 
-**How to create it.** Start from `pipeline_cautious.yml`, and replace the three transforms between the RFI removal and the dedisperser. The
+**How to create it.** Start from `pipeline_cautious.yml`, and replace the transforms between the RFI removal and the dedisperser. The
 numbers come from the following places.
 
 | entry | parameter | where the value comes from |
 |---|---|---|
 | root | everything | as in `pipeline_fake_bonsai.yml`, but no `seed` |
-| `AspirationalVarianceEstimator` | `max_drift: 0.5` | a very bright source (10^4 K), in a null of the telescope's beam, changes the noise by at most this fraction per second |
+| `IntensityVarianceEstimator` | `max_drift: 0.5` | a very bright source (10^4 K), in a null of the telescope's beam, changes the noise by at most this fraction per second |
 | | `max_sigma: 0.15` | a compromise between data that are not used and errors of V |
 | | `min_V_local: 0.1`, `min_V_band: 0.0003` | our choice. A channel with much less noise than its neighbors is dead. Healthy channels are not affected |
-| | `alpha: -1.0` | our choice, like `spectral_index` of the cautious pipeline |
+| `AspirationalDataWeights` | `spectral_index: -1.0` | our choice, as in the cautious pipeline |
 | `AspirationalSnrmapWeights` | `min_neff: 0.1` | our choice. If the noise of an output comes from very few channels, then it is not searched |
 | | `channel_correlation` | as in `pipeline_cautious.yml` |
 | | `typical_noise` | a file in `pirate_frb/vibe_coded/data/`. Its array `description` says how it was made |

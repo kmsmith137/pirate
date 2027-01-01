@@ -31,7 +31,7 @@ their python side (the method injections) is in ``cpp_transforms.py``; each has 
 # It applies the injections as an import side effect and re-exports the classes, so it is
 # imported first: from here on, these names are the injected classes.
 from .cpp_transforms import (PipelineTransform, PipelineTransformParams, GpuNestedBoxClipper, GpuWiDownsamplingKernel, GpuWrmsKernel,
-                             JointFitTransform, JointDetrender, CautiousDetrender, AspirationalVarianceEstimator,
+                             JointFitTransform, JointDetrender, CautiousDetrender, IntensityVarianceEstimator,
                              PipelineArray, PipelineContext)
 
 # The fit that the subclasses of JointFitTransform make, as a function of one array.
@@ -55,6 +55,9 @@ from .RfiMaskExtractor import RfiMaskExtractor
 # file, normalized_mean_square(), is not re-exported: import it from pirate_frb.vibe_coded.ChimeDedisperser.
 from .ChimeDedisperser import ChimeDedisperser
 
+# The weights of the data in the search, from the noise variance of every channel.
+from .AspirationalDataWeights import AspirationalDataWeights
+
 # Two ways to normalize the dedisperser's output: transforms that predict the output's variance from the noise level of every
 # channel of the input, which an earlier transform has chosen. The second one is for a detrender whose fit has a different weight in every
 # channel. It needs two data files, in the directory data/.
@@ -74,7 +77,7 @@ from .ReferenceWrmsKernel import ReferenceWrmsKernel
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper
 from .ReferenceJointDetrender import ReferenceJointDetrender
 from .ReferenceCautiousDetrender import ReferenceCautiousDetrender
-from .ReferenceAspirationalVarianceEstimator import ReferenceAspirationalVarianceEstimator
+from .ReferenceIntensityVarianceEstimator import ReferenceIntensityVarianceEstimator
 from .ReferenceAspirationalSnrmapWeights import ReferenceAspirationalSnrmapWeights
 
 # Nothing from utils.py is re-exported (register_transform, pack_rfi_mask, ...): import from pirate_frb.vibe_coded.utils.

@@ -37,7 +37,7 @@ chimefrb/test_real_pipelines.py, since they need the transforms of pirate_frb.ch
 import numpy as np
 import yaml
 
-from . import (AspirationalVarianceEstimator, CautiousDetrender, ExamplePythonTransform, PipelineContainerBase, PythonTransform,
+from . import (AspirationalDataWeights, CautiousDetrender, ExamplePythonTransform, IntensityVarianceEstimator, PipelineContainerBase, PythonTransform,
                GpuNestedBoxClipper, PipelineTransform, JointDetrender, RfiMaskPipeline, Pipeline, PipelineContext)
 from .utils import _registered_transforms, pack_rfi_mask, register_transform, transform_from_yaml_dict, unpack_rfi_mask
 from ..utils import atomic_print
@@ -806,7 +806,8 @@ def _check_params(rng):
     cases = [(lambda p: CautiousDetrender(p, 8.0, 0.02, 0.0), (seed, splines)),
              (lambda p: JointDetrender(p), (splines,)),
              (lambda p: JointDetrender(p, 'W'), (splines,)),
-             (lambda p: AspirationalVarianceEstimator(p, 1.0, 0.2, 0.1, 0.0, 0.0), ()),
+             (lambda p: IntensityVarianceEstimator(p, 1.0, 0.2, 0.1, 0.0), ()),
+             (lambda p: AspirationalDataWeights(p, -1.0), ()),
              (lambda p: GpuNestedBoxClipper(p, (16, 16), (16, 1), 4.5, None, (60.0, 0.003)), ())]
     check_missing_params(p, cases)
 
@@ -950,10 +951,10 @@ def _check_late_attributes():
         GpuNestedBoxClipper(params, (16, 16), (16, 1), 4.5, None, (60.0, 0.003)),
         JointDetrender(params),
         CautiousDetrender(params, 8.0, 0.02, 0.0),
-        AspirationalVarianceEstimator(params, 1.0, 0.2, 0.1, 0.0, 0.0),
+        IntensityVarianceEstimator(params, 1.0, 0.2, 0.1, 0.0),
         ExamplePythonTransform(params),
         Pipeline([_ToyAdd(params, 1.0)])]
-    check_late_attributes(transforms, {'CautiousDetrender': ('kappa',), 'AspirationalVarianceEstimator': ('line_halfwidth', 'nfreq_local')})
+    check_late_attributes(transforms, {'CautiousDetrender': ('kappa',), 'IntensityVarianceEstimator': ('line_halfwidth', 'nfreq_local')})
 
 
 def _check_example_transform(rng):

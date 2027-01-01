@@ -93,7 +93,7 @@ class AspirationalSnrmapWeights(PythonTransform):
     noise each output has, and gives it the weight 1/(standard deviation). It is usually an element of a pipeline file, and
     constructed by :class:`Pipeline`.
 
-    The noise of the input is known: an earlier transform (:class:`AspirationalVarianceEstimator`) has measured the
+    The noise of the input is known: an earlier transform (:class:`IntensityVarianceEstimator`) has measured the
     variance of every channel, every 32 samples. An output is a sum over channels, each at the time when a pulse with this DM
     crosses it. So its variance is a sum too. In addition, a detrender before the dedisperser removes some of the noise,
     mostly at low DM. The weights are a prediction: they follow changes of the noise and of the RFI mask immediately, and need no

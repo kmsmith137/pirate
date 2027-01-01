@@ -8,14 +8,15 @@ Dispatched from ``python -m pirate_frb test --vibe``.
 - check_iteration_limit(): with weights, the solver goes on after 16 iterations.
 - check_noise(): the variance of the output for noise and weights 1/variance (Monte Carlo).
 - check_in_rfi_removal(): inside an RfiMaskPipeline, a failed fit clears the RFI mask of the whole chain.
-- check_with_variance_estimator(): the chain with AspirationalVarianceEstimator, which makes the weights.
+- check_with_variance_estimator(): the chain with IntensityVarianceEstimator and AspirationalDataWeights, which make the weights.
 
 The fit is tested in test_joint_spline_fit.py, and the yaml form and the arguments in test_joint_fit_transform.py.
 """
 
 import numpy as np
 
-from . import AspirationalVarianceEstimator, JointDetrender, JointSplineFitSettings, Pipeline, ReferenceJointDetrender, RfiMaskPipeline
+from . import (AspirationalDataWeights, IntensityVarianceEstimator, JointDetrender, JointSplineFitSettings, Pipeline, ReferenceJointDetrender,
+               RfiMaskPipeline)
 from .joint_fit_testutils import (LARGE_EVERY, NUM_STREAMS, STREAM_NCHUNKS, ExactFit, check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask,
                                   random_stream, random_weights, read_counters, variance_bound)
 from .ReferenceJointSplineFit import RCOND, joint_detrend, per_sample
@@ -187,28 +188,29 @@ def check_in_rfi_removal(rng):
 
 
 def check_with_variance_estimator(rng):
-    """The chain of AspirationalVarianceEstimator and JointDetrender, on two chunks of noise.
+    """The chain of IntensityVarianceEstimator, AspirationalDataWeights and JointDetrender, on two chunks of noise.
 
-    It is refused if the weights are missing, or if the two transforms have different splines: the weights must start with the detrender's window. The noise has a different rms and offset in every
-    channel. Some channels are dead, and there is a NaN: there, the estimator gives W = 0."""
+    It is refused if the weights are missing, or if the transforms have different splines: the weights must start with the detrender's window. The noise has a different rms and offset in every
+    channel. Some channels are dead, and there is a NaN: there, W = 0."""
     (h, F) = (int(rng.choice([128, 256])), 64 * int(rng.integers(2, 5)))
     (B, F, C, U, P) = (int(rng.integers(1, 3)), F, F // int(rng.choice([1, 16])), 1280, 256)
     g = (B, F, C, U, P, h, int(rng.integers(1, 7)))
     (params, plan) = (geometry_params(g), geometry_plan(g))
-    estimator = lambda params: AspirationalVarianceEstimator(params, max_drift=1.0, max_sigma=0.2, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0)
+    make_weights = lambda params: [IntensityVarianceEstimator(params, max_drift=1.0, max_sigma=0.2, min_V_local=0.1, min_V_band=0.0003),
+                                   AspirationalDataWeights(params, spectral_index=-1.0)]
     detrender = lambda: JointDetrender(params, weights='W')
     expect_raise(RuntimeError, init_context, detrender(), plan, match="global 'W'")
-    expect_raise(ValueError, Pipeline, [estimator(params.replace(detrender_nt_node=h + 32)), detrender()], match='detrender_nt_node')
-    # Without splines, the estimator makes weights that start with the chunk.
+    expect_raise(ValueError, Pipeline, [*make_weights(params.replace(detrender_nt_node=h + 32)), detrender()], match='detrender_nt_node')
+    # Without splines, the weights start with the chunk.
     no_splines = params.replace(detrender_nt_node=0, detrender_nfreq_intervals=0)
-    expect_raise(RuntimeError, init_context, Pipeline([estimator(no_splines), detrender()]), plan, match="global 'W'")
+    expect_raise(RuntimeError, init_context, Pipeline([*make_weights(no_splines), detrender()]), plan, match="global 'W'")
 
     t = detrender()
-    chain = Pipeline([estimator(params), t])
+    chain = Pipeline([*make_weights(params), t])
     ctx = make_context(chain, plan)
     (rms, offset) = (10.0**rng.uniform(-1, 1, size=(B, F, 1)), rng.uniform(-20, 20, size=(B, F, 1)))
     rms[rng.uniform(size=rms.shape) < 0.1] = 0.0
-    where = f'JointDetrender after AspirationalVarianceEstimator, geometry={g}'
+    where = f'JointDetrender with weights from the variance, geometry={g}'
     for k in range(2):
         x = (rms * rng.normal(size=(B, F, U + P)) + offset).astype(np.float32)
         x[0, int(rng.integers(0, F)), int(rng.integers(0, U))] = np.nan

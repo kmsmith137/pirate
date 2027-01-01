@@ -12,8 +12,8 @@ transform of your own, see {ref}`writing-transform`.
 ```{toctree}
 :maxdepth: 1
 
+AspirationalDataWeights
 AspirationalSnrmapWeights
-AspirationalVarianceEstimator
 CautiousDetrender
 CautiousSnrmapWeights
 ChimeDedisperser
@@ -21,6 +21,7 @@ ExamplePythonTransform
 GpuNestedBoxClipper
 GpuWiDownsamplingKernel
 GpuWrmsKernel
+IntensityVarianceEstimator
 joint_spline_fit
 JointDetrender
 JointFitTransform

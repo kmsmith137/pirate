@@ -512,7 +512,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**The global** ``V`` has shape (nbeams, nfreq, nt_padded//32), float32. Element [b,f,s] is the value after samples 32*s to\n"
         "32*s+31 of the intensity, and the last value of the chunk is repeated in the postpadding. Other transforms\n"
-        "also create a global ``V`` (the mask fillers, :class:`~pirate_frb.vibe_coded.AspirationalVarianceEstimator`), so a chain can have only one of them.\n"
+        "also create a global ``V`` (the mask fillers, :class:`~pirate_frb.vibe_coded.IntensityVarianceEstimator`), so a chain can have only one of them.\n"
         "\n"
         "**variance_correction.** The fit removes a little noise together with the baseline, so the mean square of the residual is\n"
         "smaller than the variance of the noise. This factor makes up for it. It depends on the fit: for ``nt_node`` 512 and 6\n"

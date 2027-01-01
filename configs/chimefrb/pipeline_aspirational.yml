@@ -27,14 +27,17 @@ transforms:
 # Finds the bad samples, and masks them. This file has an RfiMaskPipeline with a long list of transforms.
 - include: rfi_21_03_07_nested_box.yml
 
-# Estimates the noise variance V, and the weights W = (f/f_mid)^alpha / V. W = 0 where V is not reliable. Changes neither the
-# data nor the mask. Creates V and W.
-- class_name: AspirationalVarianceEstimator
+# Estimates the noise variance V of every channel, every 32 samples. V = 0 means: don't use these data. Changes neither the data
+# nor the mask. Creates V.
+- class_name: IntensityVarianceEstimator
   max_drift: 0.5                        # fastest change of the noise by a source in the beam, as a fraction per second
-  max_sigma: 0.15                       # W = 0 if the relative error of V is this large
-  min_V_local: 0.1                      # W = 0 if V is less than this times the median within 12.5 MHz (dead channels)
+  max_sigma: 0.15                       # V = 0 if its relative error is this large
+  min_V_local: 0.1                      # V = 0 if it is less than this times the median within 12.5 MHz (dead channels)
   min_V_band: 0.0003                    # the same, for the median of the whole band
-  alpha: -1.0                           # assumed spectrum of a burst: intensity proportional to f^alpha
+
+# The weights W = (f/f_mid)^spectral_index / V, or 0 where V = 0. Creates W.
+- class_name: AspirationalDataWeights
+  spectral_index: -1.0                  # assumed spectrum of a burst: intensity proportional to f^spectral_index
 
 # Subtracts smooth splines in time and in frequency, fitted together with weights W, and multiplies the result by W.
 - class_name: JointDetrender

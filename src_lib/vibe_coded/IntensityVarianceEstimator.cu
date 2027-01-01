@@ -1,4 +1,4 @@
-#include "../../include/pirate/vibe_coded/AspirationalVarianceEstimator.hpp"
+#include "../../include/pirate/vibe_coded/IntensityVarianceEstimator.hpp"
 #include "../../include/pirate/vibe_coded/MaskFillKernels.hpp"  // mf_launch_median()
 #include "../../include/pirate/vibe_coded/device_inlines.hpp"    // warp_sum()
 
@@ -20,18 +20,18 @@ namespace vibe_coded {
 #endif
 
 
-// The algorithm is described in AspirationalVarianceEstimator.hpp. One kernel per step:
+// The algorithm is described in IntensityVarianceEstimator.hpp. One kernel per step:
 //
-//   1. ave_powers    S and nu of every channel and vbin
-//   2. ave_line      V, from a straight line in time
-//   3. ave_local_median, and for the medians of the band mf_launch_median()
-//   4. ave_weights   W
+//   1. ive_powers    S and nu of every channel and vbin
+//   2. ive_line      line_V, from a straight line in time
+//   3. ive_local_median, and for the medians of the band mf_launch_median()
+//   4. ive_select    V, which is line_V, or 0 in dead channels
 //
 // Array lengths in the kernels are in vbins:
 //
 //   nvbin_unpadded = nt_unpadded/32, nvbin_padded = nt_padded/32   the chunk, without and with its postpadding
 //   nsaved                                                         vbins in pstate, before the chunk
-//   nout                                                           vbins of V and W
+//   nout                                                           vbins of V
 
 
 // Is x positive, finite, and not denormal? The test is on the bits, since -use_fast_math is on.
@@ -51,7 +51,7 @@ __device__ __forceinline__ bool positive_and_finite(float x)
 
 
 __global__ void __launch_bounds__(128)
-ave_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, float *saved_S, float *saved_nu,
+ive_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, float *saved_S, float *saved_nu,
            const int nfreq, const int nfreq_coarse, const int nvbin_unpadded, const int nvbin_padded, const int nsaved)
 {
     const int ib = blockIdx.y, f = 4*blockIdx.x + (threadIdx.x >> 5), lane = threadIdx.x & 31;
@@ -128,7 +128,7 @@ ave_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, fl
 
 
 __global__ void __launch_bounds__(128)
-ave_line(const float *S, const float *nu, float *V, const int nfreq, const int nsaved, const int nvbin_padded, const int nout,
+ive_line(const float *S, const float *nu, float *line_V, const int nfreq, const int nsaved, const int nvbin_padded, const int nout,
          const int halfwidth, const float dz, const float max_sigma2)
 {
     const int warps_per_channel = (nout + 31) / 32;
@@ -143,9 +143,9 @@ ave_line(const float *S, const float *nu, float *V, const int nfreq, const int n
     const long row = (long)blockIdx.y * nfreq + f;
     S += row * nin;
     nu += row * nin;
-    V += row * nout;
+    line_V += row * nout;
 
-    // S and nu start 'halfwidth' vbins earlier than V, so only the end of the window can be cut off.
+    // S and nu start 'halfwidth' vbins earlier than line_V, so only the end of the window can be cut off.
     const int i = iout + halfwidth;
     const int j1 = min(i + halfwidth, nin - 1);
     float v = 0.0f;
@@ -179,18 +179,18 @@ ave_line(const float *S, const float *nu, float *V, const int nfreq, const int n
         }
     }
 
-    V[iout] = positive_and_finite(v) ? v : 0.0f;
+    line_V[iout] = positive_and_finite(v) ? v : 0.0f;
 }
 
 
 // -------------------------------------------------------------------------------------------------
 //
-// Step 3. The median of the positive values V over a range of channels, for every vbin in time. It is exactly one of the
+// Step 3. The median of the positive values line_V over a range of channels, for every vbin in time. It is exactly one of the
 // values (the lower of the two in the middle, if their number is even), or 0 if there are none.
 //
 // The range of group g is 'width' channels around the center of channels g*group, ..., (g+1)*group-1, minus those outside the band.
 //
-// Block = one group of one beam, and 8 consecutive vbins, one for each (threadIdx.x & 7). V is copied to shared memory. Then
+// Block = one group of one beam, and 8 consecutive vbins, one for each (threadIdx.x & 7). line_V is copied to shared memory. Then
 // each median is found by bisection: positive floats order like their bits, so 31 steps give all bits. Each step counts the values
 // that are not larger than a trial value. (The medians of the band are computed by mf_launch_median(), which has no
 // limit on the number of channels, but is slower per value.)
@@ -226,7 +226,7 @@ __device__ __forceinline__ int block_count(const float (*cache)[8], const int n,
 
 
 __global__ void __launch_bounds__(128)
-ave_local_median(const float *V, float *median, const int nfreq, const int nout, const int group, const int width)
+ive_local_median(const float *line_V, float *median, const int nfreq, const int nout, const int group, const int width)
 {
     __shared__ float cache[max_local_channels][8];
     __shared__ int work[4][8];
@@ -238,10 +238,10 @@ ave_local_median(const float *V, float *median, const int nfreq, const int nout,
     const int n = f1 - f0c;            // at most max_local_channels, see initialize_checked()
 
     // Per-thread offset. Now shape (n,), stride nout: the values of the thread's vbin.
-    V += ((long)ib * nfreq + f0c) * nout + i;
+    line_V += ((long)ib * nfreq + f0c) * nout + i;
 
     for (int f = threadIdx.x >> 3; f < n; f += 16)
-        cache[f][threadIdx.x & 7] = (i < nout) ? V[(long)f * nout] : 0.0f;
+        cache[f][threadIdx.x & 7] = (i < nout) ? line_V[(long)f * nout] : 0.0f;
     __syncthreads();
 
     int lo = 0, hi = 0x7f7fffff;              // the median's bits are in (lo, hi]
@@ -267,8 +267,8 @@ ave_local_median(const float *V, float *median, const int nfreq, const int nout,
 
 
 __global__ void __launch_bounds__(128)
-ave_weights(const float *V, float *W, const float *local_median, const float *band_median, const float *spectral_factor,
-            const int nfreq, const int nout, const int group, const float min_V_local, const float min_V_band)
+ive_select(const float *line_V, float *V, const float *local_median, const float *band_median,
+           const int nfreq, const int nout, const int group, const float min_V_local, const float min_V_band)
 {
     const int ib = blockIdx.y, f = 4*blockIdx.x + (threadIdx.x >> 5);
     if (f >= nfreq)
@@ -276,16 +276,15 @@ ave_weights(const float *V, float *W, const float *local_median, const float *ba
 
     // Per-warp offsets: one channel, or the medians for this channel.
     const long row = (long)ib * nfreq + f;
+    line_V += row * nout;
     V += row * nout;
-    W += row * nout;
     local_median += ((long)ib * (nfreq/group) + f/group) * nout;
     band_median += (long)ib * nout;
 
     for (int i = threadIdx.x & 31; i < nout; i += 32) {
-        const float v = V[i];
-        const bool usable = (v > 0.0f) && (v >= min_V_local * local_median[i]) && (v >= min_V_band * band_median[i]);
-        const float w = usable ? (spectral_factor[f] / v) : 0.0f;
-        W[i] = positive_and_finite(w) ? w : 0.0f;
+        const float v = line_V[i];
+        const bool alive = (v >= min_V_local * local_median[i]) && (v >= min_V_band * band_median[i]);
+        V[i] = alive ? v : 0.0f;
     }
 }
 
@@ -296,7 +295,7 @@ ave_weights(const float *V, float *W, const float *local_median, const float *ba
 
 
 // Checks all arguments of the constructor, except 'params'.
-static void _check_params(const string &class_name, double max_drift, double max_sigma, double min_V_local, double min_V_band, double alpha)
+static void _check_params(const string &class_name, double max_drift, double max_sigma, double min_V_local, double min_V_band)
 {
     // Written so that NaN fails.
     auto check = [&](const char *name, double x, bool ok, const char *what) {
@@ -310,7 +309,6 @@ static void _check_params(const string &class_name, double max_drift, double max
     check("max_sigma", max_sigma, max_sigma > 0.0, "positive and finite");
     check("min_V_local", min_V_local, (min_V_local >= 0.0) && (min_V_local < 1.0), "in [0,1)");
     check("min_V_band", min_V_band, (min_V_band >= 0.0) && (min_V_band < 1.0), "in [0,1)");
-    check("alpha", alpha, true, "finite");
 }
 
 
@@ -325,23 +323,22 @@ static long _line_halfwidth(double dt_sample, double max_drift)
 static long _nfreq_local(long nfreq, pair<double,double> freq_range)
 {
     const double channel_MHz = (freq_range.second - freq_range.first) / nfreq;
-    const double n = rint(AspirationalVarianceEstimator::local_MHz / channel_MHz);
-    return long(min(max(n, double(AspirationalVarianceEstimator::nfreq_per_group)), 2.0 * nfreq));    // (2*nfreq: all channels)
+    const double n = rint(IntensityVarianceEstimator::local_MHz / channel_MHz);
+    return long(min(max(n, double(IntensityVarianceEstimator::nfreq_per_group)), 2.0 * nfreq));    // (2*nfreq: all channels)
 }
 
 
-AspirationalVarianceEstimator::AspirationalVarianceEstimator(
-    const Params &params_, double max_drift_, double max_sigma_, double min_V_local_, double min_V_band_, double alpha_) :
-    PipelineTransform("AspirationalVarianceEstimator", params_),
+IntensityVarianceEstimator::IntensityVarianceEstimator(
+    const Params &params_, double max_drift_, double max_sigma_, double min_V_local_, double min_V_band_) :
+    PipelineTransform("IntensityVarianceEstimator", params_),
     nt_lookback(params_.detrender_nt_node),
     max_drift(max_drift_),
     max_sigma(max_sigma_),
     min_V_local(min_V_local_),
     min_V_band(min_V_band_),
-    alpha(alpha_),
     nvbin_out((nt_lookback + nt_padded)/32)
 {
-    _check_params(class_name, max_drift, max_sigma, min_V_local, min_V_band, alpha);
+    _check_params(class_name, max_drift, max_sigma, min_V_local, min_V_band);
 
     if ((nt_lookback < 0) || (nt_lookback % 32)) {
         stringstream ss;
@@ -351,7 +348,7 @@ AspirationalVarianceEstimator::AspirationalVarianceEstimator(
 }
 
 
-void AspirationalVarianceEstimator::initialize_checked(PipelineContext &ctx)
+void IntensityVarianceEstimator::initialize_checked(PipelineContext &ctx)
 {
     line_halfwidth = _line_halfwidth(dt_sample, max_drift);
     nfreq_local = _nfreq_local(nfreq, freq_range);
@@ -382,23 +379,14 @@ void AspirationalVarianceEstimator::initialize_checked(PipelineContext &ctx)
         throw runtime_error(ss.str());
     }
 
-    // Channel 0 has the highest frequency.
-    const double lo = freq_range.first, hi = freq_range.second;
-    Array<float> factor({nfreq}, af_uhost);
-    for (long f = 0; f < nfreq; f++) {
-        const double freq = hi - (f + 0.5) * (hi - lo) / nfreq;
-        factor.data[f] = float(pow(freq / sqrt(lo * hi), alpha));
-    }
-    _spectral_factor = factor.to_gpu();
-
     pa_saved_S = create_array<float> (ctx, "saved_S", {nfreq, nvbin_saved}, false, true);      // is_global=false, persistent=true
     pa_saved_nu = create_array<float> (ctx, "saved_nu", {nfreq, nvbin_saved}, false, true);    // is_global=false, persistent=true
 
     pa_V = create_array<float> (ctx, "V", {nfreq, nvbin_out}, true, false);    // is_global=true, persistent=false
-    pa_W = create_array<float> (ctx, "W", {nfreq, nvbin_out}, true, false);    // is_global=true, persistent=false
 
     pa_S = create_array<float> (ctx, "S", {nfreq, nvbin_saved + nt_padded/32}, false, false);                         // is_global=false, persistent=false
     pa_nu = create_array<float> (ctx, "nu", {nfreq, nvbin_saved + nt_padded/32}, false, false);                       // is_global=false, persistent=false
+    pa_line_V = create_array<float> (ctx, "line_V", {nfreq, nvbin_out}, false, false);                                // is_global=false, persistent=false
     pa_local_median = create_array<float> (ctx, "local_median", {nfreq/nfreq_per_group, nvbin_out}, false, false);    // is_global=false, persistent=false
     pa_band_median = create_array<float> (ctx, "band_median", {1, nvbin_out}, false, false);                          // is_global=false, persistent=false
 }
@@ -409,38 +397,38 @@ void AspirationalVarianceEstimator::initialize_checked(PipelineContext &ctx)
 // Launch
 
 
-void AspirationalVarianceEstimator::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
+void IntensityVarianceEstimator::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
 {
     Array<float> intensity = ctx.intensity();
     Array<uint> rfi_mask = ctx.rfi_mask();
 
     float *S = ctx[pa_S].data, *nu = ctx[pa_nu].data;
-    float *V = ctx[pa_V].data, *W = ctx[pa_W].data;
+    float *line_V = ctx[pa_line_V].data, *V = ctx[pa_V].data;
     float *local_median = ctx[pa_local_median].data, *band_median = ctx[pa_band_median].data;
 
     const int B = nbeams, F = nfreq, G = nfreq_per_group;
     const int nsaved = nvbin_saved, nout = nvbin_out, nvbin_padded = nt_padded/32;
     const dim3 grid((F + 3) / 4, B);
-    const int warps_per_channel = (nout + 31) / 32;       // in ave_line
+    const int warps_per_channel = (nout + 31) / 32;       // in ive_line
 
-    ave_powers<<< grid, 128, 0, stream >>>
+    ive_powers<<< grid, 128, 0, stream >>>
         (intensity.data, rfi_mask.data, S, nu, ctx[pa_saved_S].data, ctx[pa_saved_nu].data, F, nfreq_coarse, nt_unpadded/32, nvbin_padded, nsaved);
-    CUDA_PEEK("ave_powers");
+    CUDA_PEEK("ive_powers");
 
-    ave_line<<< dim3((F * warps_per_channel + 3) / 4, B), 128, 0, stream >>>
-        (S, nu, V, F, nsaved, nvbin_padded, nout, line_halfwidth, float(max_drift * 32.0 * dt_sample), float(max_sigma * max_sigma));
-    CUDA_PEEK("ave_line");
+    ive_line<<< dim3((F * warps_per_channel + 3) / 4, B), 128, 0, stream >>>
+        (S, nu, line_V, F, nsaved, nvbin_padded, nout, line_halfwidth, float(max_drift * 32.0 * dt_sample), float(max_sigma * max_sigma));
+    CUDA_PEEK("ive_line");
 
-    ave_local_median<<< dim3((nout + 7) / 8, F/G, B), 128, 0, stream >>> (V, local_median, F, nout, G, nfreq_local);
-    CUDA_PEEK("ave_local_median");
+    ive_local_median<<< dim3((nout + 7) / 8, F/G, B), 128, 0, stream >>> (line_V, local_median, F, nout, G, nfreq_local);
+    CUDA_PEEK("ive_local_median");
 
     // This function computes one median per beam. Here, the vbins of one beam take the place of its beams.
     for (long b = 0; b < nbeams; b++)
-        mf_launch_median(V + b * nfreq * nout, 1, nout, nout, nfreq, band_median + b * nout, stream);
+        mf_launch_median(line_V + b * nfreq * nout, 1, nout, nout, nfreq, band_median + b * nout, stream);
 
-    ave_weights<<< grid, 128, 0, stream >>>
-        (V, W, local_median, band_median, _spectral_factor.data, F, nout, G, float(min_V_local), float(min_V_band));
-    CUDA_PEEK("ave_weights");
+    ive_select<<< grid, 128, 0, stream >>>
+        (line_V, V, local_median, band_median, F, nout, G, float(min_V_local), float(min_V_band));
+    CUDA_PEEK("ive_select");
 }
 
 
@@ -449,11 +437,11 @@ void AspirationalVarianceEstimator::launch_checked(PipelineContext &ctx, cudaStr
 // Timing
 
 
-void AspirationalVarianceEstimator::time_selected()
+void IntensityVarianceEstimator::time_selected()
 {
     const long F = 16384, C = 1024, U = 4096, P = 1024, T = U + P;
 
-    AspirationalVarianceEstimator t(Params::make_for_timing(U, P), 0.5, 0.15, 0.1, 3.0e-4, -1.0);
+    IntensityVarianceEstimator t(Params::make_for_timing(U, P), 0.5, 0.15, 0.1, 3.0e-4);
     PipelineContext ctx(t, make_plan_for_timing(1, F, C, U), make_beam_ids_for_timing(1), 0);
     ctx.allocate();
 
@@ -466,7 +454,7 @@ void AspirationalVarianceEstimator::time_selected()
         ctx.end_batch();
     }
 
-    cout << "\nAspirationalVarianceEstimator: (nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_lookback) = ("
+    cout << "\nIntensityVarianceEstimator: (nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_lookback) = ("
          << F << ", " << C << ", " << U << ", " << P << ", " << t.nt_lookback << "), 1 beam\n"
          << "    " << (1.0e3 * kt.dt) << " ms per launch" << endl;
 }

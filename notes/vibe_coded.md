@@ -235,8 +235,8 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 | `V`, `W` | (1, nfreq, nt_padded/32) | the mask filler | `BonsaiSnrmapWeights`, `ChimeRunWriter` |
 | `V` (cautious) | (1, nfreq, nt_padded/32) | `CautiousVarianceEstimator` | `CautiousDetrender`, `ChimeRunWriter` |
 | `N_out` (cautious) | (1, nfreq, nt_padded/32) | `CautiousDetrender` | `CautiousSnrmapWeights`, `ChimeRunWriter` |
-| `V` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalVarianceEstimator` | `AspirationalSnrmapWeights` |
-| `W` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalVarianceEstimator` | `JointDetrender`, `AspirationalSnrmapWeights` |
+| `V` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `IntensityVarianceEstimator` | `AspirationalDataWeights`, `AspirationalSnrmapWeights` |
+| `W` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalDataWeights` | `JointDetrender`, `AspirationalSnrmapWeights` |
 | `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights`, `CautiousSnrmapWeights` or `AspirationalSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` |
 | `trigger_mask_{i}` | (1, ndm_out) | `BonsaiSnrmapWeights` | `ChimeRunWriter` |
 | `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `ChimeDedisperser` | `ChimeRunWriter` |
@@ -305,7 +305,7 @@ the data.
 
 `JointFitTransform` is the base class of all
 transforms that fit splines in time and in frequency together. One of them is `JointDetrender`, which just subtracts the
-fit. `CautiousDetrender` and `AspirationalVarianceEstimator` are described below, and `MaskFillingJointDetrender` and `CautiousVarianceEstimator` in
+fit. `CautiousDetrender` is described below, and `MaskFillingJointDetrender` and `CautiousVarianceEstimator` in
 [notes/chimefrb.md](chimefrb.md). The docstring of the base class describes the fit, the rules for its arguments, and what a driver must know: the launches
 must be consecutive chunks, and results are not reproducible bit for bit. If a fit fails, then the chunk and its postpadding
 count as masked in this beam. A transform that changes the intensity then clears the RFI mask, too. But the saved RFI mask only
@@ -401,12 +401,13 @@ treats the chunk and its postpadding as fully masked, and clears the RFI mask.
 
 The pipeline [`configs/chimefrb/pipeline_aspirational.yml`](../configs/chimefrb/pipeline_aspirational.yml) also predicts the
 weights, but it doesn't bring the channels to a variance of its own choice. Each channel is weighted by the inverse of its noise
-variance, which may jump from one moment to the next, and masked samples are 0. Again, there are three transforms that are not
+variance, which may jump from one moment to the next, and masked samples are 0. There are four transforms that are not
 ports. The theory is in `notes/tex_sections/introduction.tex` and `notes/tex_sections/aspirational_snrmap_weights.tex`.
 
-  - `AspirationalVarianceEstimator` (C++) estimates the noise variance V of every channel, every 32 samples, from the raw data
-    within 0.8 s. It creates the globals `V` and `W`. The weight W is 1/V times a power of the frequency, or 0 where V is not
-    reliable or the channel is dead. It leaves the intensity and the mask alone.
+  - `IntensityVarianceEstimator` (C++) estimates the noise variance V of every channel, every 32 samples, from the raw data
+    within 0.8 s. V = 0 means "don't use these data": they are masked, or V is not reliable, or the channel is dead. It leaves the
+    intensity and the mask alone.
+  - `AspirationalDataWeights` (python) computes the weight W, which is 1/V times a power of the frequency, or 0 where V = 0.
   - `JointDetrender` (C++), with weights, subtracts a joint spline fit, in which every good sample counts with weight W, and
     multiplies the result by W. It works for any weights, and knows nothing about variances.
   - `AspirationalSnrmapWeights` (python, one beam per batch) predicts the variance of every dedispersed output from the RFI mask, `V` and

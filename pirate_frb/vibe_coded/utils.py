@@ -274,6 +274,8 @@ REPLACED_CLASSES = {
     'GpuJointDetrender': "Write 'class_name: JointDetrender', and add the key 'weights: null'. If there is a key 'mask_if_unconverged',"
                          " delete it.",
     'WeightedJointDetrender': "Write 'class_name: JointDetrender', and add the key 'weights: W'.",
+    'AspirationalVarianceEstimator': "Write 'class_name: IntensityVarianceEstimator', without the key 'alpha'. After it, add a transform with"
+                                     " 'class_name: AspirationalDataWeights', and the key 'spectral_index', whose value is that of 'alpha'.",
 }
 
 

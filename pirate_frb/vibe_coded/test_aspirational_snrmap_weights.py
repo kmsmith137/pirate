@@ -29,7 +29,7 @@ import tempfile
 import numpy as np
 import yaml
 
-from . import AspirationalVarianceEstimator, JointDetrender, Pipeline
+from . import AspirationalDataWeights, IntensityVarianceEstimator, JointDetrender, Pipeline
 from ..fast_varmap import compute_detrender_free_varcoarse
 from ..pirate_pybind11 import DedispersionConfig, PrimaryTree
 from ..utils import atomic_print
@@ -537,13 +537,13 @@ def _test_failed_fits(rng):
     files = _Files(rng, config)
 
     def make():
-        estimator = AspirationalVarianceEstimator(params, max_drift=2.0, max_sigma=0.3, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0)
-        ts = (estimator, JointDetrender(params, weights='W'),
+        ts = (IntensityVarianceEstimator(params, max_drift=2.0, max_sigma=0.3, min_V_local=0.1, min_V_band=0.0003),
+              AspirationalDataWeights(params, spectral_index=-1.0), JointDetrender(params, weights='W'),
               AspirationalSnrmapWeights(params, min_neff=0.1, channel_correlation=None, typical_noise=files.noise))
         return (ts, make_context(Pipeline(list(ts)), make_plan(*geometry, config=config)))
 
     runs = [make(), make()]
-    longest = max(int(x.first_cell.max()) for x in runs[0][0][2].tables.trees) * 512
+    longest = max(int(x.first_cell.max()) for x in runs[0][0][-1].tables.trees) * 512
     nchunks = min(-(-longest // nt), 24) + int(rng.integers(1, 4))
     fail = rng.random(nchunks) < 0.3
     rms = 10**rng.uniform(-1, 1, size=(1, nfreq, 1)) * (rng.random((1, nfreq, 1)) > 0.1)       # some channels are dead
@@ -552,9 +552,10 @@ def _test_failed_fits(rng):
         intensity = cp.asarray(rms * rng.normal(size=(1, nfreq, nt + geometry[4])), dtype=cp.float32)
         good = cp.asarray(pack_rfi_mask(rng.random((1, geometry[2], nt + geometry[4])) < 0.8))
         weights = []
-        for (((estimator, detrender, snrmap_weights), ctx), forced) in zip(runs, (True, False)):
+        for (((estimator, data_weights, detrender, snrmap_weights), ctx), forced) in zip(runs, (True, False)):
             with run_batch(ctx, intensity, good, ichunk=k) as b:
                 estimator.launch(ctx)
+                data_weights.launch(ctx)
                 if fail[k] and not forced:
                     b.rfi_mask[...] = 0
                 detrender.launch_for_test(ctx, force_fail=[[int(fail[k] and forced)]])

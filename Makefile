@@ -374,8 +374,8 @@ LIB_SRCFILES = \
   src_lib/chimefrb/PolynomialDetrender.cu \
   src_lib/chimefrb/SplineDetrender.cu \
   src_lib/chimefrb/StdDevClipper.cu \
-  src_lib/vibe_coded/AspirationalVarianceEstimator.cu \
   src_lib/vibe_coded/CautiousDetrender.cu \
+  src_lib/vibe_coded/IntensityVarianceEstimator.cu \
   src_lib/vibe_coded/JointDetrender.cu \
   src_lib/vibe_coded/JointFitTransform.cu \
   src_lib/vibe_coded/JointSplineFitKernels.cu \
@@ -512,8 +512,8 @@ PYFILES = \
   pirate_frb/vibe_coded/fit_cases.py \
   pirate_frb/vibe_coded/joint_fit_testutils.py \
   pirate_frb/vibe_coded/ReferenceAspirationalSnrmapWeights.py \
-  pirate_frb/vibe_coded/ReferenceAspirationalVarianceEstimator.py \
   pirate_frb/vibe_coded/ReferenceCautiousDetrender.py \
+  pirate_frb/vibe_coded/ReferenceIntensityVarianceEstimator.py \
   pirate_frb/vibe_coded/ReferenceJointDetrender.py \
   pirate_frb/vibe_coded/ReferenceJointSplineFit.py \
   pirate_frb/vibe_coded/ReferenceNestedBoxClipper.py \
@@ -529,6 +529,7 @@ PYFILES = \
   pirate_frb/vibe_coded/RfiMaskExtractor.py \
   pirate_frb/vibe_coded/ChimeDedisperser.py \
   pirate_frb/vibe_coded/CautiousSnrmapWeights.py \
+  pirate_frb/vibe_coded/AspirationalDataWeights.py \
   pirate_frb/vibe_coded/AspirationalSnrmapWeights.py \
   pirate_frb/vibe_coded/SweepWeightTables.py \
   pirate_frb/vibe_coded/DetrendedResponse.py \
@@ -538,13 +539,14 @@ PYFILES = \
   pirate_frb/vibe_coded/test_detrended_varmap.py \
   pirate_frb/vibe_coded/test_detrender_loss_table.py \
   pirate_frb/vibe_coded/utils.py \
+  pirate_frb/vibe_coded/test_aspirational_data_weights.py \
   pirate_frb/vibe_coded/test_aspirational_snrmap_weights.py \
-  pirate_frb/vibe_coded/test_aspirational_variance_estimator.py \
   pirate_frb/vibe_coded/test_cautious_snrmap_weights.py \
   pirate_frb/vibe_coded/test_cautious_detrender.py \
   pirate_frb/vibe_coded/test_chime_dedisperser.py \
   pirate_frb/vibe_coded/test_chime_dedisperser_kernels.py \
   pirate_frb/vibe_coded/test_fit_cases.py \
+  pirate_frb/vibe_coded/test_intensity_variance_estimator.py \
   pirate_frb/vibe_coded/test_joint_detrender.py \
   pirate_frb/vibe_coded/test_joint_fit_transform.py \
   pirate_frb/vibe_coded/test_joint_spline_fit.py \
@@ -712,8 +714,8 @@ HFILES = \
   include/pirate/chimefrb/SplineDetrender.hpp \
   include/pirate/chimefrb/StdDevClipper.hpp \
   include/pirate/chimefrb/bonsai_device.hpp \
-  include/pirate/vibe_coded/AspirationalVarianceEstimator.hpp \
   include/pirate/vibe_coded/CautiousDetrender.hpp \
+  include/pirate/vibe_coded/IntensityVarianceEstimator.hpp \
   include/pirate/vibe_coded/JointDetrender.hpp \
   include/pirate/vibe_coded/JointFitTransform.hpp \
   include/pirate/vibe_coded/JointSplineFitKernels.hpp \

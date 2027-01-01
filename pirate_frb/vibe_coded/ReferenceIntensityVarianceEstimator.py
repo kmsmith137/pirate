@@ -1,4 +1,4 @@
-"""Numpy reference for AspirationalVarianceEstimator, in float64.
+"""Numpy reference for IntensityVarianceEstimator, in float64.
 
 The reference is written for clarity rather than speed. It is the oracle that the CUDA implementation is
 tested against."""
@@ -17,15 +17,15 @@ def lower_median(x):
     return x[(len(x) - 1) // 2] if (len(x) > 0) else 0.0
 
 
-class ReferenceAspirationalVarianceEstimator:
-    """Numpy reference for AspirationalVarianceEstimator: one beam, float64.
+class ReferenceIntensityVarianceEstimator:
+    """Numpy reference for IntensityVarianceEstimator: one beam, float64.
 
     :meth:`apply` processes one chunk, in four steps. A *vbin* is 32 samples in time. Below, i and j are vbins of the
     same channel.
 
     1. :meth:`powers`. From the n good samples of each channel and vbin, ``S = sum (I - mean)^2`` and ``nu = n - 1``. If n is 0 or
        1, then S = nu = 0. So S/nu is an estimate of the variance, with relative error ``sqrt(2/nu)``.
-    2. :meth:`line`. V at vbin i is from the vbins j with ``|j-i| <= line_halfwidth``. With ``z = max_drift * (time from i to
+    2. :meth:`line`. ``line_V`` at vbin i is from the vbins j with ``|j-i| <= line_halfwidth``. With ``z = max_drift * (time from i to
        j)``, let::
 
            G0 = sum nu      G1 = sum nu z     G2 = sum nu z^2     Y0 = sum S     Y1 = sum S z
@@ -35,16 +35,16 @@ class ReferenceAspirationalVarianceEstimator:
        its relative error is ``sigma = sqrt(2 G2 / det)``, if the noise is Gaussian. If the variance changes by at
        most a factor ``exp(|z|)`` between i and j, then it can't be lower than ``Y0/E`` at i. So::
 
-           V = max(b, Y0/E) * exp(sigma^2)
+           line_V = max(b, Y0/E) * exp(sigma^2)
 
        The last factor is for the search. Its weights are 1/V, and V has an error, so the noise of its output is not exactly
        what V predicts. For short pulses the prediction is right without a factor, for long ones with ``1 + 2 sigma^2``. This is
-       halfway. V is 0 (not usable) if vbin i has nu = 0, if sigma >= ``max_sigma``, and if ``det <= 1e-5 G0 G2`` (then i is
+       halfway. ``line_V`` is 0 (not usable) if vbin i has nu = 0, if sigma >= ``max_sigma``, and if ``det <= 1e-5 G0 G2`` (then i is
        the only vbin with data).
-    3. :meth:`medians`. For each vbin, the :func:`lower_median` of V over the band, and over ``nfreq_local`` channels around
+    3. :meth:`medians`. For each vbin, the :func:`lower_median` of ``line_V`` over the band, and over ``nfreq_local`` channels around
        the center of each group of 64 channels (fewer at the edges of the band).
-    4. :meth:`weights`. ``W = (f/f_mid)^alpha / V``. But W = 0 if V = 0, or V < ``min_V_local`` * (local median), or
-       V < ``min_V_band`` * (median of the band). ``f_mid`` is the geometric mean of the band's edges.
+    4. :meth:`select`. V is ``line_V``, or 0 if ``line_V`` is less than ``min_V_local`` * (local median), or less
+       than ``min_V_band`` * (median of the band).
 
     ``line_halfwidth`` is ``0.4/max_drift`` seconds, rounded to vbins, and ``nfreq_local`` is 25 MHz, but at least 64 channels.
 
@@ -53,10 +53,10 @@ class ReferenceAspirationalVarianceEstimator:
     """
 
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, dt_sample, nt_lookback, max_drift, max_sigma, min_V_local,
-                 min_V_band, alpha, freq_range):
-        """The arguments are those of AspirationalVarianceEstimator."""
+                 min_V_band, freq_range):
+        """The arguments are those of IntensityVarianceEstimator."""
         if any(n % VBIN for n in (nt_unpadded, nt_postpadding, nt_lookback)) or (nfreq % NFREQ_PER_GROUP):
-            raise ValueError(f'ReferenceAspirationalVarianceEstimator: bad geometry: nfreq={nfreq}, nt_unpadded={nt_unpadded},'
+            raise ValueError(f'ReferenceIntensityVarianceEstimator: bad geometry: nfreq={nfreq}, nt_unpadded={nt_unpadded},'
                              f' nt_postpadding={nt_postpadding}, nt_lookback={nt_lookback}')
         (lo, hi) = freq_range
         self.nfreq = nfreq
@@ -68,8 +68,6 @@ class ReferenceAspirationalVarianceEstimator:
         self.nvbin_saved = self.nlook + self.line_halfwidth
         self.nfreq_local = max(round(25.0 / ((hi - lo) / nfreq)), NFREQ_PER_GROUP)
         (self.max_sigma, self.min_V_local, self.min_V_band) = (max_sigma, min_V_local, min_V_band)
-        freqs = hi - (np.arange(nfreq) + 0.5) * (hi - lo) / nfreq   # channel 0 has the highest frequency
-        self.spectral_factor = (freqs / np.sqrt(lo * hi))**alpha
 
     def initial_pstate(self):
         """The persistent state at the start of a stream: "no history"."""
@@ -90,13 +88,13 @@ class ReferenceAspirationalVarianceEstimator:
         return (np.where(ok, S, 0.0), np.where(ok, n - 1.0, 0.0))
 
     def line(self, S, nu):
-        """Step 2: returns (V, sigma, limited, amplification).
+        """Step 2: returns (line_V, sigma, limited, amplification).
 
         The input arrays start ``line_halfwidth`` vbins before the output arrays. ``sigma`` is infinite where the line can't be
-        computed. The last two are for tests: ``limited`` (bool) says where V is the lowest possible value ``Y0/E`` and not the
-        line, and ``amplification`` is, roughly, how much larger the relative rounding error of V is than those of the sums."""
+        computed. The last two are for tests: ``limited`` (bool) says where line_V is the lowest possible value ``Y0/E`` and not the
+        line, and ``amplification`` is, roughly, how much larger the relative rounding error of line_V is than those of the sums."""
         nout = S.shape[1] - self.line_halfwidth
-        V = np.zeros((self.nfreq, nout))
+        line_V = np.zeros((self.nfreq, nout))
         sigma = np.full((self.nfreq, nout), np.inf)
         limited = np.zeros((self.nfreq, nout), dtype=bool)
         amplification = np.zeros((self.nfreq, nout))
@@ -119,27 +117,26 @@ class ReferenceAspirationalVarianceEstimator:
             ok = ok & (sigma[:, iout] < self.max_sigma)
             lowest = Y0 / np.where(ok, E, 1.0)
             v = np.maximum(b, lowest) * np.exp(np.where(ok, sigma2, 0.0))
-            V[:, iout] = np.where(ok, v, 0.0)
+            line_V[:, iout] = np.where(ok, v, 0.0)
             limited[:, iout] = ok & (v > 0) & (b < lowest)
             v1 = np.where(ok & (v > 0), v, np.inf)
             amplification[:, iout] = np.where(ok, G0*G2/det1 + (G2*Y0 + np.abs(G1*Y1)) / det1 / v1, 0.0)
 
-        return (V, sigma, limited, amplification)
+        return (line_V, sigma, limited, amplification)
 
-    def medians(self, V):
+    def medians(self, line_V):
         """Step 3: returns the local medians, shape (nfreq/64, nt), and the band's, shape (nt,)."""
-        nt = V.shape[1]
+        nt = line_V.shape[1]
         local = np.zeros((self.nfreq // NFREQ_PER_GROUP, nt))
         for g in range(len(local)):
             f0 = g * NFREQ_PER_GROUP + NFREQ_PER_GROUP//2 - self.nfreq_local//2
-            local[g] = [lower_median(V[max(f0, 0):(f0 + self.nfreq_local), i]) for i in range(nt)]
-        return (local, np.array([lower_median(V[:, i]) for i in range(nt)]))
+            local[g] = [lower_median(line_V[max(f0, 0):(f0 + self.nfreq_local), i]) for i in range(nt)]
+        return (local, np.array([lower_median(line_V[:, i]) for i in range(nt)]))
 
-    def weights(self, V, local, band):
-        """Step 4: returns W, from V and the medians."""
+    def select(self, line_V, local, band):
+        """Step 4: returns V, from line_V and its medians."""
         local = np.repeat(local, NFREQ_PER_GROUP, axis=0)
-        ok = (V > 0) & (V >= self.min_V_local * local) & (V >= self.min_V_band * band)
-        return np.where(ok, self.spectral_factor[:, None] / np.where(ok, V, 1.0), 0.0)
+        return np.where((line_V >= self.min_V_local * local) & (line_V >= self.min_V_band * band), line_V, 0.0)
 
     def apply(self, intensity, good, pstate):
         """One chunk of one beam.
@@ -155,11 +152,11 @@ class ReferenceAspirationalVarianceEstimator:
 
         Returns
         -------
-        (V, W, new_pstate) : tuple
-            The globals of the class, shape (nfreq, (nt_lookback + nt_padded)/32), and the state for the next chunk.
+        (V, new_pstate) : tuple
+            The global of the class, shape (nfreq, (nt_lookback + nt_padded)/32), and the state for the next chunk.
         """
         chunk = np.stack(self.powers(intensity, good))
         (S, nu) = np.concatenate([pstate, chunk], axis=2)
-        V = self.line(S, nu)[0]
-        W = self.weights(V, *self.medians(V))
-        return (V, W, chunk[:, :, (self.nvbin_unpadded - self.nvbin_saved):self.nvbin_unpadded].copy())
+        line_V = self.line(S, nu)[0]
+        V = self.select(line_V, *self.medians(line_V))
+        return (V, chunk[:, :, (self.nvbin_unpadded - self.nvbin_saved):self.nvbin_unpadded].copy())

@@ -187,7 +187,8 @@ def test(args):
     from .vibe_coded import test_joint_fit_transform as vibe_jft_tests
     from .vibe_coded import test_fit_cases as vibe_fc_tests
     from .vibe_coded import test_cautious_detrender as vibe_caud_tests
-    from .vibe_coded import test_aspirational_variance_estimator as vibe_ave_tests
+    from .vibe_coded import test_intensity_variance_estimator as vibe_ive_tests
+    from .vibe_coded import test_aspirational_data_weights as vibe_adw_tests
     from .vibe_coded import test_rfi_mask as vibe_rm_tests
     from .vibe_coded import test_pipeline_context as vibe_ctx_tests
     from .vibe_coded import test_pipeline as vibe_pipe_tests
@@ -374,8 +375,9 @@ def test(args):
             vibe_jd_tests.test_joint_detrender(i)
             vibe_fc_tests.test_fit_cases(i)
             vibe_caud_tests.test_cautious_detrender(i)
-            vibe_ave_tests.test_aspirational_variance_estimator(i)
-            vibe_ave_tests.test_aspirational_variance_estimator_yaml(i)
+            vibe_ive_tests.test_intensity_variance_estimator(i)
+            vibe_ive_tests.test_intensity_variance_estimator_yaml(i)
+            vibe_adw_tests.test_aspirational_data_weights(i)
             vibe_ctx_tests.test_pipeline_context(i)
             vibe_pipe_tests.test_pipeline(i)
             vibe_rme_tests.test_rfi_mask_extractor(i)
@@ -903,7 +905,7 @@ def time_command(args):
         vibe_coded.GpuWiDownsamplingKernel.time_selected()
         vibe_coded.GpuWrmsKernel.time_selected()
         vibe_coded.GpuNestedBoxClipper.time_selected()
-        vibe_coded.AspirationalVarianceEstimator.time_selected()
+        vibe_coded.IntensityVarianceEstimator.time_selected()
         from .vibe_coded import test_joint_fit_transform
         test_joint_fit_transform.time_selected()      # the transforms with a joint spline fit
     if run_all_timings or args.cfrb:

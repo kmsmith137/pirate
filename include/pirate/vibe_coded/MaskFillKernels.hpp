@@ -3,7 +3,7 @@
 
 // Kernels for the transforms that detrend a chunk and fill its RFI mask with noise
 // (CautiousDetrender.cu, chimefrb/MaskFillingJointDetrender.cu): what runs before the fit after which the mask is filled.
-// And AspirationalVarianceEstimator.cu, which only uses mf_launch_median(). Internal: nothing else should include this.
+// And IntensityVarianceEstimator.cu, which only uses mf_launch_median(). Internal: nothing else should include this.
 //
 // That fit has inverse-variance weights 1/Nhat, with Nhat an estimate of each channel's noise variance V that can't
 // be arbitrarily small. It is made to data to which simulated noise has been added, of variance 2 Nhat - V, which
