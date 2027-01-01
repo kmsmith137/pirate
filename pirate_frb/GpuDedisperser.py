@@ -2,7 +2,6 @@
 
 import ksgpu
 from .pirate_pybind11 import GpuDedisperser
-from .utils import no_stream_sync
 
 
 def _raw_stream(name, stream):
@@ -103,17 +102,13 @@ class GpuDedisperserInjections:
     cupy array that was created on the launch stream can be dropped right after the launch, since cupy reuses its
     memory only on that stream.
 
-    **Speed.** Three things keep the GPU from overlapping its copies and kernels. The first and the last made our
-    test loops 30% to 60% slower.
+    **Speed.** Two things keep the GPU from overlapping its copies and kernels. The first one made our test loops
+    30% to 60% slower.
 
     - Launches on cupy's default stream, which is the current stream unless you choose another one, as in the
       example. All other streams wait for it, and it waits for them.
     - Waiting for the GPU after every launch, e.g. with ``float()`` or ``.get()``. It's better to leave the results
       on the GPU, and to read them later.
-    - Passing cupy arrays to other C++ functions, such as ``GpuDequantizationKernel.launch(x, ...)``, while one of your
-      streams is the current stream. Then cupy makes all streams wait for this one. You can avoid it with
-      ``pirate_frb.utils.no_stream_sync(x)``, or by passing the stream as an argument (``stream=...``) instead of using
-      a ``with`` block. (:meth:`launch` avoids it itself.)
 
     **Streams for the dedisperser's own copies.** The constructor's optional arguments ``g2h_stream``,
     ``dd_h2g_stream`` and ``et_h2g_stream`` (type ``ksgpu.CudaStreamWrapper``) are for its copies between the GPU and
@@ -199,12 +194,5 @@ class GpuDedisperserInjections:
         if stream is None:
             stream = cp.cuda.get_current_stream()
 
-        # By the rules in the class docstring, the arrays are ready on 'stream'. Without
-        # no_stream_sync(), each of them would make all streams wait for the current stream, and
-        # then batches on different streams could hardly overlap.
-        input = no_stream_sync(input)
         unweighted_dd_variance = [] if (unweighted_dd_variance is None) else unweighted_dd_variance
-        lists = (weights, coarse_snr, argmax_token, unweighted_dd_variance)
-        (weights, coarse_snr, argmax_token, unweighted_dd_variance) = ([no_stream_sync(a) for a in arrs] for arrs in lists)
-
         self._launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream.ptr, unweighted_dd_variance)

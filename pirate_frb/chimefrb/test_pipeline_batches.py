@@ -257,7 +257,7 @@ def _differences(a, b, exact):
 
 def _check_overlap(rng):
     """A launch must not wait for the GPU, or make other streams wait. Otherwise, several streams would be useless. The second one can happen
-    by accident, see no_stream_sync() in pirate_frb/utils.py.
+    by accident, e.g. if passing a cupy array to C++ synchronizes the streams (see call_dlpack() in ksgpu's pybind11_utils.cpp).
 
     For each pipeline: after a slow kernel and a launch on one stream, a kernel on another stream must finish first."""
     import cupy as cp

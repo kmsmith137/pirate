@@ -105,8 +105,7 @@ class PythonTransform(PipelineTransform):
       the batches of a chunk. These two are always right, since the context checks them. See :class:`PipelineContext`.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
       stream, in order with everything else in the chain. Do not synchronize: other batches, on other
-      streams, would have to wait. This also happens if you pass a cupy array to a C++ function, e.g. a kernel. To avoid it, pass
-      ``pirate_frb.utils.no_stream_sync(x)`` instead of ``x``.
+      streams, would have to wait.
     - The arguments have been checked. A failed check raises ``RuntimeError`` with a message that
       starts with your class's name.
 

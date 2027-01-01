@@ -35,7 +35,7 @@ MEASURED, by planting mistakes in PipelineContext.cpp: the iterations out of 100
   - poison_for_test() fills the memory of all slots: 90.
 
 In the first and the second case, the results are only wrong if kernels run at the same time. This needs the slow kernels. And it
-needs launches that don't make other streams wait by accident, see no_stream_sync() in pirate_frb/utils.py.
+needs launches that don't make other streams wait, see _check_overlap() in chimefrb/test_pipeline_batches.py.
 """
 
 import gc

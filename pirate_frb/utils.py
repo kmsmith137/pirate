@@ -11,7 +11,6 @@ One flat module, divided by ``####`` comment banners into:
   - ASDF header display
   - network/NIC helpers
   - host<->device memcpy wrappers, for hugepage-backed buffers
-  - no_stream_sync(), for passing cupy arrays to a C++ launch() without making cuda streams wait
   - a python/cupy timing benchmark for GpuDedisperser
 
 Each banner says what its section is for, and why the code needs to exist.
@@ -36,7 +35,7 @@ __all__ = ['integer_log2', 'print_separator', 'run_processes',
            'GrouperHistogram', 'GpuGrouperHistogram',
            'time_cupy_dedisperser', 'show_asdf',
            'extract_ip', 'check_mtu', 'resolve_ip_spec', 'resolve_addr',
-           'safe_h2g_copy', 'safe_g2h_copy', 'no_stream_sync',
+           'safe_h2g_copy', 'safe_g2h_copy',
            'atomic_print', 'silence_grpc_info', 'test_atomic_print', 'test_utils',
            'test_avx2_simulate_4bit_noise', 'time_avx2_simulate_4bit_noise']
 
@@ -896,43 +895,6 @@ def safe_g2h_copy(cpu_arr, gpu_arr, stream):
         int(cpu_arr.nbytes),
         int(stream.ptr),
     )
-
-
-####################################################################################################
-#
-# Passing cupy arrays to C++ without making cuda streams wait.
-#
-# When a cupy array is passed to C++, ksgpu converts it by calling its __dlpack__() method. cupy
-# doesn't know on which stream the C++ code will use the array. So if the current stream isn't the
-# default stream, then __dlpack__() makes the default stream wait for the current stream. All other
-# streams wait for the default stream. So every conversion makes all streams wait for everything
-# that is queued on the current stream, and work that should run at the same time doesn't.
-
-
-import cupy as cp
-
-
-class _NoStreamSync:
-    """The array 'arr', but its conversion to a C++ array doesn't make any stream wait."""
-
-    def __init__(self, arr):
-        self.arr = arr
-
-    def __dlpack__(self):
-        return self.arr.__dlpack__(stream=-1)    # in the DLPack standard, -1 means "don't synchronize"
-
-    def __repr__(self):
-        return repr(self.arr)    # for error messages
-
-
-def no_stream_sync(arr):
-    """Use ``f(no_stream_sync(arr))`` instead of ``f(arr)``, to pass a cupy array to a C++ function without making cuda streams wait.
-
-    For functions whose caller guarantees anyway that the array is ready on the stream where it is used, e.g. an
-    asynchronous ``launch()``. The return value is only good for passing it to C++. If ``arr`` isn't a cupy
-    array, it is returned unchanged, so the C++ function raises the same error as without this function.
-    """
-    return _NoStreamSync(arr) if isinstance(arr, cp.ndarray) else arr
 
 
 ####################################################################################################

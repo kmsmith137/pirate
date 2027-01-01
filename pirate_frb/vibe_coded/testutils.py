@@ -6,7 +6,6 @@ import collections
 
 import numpy as np
 
-from ..utils import no_stream_sync
 from .PythonTransform import PythonTransform
 from .cpp_transforms import PipelineTransformParams, PipelineContext
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, make_placeholder_plan, pack_rfi_mask, register_transform, unpack_rfi_mask
@@ -131,7 +130,7 @@ class SlowKernels:
 
     def launch(self, ms):
         from ksgpu.tests import launch_busy_wait_kernel
-        launch_busy_wait_kernel(no_stream_sync(self.arr), 1.0e-3 * ms)
+        launch_busy_wait_kernel(self.arr, 1.0e-3 * ms)
 
 
 def merge_zones(config):

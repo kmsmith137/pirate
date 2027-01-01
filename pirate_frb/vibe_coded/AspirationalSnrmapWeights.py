@@ -51,7 +51,6 @@ from types import SimpleNamespace
 import numpy as np
 
 from ..pirate_pybind11 import launch_sweep_sums, launch_sweep_weights
-from ..utils import no_stream_sync
 from .PythonTransform import PythonTransform
 from .SweepWeightTables import (CORRELATED_DISTANCE, NGROUPS, NT_CELL, Q_MAX, SweepWeightTables, check_typical_noise,
                                 read_typical_noise)
@@ -368,13 +367,12 @@ class AspirationalSnrmapWeights(PythonTransform):
         q = self._surviving_shares(w, v)                             # step E
         stream_ptr = cp.cuda.get_current_stream().ptr
 
-        # Steps C and D. (no_stream_sync(): the arrays are ready on the current stream. Without it, all other streams would wait for this one.)
-        nss = no_stream_sync
+        # Steps C and D.
         for (i, (t, g, x)) in enumerate(zip(self.tables.trees, self._gpu_trees, self._output_times)):
             sums = ctx[self.pa_sums][0, :int(np.prod(self._sums_shapes[i]))].reshape(self._sums_shapes[i])
-            launch_sweep_sums(nss(sums), nss(ctx[self.pa_rings[x.ring]][0]), nt_step=NT_STEP[x.ring], ring_pos=ring_pos[x.ring],
+            launch_sweep_sums(sums, ctx[self.pa_rings[x.ring]][0], nt_step=NT_STEP[x.ring], ring_pos=ring_pos[x.ring],
                               nring_new=self.nt_unpadded // NT_STEP[x.ring], tout0=x.first, dtout=x.grid, delay0=t.delay0, ddelay=t.ddelay,
                               ngroups=t.ngroups, nsegments=t.nsegments, n_to_flo=t.n_to_flo, n_to_fhi=t.n_to_fhi, stream_ptr=stream_ptr)
-            launch_sweep_weights(nss(ctx[self.pa_weights[i]][0]), nss(sums), nss(g.U), nss(g.Y_flat), nss(cp.ascontiguousarray(g.c * q[i])), nss(g.first_cell),
+            launch_sweep_weights(ctx[self.pa_weights[i]][0], sums, g.U, g.Y_flat, cp.ascontiguousarray(g.c * q[i]), g.first_cell,
                                  icell=ctx.ichunk * (self.nt_unpadded // NT_CELL), ntout_step=x.per_cell, min_neff=self.min_neff,
                                  stream_ptr=stream_ptr)
