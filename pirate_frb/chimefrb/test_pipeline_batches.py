@@ -30,14 +30,15 @@ import tempfile
 
 import numpy as np
 
-from . import (AspirationalSnrmapWeights, AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousSnrmapWeights, CautiousVarianceEstimator,
-               ChimeDedisperser, GpuIntensityClipper, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper, JointDetrender,
-               MaskFillingJointDetrender, Pipeline, PythonTransform, RfiMaskExtractor, RfiMaskPipeline)
+from . import (BonsaiMaskFiller, CautiousVarianceEstimator, GpuIntensityClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
+               MaskFillingJointDetrender)
+from ..vibe_coded import (AspirationalSnrmapWeights, AspirationalVarianceEstimator, CautiousDetrender, CautiousSnrmapWeights, ChimeDedisperser,
+                          GpuNestedBoxClipper, JointDetrender, Pipeline, PythonTransform, RfiMaskExtractor, RfiMaskPipeline)
 from ..GpuDedisperser import GpuDedisperser
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, PrimaryTree
 from ..utils import atomic_print
-from .testutils import (SlowKernels, default_rng as _default_rng, free_stream_memory, make_context, make_params, make_plan, merge_zones,
-                        pack_rfi_mask, random_batches, random_good_samples, random_streams)
+from ..vibe_coded.testutils import (SlowKernels, default_rng as _default_rng, free_stream_memory, make_context, make_params, make_plan,
+                                    merge_zones, pack_rfi_mask, random_batches, random_good_samples, random_streams)
 
 
 class _ToyWeights(PythonTransform):

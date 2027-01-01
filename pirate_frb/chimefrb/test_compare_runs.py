@@ -57,7 +57,7 @@ import tempfile
 
 import numpy as np
 
-from .testutils import default_rng as _default_rng, make_params
+from ..vibe_coded.testutils import default_rng as _default_rng, make_params
 
 
 # -------------------------------------------------------------------------------------------------
@@ -682,7 +682,7 @@ def test_end_to_end(iteration=0, rng=None):
     from ..SnrMapFile import SnrMapFile
     from .test_msgpack_reader import TempMsgpackFiles
     from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, random_search_nbins, search_pipeline, with_filler
-    from .testutils import ToyCautiousWeights
+    from ..vibe_coded.testutils import ToyCautiousWeights
 
     rng = _default_rng(rng)
     (config, chain, files, nchunks_tot, prescale, seed) = _draw_case(rng)

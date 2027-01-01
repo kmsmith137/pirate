@@ -89,7 +89,7 @@ def _unpack(packed):
 def _rfi_removal(filename):
     """The beginning of the Pipeline in a file, up to the transform that has the RfiMaskExtractor whose mask ChimePipelineRunner.get_rfimask() returns."""
 
-    from . import Pipeline, RfiMaskExtractor
+    from ..vibe_coded import Pipeline, RfiMaskExtractor
 
     def has_extractor(t):
         return (isinstance(t, RfiMaskExtractor) and (t.array_name == RfiMaskExtractor.DEFAULT_ARRAY_NAME)) or \
@@ -111,7 +111,7 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
 
     from . import MsgpackFile, MsgpackReader, ChimePipelineRunner
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
-    from .utils import check_no_search, make_placeholder_plan
+    from ..vibe_coded.utils import check_no_search, make_placeholder_plan
     from ..core import SlabAllocator
 
     pairs = list_msgpack_files(acqdir)

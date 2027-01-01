@@ -38,14 +38,14 @@ is what misc/chimefrb/spot_checks/rfi_intensity_clipper/ is for.
 
 import numpy as np
 
-from . import (GpuIntensityClipper, GpuWiDownsamplingKernel, GpuWrmsKernel,
-               ReferenceIntensityClipper)
+from . import GpuIntensityClipper, ReferenceIntensityClipper
+from ..vibe_coded import GpuWiDownsamplingKernel, GpuWrmsKernel
 from .ReferenceIntensityClipper import intensity_clip
-from .test_wrms_kernel import EPS32, MARGIN
+from ..vibe_coded.test_wrms_kernel import EPS32, MARGIN
 from ..utils import atomic_print
-from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_context,
-                        plant_degenerate_rows, random_good, random_wi_pair, make_params, make_plan)
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_context, plant_degenerate_rows,
+                                    random_good, random_wi_pair, make_params, make_plan)
+from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 WARP_COUNTS = [4, 8, 16, 32]

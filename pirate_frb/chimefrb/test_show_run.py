@@ -28,7 +28,7 @@ import shutil
 
 import numpy as np
 
-from .testutils import default_rng as _default_rng
+from ..vibe_coded.testutils import default_rng as _default_rng
 
 
 SECTIONS = ('show_run:', 'Cost', 'Front end', 'Startup', 'Normalization', 'Trigger mask', 'Triggers')
@@ -244,7 +244,7 @@ def test_show_run_pirate(iteration=0, rng=None):
     from .test_msgpack_reader import TempMsgpackFiles
     from .test_chime_offline_dedisperser import _draw_case, random_search_nbins, search_pipeline, with_filler
     from .test_compare_runs import _scratch_dir
-    from .testutils import ToyCautiousWeights, ToySnrmapWeights
+    from ..vibe_coded.testutils import ToyCautiousWeights, ToySnrmapWeights
 
     rng = _default_rng(rng)
     (config, chain, files, nchunks_tot, prescale, seed) = _draw_case(rng)

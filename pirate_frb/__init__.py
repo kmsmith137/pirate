@@ -43,6 +43,7 @@ from . import loose_ends
 from . import core
 from . import varmap
 from . import rpc  # noqa: F401  (RPC client/server classes; also applies FrbGrouperServer injections)
+from . import vibe_coded   # before chimefrb, which is built on it
 from . import chimefrb
 
 # Method injections for pybind11 classes live in per-class modules (e.g.

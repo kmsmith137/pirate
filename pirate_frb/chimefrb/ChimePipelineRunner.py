@@ -12,9 +12,9 @@ import threading
 
 import numpy as np
 
-from .cpp_transforms import PipelineTransform, PipelineContext
+from ..vibe_coded.cpp_transforms import PipelineTransform, PipelineContext
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
-from .RfiMaskExtractor import RfiMaskExtractor
+from ..vibe_coded.RfiMaskExtractor import RfiMaskExtractor
 
 
 class ChimePipelineRunner:

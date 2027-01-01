@@ -1,0 +1,86 @@
+"""RfiMaskExtractor: the transform that marks where in a chain the RFI mask is taken.
+
+It also copies the mask out. This is the pirate counterpart of the old rf_pipelines mask_counter in
+its one interesting role -- the point at which the CHIME L1 server captured the mask it saved. See
+the class docstring for where the mask goes.
+"""
+
+from .PythonTransform import PythonTransform
+from .utils import register_transform
+
+
+@register_transform
+class RfiMaskExtractor(PythonTransform):
+    """Copies the RFI mask at its position in a chain into a global array.
+
+    ITS POSITION IN THE CHAIN DEFINES THE MASK: the mask is copied as it is when the chain
+    reaches this transform. Nothing is modified; the intensity and the mask pass through
+    untouched.
+
+    This is the pirate form of the old ``mask_counter`` in its mask-saving role. The CHIME L1
+    server saved the mask at the LAST mask_counter of its chain, so ``pirate_frb cfrb
+    json2yaml`` turns that element into one of these and skips the others, which only fed
+    monitoring statistics.
+
+    WHERE THE MASK GOES. The transform creates the global ``array_name`` (see
+    :class:`PipelineContext`), of shape ``(nbeams, nfreq_coarse, nt_unpadded//32)``, uint32: the mask
+    of the CHUNK, in the mask's own format (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask`). The
+    postpadding (the last ``nt_postpadding`` samples, see :class:`PipelineTransform`) is not copied:
+    it is the next chunk's data, whose mask comes from that chunk.
+
+    The global is exported: an extractor inside an :class:`RfiMaskPipeline`, where most chains have it,
+    creates it in the outermost pipeline. So the code that launches the chain gets the mask with
+    ``ctx.get_global(array_name)``, or, if ``array_name`` is the default, with
+    :meth:`ChimePipelineRunner.get_rfimask`. A chain can have several extractors with different array names, e.g. to
+    compare the masks at different points of the chain.
+
+    In a yaml file, ``array_name`` can be omitted if it is the default.
+
+    Attributes (read-only):
+
+    - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
+      the geometry, see :class:`PipelineTransform`.
+    - ``array_name`` (str) -- the name of the global.
+    """
+
+    DEFAULT_ARRAY_NAME = 'extracted_rfi_mask'     # the one that ChimePipelineRunner reads
+
+    def __init__(self, params, array_name=DEFAULT_ARRAY_NAME):
+        """Create an RfiMaskExtractor.
+
+        Parameters
+        ----------
+        params : PipelineTransformParams
+        array_name : str, optional
+            The name of the global that the mask is copied to. The default is the one that
+            :class:`ChimePipelineRunner` reads.
+        """
+        super().__init__(params)
+        if not (isinstance(array_name, str) and array_name):
+            raise ValueError(f'RfiMaskExtractor: expected array_name to be a nonempty string, got {array_name!r}')
+        self.array_name = array_name
+
+    def initialize_checked(self, ctx):
+        self.pa_mask = self.create_array(ctx, self.array_name, (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32',
+                                         is_global=True, persistent=False, export=True)
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        ctx[self.pa_mask][...] = rfi_mask[:, :, :self.nt_unpadded // 32]
+
+    def to_yaml_dict(self):
+        """``{'class_name': 'RfiMaskExtractor'}``, and ``array_name`` if it is not the default."""
+        d = {'class_name': 'RfiMaskExtractor'}
+        if self.array_name != self.DEFAULT_ARRAY_NAME:
+            d['array_name'] = self.array_name
+        return d
+
+    @classmethod
+    def from_yaml_dict(cls, d, params):
+        """The inverse of :meth:`to_yaml_dict`."""
+        has_name = isinstance(d, dict) and ('array_name' in d)
+        cls.check_yaml_keys(d, ['array_name'] if has_name else [])
+        array_name = d['array_name'] if has_name else cls.DEFAULT_ARRAY_NAME
+        return cls(params, array_name)
+
+    def __repr__(self):
+        return f'RfiMaskExtractor({self._repr_geometry()}, array_name={self.array_name!r})'

@@ -456,16 +456,16 @@ no correction factor $\chi$ & the rms is off by up to 0.4\% (measured with an ea
 \toprule
 file & content \\
 \midrule
-{\tt chimefrb/AspirationalSnrmapWeights.py} & the transform: steps A, B, E with cupy, launches C and D \\
-{\tt chimefrb/SweepWeightTables.py} & all tables; the file {\tt typical\_noise} \\
+{\tt vibe\_coded/AspirationalSnrmapWeights.py} & the transform: steps A, B, E with cupy, launches C and D \\
+{\tt vibe\_coded/SweepWeightTables.py} & all tables; the file {\tt typical\_noise} \\
 {\tt varmap/DetrenderLossTable.py} & $q$: its tables, the noise state, the exact $q$, the factor $\chi$. Knows nothing about CHIME \\
 {\tt varmap/DetrendedResponse.py} & $\tilde A_{\gamma p}$, $w_{fF}$, $g_{jF}$, the lag function. Shared with the {\tt cautious} pipeline \\
 {\tt SweepWeightKernels.hpp}, {\tt .cu} & steps C and D: {\tt launch\_sweep\_sums()}, {\tt launch\_sweep\_weights()} \\
-{\tt chimefrb/ReferenceAspirationalSnrmapWeights.py} & all steps in numpy, one element at a time \\
+{\tt vibe\_coded/ReferenceAspirationalSnrmapWeights.py} & all steps in numpy, one element at a time \\
 \bottomrule
 \end{tabular}
 \end{center}
-(Python files are in {\tt pirate\_frb}, the kernels in {\tt include/pirate/chimefrb} and {\tt src\_lib/chimefrb}.)
+(Python files are in {\tt pirate\_frb}, the kernels in {\tt include/pirate/vibe\_coded} and {\tt src\_lib/vibe\_coded}.)
 
 \medskip\noindent
 {\bf Names and shapes.} $N$ and $P$ are the numbers of subbands and kernels of the tree. ``cells'' is the number of DM cells for which $Y$ and $q$ are computed: 2048 for the first tree, 32 to 256 for the others.

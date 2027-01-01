@@ -39,9 +39,9 @@ import numpy as np
 from . import GpuPolynomialDetrender
 from .ReferencePolynomialDetrender import (ReferencePolynomialDetrender, legendre, z_grid)
 from ..utils import atomic_print
-from .testutils import (BASE_KINDS, default_rng as _default_rng, fill_masked_samples, make_context,
-                        random_good_samples, random_weight_base, make_params, make_plan)
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from ..vibe_coded.testutils import (BASE_KINDS, default_rng as _default_rng, fill_masked_samples, make_context, random_good_samples,
+                                    random_weight_base, make_params, make_plan)
+from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 # The production chain's three instances are one configuration, (polydeg, epsilon,

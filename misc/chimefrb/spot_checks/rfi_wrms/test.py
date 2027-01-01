@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Spot test: the weighted mean and variance, pirate vs rf_kernels.
 
-Compares pirate_frb.chimefrb.ReferenceWrmsKernel against rf_kernels::weighted_mean_rms, the
+Compares pirate_frb.vibe_coded.ReferenceWrmsKernel against rf_kernels::weighted_mean_rms, the
 kernel it was transcribed from. This is the statistic both chimefrb clippers are built
 on, and it is the subtlest numerics in the port, so it is the reference most worth
 pinning against the real thing.
@@ -44,8 +44,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
-from pirate_frb.chimefrb import ReferenceWrmsKernel
-from pirate_frb.chimefrb.ReferenceWrmsKernel import wrms_iterate, iclip
+from pirate_frb.vibe_coded import ReferenceWrmsKernel
+from pirate_frb.vibe_coded.ReferenceWrmsKernel import wrms_iterate, iclip
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

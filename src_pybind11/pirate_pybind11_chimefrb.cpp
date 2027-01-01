@@ -4,7 +4,7 @@
 //
 // Most classes get a few more methods in python ("injections", see notes/pybind11.md): launch() with a default stream, the yaml
 // methods of the transforms, conversions of arguments. For the transforms, and most kernels, they are in
-// pirate_frb/chimefrb/cpp_transforms.py. Three classes that are not transforms have a file of their own in pirate_frb/chimefrb/:
+// pirate_frb/vibe_coded/cpp_transforms.py. Three classes that are not transforms have a file of their own in pirate_frb/chimefrb/:
 // MsgpackReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel. The function joint_spline_fit() has a python wrapper, in
 // JointSplineFit.py.
 //
@@ -23,31 +23,31 @@
 #include <pybind11/stl.h>
 #include <ksgpu/pybind11.hpp>
 
-#include "../include/pirate/chimefrb/AspirationalVarianceEstimator.hpp"
+#include "../include/pirate/vibe_coded/AspirationalVarianceEstimator.hpp"
 #include "../include/pirate/chimefrb/BadChannelMask.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
-#include "../include/pirate/chimefrb/CautiousDetrender.hpp"
+#include "../include/pirate/vibe_coded/CautiousDetrender.hpp"
 #include "../include/pirate/chimefrb/CautiousVarianceEstimator.hpp"
 #include "../include/pirate/chimefrb/ChimeDequantizationKernel.hpp"
 #include "../include/pirate/chimefrb/ClipperAxis.hpp"
 #include "../include/pirate/chimefrb/ClipperBase.hpp"
 #include "../include/pirate/chimefrb/IntensityClipper.hpp"
-#include "../include/pirate/chimefrb/JointDetrender.hpp"
-#include "../include/pirate/chimefrb/JointFitTransform.hpp"
-#include "../include/pirate/chimefrb/JointSplineFit.hpp"
+#include "../include/pirate/vibe_coded/JointDetrender.hpp"
+#include "../include/pirate/vibe_coded/JointFitTransform.hpp"
+#include "../include/pirate/vibe_coded/JointSplineFit.hpp"
 #include "../include/pirate/chimefrb/MaskFillingJointDetrender.hpp"
 #include "../include/pirate/chimefrb/MsgpackFile.hpp"
 #include "../include/pirate/chimefrb/MsgpackReader.hpp"
-#include "../include/pirate/chimefrb/NestedBoxClipper.hpp"
-#include "../include/pirate/chimefrb/PipelineContext.hpp"
+#include "../include/pirate/vibe_coded/NestedBoxClipper.hpp"
+#include "../include/pirate/vibe_coded/PipelineContext.hpp"
 #include "../include/pirate/chimefrb/PolynomialDetrender.hpp"
 #include "../include/pirate/chimefrb/SplineDetrender.hpp"
 #include "../include/pirate/chimefrb/StdDevClipper.hpp"
-#include "../include/pirate/chimefrb/SweepWeightKernels.hpp"
-#include "../include/pirate/chimefrb/PipelineTransform.hpp"
-#include "../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
-#include "../include/pirate/chimefrb/WrmsKernel.hpp"
+#include "../include/pirate/vibe_coded/SweepWeightKernels.hpp"
+#include "../include/pirate/vibe_coded/PipelineTransform.hpp"
+#include "../include/pirate/vibe_coded/WiDownsamplingKernel.hpp"
+#include "../include/pirate/vibe_coded/WrmsKernel.hpp"
 #include "../include/pirate/DedispersionConfig.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"
 #include "../include/pirate/SlabAllocator.hpp"
@@ -55,6 +55,7 @@
 using namespace std;
 using namespace ksgpu;
 using namespace pirate::chimefrb;
+using namespace pirate::vibe_coded;
 namespace py = pybind11;
 
 
@@ -146,7 +147,7 @@ struct PyPipelineTransform : public PipelineTransform
     using PipelineTransform::PipelineTransform;
 
     // Called by PipelineTransform::launch() after the argument checks. Hands everything to ONE python method,
-    // PythonTransform._dispatch_launch_checked() (pirate_frb/chimefrb/PythonTransform.py),
+    // PythonTransform._dispatch_launch_checked() (pirate_frb/vibe_coded/PythonTransform.py),
     // which makes the stream current and calls the subclass's launch_checked(intensity,
     // rfi_mask, ctx). Keeping that handling in python keeps it readable from python. A python class that
     // subclasses PipelineTransform directly, rather than PythonTransform, has no such method, and its first
@@ -906,7 +907,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         ;
 
     // PipelineTransform: the base class of every transform. Python injections in
-    // pirate_frb/chimefrb/cpp_transforms.py, which also carries the class docstring
+    // pirate_frb/vibe_coded/cpp_transforms.py, which also carries the class docstring
     // (option 2 in notes/docstrings.md): launch() with stream=None, the
     // check_yaml_keys() classmethod, and __repr__. The python-only side is PythonTransform
     // (see the trampoline above).
@@ -1139,7 +1140,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         })
         ;
 
-    // The python function pirate_frb.chimefrb.joint_spline_fit() (JointSplineFit.py) calls this, and has the docstring.
+    // The python function pirate_frb.vibe_coded.joint_spline_fit() (JointSplineFit.py) calls this, and has the docstring.
     m.def("joint_spline_fit",
         [](Array<float> &residual, const Array<float> &d, const Array<uint> &rfi_mask, long nt_node, long nfreq_intervals,
            const Array<float> &weights, bool sequential, const JointSplineFitSettings &settings, uintptr_t stream_ptr) {
@@ -1260,7 +1261,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "for any W. In particular, its sum over all channels is 0 (up to the accuracy of the fit). If the residual were multiplied\n"
         "by other weights than those of the fit, then a part of the baseline would be left in this sum.\n"
         "\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceJointDetrender` defines the operation.\n"
+        ":class:`~pirate_frb.vibe_coded.ReferenceJointDetrender` defines the operation.\n"
         "\n"
         "**The global with the weights** comes from an earlier transform, for example :class:`AspirationalVarianceEstimator`. The\n"
         "argument ``weights`` is its name, or None. It has shape (nbeams, nfreq, (nt_node + nt_padded)//32), float32, finite and\n"
@@ -1437,7 +1438,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "2. ``N_out`` is computed, and every channel is multiplied by sqrt(``N_out``/Nhat).\n"
         "3. The time fit, then the frequency fit, with weight 1 at every sample, also in dead channels.\n"
         "\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceCautiousDetrender` defines the operation.\n"
+        ":class:`~pirate_frb.vibe_coded.ReferenceCautiousDetrender` defines the operation.\n"
         "\n"
         "**The choice of N_out.** Let g be the good fraction of 32 samples. Then ``N_out`` is the running average of g, times the\n"
         "running average of g/Nhat, times ``(nu/nu_mid)**(2*spectral_index)``. The averages have the time constant\n"
@@ -1519,7 +1520,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  over the channels within 12.5 MHz, or less than ``min_V_band`` times the median over the band. Here V\n"
         "  keeps its value, but no transform should use it: look at W.\n"
         "\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceAspirationalVarianceEstimator` states the operation exactly.\n"
+        ":class:`~pirate_frb.vibe_coded.ReferenceAspirationalVarianceEstimator` states the operation exactly.\n"
         "\n"
         "**The globals** ``V`` and ``W`` have shape (nbeams, nfreq, (nt_lookback + nt_padded)//32), float32. They start\n"
         "``nt_lookback`` samples BEFORE the chunk, unlike the ``V`` of other transforms: a detrender that also uses\n"
@@ -2077,7 +2078,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "products are exact.\n"
         "\n"
         "The RFI mask has one bit per (coarse channel, time sample), in the format of\n"
-        ":func:`~pirate_frb.chimefrb.utils.pack_rfi_mask`. A sample is masked if the data are 0 or\n"
+        ":func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask`. A sample is masked if the data are 0 or\n"
         "255 (the values that mean \"missing\") in ANY fine channel of the coarse channel. The\n"
         "intensity does not depend on this: every sample gets its decoded value.\n"
         "\n"
@@ -2251,7 +2252,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "'stream'.")
         ;
 
-    // The two kernels of the python transform AspirationalSnrmapWeights (pirate_frb/chimefrb/AspirationalSnrmapWeights.py), the
+    // The two kernels of the python transform AspirationalSnrmapWeights (pirate_frb/vibe_coded/AspirationalSnrmapWeights.py), the
     // only user. Not re-exported by the python package.
     m.def("launch_sweep_sums",
         [](Array<float> &sums, const Array<float> &ring, long nt_step, long ring_pos, long nring_new, long tout0, long dtout,
@@ -2266,7 +2267,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         py::arg("n_to_flo"), py::arg("n_to_fhi"), py::arg("stream_ptr"),
         py::call_guard<py::gil_scoped_release>(),
         "Adds up a ring buffer of noise variances along the dispersion sweeps of one tree (async, does not sync\n"
-        "stream). See include/pirate/chimefrb/SweepWeightKernels.hpp.");
+        "stream). See include/pirate/vibe_coded/SweepWeightKernels.hpp.");
 
     m.def("launch_sweep_weights",
         [](Array<float> &weights, const Array<float> &sums, const Array<float> &factors, const Array<float> &flat_variance,
@@ -2279,7 +2280,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         py::kw_only(), py::arg("icell"), py::arg("ntout_step"), py::arg("min_neff"), py::arg("stream_ptr"),
         py::call_guard<py::gil_scoped_release>(),
         "Peak-finding weights of one tree, from the output of launch_sweep_sums() (async, does not sync stream).\n"
-        "See include/pirate/chimefrb/SweepWeightKernels.hpp.");
+        "See include/pirate/vibe_coded/SweepWeightKernels.hpp.");
 }
 
 

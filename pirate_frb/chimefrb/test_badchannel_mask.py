@@ -26,12 +26,13 @@ would pass here. That is what misc/chimefrb/spot_checks/rfi_badchannel_mask/ is 
 
 import numpy as np
 
-from . import GpuBadChannelMask, PipelineContext, ReferenceBadChannelMask
+from . import GpuBadChannelMask, ReferenceBadChannelMask
+from ..vibe_coded import PipelineContext
 from .ReferenceBadChannelMask import FUDGE, badchannel_keep
 from ..utils import atomic_print
-from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples,
-                        make_context, random_good_samples, make_params, make_plan)
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_context, random_good_samples,
+                                    make_params, make_plan)
+from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 # The production config's mask ranges, in MHz: the badchannel_mask node of

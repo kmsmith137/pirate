@@ -7,9 +7,9 @@ notes/tex_sections/detrending_implementation.tex.
 import numpy as np
 
 from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
-from .ReferenceCautiousDetrender import noise_model
-from .ReferenceJointSplineFit import ReferenceJointFitTransform, joint_detrend
-from .reference_inlines import VBIN
+from ..vibe_coded.ReferenceCautiousDetrender import noise_model
+from ..vibe_coded.ReferenceJointSplineFit import ReferenceJointFitTransform, joint_detrend
+from ..vibe_coded.reference_inlines import VBIN
 
 
 class ReferenceMaskFillingJointDetrender(ReferenceJointFitTransform):
@@ -18,7 +18,7 @@ class ReferenceMaskFillingJointDetrender(ReferenceJointFitTransform):
     The docstring of MaskFillingJointDetrender says what the three fits are for, and :meth:`launch_fits` shows them. If V is the true variance,
     then the data after the second fit (``z``) have the covariance of noise that was never masked, and then detrended.
 
-    :meth:`~pirate_frb.chimefrb.ReferenceJointSplineFit.ReferenceJointFitTransform.apply` also returns ``V`` and ``W`` on the chunk
+    :meth:`~pirate_frb.vibe_coded.ReferenceJointSplineFit.ReferenceJointFitTransform.apply` also returns ``V`` and ``W`` on the chunk
     and its postpadding, shape (nfreq, nt_padded/32), and ``floored``, the number of channels whose V is below the floor at the end of the chunk.
 
     **Persistent state**, besides the lookback: ``V`` and ``W``, the estimates on the lookback, shape (nfreq, nt_node/32); and ``state``

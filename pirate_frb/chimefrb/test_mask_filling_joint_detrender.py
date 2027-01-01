@@ -14,14 +14,16 @@ The yaml form and the arguments are tested in test_joint_fit_transform.py.
 
 import numpy as np
 
-from . import JointSplineFitSettings, MaskFillingJointDetrender
-from .joint_fit_testutils import (DOCUMENTED_RCOND, EPS32, LARGE_EVERY, NUM_STREAMS, WELL_SPECTRUM_MIN, DenseProjection, check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask,
-                                  random_stream, read_counters, unit_diagonal)
-from .ReferenceJointSplineFit import basis_matrix, gram_matrices, joint_detrend, per_sample
+from . import MaskFillingJointDetrender
+from ..vibe_coded import JointSplineFitSettings
+from ..vibe_coded.joint_fit_testutils import (DOCUMENTED_RCOND, EPS32, LARGE_EVERY, NUM_STREAMS, WELL_SPECTRUM_MIN, DenseProjection,
+                                              check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask, random_stream,
+                                              read_counters, unit_diagonal)
+from ..vibe_coded.ReferenceJointSplineFit import basis_matrix, gram_matrices, joint_detrend, per_sample
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 from .test_bonsai_mask_filling_kernel import TOL_VD, TOL_W, random_state
-from .testutils import default_rng, make_context, random_good_samples
-from .utils import pack_rfi_mask
+from ..vibe_coded.testutils import default_rng, make_context, random_good_samples
+from ..vibe_coded.utils import pack_rfi_mask
 
 
 # ------------------------------------------------------------------------------------------------

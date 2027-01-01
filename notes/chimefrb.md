@@ -69,7 +69,7 @@ explicitly), but if you're unsure, just ask.
 ## The transform interface
 
 Every step of a pipeline is a "transform", a subclass of the C++ class `PipelineTransform`
-(`include/pirate/chimefrb/PipelineTransform.hpp`). There are ports of the old RFI transforms and of bonsai's mask filler, and new
+(`include/pirate/vibe_coded/PipelineTransform.hpp`). There are ports of the old RFI transforms and of bonsai's mask filler, and new
 transforms. `docs/source/classes/chimefrb/index.md` lists them all, and says what each one does. Two of them run other
 transforms: `Pipeline`, which is constructed from a yaml file, and `RfiMaskPipeline` (a port of `rf_pipelines::wi_sub_pipeline`), which are
 python. The base class owns the geometry
@@ -79,15 +79,15 @@ arguments and calls the virtual `launch_checked()` -- overridden in
 C++ by the C++ transforms, and in python by the others, and by anything a user writes (a pybind11
 trampoline in `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The second
 virtual method is `initialize_checked()` (see "Two stages" below), which the non-virtual `initialize()` calls. The python side
-shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
+shared by every transform is injected in `pirate_frb/vibe_coded/cpp_transforms.py`:
 `launch(intensity, rfi_mask, ctx, stream=None)`; the `check_yaml_keys()` classmethod; and `__repr__`. A transform with a slow
 running average sets the member `prelude_timescale` (below). A transform written in python subclasses
-`PythonTransform` (`pirate_frb/chimefrb/PythonTransform.py`), a plain python class on
+`PythonTransform` (`pirate_frb/vibe_coded/PythonTransform.py`), a plain python class on
 top of the base that holds the constructor, the `launch_checked()` and yaml stubs a
 subclass replaces, the hook the trampoline calls, and the docstring a python author reads.
 One that RUNS other transforms subclasses `PipelineContainerBase` one level further down (the
 two pipeline classes are those): it supplies what they share. A transform that a yaml file can name has the decorator
-`@register_transform`, which is in `pirate_frb/chimefrb/utils.py`. That file
+`@register_transform`, which is in `pirate_frb/vibe_coded/utils.py`. That file
 states the whole interface. A newly
 ported transform should follow it (constructor: `params` first, then the semantic
 parameters in the old code's order, then performance knobs; the class name passed to the
@@ -149,8 +149,8 @@ A pipeline can only be used for one stream of data, since its transforms keep st
 A transform runs on two arrays: the float32 intensity, of shape (nbeams, nfreq, nt_padded), and
 the RFI mask, bit-packed with one bit per (beam, mask channel, time sample), a set bit meaning
 good data, as a uint32 array of shape (nbeams, nfreq_coarse, nt_padded/32) (`nt_padded` is the
-arrays' length; see below). `include/pirate/chimefrb/rfi_mask.hpp` states the format, and
-`pack_rfi_mask()` / `unpack_rfi_mask()` in `pirate_frb/chimefrb/utils.py` convert it to and
+arrays' length; see below). `include/pirate/vibe_coded/rfi_mask.hpp` states the format, and
+`pack_rfi_mask()` / `unpack_rfi_mask()` in `pirate_frb/vibe_coded/utils.py` convert it to and
 from a bool array. The mask can be coarser in frequency than the intensity:
 each of its `nfreq_coarse` channels covers `nfreq/nfreq_coarse` consecutive channels of the intensity.
 These are the telescope's channels before upchannelization, `zone_nfreq_coarse` in the dedispersion file.
@@ -178,7 +178,7 @@ transforms treat all `nt_padded` samples alike: the clippers' statistics cover a
 `RfiMaskExtractor` copies the mask of the chunk only.
 
 **Arrays.** All arrays of a chain, except the intensity and the RFI mask, belong to a `PipelineContext`
-(`include/pirate/chimefrb/PipelineContext.hpp`, whose class comment has the details). A
+(`include/pirate/vibe_coded/PipelineContext.hpp`, whose class comment has the details). A
 transform declares the arrays that it needs in `initialize_checked(ctx)`, and gets a `PipelineArray` for each.
 (An exception is the memory of the `GpuDedisperser` inside `ChimeDedisperser`, see below.)
 At launch time, `ctx[...]` turns a `PipelineArray` into an array. In the declaration, the shape is per beam. The array has the
@@ -256,7 +256,7 @@ resolution, never in time, and has no weight cutoff. `cfrb json2yaml` refuses an
 `wi_sub_pipeline` that does anything else, or with a clipper outside one (unless `nfreq ==
 nfreq_coarse`); the production chain is not affected.
 
-`GpuNestedBoxClipper` (`include/pirate/chimefrb/NestedBoxClipper.hpp`) is a clipper that is not
+`GpuNestedBoxClipper` (`include/pirate/vibe_coded/NestedBoxClipper.hpp`) is a clipper that is not
 a port. The ported clippers look at single samples (possibly downsampled), or at the variance of
 whole channels and time samples. Digital TV is too weak for that, but it fills a few MHz for a
 second or more, and is coherent over tens of milliseconds, so the dedisperser adds it up. The
@@ -309,11 +309,11 @@ the file, which the CPU decode can still apply (`apply_rfimask`); since the layo
 caller who wants it can AND it into the decoded mask.
 
 A chain's RFI mask has the bytes of the mask that a data file carries
-(`include/pirate/chimefrb/rfi_mask.hpp` states the format), so nothing has to pack it after the
+(`include/pirate/vibe_coded/rfi_mask.hpp` states the format), so nothing has to pack it after the
 chain. The format is the one that `rf_kernels::mask_counter_data` wrote: the code that
 `rf_pipelines::mask_counter_transform` pointed straight at a live `assembled_chunk`, so it
 packed every mask in every file we read. The spot check `rfi_mask_bitorder` compares
-`pack_rfi_mask()` (`pirate_frb/chimefrb/utils.py`) with it. We do NOT port that kernel's other
+`pack_rfi_mask()` (`pirate_frb/vibe_coded/utils.py`) with it. We do NOT port that kernel's other
 output, the per-frequency and total counts of unmasked samples: their consumers were CHIME L1
 infrastructure (the mask_measurements ring buffer, the web viewer) that pirate has no
 counterpart for.
@@ -382,7 +382,7 @@ count as masked in this beam. A transform that changes the intensity then clears
 shows a failure in the RFI removal, since `RfiMaskExtractor` comes before the other transforms. The transform counts such fits, in the
 pstate arrays `pa_failed_counts` and `pa_flag_counts`, and `ChimeRunReader.fits()` says in which chunks of a run they were.
 A C++ transform makes its fits with the helper class `FitWindow` (`JointSplineFit.hpp`), which also has the
-rule for failed fits. The numpy version of all this is in `pirate_frb/chimefrb/ReferenceJointSplineFit.py`. To try the fit on any
+rule for failed fits. The numpy version of all this is in `pirate_frb/vibe_coded/ReferenceJointSplineFit.py`. To try the fit on any
 array, use `joint_spline_fit()`. `pirate_frb cfrb fit_cases` shows its errors, for RFI masks that cause numerical problems.
 
 After dedispersion, bonsai normalizes each tree's output with a running estimate of its variance
@@ -440,7 +440,7 @@ exactly. Pirate's downsampled trees keep only the upper half of their DM range, 
 index d is not a sweep of d tree samples, and their lowest DMs are not special; the per-tree
 `nclip` and the estimator's `dm_offset` handle that, and `ChimeTreeAdapter` (below) sets both.
 
-The dedisperser is `ChimeDedisperser` (`pirate_frb/chimefrb/ChimeDedisperser.py`,
+The dedisperser is `ChimeDedisperser` (`pirate_frb/vibe_coded/ChimeDedisperser.py`,
 python), the last transform of a chain. It is a thin wrapper around `GpuDedisperser`, the dedisperser of the real-time
 server. What the wrapper does:
 
@@ -599,7 +599,7 @@ ports. The theory is in `notes/tex_sections/introduction.tex` and `notes/tex_sec
     steps of 32 samples, for the first tree) and 4.4 minutes (128 samples, for the others). Then it multiplies by the share of the noise
     that survives the detrender (`pirate_frb.varmap.DetrenderLossTable`), which depends on W. In the first tree, this share is
     computed in every chunk. It reads the noise of an ordinary beam from a file in
-    `pirate_frb/chimefrb/data/`. `DetrenderLossTable` is approximate, and small corrections make it exact for that beam.
+    `pirate_frb/vibe_coded/data/`. `DetrenderLossTable` is approximate, and small corrections make it exact for that beam.
 
 For a driver, it is like the cautious pipeline: nothing has to be finished after the last chunk, there is no trigger mask, early
 triggers are allowed, and where a weight can't be trusted, it is 0. Three things are different. The globals `V` and `W` start `nt_lookback` = `detrender_nt_node` = 512
@@ -608,7 +608,7 @@ fails, then the output is 0, also in the postpadding, and the RFI mask is cleare
 random numbers, so the pipeline file has no seed.
 
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
-(`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing, and copies the mask
+(`pirate_frb/vibe_coded/RfiMaskExtractor.py`, python): it changes nothing, and copies the mask
 it sees (that of the chunk, without the postpadding) to the global `extracted_rfi_mask`. The global is exported, since the
 extractor is normally inside the `RfiMaskPipeline`. A chain can have several extractors, with different names
 (the parameter `array_name`). The transform is the old `mask_counter` in

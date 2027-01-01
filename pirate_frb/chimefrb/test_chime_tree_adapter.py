@@ -37,7 +37,7 @@ from ..utils import atomic_print
 from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
-from .testutils import default_rng as _default_rng, merge_zones
+from ..vibe_coded.testutils import default_rng as _default_rng, merge_zones
 
 
 # Float64 throughout, and nothing is summed over many terms: roundoff.
@@ -377,7 +377,7 @@ def chime_configs():
 
     (ChimeTreeAdapter refuses early triggers.) They are from the in-code copy (the files are not
     packaged)."""
-    from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
+    from ..vibe_coded.test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
     return {name: DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML[f'dedisperser_{name}.yml']) for name in ('nosb', 'sb')}
 
 

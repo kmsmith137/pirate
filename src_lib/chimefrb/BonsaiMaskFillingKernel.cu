@@ -1,6 +1,6 @@
 #include "../../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
 #include "../../include/pirate/chimefrb/bonsai_device.hpp"
-#include "../../include/pirate/chimefrb/device_inlines.hpp"
+#include "../../include/pirate/vibe_coded/device_inlines.hpp"
 
 #include <cmath>
 #include <vector>
@@ -18,6 +18,8 @@ namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
+
+using namespace vibe_coded;
 
 
 // -------------------------------------------------------------------------------------------------
@@ -100,7 +102,7 @@ mask_filling_kernel(float *out, float *state, const float *intensity, const uint
         // This lane processes absolute time samples 128*q + 32*j + lane, with 0 <= j < 4. The
         // Philox counter is 64 bits of time (32*q + lane), 32 bits of frequency, and 32 bits of
         // beam, and 'j' selects one of the four random words. Must be kept in sync with
-        // fill_uniform() in pirate_frb/chimefrb/reference_inlines.py.
+        // fill_uniform() in pirate_frb/vibe_coded/reference_inlines.py.
 
         const uint64_t c = ((t0 + t) >> 2) + lane;
         const uint4 r4 = philox4x32_10(make_uint4(uint(c), uint(c >> 32), uint(f), beam_id), key);

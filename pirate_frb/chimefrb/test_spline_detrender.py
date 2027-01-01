@@ -30,9 +30,9 @@ import numpy as np
 from . import GpuSplineDetrender, ReferenceSplineDetrender
 from .ReferenceSplineDetrender import bin_edges, hermite_basis
 from ..utils import atomic_print, random_nfreq
-from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples,
-                        make_context, random_good_samples, random_weight_base, make_params, make_plan)
-from .utils import pack_rfi_mask
+from ..vibe_coded.testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples, make_context, random_good_samples,
+                                    random_weight_base, make_params, make_plan)
+from ..vibe_coded.utils import pack_rfi_mask
 
 
 # The two shapes the old search's production RFI chain runs the detrender at, as

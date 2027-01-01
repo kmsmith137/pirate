@@ -32,14 +32,14 @@ seed, and a seed key in a container or in the filler's element.
 
 import numpy as np
 
-from . import (BonsaiMaskFiller, BonsaiMaskFillingKernel, PipelineContainerBase, PythonTransform, Pipeline,
-               PipelineContext)
+from . import BonsaiMaskFiller, BonsaiMaskFillingKernel
+from ..vibe_coded import PipelineContainerBase, PythonTransform, Pipeline, PipelineContext
 from ..utils import atomic_print
 from .test_bonsai_mask_filling_kernel import random_intensity, random_state, random_stream
-from .test_pipeline import _ToyContainer, _expect_raise
-from .testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, make_context,
-                        random_good_samples, random_nt_postpadding, make_params, make_plan)
-from .utils import pack_rfi_mask, register_transform, transform_from_yaml_dict
+from ..vibe_coded.test_pipeline import _ToyContainer, _expect_raise
+from ..vibe_coded.testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, make_context, random_good_samples,
+                                    random_nt_postpadding, make_params, make_plan)
+from ..vibe_coded.utils import pack_rfi_mask, register_transform, transform_from_yaml_dict
 
 
 # CHIME's time sample, as the drivers give it (DedispersionConfig.time_sample_ms * 1e-3).

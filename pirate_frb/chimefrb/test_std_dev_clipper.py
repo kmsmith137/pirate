@@ -8,7 +8,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 
 import numpy as np
 
-from .test_wrms_kernel import EPS32, MARGIN
+from ..vibe_coded.test_wrms_kernel import EPS32, MARGIN
 
 
 # Never bracket stage 2 more tightly than this, relative to sigma. It is the number the old
@@ -149,12 +149,12 @@ def keep_bracket(v, sigma, d):
 # Bitwise GPU-vs-GPU checks are used only where nothing sharp differs between the runs.
 
 from .ReferenceStdDevClipper import clip_1d as _clip_1d, std_dev_apply
-from . import (GpuStdDevClipper, GpuWiDownsamplingKernel, GpuWrmsKernel,
-               ReferenceStdDevClipper)
+from . import GpuStdDevClipper, ReferenceStdDevClipper
+from ..vibe_coded import GpuWiDownsamplingKernel, GpuWrmsKernel
 from ..utils import atomic_print
-from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_context,
-                        plant_degenerate_rows, random_good, random_wi_pair, make_params, make_plan)
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_context, plant_degenerate_rows,
+                                    random_good, random_wi_pair, make_params, make_plan)
+from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 WARP_COUNTS = [4, 8, 16, 32]

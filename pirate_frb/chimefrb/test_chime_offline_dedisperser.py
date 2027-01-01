@@ -83,10 +83,10 @@ import weakref
 import numpy as np
 import yaml
 
-from . import Pipeline, PipelineContext
+from ..vibe_coded import Pipeline, PipelineContext
 from ..utils import atomic_print
-from .testutils import (ToyCautiousWeights, ToyGlobalSource, ToySnrmapWeights, default_rng as _default_rng, make_context, make_params, make_plan,
-                        weight_arrays)
+from ..vibe_coded.testutils import (ToyCautiousWeights, ToyGlobalSource, ToySnrmapWeights, default_rng as _default_rng, make_context,
+                                    make_params, make_plan, weight_arrays)
 
 
 def random_search_config(rng):
@@ -98,7 +98,7 @@ def random_search_config(rng):
     draws the number of DM bins."""
 
     from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
-    from .ChimeDedisperser import ChimeDedisperser
+    from ..vibe_coded.ChimeDedisperser import ChimeDedisperser
     from .ChimeOfflineDedisperser import NANOSECONDS_PER_FPGA_COUNT
     from .ChimeTreeAdapter import ChimeTreeAdapter
     from .test_chime_pipeline_runner import random_coarse_geometry
@@ -203,7 +203,8 @@ def search_pipeline(chain, nfreq_bins, nbins, toy=None, dedisperse=True, unweigh
     BonsaiSnrmapWeights (with 'nfreq_bins' and 'nbins') and ChimeDedisperser. With 'toy', a
     testutils.ToySnrmapWeights, that one is used instead of BonsaiSnrmapWeights. With dedisperse=False, there is no
     ChimeDedisperser. Otherwise, it gets 'unweighted_dd_variance', which BonsaiSnrmapWeights needs to be True."""
-    from . import BonsaiSnrmapWeights, ChimeDedisperser
+    from . import BonsaiSnrmapWeights
+    from ..vibe_coded import ChimeDedisperser
     transforms = list(chain.clone().transforms)
     if toy is None:
         transforms.append(BonsaiSnrmapWeights(chain.params, nfreq_bins=nfreq_bins, nbins=nbins))
@@ -285,8 +286,8 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
     Returns a dict of what the run directory should hold (with 'toy': without BonsaiSnrmapWeights' diagnostics)."""
 
     from . import MsgpackFile, BonsaiMaskFiller, BonsaiMaskFillingKernel, ReferenceBonsaiSnrmapWeights
-    from .ChimeDedisperser import ChimeDedisperser
-    from .ChimeDedisperser import normalized_mean_square
+    from ..vibe_coded.ChimeDedisperser import ChimeDedisperser
+    from ..vibe_coded.ChimeDedisperser import normalized_mean_square
     from .ChimeVarianceRingbuf import variance_record
     from .test_chime_pipeline_runner import OracleChain, decode_chunk
 

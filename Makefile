@@ -361,32 +361,32 @@ LIB_SRCFILES = \
   src_lib/utils.cpp \
   src_lib/varmap.cpp \
   src_lib/XEngineMetadata.cpp \
-  src_lib/chimefrb/AspirationalVarianceEstimator.cu \
   src_lib/chimefrb/BadChannelMask.cu \
   src_lib/chimefrb/BonsaiMaskFillingKernel.cu \
   src_lib/chimefrb/BonsaiMaskFiller.cu \
-  src_lib/chimefrb/CautiousDetrender.cu \
   src_lib/chimefrb/CautiousVarianceEstimator.cu \
   src_lib/chimefrb/ChimeDequantizationKernel.cu \
   src_lib/chimefrb/ClipperBase.cu \
   src_lib/chimefrb/IntensityClipper.cu \
-  src_lib/chimefrb/JointDetrender.cu \
-  src_lib/chimefrb/JointFitTransform.cu \
-  src_lib/chimefrb/JointSplineFitKernels.cu \
-  src_lib/chimefrb/JointSplineFit.cu \
-  src_lib/chimefrb/MaskFillKernels.cu \
   src_lib/chimefrb/MaskFillingJointDetrender.cu \
   src_lib/chimefrb/MsgpackFile.cpp \
   src_lib/chimefrb/MsgpackReader.cpp \
-  src_lib/chimefrb/NestedBoxClipper.cu \
-  src_lib/chimefrb/PipelineContext.cpp \
-  src_lib/chimefrb/PipelineTransform.cpp \
   src_lib/chimefrb/PolynomialDetrender.cu \
   src_lib/chimefrb/SplineDetrender.cu \
   src_lib/chimefrb/StdDevClipper.cu \
-  src_lib/chimefrb/SweepWeightKernels.cu \
-  src_lib/chimefrb/WiDownsamplingKernel.cu \
-  src_lib/chimefrb/WrmsKernel.cu \
+  src_lib/vibe_coded/AspirationalVarianceEstimator.cu \
+  src_lib/vibe_coded/CautiousDetrender.cu \
+  src_lib/vibe_coded/JointDetrender.cu \
+  src_lib/vibe_coded/JointFitTransform.cu \
+  src_lib/vibe_coded/JointSplineFitKernels.cu \
+  src_lib/vibe_coded/JointSplineFit.cu \
+  src_lib/vibe_coded/MaskFillKernels.cu \
+  src_lib/vibe_coded/NestedBoxClipper.cu \
+  src_lib/vibe_coded/PipelineContext.cpp \
+  src_lib/vibe_coded/PipelineTransform.cpp \
+  src_lib/vibe_coded/SweepWeightKernels.cu \
+  src_lib/vibe_coded/WiDownsamplingKernel.cu \
+  src_lib/vibe_coded/WrmsKernel.cu \
   src_lib/loose_ends/cpu_downsample.cpp \
   src_lib/loose_ends/gpu_downsample.cu \
   src_lib/loose_ends/gpu_transpose.cu \
@@ -451,45 +451,22 @@ PYFILES = \
   pirate_frb/chimefrb/MsgpackReader.py \
   pirate_frb/chimefrb/BonsaiMaskFillingKernel.py \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
-  pirate_frb/chimefrb/JointSplineFit.py \
-  pirate_frb/chimefrb/fit_cases.py \
-  pirate_frb/chimefrb/joint_fit_testutils.py \
-  pirate_frb/chimefrb/ReferenceAspirationalSnrmapWeights.py \
-  pirate_frb/chimefrb/ReferenceAspirationalVarianceEstimator.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
   pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py \
-  pirate_frb/chimefrb/ReferenceCautiousDetrender.py \
   pirate_frb/chimefrb/ReferenceCautiousVarianceEstimator.py \
   pirate_frb/chimefrb/ReferenceIntensityClipper.py \
-  pirate_frb/chimefrb/ReferenceJointDetrender.py \
-  pirate_frb/chimefrb/ReferenceJointSplineFit.py \
   pirate_frb/chimefrb/ReferenceMaskFillingJointDetrender.py \
-  pirate_frb/chimefrb/ReferenceNestedBoxClipper.py \
   pirate_frb/chimefrb/ReferencePolynomialDetrender.py \
   pirate_frb/chimefrb/ReferenceSplineDetrender.py \
   pirate_frb/chimefrb/ReferenceStdDevClipper.py \
-  pirate_frb/chimefrb/ReferenceWiDownsamplingKernel.py \
-  pirate_frb/chimefrb/ReferenceWrmsKernel.py \
-  pirate_frb/chimefrb/reference_inlines.py \
-  pirate_frb/chimefrb/PipelineContainerBase.py \
-  pirate_frb/chimefrb/PythonTransform.py \
-  pirate_frb/chimefrb/cpp_transforms.py \
-  pirate_frb/chimefrb/ExamplePythonTransform.py \
-  pirate_frb/chimefrb/Pipeline.py \
-  pirate_frb/chimefrb/RfiMaskPipeline.py \
-  pirate_frb/chimefrb/RfiMaskExtractor.py \
   pirate_frb/chimefrb/ChimePipelineRunner.py \
   pirate_frb/chimefrb/ChimeVarianceRingbuf.py \
   pirate_frb/chimefrb/ChimeVarianceEstimator.py \
   pirate_frb/chimefrb/ChimeTransferMatrix.py \
-  pirate_frb/chimefrb/ChimeDedisperser.py \
   pirate_frb/chimefrb/ChimeTreeAdapter.py \
   pirate_frb/chimefrb/ChimeOfflineDedisperser.py \
   pirate_frb/chimefrb/ReferenceBonsaiSnrmapWeights.py \
   pirate_frb/chimefrb/BonsaiSnrmapWeights.py \
-  pirate_frb/chimefrb/CautiousSnrmapWeights.py \
-  pirate_frb/chimefrb/AspirationalSnrmapWeights.py \
-  pirate_frb/chimefrb/SweepWeightTables.py \
   pirate_frb/chimefrb/TreeGeometry.py \
   pirate_frb/chimefrb/ChimeRunWriter.py \
   pirate_frb/chimefrb/ChimeRunReader.py \
@@ -500,39 +477,23 @@ PYFILES = \
   pirate_frb/chimefrb/pipeline_yaml_from_legacy_json.py \
   pirate_frb/chimefrb/reproduce_rfimask.py \
   pirate_frb/chimefrb/acquisition.py \
-  pirate_frb/chimefrb/utils.py \
   pirate_frb/chimefrb/test_acquisition.py \
-  pirate_frb/chimefrb/test_aspirational_snrmap_weights.py \
-  pirate_frb/chimefrb/test_aspirational_variance_estimator.py \
   pirate_frb/chimefrb/test_badchannel_mask.py \
   pirate_frb/chimefrb/test_bonsai_mask_filler.py \
   pirate_frb/chimefrb/test_bonsai_mask_filling_kernel.py \
   pirate_frb/chimefrb/test_bonsai_snrmap_weights.py \
-  pirate_frb/chimefrb/test_cautious_snrmap_weights.py \
-  pirate_frb/chimefrb/test_cautious_detrender.py \
   pirate_frb/chimefrb/test_cautious_variance_estimator.py \
-  pirate_frb/chimefrb/test_chime_dedisperser.py \
-  pirate_frb/chimefrb/test_chime_dedisperser_kernels.py \
   pirate_frb/chimefrb/test_chime_dequantization_kernel.py \
   pirate_frb/chimefrb/test_chime_offline_dedisperser.py \
   pirate_frb/chimefrb/test_chime_transfer_matrix.py \
   pirate_frb/chimefrb/test_chime_tree_adapter.py \
   pirate_frb/chimefrb/test_chime_variance_estimator.py \
   pirate_frb/chimefrb/test_compare_runs.py \
-  pirate_frb/chimefrb/test_fit_cases.py \
   pirate_frb/chimefrb/test_intensity_clipper.py \
-  pirate_frb/chimefrb/test_joint_detrender.py \
-  pirate_frb/chimefrb/test_joint_fit_transform.py \
-  pirate_frb/chimefrb/test_joint_spline_fit.py \
   pirate_frb/chimefrb/test_mask_filling_joint_detrender.py \
   pirate_frb/chimefrb/test_msgpack_file.py \
   pirate_frb/chimefrb/test_msgpack_reader.py \
-  pirate_frb/chimefrb/test_nested_box_clipper.py \
-  pirate_frb/chimefrb/test_pipeline.py \
   pirate_frb/chimefrb/test_pipeline_batches.py \
-  pirate_frb/chimefrb/test_pipeline_context.py \
-  pirate_frb/chimefrb/test_rfi_mask.py \
-  pirate_frb/chimefrb/test_rfi_mask_extractor.py \
   pirate_frb/chimefrb/test_chime_pipeline_runner.py \
   pirate_frb/chimefrb/test_pipeline_files.py \
   pirate_frb/chimefrb/test_pipeline_yaml_from_legacy_json.py \
@@ -541,9 +502,49 @@ PYFILES = \
   pirate_frb/chimefrb/test_spline_detrender.py \
   pirate_frb/chimefrb/test_std_dev_clipper.py \
   pirate_frb/chimefrb/test_transform_geometry.py \
-  pirate_frb/chimefrb/test_wi_downsampling_kernel.py \
-  pirate_frb/chimefrb/test_wrms_kernel.py \
-  pirate_frb/chimefrb/testutils.py \
+  pirate_frb/vibe_coded/__init__.py \
+  pirate_frb/vibe_coded/JointSplineFit.py \
+  pirate_frb/vibe_coded/fit_cases.py \
+  pirate_frb/vibe_coded/joint_fit_testutils.py \
+  pirate_frb/vibe_coded/ReferenceAspirationalSnrmapWeights.py \
+  pirate_frb/vibe_coded/ReferenceAspirationalVarianceEstimator.py \
+  pirate_frb/vibe_coded/ReferenceCautiousDetrender.py \
+  pirate_frb/vibe_coded/ReferenceJointDetrender.py \
+  pirate_frb/vibe_coded/ReferenceJointSplineFit.py \
+  pirate_frb/vibe_coded/ReferenceNestedBoxClipper.py \
+  pirate_frb/vibe_coded/ReferenceWiDownsamplingKernel.py \
+  pirate_frb/vibe_coded/ReferenceWrmsKernel.py \
+  pirate_frb/vibe_coded/reference_inlines.py \
+  pirate_frb/vibe_coded/PipelineContainerBase.py \
+  pirate_frb/vibe_coded/PythonTransform.py \
+  pirate_frb/vibe_coded/cpp_transforms.py \
+  pirate_frb/vibe_coded/ExamplePythonTransform.py \
+  pirate_frb/vibe_coded/Pipeline.py \
+  pirate_frb/vibe_coded/RfiMaskPipeline.py \
+  pirate_frb/vibe_coded/RfiMaskExtractor.py \
+  pirate_frb/vibe_coded/ChimeDedisperser.py \
+  pirate_frb/vibe_coded/CautiousSnrmapWeights.py \
+  pirate_frb/vibe_coded/AspirationalSnrmapWeights.py \
+  pirate_frb/vibe_coded/SweepWeightTables.py \
+  pirate_frb/vibe_coded/utils.py \
+  pirate_frb/vibe_coded/test_aspirational_snrmap_weights.py \
+  pirate_frb/vibe_coded/test_aspirational_variance_estimator.py \
+  pirate_frb/vibe_coded/test_cautious_snrmap_weights.py \
+  pirate_frb/vibe_coded/test_cautious_detrender.py \
+  pirate_frb/vibe_coded/test_chime_dedisperser.py \
+  pirate_frb/vibe_coded/test_chime_dedisperser_kernels.py \
+  pirate_frb/vibe_coded/test_fit_cases.py \
+  pirate_frb/vibe_coded/test_joint_detrender.py \
+  pirate_frb/vibe_coded/test_joint_fit_transform.py \
+  pirate_frb/vibe_coded/test_joint_spline_fit.py \
+  pirate_frb/vibe_coded/test_nested_box_clipper.py \
+  pirate_frb/vibe_coded/test_pipeline.py \
+  pirate_frb/vibe_coded/test_pipeline_context.py \
+  pirate_frb/vibe_coded/test_rfi_mask.py \
+  pirate_frb/vibe_coded/test_rfi_mask_extractor.py \
+  pirate_frb/vibe_coded/test_wi_downsampling_kernel.py \
+  pirate_frb/vibe_coded/test_wrms_kernel.py \
+  pirate_frb/vibe_coded/testutils.py \
   pirate_frb/casm/__init__.py \
   pirate_frb/casm/CasmBeamformer.py \
   pirate_frb/casm/CasmReferenceBeamformer.py \
@@ -630,8 +631,8 @@ PYFILES_EXCLUDED = pirate_frb/python_grouper/% pirate_frb/tests/python_grouper/%
 
 # Data files that python code reads from its own package. (Each has an array 'description', which says what it is.)
 DATAFILES = \
-  pirate_frb/chimefrb/data/chime_typical_noise.npz \
-  pirate_frb/chimefrb/data/fit_cases_masks.npz
+  pirate_frb/vibe_coded/data/chime_typical_noise.npz \
+  pirate_frb/vibe_coded/data/fit_cases_masks.npz
 
 # Must list all header files here.
 # (Otherwise they won't show up in 'pip install' or pypi.)
@@ -690,36 +691,36 @@ HFILES = \
   include/pirate/XEngineMetadata.hpp \
   include/pirate/YamlFile.hpp \
   include/pirate/loose_ends/avx256_downsample.hpp \
-  include/pirate/chimefrb/AspirationalVarianceEstimator.hpp \
   include/pirate/chimefrb/BadChannelMask.hpp \
   include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp \
   include/pirate/chimefrb/BonsaiMaskFiller.hpp \
-  include/pirate/chimefrb/CautiousDetrender.hpp \
   include/pirate/chimefrb/CautiousVarianceEstimator.hpp \
   include/pirate/chimefrb/ChimeDequantizationKernel.hpp \
   include/pirate/chimefrb/ClipperAxis.hpp \
   include/pirate/chimefrb/ClipperBase.hpp \
   include/pirate/chimefrb/IntensityClipper.hpp \
-  include/pirate/chimefrb/JointDetrender.hpp \
-  include/pirate/chimefrb/JointFitTransform.hpp \
-  include/pirate/chimefrb/JointSplineFitKernels.hpp \
-  include/pirate/chimefrb/JointSplineFit.hpp \
-  include/pirate/chimefrb/MaskFillKernels.hpp \
   include/pirate/chimefrb/MaskFillingJointDetrender.hpp \
   include/pirate/chimefrb/MsgpackFile.hpp \
   include/pirate/chimefrb/MsgpackReader.hpp \
-  include/pirate/chimefrb/NestedBoxClipper.hpp \
-  include/pirate/chimefrb/PipelineContext.hpp \
-  include/pirate/chimefrb/PipelineTransform.hpp \
   include/pirate/chimefrb/PolynomialDetrender.hpp \
   include/pirate/chimefrb/SplineDetrender.hpp \
   include/pirate/chimefrb/StdDevClipper.hpp \
-  include/pirate/chimefrb/SweepWeightKernels.hpp \
-  include/pirate/chimefrb/WiDownsamplingKernel.hpp \
-  include/pirate/chimefrb/WrmsKernel.hpp \
   include/pirate/chimefrb/bonsai_device.hpp \
-  include/pirate/chimefrb/device_inlines.hpp \
-  include/pirate/chimefrb/rfi_mask.hpp \
+  include/pirate/vibe_coded/AspirationalVarianceEstimator.hpp \
+  include/pirate/vibe_coded/CautiousDetrender.hpp \
+  include/pirate/vibe_coded/JointDetrender.hpp \
+  include/pirate/vibe_coded/JointFitTransform.hpp \
+  include/pirate/vibe_coded/JointSplineFitKernels.hpp \
+  include/pirate/vibe_coded/JointSplineFit.hpp \
+  include/pirate/vibe_coded/MaskFillKernels.hpp \
+  include/pirate/vibe_coded/NestedBoxClipper.hpp \
+  include/pirate/vibe_coded/PipelineContext.hpp \
+  include/pirate/vibe_coded/PipelineTransform.hpp \
+  include/pirate/vibe_coded/SweepWeightKernels.hpp \
+  include/pirate/vibe_coded/WiDownsamplingKernel.hpp \
+  include/pirate/vibe_coded/WrmsKernel.hpp \
+  include/pirate/vibe_coded/device_inlines.hpp \
+  include/pirate/vibe_coded/rfi_mask.hpp \
   include/pirate/loose_ends/bitvec.hpp \
   include/pirate/loose_ends/cpu_downsample.hpp \
   include/pirate/loose_ends/DownsampleKernel.hpp \
@@ -733,7 +734,7 @@ HFILES = \
   include/pirate/loose_ends/TransposeKernel.hpp
 
 # 'make clean' deletes {*~, *.o, *.d, *.so, *.pyc} from these dirs.
-CLEAN_DIRS := . lib src_lib src_lib/chimefrb src_lib/loose_ends src_lib/template_instantiations src_lib/autogenerated_kernels src_pybind11 grpc pirate_frb pirate_frb/__pycache__ pirate_frb/casm pirate_frb/casm/__pycache__ pirate_frb/chime pirate_frb/chime/__pycache__ pirate_frb/chimefrb pirate_frb/chimefrb/__pycache__ pirate_frb/core pirate_frb/core/__pycache__ pirate_frb/varmap pirate_frb/varmap/__pycache__ pirate_frb/fast_varmap pirate_frb/fast_varmap/__pycache__ pirate_frb/simpulse pirate_frb/simpulse/__pycache__ pirate_frb/kernels pirate_frb/kernels/__pycache__ pirate_frb/loose_ends pirate_frb/loose_ends/__pycache__ pirate_frb/cuda_generator/__pycache__ pirate_frb/rpc pirate_frb/rpc/__pycache__ pirate_frb/rpc/grpc pirate_frb/rpc/grpc/__pycache__ include include/pirate include/pirate/chimefrb include/pirate/loose_ends include/pirate/cuda_kernels asdf-cxx/src
+CLEAN_DIRS := . lib src_lib src_lib/chimefrb src_lib/vibe_coded src_lib/loose_ends src_lib/template_instantiations src_lib/autogenerated_kernels src_pybind11 grpc pirate_frb pirate_frb/__pycache__ pirate_frb/casm pirate_frb/casm/__pycache__ pirate_frb/chime pirate_frb/chime/__pycache__ pirate_frb/chimefrb pirate_frb/vibe_coded pirate_frb/chimefrb/__pycache__ pirate_frb/vibe_coded/__pycache__ pirate_frb/core pirate_frb/core/__pycache__ pirate_frb/varmap pirate_frb/varmap/__pycache__ pirate_frb/fast_varmap pirate_frb/fast_varmap/__pycache__ pirate_frb/simpulse pirate_frb/simpulse/__pycache__ pirate_frb/kernels pirate_frb/kernels/__pycache__ pirate_frb/loose_ends pirate_frb/loose_ends/__pycache__ pirate_frb/cuda_generator/__pycache__ pirate_frb/rpc pirate_frb/rpc/__pycache__ pirate_frb/rpc/grpc pirate_frb/rpc/grpc/__pycache__ include include/pirate include/pirate/chimefrb include/pirate/vibe_coded include/pirate/loose_ends include/pirate/cuda_kernels asdf-cxx/src
 
 # Extra files to be deleted by 'make clean'.
 # Note that 'pirate_frb/include' and 'pirate_frb/lib' are symlinks, so we put them in CLEAN_FILES, not CLEAN_RMDIRS
@@ -745,7 +746,7 @@ CLEAN_FILES := sdist_files.txt wheel_files.txt makefile_helper.out pirate_frb/in
 # pirate_frb/rpc/grpc is also kept (not rmdir'd): clean removes its *generated* __init__.py,
 # but leaving the directory avoids a fresh-build race where the __init__.py rule's 'touch'
 # could run before any _pb2 rule recreates the directory under 'make -j'.
-CLEAN_RMDIRS := lib pirate_frb/__pycache__ pirate_frb/casm/__pycache__ pirate_frb/chime/__pycache__ pirate_frb/chimefrb/__pycache__ pirate_frb/core/__pycache__ pirate_frb/varmap/__pycache__ pirate_frb/fast_varmap/__pycache__ pirate_frb/simpulse/__pycache__ pirate_frb/kernels/__pycache__ pirate_frb/loose_ends/__pycache__ pirate_frb/cuda_generator/__pycache__ pirate_frb/rpc/__pycache__ pirate_frb/rpc/grpc/__pycache__
+CLEAN_RMDIRS := lib pirate_frb/__pycache__ pirate_frb/casm/__pycache__ pirate_frb/chime/__pycache__ pirate_frb/chimefrb/__pycache__ pirate_frb/vibe_coded/__pycache__ pirate_frb/core/__pycache__ pirate_frb/varmap/__pycache__ pirate_frb/fast_varmap/__pycache__ pirate_frb/simpulse/__pycache__ pirate_frb/kernels/__pycache__ pirate_frb/loose_ends/__pycache__ pirate_frb/cuda_generator/__pycache__ pirate_frb/rpc/__pycache__ pirate_frb/rpc/grpc/__pycache__
 
 ####################################################################################################
 

@@ -219,7 +219,7 @@ class SnrMapWriter:
         Where the data came from. Informational (stored in the file's provenance, along with
         the pirate_frb version and git commit, the host, the time and ``sys.argv``).
     pipeline_yaml : str or None
-        For CHIME runs: the ``pirate_frb.chimefrb.Pipeline``, as yaml. Informational.
+        For CHIME runs: the ``pirate_frb.vibe_coded.Pipeline``, as yaml. Informational.
 
     Raises
     ------

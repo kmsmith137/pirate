@@ -43,7 +43,7 @@ import harness
 from pirate_frb.chimefrb.ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from pirate_frb.chimefrb.test_polynomial_detrender import (gate_bracket, random_weights,
                                                            random_intensity)
-from pirate_frb.chimefrb.utils import make_placeholder_plan, pack_rfi_mask, unpack_rfi_mask
+from pirate_frb.vibe_coded.utils import make_placeholder_plan, pack_rfi_mask, unpack_rfi_mask
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 137
@@ -172,7 +172,8 @@ def main():
     gpu = None
     try:
         import cupy as cp
-        from pirate_frb.chimefrb import GpuPolynomialDetrender, PipelineTransformParams, PipelineContext
+        from pirate_frb.chimefrb import GpuPolynomialDetrender
+        from pirate_frb.vibe_coded import PipelineTransformParams, PipelineContext
         gpu = (cp, GpuPolynomialDetrender)
     except ImportError:
         t.note("GpuPolynomialDetrender or cupy not available: comparing the numpy reference only")

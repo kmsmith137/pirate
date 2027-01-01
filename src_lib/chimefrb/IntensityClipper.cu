@@ -1,6 +1,6 @@
 #include "../../include/pirate/chimefrb/IntensityClipper.hpp"
-#include "../../include/pirate/chimefrb/WrmsKernel.hpp"
-#include "../../include/pirate/chimefrb/rfi_mask.hpp"
+#include "../../include/pirate/vibe_coded/WrmsKernel.hpp"
+#include "../../include/pirate/vibe_coded/rfi_mask.hpp"
 
 #include <sstream>
 #include <iostream>

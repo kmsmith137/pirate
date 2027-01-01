@@ -9,8 +9,8 @@ import numpy as np
 
 from ..SnrMapFile import SnrMapWriter
 from .BonsaiSnrmapWeights import BonsaiSnrmapWeights
-from .ChimeDedisperser import normalized_mean_square
-from .utils import yaml_string
+from ..vibe_coded.ChimeDedisperser import normalized_mean_square
+from ..vibe_coded.utils import yaml_string
 
 
 class ChimeRunWriter:
@@ -22,7 +22,7 @@ class ChimeRunWriter:
     - ``snrmap.asdf``: every tree's ``coarse_snr`` and ``argmax_token``, from the chain's globals with these names.
     - ``mask_tree<i>.npy``, if the chain creates the globals ``trigger_mask_{i}``.
     - ``nmsq_tree<i>.npy``, if the chain creates the globals ``unweighted_dd_variance_{i}``: a check of the
-      weights, see :func:`~pirate_frb.chimefrb.ChimeDedisperser.normalized_mean_square`.
+      weights, see :func:`~pirate_frb.vibe_coded.ChimeDedisperser.normalized_mean_square`.
     - If the chain has a :class:`BonsaiSnrmapWeights`, its other diagnostics: ``filler.npy``, ``record.npy`` and
       ``weights_tree<i>.npy``; and ``omega_tree<i>.npy``, ``m_tree<i>.npy`` and ``vhat_tree<i>.npy``, which are known one
       chunk later (:meth:`write_estimator`).
@@ -185,7 +185,7 @@ class ChimeRunWriter:
         Raises
         ------
         RuntimeError
-            If the result of :func:`~pirate_frb.chimefrb.ChimeDedisperser.normalized_mean_square` has an element that is
+            If the result of :func:`~pirate_frb.vibe_coded.ChimeDedisperser.normalized_mean_square` has an element that is
             inf or NaN. Then a peak-finding weight or the dedispersed data are inf or NaN.
 
         """

@@ -21,7 +21,7 @@ from . import MsgpackFile, MsgpackReader
 from ..core import SlabAllocator
 from ..utils import atomic_print
 from .test_msgpack_file import TempMsgpackFile, make_random_file, _assert_metadata_equal
-from .testutils import default_rng as _default_rng
+from ..vibe_coded.testutils import default_rng as _default_rng
 
 
 class TempMsgpackFiles:

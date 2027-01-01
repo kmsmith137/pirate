@@ -23,13 +23,13 @@ import textwrap
 
 import numpy as np
 
-from . import (MsgpackFile, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipelineRunner, Pipeline, PipelineContext,
-               PythonTransform)
+from . import MsgpackFile, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimePipelineRunner
+from ..vibe_coded import ChimeDedisperser, Pipeline, PipelineContext, PythonTransform
 from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
-from .test_pipeline import _expect_raise
-from .testutils import ToyClockTransform, ToyStatefulTransform, default_rng as _default_rng
-from .utils import import_transform_file, register_transform, yaml_string
+from ..vibe_coded.test_pipeline import _expect_raise
+from ..vibe_coded.testutils import ToyClockTransform, ToyStatefulTransform, default_rng as _default_rng
+from ..vibe_coded.utils import import_transform_file, register_transform, yaml_string
 
 
 @register_transform
@@ -171,7 +171,7 @@ def _check_random_pipeline(rng, tmp):
 
 def _check_errors(tmp):
     """Every error in a pipeline file and in the files that it includes, by its message."""
-    from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
+    from ..vibe_coded.test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
 
     def write(name, text):
         with open(os.path.join(tmp, name), 'w') as f:
@@ -259,9 +259,9 @@ def _check_errors(tmp):
     path = list(sys.path)
     try:
         _expect_raise(ValueError, import_transform_file, write('numpy.py', 'x = 1\n'), match='gives another module')
-        _expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_a.py', 'from pirate_frb.chimefrb import Pipeline\n'),
+        _expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_a.py', 'from pirate_frb.vibe_coded import Pipeline\n'),
                       match='has no transform class with the decorator')
-        toy = 'from pirate_frb.chimefrb import PythonTransform\nclass Toy(PythonTransform): pass\n'
+        toy = 'from pirate_frb.vibe_coded import PythonTransform\nclass Toy(PythonTransform): pass\n'
         _expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_c.py', toy), match='has no transform class with the decorator')
         _expect_raise(ValueError, import_transform_file, write('x.txt', 'x = 1\n'), match='NAME.py')
         _expect_raise(FileNotFoundError, import_transform_file, os.path.join(tmp, 'nothing.py'), match='no such file')
@@ -272,8 +272,8 @@ def _check_errors(tmp):
 _MODULE_TEXT = '''
 import cupy as cp
 import numpy as np
-from pirate_frb.chimefrb import PythonTransform
-from pirate_frb.chimefrb.utils import register_transform
+from pirate_frb.vibe_coded import PythonTransform
+from pirate_frb.vibe_coded.utils import register_transform
 
 
 @register_transform

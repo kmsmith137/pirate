@@ -20,8 +20,8 @@ from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
 from .ChimeRunReader import _live_rows, _trigger_mask_percentage
 from .ChimeRunWriter import ChimeRunWriter
-from .Pipeline import Pipeline
-from .utils import yaml_string
+from ..vibe_coded.Pipeline import Pipeline
+from ..vibe_coded.utils import yaml_string
 
 
 # The L1 server's 'intensity_prescale' (ch_frb_l1/l1_configs/l1_production_8beam.yaml).

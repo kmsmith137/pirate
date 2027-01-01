@@ -19,44 +19,44 @@ from . import casm
 from . import chime
 from .chimefrb import test_msgpack_file as chimefrb_tests
 from .chimefrb import test_msgpack_reader as chimefrb_mpr_tests
-from .chimefrb import test_wi_downsampling_kernel as chimefrb_wi_tests
-from .chimefrb import test_wrms_kernel as chimefrb_wrms_tests
+from .vibe_coded import test_wi_downsampling_kernel as chimefrb_wi_tests
+from .vibe_coded import test_wrms_kernel as chimefrb_wrms_tests
 from .chimefrb import test_intensity_clipper as chimefrb_ic_tests
 from .chimefrb import test_std_dev_clipper as chimefrb_sd_tests
-from .chimefrb import test_nested_box_clipper as chimefrb_nb_tests
+from .vibe_coded import test_nested_box_clipper as chimefrb_nb_tests
 from .chimefrb import test_badchannel_mask as chimefrb_bcm_tests
 from .chimefrb import test_spline_detrender as chimefrb_spd_tests
 from .chimefrb import test_polynomial_detrender as chimefrb_pd_tests
-from .chimefrb import test_joint_detrender as chimefrb_jd_tests
-from .chimefrb import test_joint_spline_fit as chimefrb_jsf_tests
-from .chimefrb import test_joint_fit_transform as chimefrb_jft_tests
-from .chimefrb import test_fit_cases as chimefrb_fc_tests
+from .vibe_coded import test_joint_detrender as chimefrb_jd_tests
+from .vibe_coded import test_joint_spline_fit as chimefrb_jsf_tests
+from .vibe_coded import test_joint_fit_transform as chimefrb_jft_tests
+from .vibe_coded import test_fit_cases as chimefrb_fc_tests
 from .chimefrb import test_mask_filling_joint_detrender as chimefrb_mfjd_tests
 from .chimefrb import test_cautious_variance_estimator as chimefrb_cauve_tests
-from .chimefrb import test_cautious_detrender as chimefrb_caud_tests
-from .chimefrb import test_aspirational_variance_estimator as chimefrb_ave_tests
+from .vibe_coded import test_cautious_detrender as chimefrb_caud_tests
+from .vibe_coded import test_aspirational_variance_estimator as chimefrb_ave_tests
 from .chimefrb import test_chime_dequantization_kernel as chimefrb_cdq_tests
-from .chimefrb import test_rfi_mask as chimefrb_rm_tests
+from .vibe_coded import test_rfi_mask as chimefrb_rm_tests
 from .chimefrb import test_bonsai_mask_filling_kernel as chimefrb_mf_tests
 from .chimefrb import test_bonsai_mask_filler as chimefrb_bmf_tests
 from .chimefrb import test_acquisition as chimefrb_acq_tests
-from .chimefrb import test_pipeline_context as chimefrb_ctx_tests
-from .chimefrb import test_pipeline as chimefrb_pipe_tests
-from .chimefrb import test_rfi_mask_extractor as chimefrb_rme_tests
+from .vibe_coded import test_pipeline_context as chimefrb_ctx_tests
+from .vibe_coded import test_pipeline as chimefrb_pipe_tests
+from .vibe_coded import test_rfi_mask_extractor as chimefrb_rme_tests
 from .chimefrb import test_transform_geometry as chimefrb_geom_tests
 from .chimefrb import test_chime_pipeline_runner as chimefrb_cp_tests
 from .chimefrb import test_pipeline_files as chimefrb_pf_tests
 from .chimefrb import test_pipeline_yaml_from_legacy_json as chimefrb_pyflj_tests
-from .chimefrb import test_chime_dedisperser_kernels as chimefrb_cdk_tests
+from .vibe_coded import test_chime_dedisperser_kernels as chimefrb_cdk_tests
 from .chimefrb import test_chime_variance_estimator as chimefrb_cve_tests
 from .chimefrb import test_chime_transfer_matrix as chimefrb_ctm_tests
-from .chimefrb import test_chime_dedisperser as chimefrb_cdd_tests
+from .vibe_coded import test_chime_dedisperser as chimefrb_cdd_tests
 from .chimefrb import test_pipeline_batches as chimefrb_pb_tests
 from .chimefrb import test_chime_tree_adapter as chimefrb_cta_tests
 from .chimefrb import test_chime_offline_dedisperser as chimefrb_cod_tests
 from .chimefrb import test_bonsai_snrmap_weights as chimefrb_bsw_tests
-from .chimefrb import test_cautious_snrmap_weights as chimefrb_csw_tests
-from .chimefrb import test_aspirational_snrmap_weights as chimefrb_asw_tests
+from .vibe_coded import test_cautious_snrmap_weights as chimefrb_csw_tests
+from .vibe_coded import test_aspirational_snrmap_weights as chimefrb_asw_tests
 from .chimefrb import test_compare_runs as chimefrb_cmp_tests
 from .chimefrb import test_show_run as chimefrb_show_tests
 from . import kernels
@@ -110,7 +110,7 @@ def seed_rngs(seed):
     entropy and is therefore outside all of this; the suites that want one -- varmap and the
     chimefrb port -- derive its seed from the global RandomState above, so successive calls
     still differ while the run as a whole replays. See varmap/tests.py's _rng() and
-    chimefrb.testutils.default_rng().
+    vibe_coded.testutils.default_rng().
 
     SEEDED ONCE PER PROCESS, NOT PER TEST, and that is the point: iteration i of the 'test
     -n' loop draws different values from iteration j (so a long run explores the parameter
@@ -1910,7 +1910,7 @@ def cfrb_check_acq(args):
 
 
 def parse_cfrb_json2yaml(subparsers):
-    from .chimefrb.utils import YAML_WIDTH   # the default, so there is one source of truth
+    from .vibe_coded.utils import YAML_WIDTH   # the default, so there is one source of truth
 
     help_text = "Convert the RFI removal in a legacy rf_pipelines json chain to an rfi file, in yaml (on stdout)"
     parser = subparsers.add_parser("json2yaml", help=help_text, description=help_text)
@@ -1946,9 +1946,9 @@ def cfrb_json2yaml(args):
     The conversion is done by chimefrb.pipeline_yaml_from_legacy_json(), whose docstring has the rules. Its
     messages (e.g. which elements are skipped) go to stderr, so that stdout is clean yaml.
     """
-    from .chimefrb import Pipeline, PipelineContext
+    from .vibe_coded import Pipeline, PipelineContext
     from .chimefrb.pipeline_yaml_from_legacy_json import pipeline_yaml_from_legacy_json
-    from .chimefrb.utils import make_placeholder_plan, yaml_string
+    from .vibe_coded.utils import make_placeholder_plan, yaml_string
 
     # Below 40, every parameter wraps (a transform's opening '- {class_name: ...,' is
     # already ~38 columns) and the inline form buys nothing; pyyaml would also silently
@@ -2004,8 +2004,8 @@ def _add_pipeline_args(parser):
 
 def _read_pipeline(args, seed=None):
     """Returns (Pipeline, DedispersionConfig). Raises ValueError, RuntimeError, TypeError or OSError."""
-    from .chimefrb import Pipeline
-    from .chimefrb.utils import import_transform_file
+    from .vibe_coded import Pipeline
+    from .vibe_coded.utils import import_transform_file
 
     if os.path.isdir(args.pipeline):
         raise ValueError(f'the first argument must be a pipeline file (e.g. configs/chimefrb/pipeline_fake_bonsai.yml), but'
@@ -2058,7 +2058,7 @@ def cfrb_time_pipeline(args):
     The "GPU memory" column is everything that the process has allocated on the GPU for this run.
     """
     import cupy as cp
-    from .chimefrb import Pipeline, PipelineContext
+    from .vibe_coded import Pipeline, PipelineContext
 
     ksgpu.set_cuda_device(args.gpu)
     nchunks = args.nchunks
@@ -2462,8 +2462,8 @@ The cases:
 
 
 def cfrb_fit_cases(args):
-    """A thin layer over pirate_frb.chimefrb.fit_cases.fit_cases()."""
-    from .chimefrb.fit_cases import fit_cases
+    """A thin layer over pirate_frb.vibe_coded.fit_cases.fit_cases()."""
+    from .vibe_coded.fit_cases import fit_cases
 
     ksgpu.set_cuda_device(args.gpu)
     try:

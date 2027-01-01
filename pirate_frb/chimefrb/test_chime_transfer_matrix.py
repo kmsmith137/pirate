@@ -42,9 +42,9 @@ from ..utils import atomic_print
 from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim
-from .test_chime_dedisperser import _average_rows_by_hand, _row_cells
-from .test_pipeline import _expect_raise
-from .testutils import default_rng as _default_rng
+from ..vibe_coded.test_chime_dedisperser import _average_rows_by_hand, _row_cells
+from ..vibe_coded.test_pipeline import _expect_raise
+from ..vibe_coded.testutils import default_rng as _default_rng
 
 
 # 6 sigma rather than 5, because of how many cells one run checks: a few hundred per draw, so

@@ -48,7 +48,7 @@ import harness
 
 from pirate_frb.chimefrb import ReferenceSplineDetrender
 from pirate_frb.chimefrb.test_spline_detrender import random_intensity, random_weights
-from pirate_frb.chimefrb.utils import make_placeholder_plan, pack_rfi_mask
+from pirate_frb.vibe_coded.utils import make_placeholder_plan, pack_rfi_mask
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -101,7 +101,8 @@ def main():
 
     try:
         import cupy as cp
-        from pirate_frb.chimefrb import GpuSplineDetrender, PipelineTransformParams, PipelineContext
+        from pirate_frb.chimefrb import GpuSplineDetrender
+        from pirate_frb.vibe_coded import PipelineTransformParams, PipelineContext
     except ImportError:
         cp = None
         t.note("cupy not available: comparing the numpy reference only")

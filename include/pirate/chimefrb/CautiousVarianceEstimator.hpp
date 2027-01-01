@@ -1,13 +1,15 @@
 #ifndef _PIRATE_CHIMEFRB_CAUTIOUS_VARIANCE_ESTIMATOR_HPP
 #define _PIRATE_CHIMEFRB_CAUTIOUS_VARIANCE_ESTIMATOR_HPP
 
-#include "JointFitTransform.hpp"
+#include "../vibe_coded/JointFitTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
+
+using namespace vibe_coded;
 
 
 // CautiousVarianceEstimator: estimates the noise variance V of every channel in every vbin (32 samples in time), for a later

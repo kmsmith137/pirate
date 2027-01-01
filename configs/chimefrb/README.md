@@ -48,7 +48,7 @@ pirate_frb cfrb run_acq configs/chimefrb/pipeline_fake_bonsai.yml ACQDIR --outdi
 
 Each transform is a python or C++ class, and `class_name` is its name. The other keys of an entry are the parameters. All of
 them are required, and unknown ones are refused. What they mean is in the docstring of the class, e.g.
-`python -c "import pirate_frb.chimefrb as c; help(c.GpuNestedBoxClipper)"`. The rules for the pipeline file itself are in the
+`python -c "import pirate_frb.vibe_coded as v; help(v.GpuNestedBoxClipper)"`. The rules for the pipeline file itself are in the
 docstring of `Pipeline`.
 
 **Which one should I use?** There are three kinds of pipelines. They differ in how they find the weights that turn the dedispersed data
@@ -274,7 +274,7 @@ numbers come from the following places.
 | | `alpha: -1.0` | our choice, like `spectral_index` of the cautious pipeline |
 | `AspirationalSnrmapWeights` | `min_neff: 0.1` | our choice. If the noise of an output comes from very few channels, then it is not searched |
 | | `channel_correlation` | as in `pipeline_cautious.yml` |
-| | `typical_noise` | a file in `pirate_frb/chimefrb/data/`. Its array `description` says how it was made |
+| | `typical_noise` | a file in `pirate_frb/vibe_coded/data/`. Its array `description` says how it was made |
 | `ChimeDedisperser` | `unweighted_dd_variance: true` | as in `pipeline_cautious.yml` |
 
 ### `dedisperser_nosb.yml` and `dedisperser_sb.yml`
@@ -343,11 +343,11 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
   seed, so that the two can't disagree. (This needs a new member of `PipelineTransform::Params`, see `notes/chimefrb.md`.)
 - **The sample length and the numbers of channels** are only in the dedispersion file (`time_sample_ms`, `zone_nfreq`, `zone_nfreq_coarse`).
   The RFI mask has one channel per coarse channel, so `zone_nfreq_coarse` must be the number of coarse channels in the data files (this is checked).
-- **The GPU memory** of the three fake-bonsai pipelines is in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_pipeline.py`. If a pipeline needs more
+- **The GPU memory** of the three fake-bonsai pipelines is in `_CHAIN_NBYTES` in `pirate_frb/vibe_coded/test_pipeline.py`. If a pipeline needs more
   after a change, and this is intended, change the numbers there. A new pipeline file can have an entry too, if it also ends in
   `BonsaiSnrmapWeights` and `ChimeDedisperser`. It doesn't need one.
 - **A new dedispersion file, or new trees,** can need GPU kernels that are not compiled yet. The error message says which, and
-  `makefile_helper.py` has the list. `pirate_frb/chimefrb/test_chime_dedisperser_kernels.py` has a copy of the four files.
+  `makefile_helper.py` has the list. `pirate_frb/vibe_coded/test_chime_dedisperser_kernels.py` has a copy of the four files.
 
 If a transform gets a new parameter, all files with this transform need it. The test below names them. If the transform is from the old
 search, then `pipeline_yaml_from_legacy_json.py` needs it too.

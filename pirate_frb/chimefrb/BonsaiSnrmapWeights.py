@@ -12,8 +12,8 @@ from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, variance_record
-from .PythonTransform import PythonTransform
-from .utils import get_search_config, register_transform
+from ..vibe_coded.PythonTransform import PythonTransform
+from ..vibe_coded.utils import get_search_config, register_transform
 
 
 @register_transform

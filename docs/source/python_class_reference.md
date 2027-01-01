@@ -25,6 +25,7 @@ when it stops matching how callers actually write code.
 maxdepth: 1
 ---
 classes/chimefrb/index
+classes/vibe_coded/index
 classes/Acquisition
 classes/AssembledFrame
 classes/AssembledFrameAllocator

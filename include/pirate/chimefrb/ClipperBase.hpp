@@ -5,13 +5,15 @@
 #include <ksgpu/Array.hpp>
 
 #include "ClipperAxis.hpp"
-#include "PipelineTransform.hpp"
+#include "../vibe_coded/PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
+
+using namespace vibe_coded;
 
 
 // GpuClipperBase: what the chimefrb clippers have in common -- axis, (Df, Dt), the per-row

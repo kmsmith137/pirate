@@ -21,7 +21,7 @@ import numpy as np
 from . import MsgpackFile
 from ..core import SlabAllocator
 from ..utils import atomic_print
-from .testutils import default_rng as _default_rng
+from ..vibe_coded.testutils import default_rng as _default_rng
 
 
 # The format's fixed header string, and the only version we generate or accept.

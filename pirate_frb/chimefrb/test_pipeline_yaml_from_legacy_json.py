@@ -19,12 +19,12 @@ from unittest import mock
 
 import yaml
 
-from . import Pipeline
+from ..vibe_coded import Pipeline
 from . import pipeline_yaml_from_legacy_json as pyflj        # the module
 from .pipeline_yaml_from_legacy_json import pipeline_yaml_from_legacy_json
-from .test_pipeline import _expect_raise
-from .testutils import default_rng as _default_rng
-from .utils import source_configs_dir
+from ..vibe_coded.test_pipeline import _expect_raise
+from ..vibe_coded.testutils import default_rng as _default_rng
+from ..vibe_coded.utils import source_configs_dir
 
 
 def _choose(rng, x):

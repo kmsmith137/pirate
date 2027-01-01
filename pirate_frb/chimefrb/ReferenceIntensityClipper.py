@@ -13,8 +13,8 @@ misc/chimefrb/spot_checks/rfi_intensity_clipper/.
 
 import numpy as np
 
-from .ReferenceWiDownsamplingKernel import ReferenceWiDownsamplingKernel
-from .ReferenceWrmsKernel import ReferenceWrmsKernel
+from ..vibe_coded.ReferenceWiDownsamplingKernel import ReferenceWiDownsamplingKernel
+from ..vibe_coded.ReferenceWrmsKernel import ReferenceWrmsKernel
 
 
 # The axis is one of the three strings 'freq', 'time', 'none' -- the same spelling the GPU

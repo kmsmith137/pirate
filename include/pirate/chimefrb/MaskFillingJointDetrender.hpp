@@ -3,13 +3,15 @@
 
 #include <cstdint>
 
-#include "JointFitTransform.hpp"
+#include "../vibe_coded/JointFitTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
+
+using namespace vibe_coded;
 
 
 // MaskFillingJointDetrender: detrends a chunk and fills its RFI mask with noise, so that the statistics of the output do not depend on

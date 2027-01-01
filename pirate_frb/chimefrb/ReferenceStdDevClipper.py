@@ -14,8 +14,8 @@ it, and misc/chimefrb/spot_checks/rfi_std_dev_clip_1d/ drives the real _clip_1d(
 import numpy as np
 
 from .ReferenceIntensityClipper import wrms_view
-from .ReferenceWiDownsamplingKernel import ReferenceWiDownsamplingKernel
-from .ReferenceWrmsKernel import ReferenceWrmsKernel
+from ..vibe_coded.ReferenceWiDownsamplingKernel import ReferenceWiDownsamplingKernel
+from ..vibe_coded.ReferenceWrmsKernel import ReferenceWrmsKernel
 
 
 def clip_1d(v, sigma):

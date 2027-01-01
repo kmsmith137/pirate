@@ -11,7 +11,7 @@ The random numbers are not the old code's: see fill_uniform() in reference_inlin
 
 import numpy as np
 
-from .reference_inlines import VBIN, fill_uniform
+from ..vibe_coded.reference_inlines import VBIN, fill_uniform
 
 
 class ReferenceBonsaiMaskFillingKernel:

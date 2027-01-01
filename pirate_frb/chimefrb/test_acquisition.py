@@ -27,7 +27,7 @@ from .acquisition import (ACQ_FIELDS, Entry, check_acq, format_report, list_msgp
                           read_metadata, select_files, split_acquisition, split_into_dirs,
                           subacquisition_dirs)
 from .test_msgpack_file import _SCRATCH_DIR, make_random_file
-from .testutils import default_rng as _default_rng
+from ..vibe_coded.testutils import default_rng as _default_rng
 
 
 # A metadata tuple in ACQ_FIELDS order, with the fields a case does not care about fixed.

@@ -26,13 +26,13 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 
 import numpy as np
 
-from . import (ExamplePythonTransform, GpuBadChannelMask, GpuIntensityClipper, GpuNestedBoxClipper,
-               GpuPolynomialDetrender, PythonTransform, GpuSplineDetrender, GpuStdDevClipper,
-               PipelineTransform, PipelineTransformParams, Pipeline, PipelineContext, RfiMaskPipeline)
+from . import GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper
+from ..vibe_coded import (ExamplePythonTransform, GpuNestedBoxClipper, PythonTransform, PipelineTransform, PipelineTransformParams, Pipeline,
+                          PipelineContext, RfiMaskPipeline)
 from ..utils import atomic_print
-from .testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples,
-                        make_context, make_params, make_plan, random_good_samples)
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from ..vibe_coded.testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, make_context, make_params, make_plan,
+                                    random_good_samples)
+from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 def _expect_raise(exc, f, *args, **kwds):

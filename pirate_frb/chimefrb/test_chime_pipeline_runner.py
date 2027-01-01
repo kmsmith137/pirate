@@ -42,16 +42,15 @@ import threading
 
 import numpy as np
 
-from . import (MsgpackFile, MsgpackReader, BonsaiMaskFiller, ChimeDedisperser, ChimePipelineRunner,
-               ExamplePythonTransform, PythonTransform, Pipeline, RfiMaskExtractor,
-               RfiMaskPipeline)
-from .testutils import ToyClockTransform, ToyStatefulTransform, make_context, make_params, make_plan
+from . import MsgpackFile, MsgpackReader, BonsaiMaskFiller, ChimePipelineRunner
+from ..vibe_coded import ChimeDedisperser, ExamplePythonTransform, PythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline
+from ..vibe_coded.testutils import ToyClockTransform, ToyStatefulTransform, make_context, make_params, make_plan
 from ..core import SlabAllocator
 from ..utils import atomic_print
 from .test_msgpack_file import FileContents, random_file_data
 from .test_msgpack_reader import TempMsgpackFiles
-from .testutils import default_rng as _default_rng
-from .utils import pack_rfi_mask
+from ..vibe_coded.testutils import default_rng as _default_rng
+from ..vibe_coded.utils import pack_rfi_mask
 
 
 class ToyChunkSpy(PythonTransform):

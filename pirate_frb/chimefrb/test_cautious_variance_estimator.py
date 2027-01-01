@@ -14,11 +14,12 @@ The yaml form and the arguments are tested in test_joint_fit_transform.py.
 
 import numpy as np
 
-from . import CautiousVarianceEstimator, JointSplineFitSettings, ReferenceCautiousVarianceEstimator
-from .joint_fit_testutils import EPS32, LARGE_EVERY, NUM_STREAMS, check_stream, geometry_params, geometry_plan, random_stream
+from . import CautiousVarianceEstimator, ReferenceCautiousVarianceEstimator
+from ..vibe_coded import JointSplineFitSettings
+from ..vibe_coded.joint_fit_testutils import EPS32, LARGE_EVERY, NUM_STREAMS, check_stream, geometry_params, geometry_plan, random_stream
 from .test_bonsai_mask_filling_kernel import TOL_VD, random_state
 from .test_mask_filling_joint_detrender import random_rates
-from .testutils import default_rng
+from ..vibe_coded.testutils import default_rng
 
 
 # A corrected sum of squares that overflows float32 counts as masked. With this correction, and noise of rms 1, that

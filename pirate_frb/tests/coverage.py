@@ -682,10 +682,10 @@ _SECTIONS = ('config', 'reg', 'varmap', 'cfrb')
 
 
 def _sec_chimefrb(rep, ndraw):
-    from ..chimefrb import test_wi_downsampling_kernel as wd
-    from ..chimefrb.testutils import default_rng
+    from ..vibe_coded import test_wi_downsampling_kernel as wd
+    from ..vibe_coded.testutils import default_rng
 
-    rep.section('chimefrb.test_wi_downsampling_kernel randomization',
+    rep.section('vibe_coded.test_wi_downsampling_kernel randomization',
                 subtitle=f'{ndraw} draws of random_config() + random_geometry() + random_arrays()',
                 consumer='test --cfrb: GpuWiDownsamplingKernel against ReferenceWiDownsamplingKernel')
 
@@ -733,10 +733,10 @@ def _sec_chimefrb(rep, ndraw):
 
     # ---- GpuWrmsKernel
 
-    from ..chimefrb import test_wrms_kernel as wr
-    from ..chimefrb import ReferenceWrmsKernel
+    from ..vibe_coded import test_wrms_kernel as wr
+    from ..vibe_coded import ReferenceWrmsKernel
 
-    rep.section('chimefrb.test_wrms_kernel randomization',
+    rep.section('vibe_coded.test_wrms_kernel randomization',
                 subtitle=f'{ndraw} draws of random_config() + random_arrays()',
                 consumer='test --cfrb: GpuWrmsKernel against ReferenceWrmsKernel')
 
@@ -786,9 +786,9 @@ def _sec_chimefrb(rep, ndraw):
 
     # ---- The random RFI mask, and the configs of the two launch_masked() tests
 
-    from ..chimefrb.testutils import random_good_samples
+    from ..vibe_coded.testutils import random_good_samples
 
-    rep.section('chimefrb.testutils.random_good_samples()',
+    rep.section('vibe_coded.testutils.random_good_samples()',
                 subtitle=f'{ndraw} draws of random_good_samples() at a random shape, and of the two'
                          ' random_masked_config() functions',
                 consumer='test --cfrb: every test of a kernel that takes a bit-packed RFI mask')
@@ -895,10 +895,10 @@ def _sec_chimefrb(rep, ndraw):
 
     # ---- GpuNestedBoxClipper
 
-    from ..chimefrb import test_nested_box_clipper as nbt
-    from ..chimefrb import ReferenceNestedBoxClipper
+    from ..vibe_coded import test_nested_box_clipper as nbt
+    from ..vibe_coded import ReferenceNestedBoxClipper
 
-    rep.section('chimefrb.test_nested_box_clipper randomization',
+    rep.section('vibe_coded.test_nested_box_clipper randomization',
                 subtitle=f'{ndraw} draws of random_clipper(), and streams of random_chunk(), run through the reference',
                 consumer='test --cfrb: GpuNestedBoxClipper against ReferenceNestedBoxClipper')
 
@@ -947,7 +947,7 @@ def _sec_chimefrb(rep, ndraw):
     # ---- GpuIntensityClipper
 
     from ..chimefrb import test_intensity_clipper as ict
-    from ..chimefrb import ReferenceWiDownsamplingKernel, ReferenceWrmsKernel
+    from ..vibe_coded import ReferenceWiDownsamplingKernel, ReferenceWrmsKernel
     from ..chimefrb.ReferenceIntensityClipper import intensity_clip, wrms_view
 
     rep.section('chimefrb.test_intensity_clipper randomization',
@@ -1386,7 +1386,7 @@ def _sec_chimefrb(rep, ndraw):
 
     from ..chimefrb import test_bonsai_mask_filling_kernel as mft
     from ..chimefrb import ReferenceBonsaiMaskFillingKernel
-    from ..chimefrb.testutils import random_good
+    from ..vibe_coded.testutils import random_good
 
     rep.section('chimefrb.test_bonsai_mask_filling_kernel randomization',
                 subtitle=f'{ndraw} draws of random_config() + random_r() + random_stream()'
@@ -1505,9 +1505,9 @@ def _sec_chimefrb(rep, ndraw):
 
     # ---- The time geometry (nt_unpadded, nt_postpadding) of the container and extractor tests
 
-    from ..chimefrb import test_pipeline as ppt
+    from ..vibe_coded import test_pipeline as ppt
     from ..chimefrb import test_transform_geometry as tgt
-    from ..chimefrb.testutils import random_nt_postpadding
+    from ..vibe_coded.testutils import random_nt_postpadding
 
     rep.section('chimefrb time geometry draws (nt_unpadded U, nt_postpadding P)',
                 subtitle=f'{ndraw} draws each of test_pipeline.random_time_geometry(),'
@@ -1598,10 +1598,10 @@ def _sec_chimefrb(rep, ndraw):
 
     # ---- The random configs for ChimeDedisperser. Its unweighted_dd_variance needs weight cells of multiples of 32 samples
 
-    from ..chimefrb import test_chime_dedisperser as cddt
+    from ..vibe_coded import test_chime_dedisperser as cddt
     from ..pirate_pybind11 import DedispersionPlan
 
-    rep.section('chimefrb.test_chime_dedisperser: _draw_config(), _draw_variance_config()', subtitle=f'{ndraw} draws each',
+    rep.section('vibe_coded.test_chime_dedisperser: _draw_config(), _draw_variance_config()', subtitle=f'{ndraw} draws each',
                 consumer='test --cfrb: test_chime_dedisperser_random(); test_unweighted_dd_variance()')
     configs = [cddt._draw_config(rng)[0] for _ in range(ndraw)]
     small = [cddt.small_weight_cells(c) for c in configs]
@@ -1620,14 +1620,14 @@ def _sec_chimefrb(rep, ndraw):
     # ---- The joint spline fit, and the transforms that use it. Many rows need the kernels on the GPU, and a fit in float64: the tests'
     # own check functions make a record of every comparison.
 
-    from ..chimefrb import joint_fit_testutils as jft
-    from ..chimefrb import test_cautious_detrender as cdt
+    from ..vibe_coded import joint_fit_testutils as jft
+    from ..vibe_coded import test_cautious_detrender as cdt
     from ..chimefrb import test_cautious_variance_estimator as cvt
-    from ..chimefrb import test_joint_detrender as jdt
-    from ..chimefrb import test_joint_spline_fit as jsft
+    from ..vibe_coded import test_joint_detrender as jdt
+    from ..vibe_coded import test_joint_spline_fit as jsft
     from ..chimefrb import test_mask_filling_joint_detrender as mft2
 
-    rep.section('chimefrb.joint_fit_testutils: random_geometry(), random_stream()', subtitle=f'{ndraw} draws',
+    rep.section('vibe_coded.joint_fit_testutils: random_geometry(), random_stream()', subtitle=f'{ndraw} draws',
                 consumer='test --cfrb: check_stream(), for JointDetrender, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender')
     streams = [jft.random_stream(rng, nfits=2, noise=(i % 2 == 0)) for i in range(ndraw)]
     geometries = [s.geometry for s in streams]
@@ -1687,7 +1687,7 @@ def _sec_chimefrb(rep, ndraw):
         for i in range(nfits):
             rep.rate(f'large windows: fit {i+1} is compared', sum(r['well'][i] and not r['fail'][:i+1].any() for r in recs), len(recs), (30, 100), '')
 
-    rep.section('chimefrb.test_joint_spline_fit: check_against_exact_fit(), check_hard_masks(), check_solver_info()',
+    rep.section('vibe_coded.test_joint_spline_fit: check_against_exact_fit(), check_hard_masks(), check_solver_info()',
                 subtitle=f'{nwin} draws with weights and {nwin} without; {nwin} hard masks; {nwin} fits that stop after 1 or 2 iterations',
                 consumer='test --cfrb: test_joint_spline_fit')
     for (weighted, what) in ((False, 'no weights'), (True, 'weights')):
@@ -1728,9 +1728,9 @@ def _sec_chimefrb(rep, ndraw):
 
     # ---- The aspirational pipeline's variance estimator (test_aspirational_variance_estimator)
 
-    from ..chimefrb import test_aspirational_variance_estimator as avt
+    from ..vibe_coded import test_aspirational_variance_estimator as avt
 
-    rep.section('chimefrb.test_aspirational_variance_estimator: random_estimator_stream(), check_estimator_stream()',
+    rep.section('vibe_coded.test_aspirational_variance_estimator: random_estimator_stream(), check_estimator_stream()',
                 subtitle=f'the chunks of {nwin} streams through the kernels', consumer='test --cfrb: test_aspirational_variance_estimator')
     recs = []
     for _ in range(nwin):
@@ -1746,9 +1746,9 @@ def _sec_chimefrb(rep, ndraw):
 
     # ---- Several batches of beams in one PipelineContext
 
-    from ..chimefrb.testutils import random_batches, random_streams
+    from ..vibe_coded.testutils import random_batches, random_streams
 
-    rep.section('chimefrb.testutils: batches of beams', subtitle=f'{ndraw} draws of random_batches() + random_streams()',
+    rep.section('vibe_coded.testutils: batches of beams', subtitle=f'{ndraw} draws of random_batches() + random_streams()',
                 consumer='test --cfrb: test_pipeline_context and other tests with several batches')
 
     rng = default_rng()

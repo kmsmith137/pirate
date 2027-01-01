@@ -61,17 +61,18 @@ does test_chime_offline_dedisperser.py.
 
 import numpy as np
 
-from . import BonsaiSnrmapWeights, Pipeline, PipelineContext
+from . import BonsaiSnrmapWeights
+from ..vibe_coded import Pipeline, PipelineContext
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
-from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
+from ..vibe_coded.ChimeDedisperser import ChimeDedisperser, normalized_mean_square
 from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim, variance_record
 from .test_chime_transfer_matrix import random_nbins
-from .test_pipeline import _expect_raise
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_params, make_plan, merge_zones, random_nt_postpadding
+from ..vibe_coded.test_pipeline import _expect_raise
+from ..vibe_coded.testutils import ToyGlobalSource, default_rng as _default_rng, make_params, make_plan, merge_zones, random_nt_postpadding
 
 
 def _random_rw_kwargs(rng, config):
@@ -440,7 +441,7 @@ def _expected(config, bsw, sigma2):
 
     """
     from ..fast_varmap import compute_detrender_free_varfine
-    from .test_chime_dedisperser import _average_rows_by_hand
+    from ..vibe_coded.test_chime_dedisperser import _average_rows_by_hand
 
     ctm = bsw.transfer_matrix
     plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)

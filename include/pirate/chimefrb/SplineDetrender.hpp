@@ -5,13 +5,15 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
-#include "PipelineTransform.hpp"
+#include "../vibe_coded/PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
+
+using namespace vibe_coded;
 
 
 // GpuSplineDetrender: a port of rf_kernels::spline_detrender, the frequency-direction

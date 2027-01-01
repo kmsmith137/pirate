@@ -1,4 +1,4 @@
-# Dedispersion config for the chimefrb port's ChimeDedisperser (pirate_frb.chimefrb), with
+# Dedispersion config for ChimeDedisperser (pirate_frb.vibe_coded), with
 # half-band frequency subbands. dedisperser_nosb.yml is the same config with no subbands.
 #
 # The trees are those of configs/dedispersion/chime.yml. Each field that differs from chime.yml

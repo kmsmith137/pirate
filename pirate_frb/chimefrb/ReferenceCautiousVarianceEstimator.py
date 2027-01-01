@@ -3,8 +3,8 @@
 import numpy as np
 
 from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
-from .ReferenceJointSplineFit import ReferenceJointFitTransform, joint_detrend
-from .reference_inlines import VBIN
+from ..vibe_coded.ReferenceJointSplineFit import ReferenceJointFitTransform, joint_detrend
+from ..vibe_coded.reference_inlines import VBIN
 
 
 class ReferenceCautiousVarianceEstimator(ReferenceJointFitTransform):
@@ -12,7 +12,7 @@ class ReferenceCautiousVarianceEstimator(ReferenceJointFitTransform):
 
     :meth:`launch_fits` and :meth:`running_variance` show the steps.
 
-    :meth:`~pirate_frb.chimefrb.ReferenceJointSplineFit.ReferenceJointFitTransform.apply` returns ``V``, shape (nfreq, nt_padded/32).
+    :meth:`~pirate_frb.vibe_coded.ReferenceJointSplineFit.ReferenceJointFitTransform.apply` returns ``V``, shape (nfreq, nt_padded/32).
 
     **Persistent state**, besides the lookback: ``state``, shape (2, nfreq), the running mean V and its denominator D.
     """
