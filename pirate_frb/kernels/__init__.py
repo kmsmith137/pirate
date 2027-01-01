@@ -10,6 +10,7 @@ from ..pirate_pybind11 import (
     LaggedDownsamplingKernelParams,
     GpuPeakFindingKernel,
     GpuPfSquare,
+    GpuPfSquareAverager,
     GpuPfWeightLayout,
     GpuRingbufCopyKernel,
     GpuSbDedispersionKernel,

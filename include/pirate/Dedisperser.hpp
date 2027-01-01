@@ -31,6 +31,9 @@ struct GpuRingbufCopyKernel;          // defined in RingbufCopyKernel.hpp
 struct ReferenceTreeGriddingKernel;   // defined in TreeGriddingKernel.hpp
 struct GpuTreeGriddingKernel;         // defined in TreeGriddingKernel.hpp
 struct ReferencePeakFindingKernel;    // defined in PeakFindingKernel.hpp
+struct GpuSbDedispersionKernel;       // defined in DedispersionKernel.hpp
+struct GpuPfSquare;                   // defined in PeakFindingKernel.hpp
+struct GpuPfSquareAverager;           // defined in PeakFindingKernel.hpp
 struct CoalescedDdKernel2;            // defined in CoalescedDdKernel2.hpp
 struct CudaEventRingbuf;              // defined in CudaEventRingbuf.hpp
 struct CudaStreamPool;                // defined in CudaStreamPool.hpp
@@ -126,6 +129,16 @@ struct GpuDedisperser
         // the check is weakened to an inequality (see _allocate()). The
         // gpu_allocator needs no analogous flag: no context shares it.
         bool shared_host_allocator = false;
+
+        // If true, then launch() computes an extra output 'unweighted_dd_variance' (see launch()),
+        // and the other outputs don't change. This is slow, and needs several GB of GPU memory for
+        // large configs: the dedisperser runs a second set of kernels, and writes the full
+        // dedispersed array.
+        //
+        // The dtype must be float32, and each element of the peak-finding weights must cover a
+        // multiple of 32 time samples of its tree (i.e. all 'wt_time_downsampling' in the config
+        // must be >= 32). Otherwise, the constructor throws.
+        bool unweighted_dd_variance = false;
     };
 
 
@@ -182,6 +195,14 @@ struct GpuDedisperser
     //
     //   argmax_token   same lengths and shapes as 'coarse_snr'.
     //
+    //   unweighted_dd_variance   optional output. Must be specified if Params::unweighted_dd_variance
+    //                  is set, and not otherwise. Length ntrees. With t = trees[i], the array shapes
+    //                  are (beams_per_batch, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles),
+    //                  contiguous. There is one element for each peak-finding weight: the mean of x^2
+    //                  over all trials that are multiplied by this weight, where x is the trial's value
+    //                  before the weight is applied. The mean is over all time samples, although the
+    //                  peak-finder skips some of them if the profile is wide.
+    //
     // All arrays except 'argmax_token' have the dedisperser's dtype, and all arrays are on the GPU.
     //
     // launch() must be called for (ichunk, ibatch) = (0,0), (0,1), ..., (0,nbatches-1), (1,0), ...,
@@ -199,7 +220,8 @@ struct GpuDedisperser
                 const std::vector<ksgpu::Array<void>> &weights,
                 const std::vector<ksgpu::Array<void>> &coarse_snr,
                 const std::vector<ksgpu::Array<uint>> &argmax_token,
-                long ichunk, long ibatch, cudaStream_t stream);
+                long ichunk, long ibatch, cudaStream_t stream,
+                const std::vector<ksgpu::Array<float>> &unweighted_dd_variance = {});
 
     // ---------------  Helper functions for peak-finding weights  ---------------
     //
@@ -234,6 +256,7 @@ struct GpuDedisperser
     long input_nbytes = 0;     // 'input' (contiguous)
     long weights_nbytes = 0;   // 'weights', i.e. allocate_weights()
     long snrmap_nbytes = 0;    // 'coarse_snr' and 'argmax_token', e.g. FrbSnrMap::make_unallocated() and allocate()
+    long variance_nbytes = 0;  // 'unweighted_dd_variance' (zero, if Params::unweighted_dd_variance is not set)
 
     // ----------------------------------------------------------------------
 
@@ -255,7 +278,8 @@ struct GpuDedisperser
 
     // Run timing benchmark (C++ version). Must be called after allocate(), and before the first
     // launch(). Allocates all arrays that it needs: raw data on the GPU and the host, one set of
-    // weights, and nstreams inputs and outputs. The stream pool must have nstreams compute streams.
+    // weights, and nstreams inputs and outputs (including 'unweighted_dd_variance', if it is
+    // enabled in Params). The stream pool must have nstreams compute streams.
     // For realistic timings, the copy streams in Params should be from the same stream pool.
     //
     // To run from command line: 'python -m pirate_frb time_dedisperser config.yml'.
@@ -309,6 +333,22 @@ public:
     std::shared_ptr<GpuRingbufCopyKernel> g2g_copy_kernel;
     std::shared_ptr<CpuRingbufCopyKernel> h2h_copy_kernel;
 
+    // Only used if Params::unweighted_dd_variance is set (otherwise, all of these are empty). For each
+    // tree, three kernels run after the cdd2 kernel: the first computes the dedispersed array
+    // 'sb_out', from the same input as the cdd2 kernel. The second computes sums of squares, after
+    // convolving 'sb_out' with the peak-finding profiles. The third averages over the rows of 'sb_out'
+    // which share a peak-finding weight.
+    //
+    // The two scratch arrays have shape (nstreams, N), where N is large enough for all trees.
+
+    std::vector<std::shared_ptr<GpuSbDedispersionKernel>> sb_kernels;              // length ntrees
+    std::vector<std::shared_ptr<GpuPfSquare>> pf_square_kernels;                   // length ntrees
+    std::vector<std::shared_ptr<GpuPfSquareAverager>> pf_square_averagers;         // length ntrees
+    long sb_scratch_nelts = 0;         // per stream
+    long pf_square_scratch_nelts = 0;  // per stream
+    ksgpu::Array<float> sb_scratch;
+    ksgpu::Array<double> pf_square_scratch;
+
     // Helpers for individual compute steps. 
     // (These are called once each, so are logically unncecessary, but I like the separation
     // between "compute logic" and "synchronization logic".)
@@ -323,6 +363,7 @@ public:
                       const std::vector<ksgpu::Array<void>> &coarse_snr,
                       const std::vector<ksgpu::Array<uint>> &argmax_token,
                       long ichunk, long ibatch, cudaStream_t stream);
+    void _launch_variance(const std::vector<ksgpu::Array<float>> &unweighted_dd_variance, long ichunk, long ibatch, cudaStream_t stream);
 
     // These helpers will run from the et_h2h thread, not the main thread.
     void _do_et_h2h(long ichunk, long ibatch);     // CPU kernel, not GPU kernel
@@ -333,9 +374,13 @@ public:
                  const std::vector<ksgpu::Array<void>> &weights,
                  const std::vector<ksgpu::Array<void>> &coarse_snr,
                  const std::vector<ksgpu::Array<uint>> &argmax_token,
+                 const std::vector<ksgpu::Array<float>> &unweighted_dd_variance,
                  long ichunk, long ibatch, cudaStream_t stream);
     void _worker_main();
     void worker_main();
+
+    // Helper for constructor, called if Params::unweighted_dd_variance is set.
+    void _init_variance();
 
     // Entry-point bodies. The public methods are thin wrappers that stop the
     // GpuDedisperser if the body throws (see notes/stoppable_class.md).
@@ -348,6 +393,7 @@ public:
     void _check_input(const ksgpu::Array<void> &input, const char *method_name) const;
     void _check_weights(const std::vector<ksgpu::Array<void>> &weights, const char *method_name) const;
     void _check_outputs(const std::vector<ksgpu::Array<void>> &coarse_snr, const std::vector<ksgpu::Array<uint>> &argmax_token, const char *method_name) const;
+    void _check_variance(const std::vector<ksgpu::Array<float>> &unweighted_dd_variance, const char *method_name) const;
 
     // Called by launch(), before any GPU work is queued. Checks that the call is allowed (e.g. not
     // stopped, and in the right order), and sets 'launch_in_progress'.

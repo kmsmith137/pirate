@@ -423,8 +423,8 @@ python on pirate's kernels, one beam), the last transform of a chain. It is a pa
 not a change to it. Up to the subband array `sb_out` that `GpuSbDedispersionKernel` writes, it
 launches the same kernels from python, on one cupy stream, as varmap's `_GpuPipeline` does; then
 it runs `GpuPeakFindingKernel` on `sb_out`, and also `GpuPfSquare`, if the variance of the output is wanted (see below).
-`GpuDedisperser` fuses that second half into `CoalescedDdKernel2`, which never writes `sb_out`, so it cannot compute
-this variance. The price is speed, which does not matter offline (see the table below).
+`GpuDedisperser` fuses that second half into `CoalescedDdKernel2`, which never writes `sb_out`, so it is faster. The speed
+does not matter offline (see the table below).
 
 The config must be float32 (the subband kernel is float32-only), with one beam and the
 whole ring buffer on the GPU, as the files `configs/chimefrb/dedisperser_*.yml` are. The input is highest frequency first, as the mask filler writes it. The transform reads the chunk, without its postpadding, in
@@ -456,14 +456,17 @@ this makes no difference on average. There is one restriction: `GpuPfSquare` wor
 least 32 time samples of its tree. This number is `wt_time_downsampling` in the dedispersion config. If it is smaller, then the
 initialization raises an exception.
 
-The cost of `ChimeDedisperser` without and with this output, per chunk of 4096 samples (4.03 s of data), on an L40S. The last column is the
-time of `GpuDedisperser`, for comparison:
+`GpuDedisperser` can compute the same variance, if the constructor argument `unweighted_dd_variance` is true. It still computes the SNR maps
+with `CoalescedDdKernel2`, so they don't change. Then it runs three more kernels for each tree: `GpuSbDedispersionKernel` (writes `sb_out`),
+`GpuPfSquare`, and `GpuPfSquareAverager` (averages over the rows that share a weight).
 
-| dedispersion file | `unweighted_dd_variance: false` | `unweighted_dd_variance: true` | `GpuDedisperser` |
-|---|---|---|---|
-| `dedisperser_nosb.yml` | 10.7 ms, 6.1 GB | 14.0 ms, 6.4 GB | 8.2 ms |
-| `dedisperser_sb.yml` | 15.8 ms, 7.2 GB | 24.1 ms, 8.2 GB | 8.9 ms |
-| `dedisperser_sb2_et_wt64.yml` | 26.1 ms, 9.6 GB | 35.2 ms, 10.0 GB | 11.1 ms |
+The cost of both dedispersers without and with this output, per chunk of 4096 samples (4.03 s of data), on an L40S:
+
+| dedispersion file | `ChimeDedisperser`, without | `ChimeDedisperser`, with | `GpuDedisperser`, without | `GpuDedisperser`, with |
+|---|---|---|---|---|
+| `dedisperser_nosb.yml` | 10.8 ms, 6.1 GB | 14.7 ms, 6.5 GB | 7.6 ms, 5.3 GB | 13.8 ms, 6.2 GB |
+| `dedisperser_sb.yml` | 15.8 ms, 7.3 GB | 25.0 ms, 8.4 GB | 8.1 ms, 5.3 GB | 22.3 ms, 7.5 GB |
+| `dedisperser_sb2_et_wt64.yml` | 26.4 ms, 9.6 GB | 35.6 ms, 10.0 GB | 10.6 ms, 5.3 GB | 31.7 ms, 8.4 GB |
 
 What connects the estimator to the dedisperser is `ChimeTreeAdapter`
 (`pirate_frb/chimefrb/ChimeTreeAdapter.py`, host-side python). The estimator keeps bonsai's

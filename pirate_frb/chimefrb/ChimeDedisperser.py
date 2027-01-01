@@ -141,9 +141,9 @@ class ChimeDedisperser(PythonTransform):
                                                                  -> GpuPfSquare -> unweighted_dd_variance
 
     The production dedisperser, ``GpuDedisperser``, does the second half in one kernel,
-    ``CoalescedDdKernel2``, which never writes ``sb_out``. This class is slower, but its
-    ``sb_out`` is what ``unweighted_dd_variance`` is computed from. ``GpuDedisperser`` on the same config computes
-    the same ``coarse_snr``, up to float32 rounding, which is one way this class is tested.
+    ``CoalescedDdKernel2``, which never writes ``sb_out``, so it is faster. On the same config, it computes the
+    same ``coarse_snr``, up to float32 rounding, and optionally the same ``unweighted_dd_variance``. This is one
+    way this class is tested.
 
     The config must be float32 (``GpuSbDedispersionKernel`` is float32-only), have one beam
     (``beams_per_gpu = 1``), keep the ring buffer entirely on the GPU (a large

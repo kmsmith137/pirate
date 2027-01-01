@@ -2306,4 +2306,230 @@ void GpuPfSquare::test_random()
 }
 
 
+// -------------------------------------------------------------------------------------------------
+//
+// GpuPfSquareAverager
+
+
+// Kernel argument: FrequencySubbands::subband_counts, padded with zeros.
+struct PfsqaSubbandCounts
+{
+    int counts[constants::max_peak_finding_rank + 1];
+};
+
+
+// Warps per threadblock. (Different warps are independent.)
+static constexpr int pfsqa_warps_per_block = 4;
+
+
+// Each thread computes one output element, by looping over the rows of 'sums' which share a weight.
+//
+// The output elements are assigned to threads as follows. Let i = (tout*P + p), where tout and p
+// are the time and profile indices. Then a warp has one DM cell and subband (d,n), and 32
+// consecutive values of i. These are consecutive in 'sums', so the warp reads 256 contiguous bytes
+// at a time.
+//
+// This kernel uses float64 on purpose. Float64 adds are slow (1/64 of the float32 rate on an L40S),
+// but there is only one add for every 8 bytes read from global memory, so the kernel is still limited
+// by the memory bandwidth.
+
+__global__ void __launch_bounds__(32 * pfsqa_warps_per_block, 1)
+gpu_pf_square_averager_kernel(
+    float *out,          // shape (D, nt_wt, N, P), where D = beams_per_batch * ndm_wt
+    const double *sums,  // shape (D, ndm_per_wt, M, nt_wt, P)
+    PfsqaSubbandCounts subbands,
+    long D,
+    int ndm_per_wt,      // = (Dpf / ndm_wt)
+    int M,
+    int nt_wt,
+    int N,
+    int P,
+    int nt_per_wt)
+{
+    const int ni = nt_wt * P;            // number of values of i = (tout*P + p)
+    const int nwarps = (ni + 31) >> 5;   // number of warps for each (d,n)
+
+    long iwarp = (long(blockIdx.x) * long(blockDim.y)) + threadIdx.y;   // 0 <= iwarp < (D * N * nwarps)
+    const int i = 32 * int(iwarp % nwarps) + threadIdx.x;
+    iwarp /= nwarps;
+    const int n = int(iwarp % N);
+    const long d = iwarp / N;
+
+    if ((d >= D) || (i >= ni))
+        return;
+
+    // The rows of subband n are (mbase <= m < mbase + 2^level), where subbands with the same level
+    // are consecutive (see FrequencySubbands).
+
+    int level = 0;
+    int mbase = 0;
+    int j = n;    // index of subband n, among the subbands with level >= 'level'
+
+    while (j >= subbands.counts[level]) {
+        j -= subbands.counts[level];
+        mbase += subbands.counts[level] << level;
+        level++;
+    }
+
+    mbase += j << level;
+    const int nm = 1 << level;
+
+    // Apply per-warp and per-thread offsets.
+    //   before:  shape (D, ndm_per_wt, M, nt_wt, P), contiguous
+    //   after:   shape (ndm_per_wt, nm), strides (M*ni, ni)
+
+    sums += (d * ndm_per_wt * M + mbase) * ni + i;
+
+    double sum = 0.0;
+    for (int c = 0; c < ndm_per_wt; c++)
+        for (int m = 0; m < nm; m++)
+            sum += sums[(long(c) * M + m) * ni];
+
+    // These stores aren't cache-friendly (a warp has gaps between its output elements), but they
+    // are few: one for at least (ndm_per_wt * nm) loads.
+
+    const int tout = i / P;
+    const int p = i % P;
+    out[((d * nt_wt + tout) * N + n) * P + p] = float(sum / (double(ndm_per_wt) * nm * nt_per_wt));
+}
+
+
+GpuPfSquareAverager::GpuPfSquareAverager(const FrequencySubbands &fs_, long nprofiles_, long beams_per_batch_,
+                                         long Dpf_, long ndm_wt_, long nt_wt_, long nt_per_wt_) :
+    fs(fs_),
+    nprofiles(nprofiles_),
+    beams_per_batch(beams_per_batch_),
+    Dpf(Dpf_),
+    ndm_wt(ndm_wt_),
+    nt_wt(nt_wt_),
+    nt_per_wt(nt_per_wt_)
+{
+    xassert(nprofiles > 0);
+    xassert(beams_per_batch > 0);
+    xassert(Dpf > 0);
+    xassert(ndm_wt > 0);
+    xassert_divisible(Dpf, ndm_wt);
+    xassert(nt_wt > 0);
+    xassert(nt_per_wt > 0);
+
+    // The kernel computes these products in 32-bit arithmetic.
+    xassert_lt(nt_wt * nprofiles, 1L << 30);
+    xassert_lt(nt_per_wt, 1L << 30);
+
+    long nbytes_in = beams_per_batch * Dpf * fs.M * nt_wt * nprofiles * sizeof(double);
+    long nbytes_out = beams_per_batch * ndm_wt * nt_wt * fs.N * nprofiles * sizeof(float);
+    resource_tracker.add_kernel("pf_square_averager", nbytes_in + nbytes_out);
+}
+
+
+void GpuPfSquareAverager::launch(Array<float> &out, const Array<double> &sums, cudaStream_t stream)
+{
+    xassert_shape_eq(out, ({ beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles }));
+    xassert_shape_eq(sums, ({ beams_per_batch, Dpf * fs.M, nt_wt, nprofiles }));
+    xassert(out.is_fully_contiguous());
+    xassert(sums.is_fully_contiguous());
+    xassert(out.on_gpu());
+    xassert(sums.on_gpu());
+
+    PfsqaSubbandCounts subbands;
+    for (long level = 0; level <= constants::max_peak_finding_rank; level++)
+        subbands.counts[level] = (level <= fs.pf_rank) ? fs.subband_counts.at(level) : 0;
+
+    long D = beams_per_batch * ndm_wt;
+    long nwarps = D * fs.N * ((nt_wt * nprofiles + 31) / 32);
+
+    dim3 grid_dims = { uint((nwarps + pfsqa_warps_per_block - 1) / pfsqa_warps_per_block), 1, 1 };
+    dim3 block_dims = { 32, pfsqa_warps_per_block, 1 };
+
+    gpu_pf_square_averager_kernel <<< grid_dims, block_dims, 0, stream >>>
+        (out.data, sums.data, subbands, D, int(Dpf / ndm_wt), int(fs.M), int(nt_wt), int(fs.N), int(nprofiles), int(nt_per_wt));
+
+    CUDA_PEEK("GpuPfSquareAverager::launch");
+}
+
+
+void reference_pf_square_average(Array<float> &out, const Array<double> &sums, const FrequencySubbands &fs, long nt_per_wt)
+{
+    xassert_eq(out.ndim, 5);
+    xassert_eq(sums.ndim, 4);
+
+    const long B = out.shape[0];
+    const long ndm_wt = out.shape[1];
+    const long nt_wt = out.shape[2];
+    const long P = out.shape[4];
+    const long nrows = sums.shape[1];   // = Dpf * fs.M
+
+    xassert_shape_eq(out, ({ B, ndm_wt, nt_wt, fs.N, P }));
+    xassert_shape_eq(sums, ({ B, nrows, nt_wt, P }));
+    xassert(out.on_host() && sums.on_host());
+    xassert(nt_per_wt > 0);
+    xassert_divisible(nrows, ndm_wt * fs.M);
+
+    const long ndm_per_wt = nrows / (ndm_wt * fs.M);
+
+    for (long b = 0; b < B; b++) {
+        for (long tout = 0; tout < nt_wt; tout++) {
+            for (long p = 0; p < P; p++) {
+                Array<double> acc({ndm_wt, fs.N}, af_uhost | af_zero);
+                Array<long> nsamples({ndm_wt, fs.N}, af_uhost | af_zero);
+
+                for (long row = 0; row < nrows; row++) {
+                    long d = (row / fs.M) / ndm_per_wt;
+                    long n = fs.m_to_n.at(row % fs.M);
+                    acc.at({d,n}) += sums.at({b,row,tout,p});
+                    nsamples.at({d,n}) += nt_per_wt;
+                }
+
+                for (long d = 0; d < ndm_wt; d++)
+                    for (long n = 0; n < fs.N; n++)
+                        out.at({b,d,tout,n,p}) = acc.at({d,n}) / nsamples.at({d,n});
+            }
+        }
+    }
+}
+
+
+// Static member function: runs one randomized test iteration.
+void GpuPfSquareAverager::test_random()
+{
+    FrequencySubbands fs = FrequencySubbands::make_random();
+
+    // None of these need to be powers of two, although some of them always are in practice.
+    long nprofiles = rand_int(1, 20);
+    auto v = ksgpu::random_integers_with_bounded_product(4, std::max(200000 / (fs.M * nprofiles), 20L));
+    long beams_per_batch = v[0];
+    long ndm_wt = v[1];
+    long Dpf = ndm_wt * v[2];
+    long nt_wt = v[3];
+    long nt_per_wt = rand_int(1, 1000);
+
+    cout << "\nGpuPfSquareAverager::test_random()\n"
+         << "    subband_counts = " << ksgpu::tuple_str(fs.subband_counts) << "\n"
+         << "    nprofiles = " << nprofiles << "\n"
+         << "    beams_per_batch = " << beams_per_batch << "\n"
+         << "    Dpf = " << Dpf << "\n"
+         << "    ndm_wt = " << ndm_wt << "\n"
+         << "    nt_wt = " << nt_wt << "\n"
+         << "    nt_per_wt = " << nt_per_wt << endl;
+
+    // Like the output of GpuPfSquare, the input is nonnegative.
+    Array<double> sums({beams_per_batch, Dpf * fs.M, nt_wt, nprofiles}, af_rhost);
+    for (long i = 0; i < sums.size; i++)
+        sums.data[i] = ksgpu::rand_uniform(0.0, 2.0 * nt_per_wt);
+
+    vector<long> out_shape = { beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles };
+    Array<float> out_ref(out_shape, af_rhost | af_random);
+    Array<float> out_gpu(out_shape, af_gpu | af_random);
+
+    GpuPfSquareAverager kernel(fs, nprofiles, beams_per_batch, Dpf, ndm_wt, nt_wt, nt_per_wt);
+    kernel.launch(out_gpu, sums.to_gpu(), nullptr);   // null stream
+    reference_pf_square_average(out_ref, sums, fs, nt_per_wt);
+
+    // The two sides add the same float64 numbers, in different orders, and round to float32 at the
+    // end. So they can differ by one float32 rounding.
+    double eps = Dtype::native<float>().epsilon();
+    assert_arrays_equal(out_ref, out_gpu, "out_ref", "out_gpu", {"b","d","tout","n","p"}, 0.0, eps);
+}
+
+
 }  // namespace pirate

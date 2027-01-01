@@ -127,6 +127,7 @@ class GpuDedisperserInjections:
     - ``total_beams`` (int) -- number of beams, the plan's ``beams_per_gpu``.
     - ``nbatches`` (int) -- number of launches per time chunk, ``total_beams / beams_per_batch``.
     - ``nstreams`` (int) -- the number S above, the plan's ``num_active_batches``.
+    - ``variance_nbytes`` (int) -- GPU memory of the arrays ``unweighted_dd_variance`` for one batch, 0 without this output.
     """
     # This class docstring (above) is the GpuDedisperser docstring: the pybind11
     # binding deliberately sets none, and inject_methods copies this one onto the
@@ -135,7 +136,7 @@ class GpuDedisperserInjections:
     # Save original C++ constructor
     _cpp_init = GpuDedisperser.__init__
 
-    def __init__(self, plan, cuda_device_id, g2h_stream=None, dd_h2g_stream=None, et_h2g_stream=None):
+    def __init__(self, plan, cuda_device_id, g2h_stream=None, dd_h2g_stream=None, et_h2g_stream=None, unweighted_dd_variance=False):
         """Create a GpuDedisperser. To allocate its memory, call :meth:`allocate`.
 
         Parameters
@@ -153,12 +154,17 @@ class GpuDedisperserInjections:
             queued behind them. So nobody else should use this stream.
         et_h2g_stream : ksgpu.CudaStreamWrapper or None, optional
             For the early triggers' copies from the host to the GPU. Can be shared, e.g. with the caller's uploads.
+        unweighted_dd_variance : bool, optional
+            If True, :meth:`launch` computes an extra output, the variance of the peak finder's trials. This is slow, and
+            needs up to a few GB of GPU memory per beam in a batch, times ``nstreams``. Only for float32 plans in which
+            each peak-finding weight covers a multiple of 32 time samples of its tree. (So all ``wt_time_downsampling`` in
+            the dedispersion config must be at least 32.) Otherwise, the constructor raises an exception.
         """
         streams = dict(g2h_stream=g2h_stream, dd_h2g_stream=dd_h2g_stream, et_h2g_stream=et_h2g_stream)
         streams = {name: _raw_stream(name, s) for (name, s) in streams.items() if (s is not None)}
-        self._cpp_init(plan, cuda_device_id, **streams)
+        self._cpp_init(plan, cuda_device_id, unweighted_dd_variance=unweighted_dd_variance, **streams)
 
-    def launch(self, input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream=None):
+    def launch(self, input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream=None, unweighted_dd_variance=None):
         """Dedisperse one batch of beams, for one time chunk. Asynchronous on ``stream``.
 
         Call :meth:`allocate` first. The class docstring has the rules for the order of the launches, for the
@@ -197,6 +203,8 @@ class GpuDedisperserInjections:
         # no_stream_sync(), each of them would make all streams wait for the current stream, and
         # then batches on different streams could hardly overlap.
         input = no_stream_sync(input)
-        (weights, coarse_snr, argmax_token) = ([no_stream_sync(a) for a in arrs] for arrs in (weights, coarse_snr, argmax_token))
+        unweighted_dd_variance = [] if (unweighted_dd_variance is None) else unweighted_dd_variance
+        lists = (weights, coarse_snr, argmax_token, unweighted_dd_variance)
+        (weights, coarse_snr, argmax_token, unweighted_dd_variance) = ([no_stream_sync(a) for a in arrs] for arrs in lists)
 
-        self._launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream.ptr)
+        self._launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream.ptr, unweighted_dd_variance)

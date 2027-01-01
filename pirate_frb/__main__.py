@@ -164,7 +164,7 @@ def parse_test(subparsers):
     parser.add_argument('--rt', action='store_true', help='Runs ReferenceTree and ReferenceLagbuf tests')
     parser.add_argument('--pfwr', action='store_true', help='Runs PfWeightReaderMicrokernel.test_random()')
     parser.add_argument('--pfom', action='store_true', help='Runs PfOutputMicrokernel.test_random()')
-    parser.add_argument('--pfsq', action='store_true', help='Runs the PfSquare tests (GpuPfSquare + ReferencePfSquare)')
+    parser.add_argument('--pfsq', action='store_true', help='Runs the PfSquare tests (GpuPfSquare, ReferencePfSquare, GpuPfSquareAverager)')
     parser.add_argument('--gldk', action='store_true', help='Runs GpuLaggedDownsamplingKernel.test_random()')
     parser.add_argument('--gddk', action='store_true', help='Runs GpuDedispersionKernel.test_random()')
     parser.add_argument('--gpfk', action='store_true', help='Runs GpuPeakFindingKernel.test_random(), and a test of its python bindings')
@@ -281,6 +281,7 @@ def test(args):
             # PfVarianceConvolver.test_kernels_match_reference(), one impulse at a time.)
             kernels.ReferencePfSquare.test_vs_peak_finder()
             kernels.GpuPfSquare.test_random()
+            kernels.GpuPfSquareAverager.test_random()
         
         if run_all_tests or args.gldk:
             kernels.GpuLaggedDownsamplingKernel.test_random()

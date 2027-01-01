@@ -14,7 +14,8 @@ The chain is a toy transform, which creates the weights, and ChimeDedisperser. T
 get the same input and the same weights, including weights that change
 mid-stream, and share one DedispersionPlan. GpuDedisperser runs the same kernels up to the ring
 buffer, then CoalescedDdKernel2 in place of ChimeDedisperser's GpuSbDedispersionKernel ->
-GpuPeakFindingKernel, and has no sb_out or unweighted_dd_variance. ReferenceDedisperser (on the CPU) has an sb_out,
+GpuPeakFindingKernel. Its unweighted_dd_variance comes from a second set of kernels, the same as ChimeDedisperser's
+up to the average over rows, so it must agree within one float32 rounding. ReferenceDedisperser (on the CPU) has an sb_out,
 and ReferencePfSquare on it gives the reference for unweighted_dd_variance.
 
 The chain has a random postpadding, whose samples are NaN. Before every launch, scratch and globals are filled with NaNs. In half
@@ -85,6 +86,10 @@ SB_EPS = 1.0e-5
 # 6.1e-7 of the largest value, over 1800 random draws, and 2.1e-7 for the CHIME configs.
 VAR_EPS = 1.0e-5
 
+# Tolerance (epsrel) of unweighted_dd_variance_{i} against GpuDedisperser's. Both sides average the same float64 numbers, in a
+# different order, and round to float32.
+VAR_EPS_GDD = float(np.finfo(np.float32).eps)
+
 # Tolerance of unweighted_dd_variance_{i}, relative, against a float64 computation from the same sb_out. The global is a sum of squares in
 # float32, and rounded to float32 at the end. MEASURED: at most 5.9e-7 in 1800 random cases.
 VAR_EPS_SAME_INPUT = 2.0e-6
@@ -131,7 +136,7 @@ def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, ve
     - Compares ``coarse_snr`` with both, at ``peak_finding_test_tolerance()``; ``argmax_token``
       through the reference peak-finder's ``eval_tokens()`` (ties make token equality too
       strict); ``sb_out`` with the reference's ``out_sb``; and ``unweighted_dd_variance`` with ReferencePfSquare
-      on ``out_sb``, averaged over the rows of each weight.
+      on ``out_sb``, averaged over the rows of each weight, and with GpuDedisperser's.
     - In half the draws (per run), the outputs must equal, bit for bit, those of a second
       ChimeDedisperser (module docstring). At CHIME's size, it doubles ChimeDedisperser's memory.
     - Sometimes, a launch with a wrong ``ctx.ichunk`` comes first, which must be refused.
@@ -158,7 +163,8 @@ def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, ve
     dict
         The largest ``max|a-b| / max|b|`` over trees and chunks, for ``coarse_snr``, ``sb_out``
         and ``unweighted_dd_variance`` against the reference (keys ``'coarse_snr_ref'``, ``'sb_out_ref'``,
-        ``'variance_ref'``, which is 0 without this global) and ``coarse_snr`` against GpuDedisperser (``'coarse_snr_gdd'``); and
+        ``'variance_ref'``), and for ``coarse_snr`` and ``unweighted_dd_variance`` against GpuDedisperser (``'coarse_snr_gdd'``,
+        ``'variance_gdd'``), where the numbers for ``unweighted_dd_variance`` are 0 if it isn't computed; and
         whether ``coarse_snr`` and ``argmax_token`` agree with GpuDedisperser's bit for bit
         (``'coarse_snr_gdd_exact'``, ``'argmax_token_gdd_exact'``).
     """
@@ -215,10 +221,11 @@ def _run(config, nchunks, sophistication, rng, verbose):
     assert ctx.has_global('unweighted_dd_variance_0') == has_variance
 
     gpu_allocator = BumpAllocator('af_gpu | af_zero', -1)
-    gdd = GpuDedisperser(plan, cuda_device_id=cp.cuda.Device().id)
+    gdd = GpuDedisperser(plan, cuda_device_id=cp.cuda.Device().id, unweighted_dd_variance=has_variance)
     gdd_weights = gdd.allocate_weights(gpu_allocator)
     gdd_snrmap = FrbSnrMap.make_unallocated(plan, 1)
     gdd_snrmap.allocate(gpu_allocator)
+    gdd_variance = [cp.full(shape, np.nan, dtype=cp.float32) for shape in cd.wt_shapes] if has_variance else None
     gdd.allocate(gpu_allocator, BumpAllocator('af_rhost | af_zero', -1))    # last: waits until the arrays above are zeroed
 
     # The standalone peak-finders and the cdd2 kernels come from the same makefile rows, so
@@ -240,7 +247,7 @@ def _run(config, nchunks, sophistication, rng, verbose):
     p_change = rng.uniform(0.3, 0.8)
     nchanges = 0
 
-    stats = {k: _MaxRel() for k in ('coarse_snr_ref', 'sb_out_ref', 'variance_ref', 'coarse_snr_gdd')}
+    stats = {k: _MaxRel() for k in ('coarse_snr_ref', 'sb_out_ref', 'variance_ref', 'coarse_snr_gdd', 'variance_gdd')}
     coarse_snr_exact, argmax_token_exact = True, True
 
     for ichunk in range(nchunks):
@@ -270,7 +277,7 @@ def _run(config, nchunks, sophistication, rng, verbose):
             source2.values = source.values
             launch(chain2, ctx2, x_gpu, ichunk)
 
-        gdd.launch(x_gpu, gdd_weights, gdd_snrmap.coarse_snr, gdd_snrmap.argmax_token, ichunk, 0)
+        gdd.launch(x_gpu, gdd_weights, gdd_snrmap.coarse_snr, gdd_snrmap.argmax_token, ichunk, 0, unweighted_dd_variance=gdd_variance)
         gdd_coarse_snr = [cp.asnumpy(a) for a in gdd_snrmap.coarse_snr]
         gdd_argmax_token = [cp.asnumpy(a) for a in gdd_snrmap.argmax_token]
 
@@ -320,7 +327,11 @@ def _run(config, nchunks, sophistication, rng, verbose):
                 cd_var = cp.asnumpy(ctx.get_global(f'unweighted_dd_variance_{itree}'))
                 _assert_equal(ref_var, cd_var, f'ReferencePfSquare ({where})', 'cd unweighted_dd_variance',
                               ['beam', 'dm_wt', 't_wt', 'n', 'p'], VAR_EPS, VAR_EPS)
+                gdd_var = cp.asnumpy(gdd_variance[itree])
+                _assert_equal(gdd_var, cd_var, f'gdd unweighted_dd_variance ({where})', 'cd unweighted_dd_variance',
+                              ['beam', 'dm_wt', 't_wt', 'n', 'p'], 0.0, VAR_EPS_GDD)
                 stats['variance_ref'].add(cd_var, ref_var)
+                stats['variance_gdd'].add(cd_var, gdd_var)
 
             if second:
                 for (name, a, b) in [('coarse_snr', cd_coarse_snr, ctx2.get_global(f'coarse_snr_{itree}')),
@@ -343,6 +354,7 @@ def _run(config, nchunks, sophistication, rng, verbose):
 
     if verbose:
         K = [int(pf.K) for pf in cd.pf_kernels]
+        variance_str = f'{ret["variance_ref"]:.2g} (ref), {ret["variance_gdd"]:.2g} (gdd)' if has_variance else 'not computed'
         atomic_print(f'test_chime_dedisperser: r={int(config.toplevel_tree_rank)},'
                      f' npri={cd.npri}, ntrees={ntrees}, K={K},'
                      f' subbands={list(config.frequency_subband_counts)},'
@@ -352,8 +364,7 @@ def _run(config, nchunks, sophistication, rng, verbose):
                      f' max rel diff coarse_snr'
                      f' {ret["coarse_snr_ref"]:.2g} (ref), {ret["coarse_snr_gdd"]:.2g} (gdd,'
                      f' {"bit for bit" if coarse_snr_exact else "not bit for bit"}),'
-                     f' sb_out {ret["sb_out_ref"]:.2g}, unweighted_dd_variance'
-                     f' {format(ret["variance_ref"], ".2g") if has_variance else "not computed"}')
+                     f' sb_out {ret["sb_out_ref"]:.2g}, unweighted_dd_variance {variance_str}')
 
     return ret
 

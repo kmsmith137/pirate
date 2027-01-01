@@ -7,6 +7,7 @@
 #include "../include/pirate/TreeGriddingKernel.hpp"
 #include "../include/pirate/DedispersionConfig.hpp"
 #include "../include/pirate/CoalescedDdKernel2.hpp"
+#include "../include/pirate/PeakFindingKernel.hpp"     // GpuPfSquare, GpuPfSquareAverager
 #include "../include/pirate/GpuDequantizationKernel.hpp"
 #include "../include/pirate/GpuBowtieGrouper.hpp"   // GpuGrouperBase, and test_one()'s grouper
 #include "../include/pirate/XEngineMetadata.hpp"    // test_one()'s grouper
@@ -48,6 +49,9 @@ namespace pirate {
 //      cdd2 kernel:    inbufs [gpu,h2g,et_gpu]   outbufs []
 //      et_h2h kernel:  inbufs [host]             outbufs [et_host]
 //      et_h2g kernel:  inbufs [et_host]          outbufs [et_gpu]
+//
+//    If Params::unweighted_dd_variance is set, then "the cdd2 kernel" includes the kernels in
+//    _launch_variance(). They have the same inbufs, and run right after it on the same stream.
 //
 // FIXME now that the dust has settled, this synchronization logic is mechanical
 // enough that I could capture it in a KernelGraph helper class, which keeps track
@@ -231,6 +235,9 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
         this->Dcores.push_back(cdd2_kernel->Dcore);
     }
 
+    if (params.unweighted_dd_variance)
+        _init_variance();
+
     // Memory footprint of the caller's arrays. (These aren't in the resource_tracker.)
     const long nalign = BumpAllocator::nalign;
     this->input_nbytes = align_up(beams_per_batch * nfreq * nt_in * bytes_per_elt, nalign);
@@ -245,6 +252,11 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
         long out_nelts = beams_per_batch * tree.ndm_out * tree.nt_out;
         this->snrmap_nbytes += align_up(out_nelts * bytes_per_elt, nalign);   // coarse_snr
         this->snrmap_nbytes += align_up(out_nelts * 4, nalign);               // argmax_token (uint)
+
+        if (params.unweighted_dd_variance) {
+            long var_nelts = beams_per_batch * tree.ndm_wt * tree.nt_wt * tree.frequency_subbands.N * tree.nprofiles;
+            this->variance_nbytes += align_up(var_nelts * sizeof(float), nalign);
+        }
     }
 
     // The kernel-launching code makes assumptions about the MegaRingbuf buffer sizes.
@@ -361,6 +373,59 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
 }
 
 
+// Helper for constructor: makes the kernels which compute 'unweighted_dd_variance'.
+void GpuDedisperser::_init_variance()
+{
+    if (dtype != Dtype::native<float>()) {
+        throw runtime_error("GpuDedisperser constructor: params.unweighted_dd_variance=true needs a float32 config, got dtype="
+                            + dtype.str());
+    }
+
+    // GpuPfSquare needs a multiple of 32 time samples for each peak-finding weight. We check this
+    // here, for a better error message than in the GpuPfSquare constructor.
+    for (long itree = 0; itree < ntrees; itree++) {
+        const DedispersionTree &tree = trees.at(itree);
+        long nt_per_wt = xdiv(tree.nt_ds, tree.nt_wt);
+
+        if (nt_per_wt % 32) {
+            stringstream ss;
+            ss << "GpuDedisperser constructor: params.unweighted_dd_variance=true needs a multiple of 32 time samples for each"
+               << " peak-finding weight, but tree " << itree << " has " << nt_per_wt << ". In the dedispersion config, either raise"
+               << " 'wt_time_downsampling' of primary tree " << tree.primary_tree_index << " to at least 32, or disable"
+               << " unweighted_dd_variance";
+            throw runtime_error(ss.str());
+        }
+    }
+
+    for (long itree = 0; itree < ntrees; itree++) {
+        const DedispersionTree &tree = trees.at(itree);
+        const PeakFindingKernelParams &pf_params = plan->stage2_pf_params.at(itree);
+        const FrequencySubbands &fs = tree.frequency_subbands;
+
+        auto sb = make_shared<GpuSbDedispersionKernel> (plan->stage2_dd_kernel_params.at(itree), fs);
+        const long ndm = sb->Dpf * fs.M;   // number of rows per beam in the array 'sb_out'
+
+        auto sq = make_shared<GpuPfSquare> (pf_params.max_kernel_width, total_beams, beams_per_batch, ndm, tree.nt_ds, tree.nt_wt);
+        auto avg = make_shared<GpuPfSquareAverager> (fs, tree.nprofiles, beams_per_batch, sb->Dpf, tree.ndm_wt, tree.nt_wt,
+                                                     xdiv(tree.nt_ds, tree.nt_wt));
+
+        this->resource_tracker += sb->resource_tracker;
+        this->resource_tracker += sq->resource_tracker;
+        this->resource_tracker += avg->resource_tracker;
+
+        this->sb_kernels.push_back(sb);
+        this->pf_square_kernels.push_back(sq);
+        this->pf_square_averagers.push_back(avg);
+
+        this->sb_scratch_nelts = max(sb_scratch_nelts, beams_per_batch * ndm * tree.nt_ds);
+        this->pf_square_scratch_nelts = max(pf_square_scratch_nelts, beams_per_batch * ndm * tree.nt_wt * tree.nprofiles);
+    }
+
+    this->resource_tracker.add_gmem_footprint("sb_scratch", nstreams * sb_scratch_nelts * sizeof(float), true);
+    this->resource_tracker.add_gmem_footprint("pf_square_scratch", nstreams * pf_square_scratch_nelts * sizeof(double), true);
+}
+
+
 void GpuDedisperser::allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator)
 {
     // Per the strict stoppable-class policy (notes/stoppable_class.md), ANY
@@ -429,6 +494,16 @@ void GpuDedisperser::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &host
 
     this->lds_kernel->allocate(gpu_allocator);
     this->g2g_copy_kernel->allocate(gpu_allocator);
+
+    if (params.unweighted_dd_variance) {
+        for (auto &kernel: this->sb_kernels)
+            kernel->allocate(gpu_allocator);
+        for (auto &kernel: this->pf_square_kernels)
+            kernel->allocate(gpu_allocator);
+
+        this->sb_scratch = gpu_allocator.allocate_array<float>({ nstreams, sb_scratch_nelts });
+        this->pf_square_scratch = gpu_allocator.allocate_array<double>({ nstreams, pf_square_scratch_nelts });
+    }
 
     long gpu_nbytes_allocated = gpu_allocator.get_nbytes_allocated() - gpu_nbytes_before;
     long host_nbytes_allocated = host_allocator.get_nbytes_allocated() - host_nbytes_before;
@@ -705,6 +780,31 @@ void GpuDedisperser::_launch_cdd2(const vector<Array<void>> &weights, const vect
 }
 
 
+// The kernels are explained in Dedisperser.hpp, where the members 'sb_kernels', etc. are declared.
+void GpuDedisperser::_launch_variance(const vector<Array<float>> &unweighted_dd_variance, long ichunk, long ibatch, cudaStream_t stream)
+{
+    const long istream = (ichunk * nbatches + ibatch) % nstreams;
+    const long B = beams_per_batch;
+    const Array<float> ringbuf = this->gpu_ringbuf.cast<float>();   // dtype is float32, see _init_variance()
+
+    for (long itree = 0; itree < ntrees; itree++) {
+        const DedispersionTree &t = trees.at(itree);
+        const long Dpf = sb_kernels.at(itree)->Dpf;
+        const long M = t.frequency_subbands.M;
+        const long P = t.nprofiles;
+
+        // All trees use the same scratch memory, one after the other.
+        Array<float> sb_out = sb_scratch.slice(0, istream).slice(0, 0, B*Dpf*M*t.nt_ds).reshape({B, Dpf, M, t.nt_ds});
+        Array<double> sums = pf_square_scratch.slice(0, istream).slice(0, 0, B*Dpf*M*t.nt_wt*P).reshape({B, Dpf*M, t.nt_wt, P});
+        Array<float> variance = unweighted_dd_variance.at(itree);   // shallow copy
+
+        sb_kernels.at(itree)->launch(sb_out, ringbuf, ichunk, ibatch, stream);
+        pf_square_kernels.at(itree)->launch(sums, sb_out.reshape({B, Dpf*M, t.nt_ds}), ibatch, stream, /*accumulate=*/ false);
+        pf_square_averagers.at(itree)->launch(variance, sums, stream);
+    }
+}
+
+
 // -------------------------------------------------------------------------------------------------
 //
 // Argument checking for launch() and the weight helpers.
@@ -837,6 +937,38 @@ void GpuDedisperser::_check_outputs(const vector<Array<void>> &coarse_snr, const
 }
 
 
+void GpuDedisperser::_check_variance(const vector<Array<float>> &unweighted_dd_variance, const char *method_name) const
+{
+    const string prefix = string("GpuDedisperser::") + method_name + "(): ";
+
+    if (!params.unweighted_dd_variance) {
+        if (unweighted_dd_variance.empty())
+            return;
+        throw runtime_error(prefix + "got arrays for 'unweighted_dd_variance', but the dedisperser was constructed with"
+                            + " params.unweighted_dd_variance=false");
+    }
+
+    if (unweighted_dd_variance.empty()) {
+        throw runtime_error(prefix + "the argument 'unweighted_dd_variance' is missing (the dedisperser was constructed with"
+                            + " params.unweighted_dd_variance=true)");
+    }
+
+    check_length(unweighted_dd_variance.size(), ntrees, "unweighted_dd_variance", method_name);
+
+    for (long itree = 0; itree < ntrees; itree++) {
+        const DedispersionTree &t = trees.at(itree);
+        const Array<float> &arr = unweighted_dd_variance.at(itree);
+        const string name = "unweighted_dd_variance[" + to_string(itree) + "]";
+
+        check_gpu_array(arr, Dtype::native<float>(), { beams_per_batch, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles }, name,
+                        "(beams_per_batch, ndm_wt, nt_wt, N, nprofiles)", method_name);
+
+        if (!arr.is_fully_contiguous())
+            throw runtime_error(prefix + name + " must be contiguous, got shape " + arr.shape_str() + " and strides " + arr.stride_str());
+    }
+}
+
+
 // -------------------------------------------------------------------------------------------------
 //
 // launch()
@@ -848,7 +980,7 @@ void GpuDedisperser::_check_outputs(const vector<Array<void>> &coarse_snr, const
 // waits for the GPU.
 void GpuDedisperser::launch(const Array<void> &input, const vector<Array<void>> &weights,
                             const vector<Array<void>> &coarse_snr, const vector<Array<uint>> &argmax_token,
-                            long ichunk, long ibatch, cudaStream_t stream)
+                            long ichunk, long ibatch, cudaStream_t stream, const vector<Array<float>> &unweighted_dd_variance)
 {
     try {
         CudaSetDevice set_device(params.cuda_device_id);
@@ -858,8 +990,9 @@ void GpuDedisperser::launch(const Array<void> &input, const vector<Array<void>> 
         _check_input(input, "launch");
         _check_weights(weights, "launch");
         _check_outputs(coarse_snr, argmax_token, "launch");
+        _check_variance(unweighted_dd_variance, "launch");
 
-        _launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream);
+        _launch(input, weights, coarse_snr, argmax_token, unweighted_dd_variance, ichunk, ibatch, stream);
 
         std::lock_guard<std::mutex> lock(mutex);
         this->launch_in_progress = false;
@@ -934,6 +1067,7 @@ void GpuDedisperser::_check_launch_stream(long seq_id, cudaStream_t stream)
 
 void GpuDedisperser::_launch(const Array<void> &input, const vector<Array<void>> &weights,
                              const vector<Array<void>> &coarse_snr, const vector<Array<uint>> &argmax_token,
+                             const vector<Array<float>> &unweighted_dd_variance,
                              long ichunk, long ibatch, cudaStream_t stream)
 {
     // Argument-checking has already been done in launch().
@@ -1010,10 +1144,16 @@ void GpuDedisperser::_launch(const Array<void> &input, const vector<Array<void>>
     //
     // The kernel also reads the caller's 'weights', and writes 'coarse_snr' and 'argmax_token'.
     // These arrays are synchronized by the caller, see launch().
+    //
+    // The optional kernels in _launch_variance() need no synchronization of their own. They read the
+    // same inbufs as the cdd2 kernel, on the same stream, before evrb_cdd2->record(). Their persistent
+    // state and scratch buffers are covered by the "general notes" at the top of this file.
 
     evrb_h2g->wait(stream, seq_id);                       // producer (h2g)
     evrb_et_h2g->wait(stream, seq_id, /*blocking=*/true); // producer (et_h2g), on the worker thread (W)
     _launch_cdd2(weights, coarse_snr, argmax_token, ichunk, ibatch, stream);
+    if (params.unweighted_dd_variance)
+        _launch_variance(unweighted_dd_variance, ichunk, ibatch, stream);
     // blocking=true: one consumer (et_h2g-launch) is on the worker thread (W).
     evrb_cdd2->record(stream, seq_id, /*blocking=*/true);
 
@@ -1406,6 +1546,91 @@ struct GrouperChecker
 };
 
 
+// Checks the optional output 'unweighted_dd_variance' against its definition.
+// The reference is computed on the CPU, from the dedispersed arrays of a ReferenceDedisperser. It
+// doesn't depend on the weights.
+struct VarianceChecker
+{
+    shared_ptr<ReferenceDedisperserBase> rdd;
+    vector<shared_ptr<ReferencePfSquare>> pf_squares;   // length ntrees
+
+    // Largest |gpu - ref| / max(ref), over all arrays so far.
+    double max_error = 0.0;
+
+    VarianceChecker(const shared_ptr<ReferenceDedisperserBase> &rdd_) : rdd(rdd_)
+    {
+        for (long itree = 0; itree < rdd->ntrees; itree++) {
+            const DedispersionTree &t = rdd->trees.at(itree);
+            const Array<float> &sb = rdd->out_sb.at(itree);    // shape (beams_per_batch, Dpf, M, nt_ds)
+            long ndm = sb.shape[1] * sb.shape[2];
+            pf_squares.push_back(make_shared<ReferencePfSquare> (t.primary_tree.max_width, rdd->total_beams, rdd->beams_per_batch, ndm, t.nt_ds, t.nt_wt));
+        }
+    }
+
+    // Can a GpuDedisperser be constructed with Params::unweighted_dd_variance=true?
+    static bool is_possible(const DedispersionPlan &plan)
+    {
+        bool ret = (plan.dtype == Dtype::native<float>());
+        for (const DedispersionTree &t: plan.trees)
+            ret = ret && ((xdiv(t.nt_ds, t.nt_wt) % 32) == 0);
+        return ret;
+    }
+
+    // If is_possible() is false, then the GpuDedisperser constructor must throw an exception.
+    static void test_constructor_error(const shared_ptr<DedispersionPlan> &plan, int cuda_device_id)
+    {
+        GpuDedisperser::Params params;
+        params.plan = plan;
+        params.cuda_device_id = cuda_device_id;
+        params.unweighted_dd_variance = true;
+        string error;
+
+        try {
+            GpuDedisperser::create(params);
+        } catch (const std::exception &e) {
+            error = e.what();
+        }
+
+        if (error.find("params.unweighted_dd_variance=true needs a") == string::npos)
+            throw runtime_error("GpuDedisperser::test_one(): expected an exception from the constructor with unweighted_dd_variance=true, got '" + error + "'");
+    }
+
+    // Checks the GPU arrays for one batch (length ntrees). Must be called for every batch, in order,
+    // after rdd->dedisperse().
+    void check(const vector<Array<float>> &gpu_variance, long ibatch)
+    {
+        xassert_eq(long(gpu_variance.size()), rdd->ntrees);
+
+        for (long itree = 0; itree < rdd->ntrees; itree++) {
+            const DedispersionTree &t = rdd->trees.at(itree);
+            const Array<float> &sb = rdd->out_sb.at(itree);
+            long B = rdd->beams_per_batch;
+            long ndm = sb.shape[1] * sb.shape[2];
+
+            Array<double> sums({B, ndm, t.nt_wt, t.nprofiles}, af_uhost | af_zero);
+            pf_squares.at(itree)->apply(sums, sb.reshape({B, ndm, t.nt_ds}), ibatch, /*accumulate=*/ false);
+
+            Array<float> ref({B, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles}, af_uhost | af_zero);
+            reference_pf_square_average(ref, sums, t.frequency_subbands, xdiv(t.nt_ds, t.nt_wt));
+
+            // Both sides add the same nonnegative squares in float32, but their dedispersed arrays have
+            // different roundoff errors. This error is relative to the largest values, since an
+            // element can be much smaller than the terms of its dedispersion sums.
+            double ref_max = 0.0;
+            for (long i = 0; i < ref.size; i++)
+                ref_max = max(ref_max, double(ref.data[i]));
+
+            const double eps = 1.0e-5;
+            Array<float> gpu = gpu_variance.at(itree).to_host();
+            assert_arrays_equal(ref, gpu, "variance_ref", "variance_gpu", {"beam","dm_wt","t_wt","n","p"}, eps * ref_max, eps);
+
+            for (long i = 0; (i < ref.size) && (ref_max > 0.0); i++)
+                max_error = max(max_error, fabs(double(ref.data[i]) - double(gpu.data[i])) / ref_max);
+        }
+    }
+};
+
+
 // The arguments of one call to GpuDedisperser::launch().
 struct LaunchArgs
 {
@@ -1413,13 +1638,14 @@ struct LaunchArgs
     vector<Array<void>> weights;
     vector<Array<void>> coarse_snr;
     vector<Array<uint>> argmax_token;
+    vector<Array<float>> unweighted_dd_variance;   // empty, if the dedisperser was constructed without this output
     long ichunk = 0;
     long ibatch = 0;
     cudaStream_t stream = nullptr;
 
     void launch(GpuDedisperser &gdd) const
     {
-        gdd.launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream);
+        gdd.launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream, unweighted_dd_variance);
     }
 };
 
@@ -1454,6 +1680,7 @@ struct LaunchTester
     const long max_group;   // max number of batches in a group
     const long initial_chunk;
     const bool new_weights; // if false, all batches in a group use the same weights
+    const bool use_variance;   // GpuDedisperser::Params::unweighted_dd_variance
 
     shared_ptr<GpuDedisperser> gdd;
     shared_ptr<GpuGrouperBase> grouper;   // may be null
@@ -1466,6 +1693,7 @@ struct LaunchTester
     Array<void> input_staging;                  // shape (max_group, B, F, T)
     vector<vector<Array<void>>> wt_staging;     // length max_group (or 1, if new_weights=false)
     FrbSnrMap out_staging;                      // (max_group * B) beams
+    vector<vector<Array<float>>> var_staging;   // length max_group. Elements are empty if use_variance=false.
 
     // The arrays which are passed to launch(). Launch n uses slot (n % num_slots).
     long num_input_slots = 0;
@@ -1474,6 +1702,7 @@ struct LaunchTester
     Array<void> input_slots;                    // shape (num_input_slots, B, F, T), not contiguous
     vector<vector<Array<void>>> wt_slots;       // length num_wt_slots
     FrbSnrMap out_slots;                        // (num_out_slots * B) beams
+    vector<vector<Array<float>>> var_slots;     // length num_out_slots. Elements are empty if use_variance=false.
 
     // Element (n % launch_events.size()) is recorded after the last GPU work that uses launch n's slots.
     vector<CudaEventWrapper> launch_events;
@@ -1488,7 +1717,7 @@ struct LaunchTester
     // If 'grouper' is non-null, then the LaunchTester allocates it, and calls its process_batch()
     // on the output of every launch.
     LaunchTester(const shared_ptr<DedispersionPlan> &plan, const shared_ptr<GpuGrouperBase> &grouper_, long nchunks,
-                 long max_group_, long initial_chunk_, bool new_weights_, int cuda_device_id_) :
+                 long max_group_, long initial_chunk_, bool new_weights_, bool use_variance_, int cuda_device_id_) :
         cuda_device_id(cuda_device_id_),
         S(plan->num_active_batches),
         B(plan->beams_per_batch),
@@ -1498,6 +1727,7 @@ struct LaunchTester
         max_group(max_group_),
         initial_chunk(initial_chunk_),
         new_weights(new_weights_),
+        use_variance(use_variance_),
         grouper(grouper_),
         sync_guard(cuda_device_id_)
     {
@@ -1506,6 +1736,7 @@ struct LaunchTester
         GpuDedisperser::Params params;
         params.plan = plan;
         params.cuda_device_id = cuda_device_id;
+        params.unweighted_dd_variance = use_variance;
         _init_copy_streams(params);
         gdd = GpuDedisperser::create(params);
 
@@ -1653,8 +1884,26 @@ struct LaunchTester
         out_staging = FrbSnrMap::make_unallocated(*gdd->plan, max_group * B);
         out_staging.allocate(gpu_allocator);
 
+        var_slots = _allocate_variance(num_out_slots, gpu_allocator);
+        var_staging = _allocate_variance(max_group, gpu_allocator);
+
         for (long i = 0; i < max({num_input_slots, num_wt_slots, num_out_slots}); i++)
             launch_events.push_back(CudaEventWrapper::create(ev_block));
+    }
+
+    // Helper for _init_arrays(): returns arrays for the output 'unweighted_dd_variance' of 'n' batches.
+    vector<vector<Array<float>>> _allocate_variance(long n, BumpAllocator &gpu_allocator) const
+    {
+        vector<vector<Array<float>>> ret(n);
+        long nbytes0 = gpu_allocator.get_nbytes_allocated();
+
+        if (use_variance)
+            for (vector<Array<float>> &v: ret)
+                for (const DedispersionTree &t: gdd->trees)
+                    v.push_back(gpu_allocator.allocate_array<float> ({B, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles}));
+
+        xassert_eq(gpu_allocator.get_nbytes_allocated() - nbytes0, n * gdd->variance_nbytes);
+        return ret;
     }
 
     // Returns the arguments for launch number n (a valid call).
@@ -1667,6 +1916,7 @@ struct LaunchTester
         ret.weights = wt_slots.at(n % num_wt_slots);
         ret.coarse_snr = out.coarse_snr;
         ret.argmax_token = out.argmax_token;
+        ret.unweighted_dd_variance = var_slots.at(n % num_out_slots);
         ret.ichunk = n / nbatches;
         ret.ibatch = n % nbatches;
         ret.stream = streams.at(n % S);
@@ -1738,6 +1988,11 @@ struct LaunchTester
                 const Array<uint> &token = out.argmax_token.at(itree);
                 CUDA_CALL(cudaMemcpyAsync(saved_out.coarse_snr.at(itree).data, snr.data, snr.nbytes(), cudaMemcpyDeviceToDevice, stream));
                 CUDA_CALL(cudaMemcpyAsync(saved_out.argmax_token.at(itree).data, token.data, token.nbytes(), cudaMemcpyDeviceToDevice, stream));
+
+                if (use_variance) {
+                    const Array<float> &var = args.unweighted_dd_variance.at(itree);
+                    CUDA_CALL(cudaMemcpyAsync(get_saved_variance(n).at(itree).data, var.data, var.nbytes(), cudaMemcpyDeviceToDevice, stream));
+                }
             }
 
             CUDA_CALL(cudaEventRecord(launch_events.at(n % launch_events.size()), stream));
@@ -1764,6 +2019,12 @@ struct LaunchTester
         return out_staging.get_batch(n, nbatches, B, initial_chunk);
     }
 
+    // Same for the optional output 'unweighted_dd_variance' (empty if use_variance=false).
+    const vector<Array<float>> &get_saved_variance(long n) const
+    {
+        return var_staging.at(n % max_group);
+    }
+
     // Calls launch() with one random mistake in its arguments, and checks that it throws the right
     // exception. Then checks that the next (correct) call throws too. Must be called after the last
     // group, since the dedisperser can't be used afterwards. 'n' is the next launch number.
@@ -1777,7 +2038,7 @@ struct LaunchTester
 
         string mistake = ksgpu::rand_element<string> ({
             "skipped batch", "repeated batch", "wrong stream", "recreated stream",
-            "number of arrays", "shape", "strides", "dtype", "host array"
+            "number of arrays", "shape", "strides", "dtype", "host array", "unweighted_dd_variance"
         });
 
         if ((mistake == "skipped batch") || (mistake == "repeated batch")) {
@@ -1802,6 +2063,15 @@ struct LaunchTester
             details = (bad.stream == good.stream) ? "same cudaStream_t" : "different cudaStream_t";
             expected = "must be on the same cuda stream as launch";
             good.stream = bad.stream;   // since the old stream doesn't exist any more
+        }
+        else if (mistake == "unweighted_dd_variance") {
+            // This argument must be given if the dedisperser was constructed with the option, and not otherwise.
+            if (use_variance)
+                bad.unweighted_dd_variance.clear();
+            else
+                bad.unweighted_dd_variance.resize(gdd->ntrees);
+            details = use_variance ? "missing" : "unexpected";
+            expected = use_variance ? "the argument 'unweighted_dd_variance' is missing" : "got arrays for 'unweighted_dd_variance'";
         }
         else
             _make_array_mistake(bad, mistake, details, expected);
@@ -1829,20 +2099,27 @@ struct LaunchTester
         if (mistake != "number of arrays")
             names.push_back("input");
         if (mistake == "dtype")
-            names = { "input", "weights", "coarse_snr" };   // 'argmax_token' can't have the wrong dtype, in C++
+            names = { "input", "weights", "coarse_snr" };   // the other arrays can't have the wrong dtype, in C++
+        else if (use_variance)
+            names.push_back("unweighted_dd_variance");
 
         const string name = ksgpu::rand_element(names);
 
         if (mistake == "number of arrays") {
             bool too_many = ksgpu::rand_bool();
+            if ((name == "unweighted_dd_variance") && (gdd->ntrees == 1))
+                too_many = true;   // since an empty vector is a different mistake, see check_mistake()
+
             auto change_length = [&](auto &v) { v.resize(v.size() + (too_many ? 1 : -1), v.at(0)); };
 
             if (name == "weights")
                 change_length(args.weights);
             else if (name == "coarse_snr")
                 change_length(args.coarse_snr);
-            else
+            else if (name == "argmax_token")
                 change_length(args.argmax_token);
+            else
+                change_length(args.unweighted_dd_variance);
 
             details = name + (too_many ? ", one too many" : ", one missing");
             expected = "'" + name + "' has length";
@@ -1854,7 +2131,8 @@ struct LaunchTester
         const Array<void> old = (name == "input") ? args.input
             : (name == "weights") ? args.weights.at(itree)
             : (name == "coarse_snr") ? args.coarse_snr.at(itree)
-            : Array<void> (args.argmax_token.at(itree));
+            : (name == "argmax_token") ? Array<void> (args.argmax_token.at(itree))
+            : Array<void> (args.unweighted_dd_variance.at(itree));
 
         vector<long> shape(old.shape, old.shape + old.ndim);
         vector<long> strides(old.strides, old.strides + old.ndim);
@@ -1875,7 +2153,9 @@ struct LaunchTester
             for (long &s: strides)
                 s *= 2;
             bool is_output = (name == "coarse_snr") || (name == "argmax_token");
-            expected = is_output ? ("the output arrays must be contiguous. For tree " + to_string(itree)) : (details + " has strides");
+            expected = is_output ? ("the output arrays must be contiguous. For tree " + to_string(itree))
+                : (name == "unweighted_dd_variance") ? (details + " must be contiguous")
+                : (details + " has strides");
         }
         else if (mistake == "dtype") {
             dtype = (dtype.nbits == 16) ? Dtype::native<float>() : Dtype::native<__half>();
@@ -1895,8 +2175,10 @@ struct LaunchTester
             args.weights.at(itree) = arr;
         else if (name == "coarse_snr")
             args.coarse_snr.at(itree) = arr;
-        else
+        else if (name == "argmax_token")
             args.argmax_token.at(itree) = arr.cast<uint>();
+        else
+            args.unweighted_dd_variance.at(itree) = arr.cast<float>();
     }
 
     // Helper for check_mistake(): calls launch(), which must throw an exception, and returns its text.
@@ -2034,6 +2316,15 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
         cout << endl;
     }
 
+    // Half of the time (if the plan allows it), the dedisperser computes the optional output
+    // 'unweighted_dd_variance'.
+    bool variance_possible = VarianceChecker::is_possible(*plan);
+    bool use_variance = variance_possible && !host_only && ksgpu::rand_bool();
+    cout << "    // unweighted_dd_variance: " << (use_variance ? "true" : variance_possible ? "false" : "not possible") << endl;
+
+    if (!variance_possible && !host_only)
+        VarianceChecker::test_constructor_error(plan, cuda_device_id);
+
     // If use_grouper: a GPU grouper runs after every launch, and its event lists (from
     // GpuBowtieGrouper::get_events()) are checked against a second GPU grouper, which runs on the
     // same outputs, one batch at a time, with the low-level call process_batch_raw(). This checks
@@ -2066,7 +2357,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
     // The GpuDedisperser, and everything that its caller needs. (Null if host_only=true.)
     shared_ptr<LaunchTester> tester;
     if (!host_only)
-        tester = make_shared<LaunchTester> (plan, grouper, nchunks, max_group, initial_chunk, new_weights, cuda_device_id);
+        tester = make_shared<LaunchTester> (plan, grouper, nchunks, max_group, initial_chunk, new_weights, use_variance, cuda_device_id);
 
     // pf_tmp: used to store output from ReferencePeakFindingKernel::eval_tokens().
     vector<Array<float>> pf_tmp(ntrees);
@@ -2087,6 +2378,10 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
     rdd_params.sophistication = 0;  shared_ptr<ReferenceDedisperserBase> rdd0 = ReferenceDedisperserBase::make(rdd_params);
     rdd_params.sophistication = 1;  shared_ptr<ReferenceDedisperserBase> rdd1 = ReferenceDedisperserBase::make(rdd_params);
     rdd_params.sophistication = 2;  shared_ptr<ReferenceDedisperserBase> rdd2 = ReferenceDedisperserBase::make(rdd_params);
+
+    shared_ptr<VarianceChecker> variance_checker;
+    if (use_variance)
+        variance_checker = make_shared<VarianceChecker> (rdd1);
 
     // Input and peak-finding weights for one group of batches, on the host. The weights have one
     // element per tree. Their first axis has length 1 if new_weights=false.
@@ -2181,6 +2476,9 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
             assert_arrays_equal(rdd0->coarse_snr.at(itree), pf_tmp.at(itree), "coarse_snr_ref0", "pf_tmp_gpu", {"beam","pfdm","pft"}, epsabs, epsrel);
         }
 
+        if (use_variance)
+            variance_checker->check(tester->get_saved_variance(seq_id), ibatch);
+
         if (use_grouper)
             grouper_checker->check_call(*grouper, gpu_out);
     }
@@ -2188,6 +2486,9 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
     // The end of the grouper's stream. We pass an output slot which still holds real S/N data.
     if (use_grouper)
         grouper_checker->check_end_of_stream(*grouper, tester->out_slots.slice(0, beams_per_batch), nchunks);
+
+    if (use_variance)
+        cout << "    unweighted_dd_variance: largest error = " << variance_checker->max_error << endl;
 
     // Must come last, since it stops the dedisperser.
     if (!host_only)
@@ -2317,6 +2618,12 @@ void GpuDedisperser::_time(const CudaStreamPool &stream_pool, BumpAllocator &gpu
     FrbSnrMap multi_snrmap = FrbSnrMap::make_unallocated(*plan, S*B);
     multi_snrmap.allocate(gpu_allocator);
 
+    vector<vector<Array<float>>> multi_variance(S);   // S empty vectors, if params.unweighted_dd_variance=false
+    if (params.unweighted_dd_variance)
+        for (long s = 0; s < S; s++)
+            for (const DedispersionTree &t: trees)
+                multi_variance.at(s).push_back(gpu_allocator.allocate_array<float>({ B, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles }));
+
     // Wait until the GPU has finished zeroing the arrays (if the allocator has af_zero).
     CUDA_CALL(cudaDeviceSynchronize());
 
@@ -2363,7 +2670,8 @@ void GpuDedisperser::_time(const CudaStreamPool &stream_pool, BumpAllocator &gpu
         evrb_raw.wait(compute_stream, seq_id);
         dequantization_kernel.launch(dd_in, scoff_gpu, raw_gpu, compute_stream);
         evrb_dq.record(compute_stream, seq_id);
-        launch(dd_in, weights, snrmap.coarse_snr, snrmap.argmax_token, seq_id / nbatches, seq_id % nbatches, compute_stream);
+        launch(dd_in, weights, snrmap.coarse_snr, snrmap.argmax_token, seq_id / nbatches, seq_id % nbatches, compute_stream,
+               multi_variance.at(kt.istream));
 
         if (kt.warmed_up) {
             cout << "  iteration " << kt.curr_iteration

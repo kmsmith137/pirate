@@ -810,6 +810,66 @@ struct GpuPfSquare
 };
 
 
+// -------------------------------------------------------------------------------------------------
+//
+// GpuPfSquareAverager: averages the output of GpuPfSquare over the rows that share a peak-finding
+// weight, and divides by the number of time samples.
+//
+// This gives the variance of the peak-finder's trials before weights are applied, for each weight
+// (GpuDedisperser's optional output 'unweighted_dd_variance'). In detail: the input of a
+// peak-finding kernel is an array 'sb_out' of shape (beams_per_batch, Dpf, M, nt), where M counts
+// the pairs (subband, fine DM). The peak-finding weights have shape (beams_per_batch, ndm_wt, nt_wt,
+// N, nprofiles). So one weight is used for all fine DMs of one subband, in (Dpf / ndm_wt)
+// consecutive coarse DMs, and in (nt / nt_wt) consecutive time samples.
+//
+// Usage, where 'sums' and 'variance' have the shapes given at launch() below:
+//
+//   GpuPfSquare sq(max_width, total_beams, beams_per_batch, Dpf*M, nt, nt_wt);
+//   GpuPfSquareAverager avg(fs, sq.nprofiles, beams_per_batch, Dpf, ndm_wt, nt_wt, nt / nt_wt);
+//
+//   sq.launch(sums, sb_out.reshape({beams_per_batch, Dpf*M, nt}), ibatch, stream, false);
+//   avg.launch(variance, sums, stream);
+//
+// The kernel has no state, and needs no GPU memory. The output is deterministic: for the same
+// input, it is the same in every bit.
+
+struct GpuPfSquareAverager
+{
+    // 'nt_per_wt' is the number of time samples in each element of 'sums'.
+    GpuPfSquareAverager(const FrequencySubbands &fs, long nprofiles, long beams_per_batch,
+                        long Dpf, long ndm_wt, long nt_wt, long nt_per_wt);
+
+    // launch(): asynchronously launch kernel, and return without synchronizing stream.
+    // Both arrays must be fully contiguous, and on the GPU.
+
+    void launch(ksgpu::Array<float> &out,          // shape (beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles)
+                const ksgpu::Array<double> &sums,  // shape (beams_per_batch, Dpf * fs.M, nt_wt, nprofiles)
+                cudaStream_t stream);              // NULL stream is allowed, but is not the default
+
+    // Static member function: runs one randomized test iteration.
+    // Called by 'python -m pirate_frb test --pfsq'.
+    static void test_random();
+
+    FrequencySubbands fs;
+    long nprofiles = 0;
+    long beams_per_batch = 0;
+    long Dpf = 0;
+    long ndm_wt = 0;
+    long nt_wt = 0;
+    long nt_per_wt = 0;
+
+    // All rates are "per call to launch()".
+    ResourceTracker resource_tracker;
+};
+
+
+// The CPU reference implementation of GpuPfSquareAverager::launch(). The other parameters are
+// determined by the array shapes.
+void reference_pf_square_average(ksgpu::Array<float> &out,          // shape (beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles)
+                                 const ksgpu::Array<double> &sums,  // shape (beams_per_batch, Dpf * fs.M, nt_wt, nprofiles)
+                                 const FrequencySubbands &fs, long nt_per_wt);
+
+
 }  // namespace pirate
 
 #endif // _PIRATE_PEAK_FINDING_KERNEL_HPP

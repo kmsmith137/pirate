@@ -221,6 +221,9 @@ def _plan(config):
 #                         possible for ODD caps until the clamp landed, since the cap entered
 #                         only through max_stage2_rank = (cap+1)/2 while the toplevel rank was
 #                         drawn up to 2*dd_rank. Must be 0 everywhere.
+#   variance possible     The optional output unweighted_dd_variance of GpuDedisperser, which test_one()
+#                         and test_chime_dedisperser test in part of the draws where it is possible:
+#                         float32, and every peak-finding weight covers a multiple of 32 samples.
 #   dense map MiB         Cost tripwire. nalpha * nfreq * 8 bytes for the parent tree, the
 #                         array the varmap tests actually allocate.
 #   distinct sbc          The tripwire on the cdd2 registry: it was 3 before (4,2,1) was
@@ -242,6 +245,7 @@ _DEFAULT_BANDS = {
     'nsub':    (10, 95),
     'K':       (10, 100),
     'f32':     (10, 100),
+    'var':     (10, 100),
     'mib':     (0.0, 512.0),
     'sbc':     (2, 200),
 }
@@ -252,7 +256,7 @@ def _draw_config_rows(rep, configs, consumer, bands=None):
     n = len(configs)
 
     npri, ranks, wtds, mw, pfr = [], [], [], [], []
-    n_vary = n_early = n_r0 = n_wide = n_multi = n_f32 = n_K = 0
+    n_vary = n_early = n_r0 = n_wide = n_multi = n_f32 = n_K = n_var = 0
     n_vary_wdds = n_vary_wtds = n_vary_nets = 0
     mib, sbc = [], set()
 
@@ -291,6 +295,8 @@ def _draw_config_rows(rep, configs, consumer, bands=None):
         # K = the peak-finder's extra-DM rank, from dm_downsampling = 2^(pf_rank + K).
         n_K += int(any((integer_log2(t.dm_downsampling)
                         - int(t.frequency_subbands.pf_rank)) > 0 for t in trees))
+        n_var += int((np.dtype(c.dtype) == np.float32)
+                     and all((int(t.nt_ds) // int(t.nt_wt)) % 32 == 0 for t in trees))
         # nalpha as varmap.tests._nalpha_of() computes it, times nfreq, times 8 bytes.
         nalpha = (1 << (r - R)) * int(fs.M) * int(t0.nprofiles)
         mib.append(nalpha * nfreq * 8.0 / 2**20)
@@ -306,6 +312,7 @@ def _draw_config_rows(rep, configs, consumer, bands=None):
     rep.rate('N > 1 (coarse-graining groups differ in size)', n_multi, n, b['nsub'], consumer)
     rep.rate('K > 0 in some tree (extra-DM bits)', n_K, n, b['K'], consumer)
     rep.rate('dtype is float32', n_f32, n, b['f32'], consumer)
+    rep.rate('unweighted_dd_variance is possible', n_var, n, b['var'], consumer)
     rep.dist('implied dense map, MiB', mib, ('p90',) + b['mib'], consumer)
     rep.enum('distinct subband_counts drawn', len(sbc), b['sbc'], consumer)
 
@@ -324,6 +331,7 @@ _SETTING_NOTES = {
         'defect: varmap._random_config() draws gpu_valid PER CONFIG precisely because the two',
         'settings reach disjoint corners -- R == 0 only at True, subband_counts[0] == 0 and',
         'R == 3 only at False. See its docstring. Section C reports the mixture.',
+        'unweighted_dd_variance is often impossible here, which is fine: this loop runs no kernels.',
     ],
     'loopback': [
         'NO EARLY TRIGGERS AT ALL. max_toplevel_rank=6 pins the toplevel',
@@ -344,7 +352,7 @@ _MAKE_RANDOM_SETTINGS = [
     ('gpu_valid=False, max_toplevel_rank=8, max_early_triggers=4', 'novalid',
      dict(gpu_valid=False, max_toplevel_rank=8, max_early_triggers=4),
      'test --dd (the make_random()/validate() stress loop)', 'test --dd',
-     dict(r0=(0, 70), K=(5, 100))),
+     dict(r0=(0, 70), K=(5, 100), var=(0, 100))),
     ('max_toplevel_rank=6, tspc_multiple=256, max_beams_per_gpu=8', 'loopback',
      dict(max_toplevel_rank=6, tspc_multiple=256, max_beams_per_gpu=8),
      'test --net, test --serv (tests/utils.py:make_random_subscale_config)',

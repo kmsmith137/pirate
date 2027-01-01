@@ -781,20 +781,23 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                           int cuda_device_id,
                           const CudaStreamWrapper &g2h_stream,
                           const CudaStreamWrapper &dd_h2g_stream,
-                          const CudaStreamWrapper &et_h2g_stream) {
+                          const CudaStreamWrapper &et_h2g_stream,
+                          bool unweighted_dd_variance) {
               GpuDedisperser::Params params;
               params.plan = plan;
               params.cuda_device_id = cuda_device_id;
               params.g2h_stream = g2h_stream;
               params.dd_h2g_stream = dd_h2g_stream;
               params.et_h2g_stream = et_h2g_stream;
+              params.unweighted_dd_variance = unweighted_dd_variance;
               return GpuDedisperser::create(params);
           }),
           py::arg("plan"),
           py::arg("cuda_device_id"),
           py::arg("g2h_stream") = CudaStreamWrapper(),
           py::arg("dd_h2g_stream") = CudaStreamWrapper(),
-          py::arg("et_h2g_stream") = CudaStreamWrapper())
+          py::arg("et_h2g_stream") = CudaStreamWrapper(),
+          py::arg("unweighted_dd_variance") = false)
           .def_readonly("config", &GpuDedisperser::config)
           .def_readonly("plan", &GpuDedisperser::plan)
           .def_readonly("dtype", &GpuDedisperser::dtype)
@@ -808,7 +811,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def_readonly("trees", &GpuDedisperser::trees)
           .def_readonly("resource_tracker", &GpuDedisperser::resource_tracker,
                "Resource usage per beam batch. Doesn't include the arrays which the caller passes\n"
-               "to ``launch()``, see ``input_nbytes``, ``weights_nbytes`` and ``snrmap_nbytes``.")
+               "to ``launch()``, see ``input_nbytes``, ``weights_nbytes``, ``snrmap_nbytes`` and\n"
+               "``variance_nbytes``.")
           .def_readonly("input_nbytes", &GpuDedisperser::input_nbytes,
                "GPU memory (bytes) of the input array for one beam batch.")
           .def_readonly("weights_nbytes", &GpuDedisperser::weights_nbytes,
@@ -816,6 +820,9 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def_readonly("snrmap_nbytes", &GpuDedisperser::snrmap_nbytes,
                "GPU memory (bytes) of the output arrays (coarse_snr and argmax_token, all trees)\n"
                "for one beam batch.")
+          .def_readonly("variance_nbytes", &GpuDedisperser::variance_nbytes,
+               "GPU memory (bytes) of the optional output arrays unweighted_dd_variance (all trees)\n"
+               "for one beam batch. 0, if the constructor argument ``unweighted_dd_variance`` is False.")
           .def_property_readonly("pf_weight_layouts",
                [](const GpuDedisperser &self) {
                    std::vector<GpuPfWeightLayout> ret;
@@ -847,12 +854,13 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                   const std::vector<Array<void>> &weights,
                   const std::vector<Array<void>> &coarse_snr,
                   const std::vector<Array<uint>> &argmax_token,
-                  long ichunk, long ibatch, uintptr_t stream_ptr) {
+                  long ichunk, long ibatch, uintptr_t stream_ptr,
+                  const std::vector<Array<float>> &unweighted_dd_variance) {
                    cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                   self.launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream);
+                   self.launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream, unweighted_dd_variance);
                },
                py::arg("input"), py::arg("weights"), py::arg("coarse_snr"), py::arg("argmax_token"),
-               py::arg("ichunk"), py::arg("ibatch"), py::arg("stream_ptr"),
+               py::arg("ichunk"), py::arg("ibatch"), py::arg("stream_ptr"), py::arg("unweighted_dd_variance"),
                py::call_guard<py::gil_scoped_release>())
           .def("allocate_weights", &GpuDedisperser::allocate_weights,
                py::arg("gpu_allocator"),

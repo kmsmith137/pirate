@@ -856,6 +856,57 @@ void register_kernel_bindings(pybind11::module &m)
           .def_static("test_random", &GpuPfSquare::test_random, py::call_guard<py::gil_scoped_release>())
     ;
 
+    // No page in docs/source/python_class_reference.md, on purpose: this kernel is used by
+    // GpuDedisperser and by tests, not by a typical python caller.
+    py::class_<GpuPfSquareAverager>(m, "GpuPfSquareAverager",
+        "Averages the output of GpuPfSquare over the rows that share a peak-finding weight, and\n"
+        "divides by the number of time samples. This gives the variance of the peak-finder's\n"
+        "trials before weights are applied, with one element per weight::\n\n"
+        "    fs = tree.frequency_subbands\n"
+        "    sq = GpuPfSquare(max_width, total_beams, beams_per_batch, Dpf * fs.M, nt, nt_wt)\n"
+        "    avg = GpuPfSquareAverager(fs, sq.nprofiles, beams_per_batch, Dpf, ndm_wt, nt_wt, nt // nt_wt)\n"
+        "    sq.allocate(bump_allocator)     # avg has no allocate()\n\n"
+        "    # sb_out: shape (beams_per_batch, Dpf, M, nt), the input of a peak-finding kernel\n"
+        "    sq.launch(sums, sb_out.reshape(beams_per_batch, Dpf * fs.M, nt), ibatch, stream_ptr, accumulate=False)\n"
+        "    avg.launch(variance, sums, stream_ptr)\n\n"
+        "The output is the same in every bit, each time it is computed. For numpy arrays, and for\n"
+        "other axis orders, see :func:`pirate_frb.chimefrb.utils.average_rows`.")
+          .def(py::init<const FrequencySubbands &, long, long, long, long, long, long>(),
+               py::arg("fs"), py::arg("nprofiles"), py::arg("beams_per_batch"), py::arg("Dpf"),
+               py::arg("ndm_wt"), py::arg("nt_wt"), py::arg("nt_per_wt"),
+               "Create a GpuPfSquareAverager.\n\n"
+               "Args:\n"
+               "    fs: FrequencySubbands of the tree, with N subbands and M pairs (subband, fine DM)\n"
+               "    nprofiles: number of peak-finding profiles\n"
+               "    beams_per_batch: beams per launch\n"
+               "    Dpf: number of coarse DMs in the dedispersed array\n"
+               "    ndm_wt, nt_wt: the DM and time axes of the peak-finding weights. ndm_wt must\n"
+               "        divide Dpf.\n"
+               "    nt_per_wt: time samples per weight, i.e. per element of 'sums'")
+          .def("launch",
+               [](GpuPfSquareAverager &self, Array<float> &out, const Array<double> &sums, uintptr_t stream_ptr) {
+                   self.launch(out, sums, reinterpret_cast<cudaStream_t> (stream_ptr));
+               },
+               py::arg("out"), py::arg("sums"), py::arg("stream_ptr"),
+               py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
+               "GPU kernel launch (async, does not sync stream).\n\n"
+               "Args:\n"
+               "    out: cupy array, shape (beams_per_batch, ndm_wt, nt_wt, N, nprofiles), float32,\n"
+               "        fully contiguous, on GPU. Overwritten.\n"
+               "    sums: cupy array, shape (beams_per_batch, Dpf * M, nt_wt, nprofiles), float64,\n"
+               "        fully contiguous, on GPU\n"
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
+          .def_readonly("fs", &GpuPfSquareAverager::fs)
+          .def_readonly("nprofiles", &GpuPfSquareAverager::nprofiles)
+          .def_readonly("beams_per_batch", &GpuPfSquareAverager::beams_per_batch)
+          .def_readonly("Dpf", &GpuPfSquareAverager::Dpf)
+          .def_readonly("ndm_wt", &GpuPfSquareAverager::ndm_wt)
+          .def_readonly("nt_wt", &GpuPfSquareAverager::nt_wt)
+          .def_readonly("nt_per_wt", &GpuPfSquareAverager::nt_per_wt)
+          .def_readonly("resource_tracker", &GpuPfSquareAverager::resource_tracker)
+          .def_static("test_random", &GpuPfSquareAverager::test_random, py::call_guard<py::gil_scoped_release>())
+    ;
+
     // No page in docs/source/python_class_reference.md, on purpose: this kernel exists for
     // CPU-vs-GPU tests and variance studies, not for use by a typical python caller.
     py::class_<ReferencePfSquare>(m, "ReferencePfSquare",
