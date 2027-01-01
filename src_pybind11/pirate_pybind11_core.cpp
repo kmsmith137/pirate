@@ -1202,6 +1202,8 @@ void register_core_bindings(pybind11::module &m)
                py::arg("nbeams"),
                "Shape of this tree's peak-finding weights, for 'nbeams' beams. This is the tuple\n"
                "(nbeams, ndm_wt, nt_wt, frequency_subbands.N, nprofiles).")
+          .def("wt_nelts", &DedispersionTree::wt_nelts, py::arg("nbeams"),
+               "Number of elements of this tree's peak-finding weights, for 'nbeams' beams (see wt_shape()).")
           .def_readonly("dm_min", &DedispersionTree::dm_min)
           .def_readonly("dm_max", &DedispersionTree::dm_max)
           .def_readonly("trigger_frequency", &DedispersionTree::trigger_frequency)

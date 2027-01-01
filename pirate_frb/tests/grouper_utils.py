@@ -1,7 +1,8 @@
 """Shared helpers for the grouper tests.
 
-They cover argmax tokens, timing and X-engine metadata, the event lists that the bowtie grouper must
-return, grouper-only yaml files, and the chunk and event lines that a grouper prints. (Generic test helpers are in utils.py.)"""
+They cover argmax tokens, timing and X-engine metadata, the event lists that the bowtie grouper
+must return, grouper-only yaml files, and the chunk and event lines that a grouper prints. (Generic
+test helpers are in utils.py.)"""
 
 import datetime
 import random

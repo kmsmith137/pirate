@@ -133,6 +133,10 @@ void GpuPfWeightLayout::validate() const
 }
 
 
+// Warps per threadblock in pf_weight_reordering_kernel().
+static constexpr int pf_weight_reordering_warps = 8;
+
+
 long GpuPfWeightLayout::get_nelts_reordered(long nbeams, long ndm_wt, long nt_wt) const
 {
     long Touter = xdiv(nt_wt, Tinner);   // must divide evenly
@@ -145,10 +149,13 @@ long GpuPfWeightLayout::get_nelts_reordered(long nbeams, long ndm_wt, long nt_wt
 // by padding. The profile index is p = (pouter*Pinner + pinner), and the last profile is repeated if
 // P isn't a multiple of Pinner.
 //
-// Each thread writes one 32-bit word: one float32, or a pair of float16.
+// Each thread writes one 32-bit word: one float32, or a pair of float16. The words of one warp are
+// consecutive, but don't always start at a cache line boundary, since (Pouter * N * Tinner) needn't be a
+// multiple of 32. The kernel is fast anyway: at most 1% of the time of GpuDedisperser::launch().
 
 template<bool FP16>
-__global__ void pf_weight_reordering_kernel(
+__global__ void __launch_bounds__(32 * pf_weight_reordering_warps)
+pf_weight_reordering_kernel(
     uint *dst_reordered, // 'nblocks' blocks, with stride 'dst_stride'
     const float *src,    // shape (nblocks, Tinner, N, P)
     long nblocks,
@@ -196,7 +203,7 @@ void GpuPfWeightLayout::launch_reordering_kernel(Array<void> &dst_reordered, con
 
     const long nblocks = nbeams * ndm_wt * xdiv(nt_wt, Tinner);
     const long nthreads = nblocks * Pouter * N * Tinner;    // see kernel above
-    const long W = 8;                                       // warps per threadblock
+    const long W = pf_weight_reordering_warps;
 
     const dim3 grid_dims = { uint((nthreads + 32*W - 1) / (32*W)), 1, 1 };
     const dim3 block_dims = { 32, uint(W), 1 };

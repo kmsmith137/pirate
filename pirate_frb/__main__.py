@@ -2,7 +2,6 @@ import os
 import re
 import sys
 import json
-import math
 import time
 import itertools
 import shlex
@@ -25,7 +24,7 @@ from . import loose_ends
 from . import core
 from . import tests
 from . import varmap
-from .fast_varmap import compute_detrender_free_varcoarse
+from .fast_varmap import compute_detrender_free_weights
 
 
 from . import (
@@ -1386,7 +1385,7 @@ def parse_show_dedisperser(subparsers):
     parser.add_argument('config_file', help="Path to YAML config file")
     parser.add_argument('-v', '--verbose', action='store_true', help="Include comments explaining the meaning of each field")
     parser.add_argument('-c', '--config', action='store_true', help="Also print the DedispersionConfig, with a separator, before the plan (by default only the plan is printed, matching the dedispersion_plan_yaml sent to the grouper)")
-    parser.add_argument('-t', '--time', action='store_true', help="Also print how long DedispersionPlan construction and the C++ compute_detrender_free_varcoarse() took (non-deterministic lines; off by default so the output is reproducible)")
+    parser.add_argument('-t', '--time', action='store_true', help="Also print how long DedispersionPlan construction and the C++ compute_detrender_free_weights() took (non-deterministic lines; off by default so the output is reproducible)")
     parser.add_argument('-z', '--zones', action='store_true', help="Include the per-clag mega_ringbuf host/gpu zone breakdown (independent of -v, which controls comments)")
     parser.add_argument('-s', '--streams', type=int, help="Override config.num_active_batches with specified value")
     parser.add_argument('-b', '--beams', type=int, help="Override config.beams_per_gpu with specified value")
@@ -1437,16 +1436,15 @@ def show_dedisperser(args):
     plan_dt = time.time() - t0
     if args.time:
         atomic_print(f'# DedispersionPlan construction took {plan_dt:.3f} seconds\n\n')
-        # Also time the C++ compute_detrender_free_varcoarse(). This is what the real-time
-        # server pays on every weight update: compute_detrender_free_weights() calls
-        # it, so the number below is the one that matters operationally. (Uses unit input
+        # Also time the C++ compute_detrender_free_weights(). This is what the real-time server
+        # pays on every weight update, apart from the copy to the GPU. (Uses unit input
         # variances -- the running time does not depend on the values.)
         import numpy as np
         freq_variances = np.ones(int(plan.nfreq), dtype=np.float64)
         t0 = time.time()
-        compute_detrender_free_varcoarse(plan, freq_variances)
+        compute_detrender_free_weights(plan, freq_variances)
         avar_dt = time.time() - t0
-        atomic_print(f'# C++ compute_detrender_free_varcoarse() took {avar_dt:.3f} seconds\n\n')
+        atomic_print(f'# C++ compute_detrender_free_weights() took {avar_dt:.3f} seconds\n\n')
     plan_yaml = plan.to_yaml_string(args.verbose, args.zones)
     if args.verbose:
         plan_yaml = indent_dedispersion_plan_comments(plan_yaml)
@@ -1485,7 +1483,7 @@ def show_dedisperser(args):
         rt.add_memcpy_h2g('scales_offsets', scoff_bytes)
         rt.add_gmem_footprint('input_arrays', plan.num_active_batches * out_bytes, align=True)
         for tree in plan.trees:
-            rt.add_gmem_footprint('pf_weights', 4 * math.prod(tree.wt_shape(plan.beams_per_batch)), align=True)    # shared by all batches
+            rt.add_gmem_footprint('pf_weights', 4 * tree.wt_nelts(plan.beams_per_batch), align=True)    # shared by all batches
         rt.add_gmem_footprint('snrmaps', core.FrbSnrMap.make_unallocated(plan, plan.num_active_batches * plan.beams_per_batch).nbytes)
 
         multiplier = (config.beams_per_gpu / config.beams_per_batch) / (1.0e-3 * config.time_samples_per_chunk * config.time_sample_ms)

@@ -9,7 +9,6 @@
 
 #include <mutex>
 #include <cstring>   // memcpy()
-#include <sstream>
 #include <iomanip>
 #include <unordered_map>
 

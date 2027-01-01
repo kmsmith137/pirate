@@ -1,8 +1,8 @@
 // Python bindings for the variance-map C++ ports (pirate_frb.fast_varmap subpackage).
 // These are ports of pirate_frb/varmap; see pirate_pybind11.cpp for the main module.
 //
-// A DELIBERATELY THIN SURFACE. Only what pirate_frb/fast_varmap/test_fast_varmap.py and
-// pirate_frb/__main__.py actually call is bound: SparseTile::predict_dbits (a static, so the
+// A DELIBERATELY THIN SURFACE. Only what python code outside of this
+// module actually calls is bound: SparseTile::predict_dbits (a static, so the
 // class is bound as its holder and nothing else), the SparseTileTriple gridding+iterate
 // sweep, all of PfVarianceConvolver, and the three compute_detrender_free_* functions. The
 // SparseTile constructor / accessors / unpack() and SparseTileTriple::get_singleton() were

@@ -21,8 +21,6 @@
 #include <ksgpu/cuda_utils.hpp>   // CudaStreamWrapper
 #include <ksgpu/KernelTimer.hpp>
 
-#include <numeric>     // std::accumulate()
-
 using namespace std;
 using namespace ksgpu;
 
@@ -218,8 +216,7 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
         this->cdd2_kernels.push_back(cdd2_kernel);
         this->Dcores.push_back(cdd2_kernel->Dcore);
 
-        const vector<long> wt_shape = trees.at(itree).wt_shape(beams_per_batch);
-        const long wt_nelts = std::accumulate(wt_shape.begin(), wt_shape.end(), 1L, std::multiplies<long>());
+        const long wt_nelts = trees.at(itree).wt_nelts(beams_per_batch);
         this->resource_tracker.add_kernel("wt_reordering", wt_nelts * sizeof(float) + cdd2_kernel->wt_reordered_nelts * bytes_per_elt);
         this->wt_scratch_nelts = max(wt_scratch_nelts, cdd2_kernel->wt_reordered_nelts);
     }
@@ -804,7 +801,15 @@ void GpuDedisperser::_check_arrays(const Array<void> &input, const vector<Array<
     xassert_eq(long(weights.size()), ntrees);
     xassert_eq(long(coarse_snr.size()), ntrees);
     xassert_eq(long(argmax_token.size()), ntrees);
-    xassert_eq(long(unweighted_dd_variance.size()), (params.unweighted_dd_variance ? ntrees : 0));
+
+    // An error here usually means that the caller has forgotten the argument, or Params::unweighted_dd_variance.
+    const long nvar = params.unweighted_dd_variance ? ntrees : 0;
+    if (long(unweighted_dd_variance.size()) != nvar) {
+        stringstream ss;
+        ss << where << ": got " << unweighted_dd_variance.size() << " arrays for 'unweighted_dd_variance', expected " << nvar
+           << " (the dedisperser was constructed with unweighted_dd_variance=" << (params.unweighted_dd_variance ? "true" : "false") << ")";
+        throw runtime_error(ss.str());
+    }
 
     for (long itree = 0; itree < ntrees; itree++) {
         const DedispersionTree &t = trees.at(itree);
@@ -1141,7 +1146,6 @@ static void check_detrender_free_weights(const DedispersionPlan &plan, const Arr
 // -------------------------------------------------------------------------------------------------
 //
 // Helpers for test_one().
-// Helpers for test_one().
 namespace {
 
 // Checks the optional output 'unweighted_dd_variance' against its definition.
@@ -1208,7 +1212,7 @@ struct VarianceChecker
             Array<double> sums({B, ndm, t.nt_wt, t.nprofiles}, af_uhost | af_zero);
             pf_squares.at(itree)->apply(sums, sb.reshape({B, ndm, t.nt_ds}), ibatch, /*accumulate=*/ false);
 
-            Array<float> ref({B, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles}, af_uhost | af_zero);
+            Array<float> ref(t.wt_shape(B), af_uhost | af_zero);
             reference_pf_square_average(ref, sums, t.frequency_subbands, xdiv(t.nt_ds, t.nt_wt));
 
             // Both sides add the same nonnegative squares in float32, but their dedispersed arrays have
@@ -1637,7 +1641,7 @@ struct LaunchTester
             else
                 bad.unweighted_dd_variance.resize(gdd->ntrees);
             details = use_variance ? "missing" : "unexpected";
-            expected = "unweighted_dd_variance.size()";
+            expected = "arrays for 'unweighted_dd_variance', expected";
         }
         else if ((mistake == "alignment") && (gdd->dtype.nbits == 32))
             _make_array_mistake(bad, mistake = "shape", details, expected);   // misaligned arrays are only possible for float16
@@ -1689,7 +1693,7 @@ struct LaunchTester
                 change_length(args.unweighted_dd_variance);
 
             details = name + (too_many ? ", one too many" : ", one missing");
-            expected = name + ".size()";
+            expected = (name == "unweighted_dd_variance") ? "arrays for 'unweighted_dd_variance', expected" : (name + ".size()");
             return;
         }
 
@@ -1725,10 +1729,11 @@ struct LaunchTester
             details += ", axis " + to_string(axis);
         }
         else if ((mistake == "strides") && (name == "input") && (dtype.nbits == 16) && ksgpu::rand_bool()) {
-            // Odd frequency stride. (The array is valid otherwise, see GpuTreeGriddingKernel::check_input().)
-            strides = { F*(T+1), T+1, 1 };
+            // Odd stride. (The array is valid otherwise, see GpuTreeGriddingKernel::check_input(). T is even.)
+            bool is_beam = ksgpu::rand_bool();
+            strides = { F*(T+2) + (is_beam ? 1 : 0), T + (is_beam ? 2 : 1), 1 };
             expected += "has strides";
-            details += ", odd frequency stride";
+            details += is_beam ? ", odd beam stride" : ", odd frequency stride";
         }
         else if (mistake == "strides") {
             for (long &s: strides)

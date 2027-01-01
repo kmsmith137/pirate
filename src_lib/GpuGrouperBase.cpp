@@ -109,7 +109,7 @@ void GpuGrouperBase::_check_batch_shapes(const FrbSnrMap &batch) const
 
     // check_gpu_array() requires arrays on the current device, but the caller's may be another one.
     ksgpu::CudaSetDevice set_device(cuda_device_id);
-    const char *where = "GpuGrouperBase::_check_batch_shapes()";
+    const char *where = "GpuGrouperBase::process_batch()";
 
     for (long itree = 0; itree < ntrees; itree++) {
         const DedispersionTree &t = plan->trees.at(itree);

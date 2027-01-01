@@ -1097,7 +1097,7 @@ void FrbServer::_processing_thread_main()
 
     long gmem_weights = 0;
     for (const DedispersionTree &t: plan_p->trees)
-        gmem_weights += aligned(B * t.ndm_wt * t.nt_wt * t.frequency_subbands.N * t.nprofiles * sizeof(float));
+        gmem_weights += aligned(t.wt_nelts(B) * sizeof(float));
 
     const long gmem_needed = _print_memory_needed("GPU", {
         { "dedisperser", dedisperser_p->resource_tracker.get_gmem_footprint() },

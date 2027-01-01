@@ -31,6 +31,8 @@ class GpuDedisperserInjections:
 
     Example, with everything on one stream::
 
+        from pirate_frb.fast_varmap import compute_detrender_free_weights
+
         dd = GpuDedisperser(plan, cuda_device_id=0)
 
         # The caller's arrays. With one stream, one copy of each is enough.

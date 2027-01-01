@@ -47,7 +47,6 @@ is an S/N.
 Run via: python -m pirate_frb test --serv
 """
 
-import math
 import os
 import queue as _queue
 import random
@@ -422,7 +421,7 @@ class ServerTester:
         gmem = dd_tmp.resource_tracker.get_gmem_footprint()
         gmem += S * B * F * T * (plan_tmp.nbits // 8)   # dedispersion input
         gmem += FrbSnrMap.make_unallocated(plan_tmp, 2*S*B).nbytes                      # output ring
-        gmem += sum(4 * math.prod(tree.wt_shape(B)) for tree in plan_tmp.trees)         # one set of weights
+        gmem += sum(4 * tree.wt_nelts(B) for tree in plan_tmp.trees)         # one set of weights
         gmem += S * B * F * (T // 2)                    # raw data (int4)
         gmem += S * B * F * (T // 256) * 2 * 2          # its scales and offsets (fp16)
 

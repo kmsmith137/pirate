@@ -119,8 +119,8 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 // takes one batch (an FrbSnrMap). Its kernels write the packed output straight into
 // one slot of a small ring of pinned host memory (no cudaMemcpy). An event thread waits for
 // each call's kernels, converts the slot to an FrbEventList, and hands it off
-// (GpuGrouperBase::_put_events()): to the sifter client, or to get_events(). The low-level call process_batch_raw() instead writes the packed output
-// to the caller's arrays, for tests and timing.
+// (GpuGrouperBase::_put_events()): to the sifter client, or to get_events(). The low-level call
+// process_batch_raw() instead writes the packed output to the caller's arrays, for tests and timing.
 //
 // Thread-backed class (notes/thread_backed_class.md). Entry points: allocate(),
 // process_batch_raw(), and (in GpuGrouperBase) process_batch(), flush() and get_events().

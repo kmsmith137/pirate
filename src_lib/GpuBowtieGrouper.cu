@@ -627,9 +627,7 @@ GrouperConfig GpuBowtieGrouper::make_random_config(const DedispersionPlan &plan,
     // threshold possible ('test --gbg' draws S/N values on discrete levels,
     // starting at the threshold).
     //
-    // Low range: on the noise input of GpuDedisperser::test_one(), about half of the
-    // dedisperser's output cells reach 0.75, and about 0.1% reach 2 (the largest value in a
-    // run is typically 2.5 to 3).
+    // Low range: a dedisperser's output often crosses these thresholds, even if its input is noise.
     if (low_threshold)
         ret.snr_threshold = rand_uniform(0.75, 2.0);
     else
@@ -1577,7 +1575,7 @@ void GpuBowtieGrouper::_launch_kernels(const vector<Array<void>> &coarse_snr, co
     xassert_shape_eq(out_events, ({beams_per_batch, K, 4}));
     xassert_shape_eq(out_nevents, ({beams_per_batch}));
     xassert_shape_eq(out_coarse_snr_max, ({beams_per_batch}));
-    check_gpu_array(zeroed_scratch, {zeroed_scratch_nelts}, "zeroed_scratch", "GpuBowtieGrouper::_launch_kernels()");
+    check_gpu_array(zeroed_scratch, {zeroed_scratch_nelts}, "zeroed_scratch", "GpuBowtieGrouper::process_batch()");
 
     // The outputs may be on the GPU, or in pinned host memory, which the kernel writes directly.
     xassert(out_events.on_gpu() || (out_events.aflags & af_rhost));
