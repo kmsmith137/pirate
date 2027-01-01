@@ -5,7 +5,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
   1. Against its pieces, run by hand in bonsai's order (_test_against_pieces). A random config and random arguments
      (nfreq_bins, nbins, nclip0). The chain is a toy transform that creates the globals V and W, with random values,
      and then BonsaiSnrmapWeights. There is no dedisperser. In its place, another toy transform creates the globals
-     unweighted_dd_variance_{i}, with random values. The test launches a few prelude chunks, and then the data chunks.
+     unweighted_dd_variance_{i}, with random values.
 
      By hand, the four pieces (ChimeTreeAdapter, ChimeTransferMatrix, ChimeVarianceRingbuf, and one
      ChimeVarianceEstimator per tree) run in bonsai's order: the whole update of chunk k, the prediction included,
@@ -17,7 +17,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
      everywhere. Where m = 0, Omega is 0 too, so more rows can be masked by hand, but never fewer. (In real data, that
      is a subband whose channels are all masked, and its output is 0 anyway.)
 
-     Also: the prelude launches change nothing; the last chunk is finished with finish_chunk(); and the errors.
+     Also: the last chunk is finished with finish_chunk(); and the errors.
 
   2. On noise (_test_noise): the whole feedback loop, as in a real chain. The chain is a toy transform that
      creates the globals V and W, then BonsaiSnrmapWeights, then ChimeDedisperser, whose unweighted_dd_variance_{i}
@@ -165,13 +165,12 @@ def _test_against_pieces(rng):
     vrb = ChimeVarianceRingbuf(ad.freq_lo, ad.freq_hi, nfb, nt_chunk=ad.nt_chunk, max_delay=ad.max_delay)
     est = [ChimeVarianceEstimator(ctm.T[i], vrb, **ad.estimator_kwargs(i)) for i in range(ad.ntrees)]
 
-    # The chain. The values of 'measured' are NaN in the prelude, where nobody should read them.
+    # The chain.
     source = toy_variance_source(make_params(*G[3:]), nfreq)
     t = BonsaiSnrmapWeights(make_params(*G[3:]), **kw)
     measured = toy_measured_variances(t)
     chain = Pipeline([source, t, measured])
     ctx = PipelineContext(chain, make_plan(*G, config=config))
-    measured.values = {name: np.nan for name in measured.arrays}
     var_shapes = [shape for (shape, _) in measured.arrays.values()]
     ctx.allocate()
     (intensity, rfi_mask) = (cp.zeros((1, nfreq, G[3] + G[4]), dtype=cp.float32), cp.zeros((1, 1, (G[3] + G[4])//32), dtype=cp.uint32))
@@ -195,18 +194,10 @@ def _test_against_pieces(rng):
         """Large values, which must have no effect, except in the vbin that counts, which the caller sets."""
         return tuple(rng.uniform(10.0, 1000.0, size=(nfreq, (G[3] + G[4])//32)).astype(np.float32) for _ in range(2))
 
-    def launch(ichunk, is_prelude=False):
-        (ctx.ichunk, ctx.is_prelude) = (ichunk, is_prelude)
+    def launch(ichunk):
+        ctx.ichunk = ichunk
         chain.launch(intensity, rfi_mask, ctx)
 
-    # The prelude: nothing changes, and the globals are not written.
-    for _ in range(int(rng.integers(0, 4))):
-        (source.values['V'], source.values['W']) = random_VW()
-        ctx.poison_for_test()
-        launch(-1, is_prelude=True)
-        assert (t.nchunks, t.vrb.nchunks, t.record) == (0, 0, None) and all(e.niter == 0 for e in t.estimators)
-        for i in range(ad.ntrees):
-            assert cp.isnan(ctx.get_global(f'snrmap_weights_{i}')).all() and (ctx.get_global(f'trigger_mask_{i}') == 0xff).all()
     _expect_raise(RuntimeError, t.finish_chunk, ctx, match='finish_chunk')
 
     # In half of the trees, some of the (weight cell, subband) pairs are always 0. (If a DM bin has nothing else, then m = 0.)

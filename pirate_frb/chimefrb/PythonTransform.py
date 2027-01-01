@@ -95,8 +95,8 @@ class PythonTransform(PipelineTransform):
       write through them -- ``rfi_mask &= ...``, ``intensity += c`` -- and never rebind them.
     - ``ctx.beam_ids`` is a list with one id per beam, or empty if the caller doesn't know them, and
       ``ctx.t0`` the absolute index of the chunk's first time sample, or -1. A transform that needs
-      them must refuse unknown ones. See :class:`PipelineContext` for ``ctx.is_prelude`` and
-      ``ctx.ichunk``.
+      them must refuse unknown ones. ``ctx.ichunk`` counts the chunks, from the start of the stream. See
+      :class:`PipelineContext`.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
       stream, in order with everything else in the chain. Do not synchronize.
     - The arguments have been checked. A failed check raises ``RuntimeError`` with a message that

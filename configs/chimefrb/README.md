@@ -311,7 +311,8 @@ needs one weight per 64 trial DMs, and says so.
 ## The prelude
 
 At the start of a run, some transforms need time to settle. So `run_acq` first plays the beginning of the data backwards, for twice the time that the
-slowest transform needs. This "prelude" is not searched. Its length is not a parameter in the files, since every transform computes its own
+slowest transform needs. The results of this "prelude" are not written. But it is dedispersed like the data, so that a pulse at high DM can be
+found in the first minutes. (Its dispersion sweep can reach back to before the data.) Its length is not a parameter in the files, since every transform computes its own
 time from its other parameters (`PipelineTransform.prelude_timescale`). The slowest transforms are:
 
 - In the three fake-bonsai pipelines, the one that fills the mask: its weights take the time `reweighting_timescale`, 400 seconds, to settle.

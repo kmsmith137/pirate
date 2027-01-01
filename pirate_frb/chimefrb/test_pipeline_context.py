@@ -538,9 +538,9 @@ def _check_errors(cp):
     assert (ctx.t0, ctx.beam_ids) == (-1, [])
     (ctx.t0, ctx.beam_ids) = (1 << 40, [3, 7])
     assert (ctx.t0, ctx.beam_ids) == (1 << 40, [3, 7])
-    assert (ctx.is_prelude, ctx.ichunk) == (False, -1)
-    (ctx.is_prelude, ctx.ichunk) = (True, 1 << 40)
-    assert (ctx.is_prelude, ctx.ichunk) == (True, 1 << 40)
+    assert ctx.ichunk == -1
+    ctx.ichunk = 1 << 40
+    assert ctx.ichunk == 1 << 40
 
 
 def test_pipeline_context(iteration=0, rng=None, verbose=False):

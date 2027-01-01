@@ -129,8 +129,8 @@ class ChimeDedisperser(PythonTransform):
       exception.
     - It costs up to 1 GB of GPU memory, and 3 to 10 ms per chunk, at CHIME's size.
 
-    In a prelude chunk (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.ichunk``
-    must count the chunks 0, 1, 2, ..., since the kernels carry state from chunk to chunk.
+    ``ctx.ichunk`` must count the chunks 0, 1, 2, ..., from the start of the stream, since the kernels carry state from
+    chunk to chunk.
 
     The launch sequence is varmap's ``_GpuPipeline`` (``pirate_frb/varmap/brute_force.py``) with
     peak-finding added::
@@ -376,8 +376,6 @@ class ChimeDedisperser(PythonTransform):
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
 
-        if ctx.is_prelude:
-            return
         if ctx.ichunk != self.nchunks:
             raise RuntimeError(f'ChimeDedisperser: expected ctx.ichunk={self.nchunks}, got {ctx.ichunk}: either the code that'
                                f' launches the chain does not set ctx.ichunk, or it has skipped a chunk')

@@ -84,9 +84,9 @@ class ChimeRunWriter:
 
     """
 
-    FORMAT_VERSION = 4
+    FORMAT_VERSION = 5
 
-    def __init__(self, rundir, nchunks, chain, ctx, *, beam_id, ichunk_first, seq_per_frb_time_sample,
+    def __init__(self, rundir, nchunks, chain, ctx, *, beam_id, ichunk_first, ichunk_producer_start, seq_per_frb_time_sample,
                  dt_ns_per_seq, unix_ns_at_seq_0, input_path):
         """Create the per-chunk files in 'rundir'.
 
@@ -100,10 +100,10 @@ class ChimeRunWriter:
             The chain that is run. Its dedispersion config fixes the shapes. The yaml forms of both go into ``snrmap.asdf``.
         ctx : PipelineContext
             The chain's. The two must have passed :meth:`check_globals`.
-        beam_id, ichunk_first, seq_per_frb_time_sample, dt_ns_per_seq, unix_ns_at_seq_0, input_path
-            The metadata of ``snrmap.asdf``, as in :class:`SnrMapWriter`. ``ichunk_first`` is
-            the absolute chunk index of the run's chunk 0, where the dedisperser starts (the
-            file's ``ichunk_producer_start``).
+        beam_id, ichunk_first, ichunk_producer_start, seq_per_frb_time_sample, dt_ns_per_seq, unix_ns_at_seq_0, input_path
+            The metadata of ``snrmap.asdf``, as in :class:`SnrMapWriter`. ``ichunk_first`` is the absolute chunk index
+            of the run's chunk 0, and ``ichunk_producer_start`` that of the first chunk that was dedispersed, i.e. the
+            first chunk of the prelude.
         """
         self.rundir = rundir
         self.nchunks = int(nchunks)
@@ -143,7 +143,7 @@ class ChimeRunWriter:
         # fails, the npy files are left behind, but a run directory without manifest.json is
         # not a run.)
         self._snrmap = SnrMapWriter(os.path.join(rundir, 'snrmap.asdf'), dd_config, self.nchunks,
-                                    beam_id=beam_id, ichunk_first=ichunk_first, ichunk_producer_start=ichunk_first,
+                                    beam_id=beam_id, ichunk_first=ichunk_first, ichunk_producer_start=ichunk_producer_start,
                                     seq_per_frb_time_sample=seq_per_frb_time_sample, dt_ns_per_seq=dt_ns_per_seq,
                                     unix_ns_at_seq_0=unix_ns_at_seq_0, xengine_metadata_yaml=None,
                                     input_path=input_path, pipeline_yaml=yaml_string(chain.to_yaml_dict()))

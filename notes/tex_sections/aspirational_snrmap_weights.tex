@@ -367,7 +367,7 @@ This is at most 1 (Cauchy-Schwarz), and if a fraction $\epsilon$ of the
 channels has equal noise and the rest none, it is about $\epsilon$. All channels of the subband count, also those that are always masked. The rule needs no reference level, and doesn't depend on the units. (If $v$ changes
 within the cell, the maxima in $Y^{(1)}$ and $Y^{(2)}$ can come from different sweeps. Then the ratio is not exactly that of one sweep.)
 
-{\bf The sweep is not filled.} At the start of a stream, an output whose sweep reaches back to before the first chunk contains too little noise. The dedisperser and the ring buffers both start from 0, at chunk 0. (During the prelude, both do nothing.)
+{\bf The sweep is not filled.} At the start of a stream, an output whose sweep reaches back to before the first chunk contains too little noise. The dedisperser and the ring buffers both start from 0, at chunk 0. (If there is a prelude, it is the beginning of the stream.)
 The weight is 0 until the start of the time cell is later than the start of the stream by at least
 \begin{equation}
 \Delta_{\rm max} \left( 1 - \frac{a_n}{2^{r_{\rm top}-e}} \right) + 64 + 512 \mbox{ samples} ,

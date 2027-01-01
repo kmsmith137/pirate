@@ -314,8 +314,7 @@ class DumpGlobal(PythonTransform):
         self.pa = self.attach_global(ctx, self.array_name)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
-        if not ctx.is_prelude:
-            np.save(f'{self.outdir}/{self.array_name}_{ctx.t0}.npy', ctx[self.pa].get())
+        np.save(f'{self.outdir}/{self.array_name}_{ctx.t0}.npy', ctx[self.pa].get())
 '''
 
 
@@ -327,7 +326,7 @@ def _check_module(rng, tmp):
 
     (dd, nfreq_coarse, nupfreq, nt_coarse, fpch) = random_search_config(rng)
     (nfreq, nt) = (nfreq_coarse * nupfreq, 16 * nt_coarse)
-    (tau, nchunks, npre, ifile0) = (float(rng.uniform(1.0, 5.0)), 4, 1, 8 * fpch)
+    (tau, nchunks, ifile0) = (float(rng.uniform(1.0, 5.0)), 4, 8 * fpch)
     transforms = [{'class_name': 'RunningVariance', 'tau': tau}, {'class_name': 'DumpGlobal', 'array_name': 'running_variance', 'outdir': tmp}]
     d = {'class_name': 'Pipeline', 'nt_unpadded': fpch * nt, 'nt_postpadding': 0, 'transforms': transforms}
     _expect_raise(ValueError, Pipeline.from_yaml_dict, d, match="unknown transform class_name 'RunningVariance'")
@@ -349,15 +348,13 @@ def _check_module(rng, tmp):
     avg = np.zeros((1, nfreq))
     with TempMsgpackFiles(files, rng) as filenames:
         files = [MsgpackFile.read(f) for f in filenames]
-        for (i, c) in enumerate(files):
-            pipe.put_file(c, prelude=(i < npre * fpch))
+        for c in files:
+            pipe.put_file(c)
         for k in range(nchunks):
             (intensity, _) = decode_chunk(files[fpch*k : fpch*(k+1)], 1.0)
             avg += (np.var(intensity, axis=2, dtype=np.float64) - avg) / tau
             f = os.path.join(tmp, f'running_variance_{(ifile0 + fpch*k) * nt}.npy')
-            assert os.path.exists(f) == (k >= npre), (k, f)
-            if k >= npre:
-                assert np.allclose(np.load(f), avg, rtol=1e-4, atol=0), f'test_pipeline_files: chunk {k}: the global on disk is wrong'
+            assert np.allclose(np.load(f), avg, rtol=1e-4, atol=0), f'test_pipeline_files: chunk {k}: the global on disk is wrong'
 
 
 def test_pipeline_files(iteration=0, rng=None):

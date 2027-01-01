@@ -134,36 +134,43 @@ class ChimeOfflineDedisperser:
     by ``MsgpackFile.time_reversed()``), with timestamps that end exactly where the data
     begin. The chain sees one continuous stream, the mirror image of the data's
     beginning and then the data, so the filler reaches its steady state by the time the data
-    start. The filler's rules work the same way in either direction of time, and so does the
+    start. For the transforms, the prelude is data like any other, and its first chunk is chunk 0
+    (``ctx.ichunk``). Only this class knows about it: the results of the prelude are not written.
+
+    The prelude is dedispersed, too. So at DMs whose dispersion sweep is shorter than the prelude, the data are
+    searched from the first sample on (:meth:`ChimeRunReader.steady`). A sweep that starts in the prelude finds real
+    noise and real RFI there, but no bursts, since their mirror images are dispersed the wrong way round. So a burst
+    that begins before the data is only found by its later part.
+
+    The filler's rules work the same way in either direction of time, and so does the
     production RFI removal (configs/chimefrb/rfi_21_03_07_original.yml), which has no state between
     chunks, no postpadding, and works on aligned windows (up to a few decisions near a
     clipper's threshold, which roundoff can flip).
     A chain with postpadding or persistent state sees its context on the other side of a chunk
     in the prelude, so its decisions there are not those it makes on the same data played
-    forwards; the prelude only has to settle the filler. The prelude flows
-    straight into the data, as one stream of files: with postpadding, the last prelude chunk's
-    postpadding is the data's first files. The prelude is not dedispersed (``ctx.is_prelude``, see
-    :class:`PipelineContext`): the dedisperser starts at the first data chunk with an empty memory
-    (outputs whose sweeps reach back before the data are not steady:
-    :meth:`ChimeRunReader.steady`).
+    forwards. The prelude flows straight into the data, as one stream of files: with postpadding,
+    the last prelude chunk's postpadding is the data's first files.
 
     - Length: the first ``min(T, 2 tau)`` of the data, in whole chunks (at least one), where T is the length of
       the selected data (all N chunks, also with postpadding) and tau the chain's
       ``prelude_timescale`` (no prelude if it is 0). Data shorter than tau raise ValueError,
-      since W_f could not settle. Longer than 2 tau would only cost time: W_f forgets its start
+      since W_f could not settle. W_f doesn't need more than 2 tau: it forgets its start
       within the reweighting timescale, except in a channel that is fully masked in a large
       fraction of its vbins (32 samples each), where it drifts more slowly and can take several
       times that (see notes/chimefrb.tex, "The mask filler").
     - The timestamps must stay >= 0, i.e. the data must start at least the prelude's length
       after FPGA count 0 (true of any real acquisition).
 
-    THE WEIGHTS of a :class:`BonsaiSnrmapWeights` start at zero, so each DM bin has a startup: its sweeps must
-    lie inside the data, and the prediction must then be stable for 5 chunks. The record and the
-    estimators start at the first data chunk, as the dedisperser does. With ``prelude=True`` (the
-    default) the filler is settled by then; with ``prelude=False``, the whole search starts from
-    zero at the first data chunk, as bonsai did, the filler's ramp lengthens the startup, and there
-    is no minimum length. The run directory keeps ``coarse_snr`` unmasked, and saves the trigger
-    mask beside it (:meth:`ChimeRunReader.trigger_mask`).
+    THE STARTUP. The peak-finding weights are zero as long as the dispersion sweeps reach back to before the first
+    chunk of the stream: up to 4.4 minutes, in the last tree at CHIME's size. With a :class:`BonsaiSnrmapWeights`, the
+    filler must also have settled, and the prediction must then be stable for 5 chunks. All of this happens in the
+    prelude of a pipeline with a mask filler, if the data are long enough. (It takes up to 13 minutes.) In the other
+    pipelines, the prelude takes 2 minutes, so that the search of the highest DMs starts later than the data. With
+    ``prelude=False``, the whole search starts from zero at the first data chunk, as bonsai did, and there is no
+    minimum length.
+
+    THE TRIGGER MASK of a :class:`BonsaiSnrmapWeights` is not applied. The run directory keeps ``coarse_snr`` unmasked,
+    and saves the trigger mask beside it (:meth:`ChimeRunReader.trigger_mask`).
 
     A run takes 6 to 12 GB of GPU memory, mostly for the :class:`ChimeDedisperser`, which is
     freed afterwards. Everything runs on one
@@ -375,9 +382,9 @@ class ChimeOfflineDedisperser:
         The chain sees ONE stream of files: the prelude's, then the data's. Each
         put_file() that launches a chunk is followed by that chunk's handling, in the stream's
         order: chunk g < nprelude is a prelude chunk (its masks are compared with the saved
-        ones), and chunk g >= nprelude is data chunk k = g - nprelude (whose results are
-        written). With postpadding, a chunk is launched by the first files of the next one, so
-        the last prelude chunk is handled during the data's first files, and the last data
+        ones, and its other results are ignored), and chunk g >= nprelude is data chunk
+        k = g - nprelude (whose results are written). With postpadding, a chunk is launched by the
+        first files of the next one, so the last prelude chunk is handled during the data's first files, and the last data
         chunk is never launched (pipe.finish() drops it): nproc data chunks are handled."""
         import cupy as cp
         from . import MsgpackReader, ChimePipelineRunner
@@ -432,14 +439,14 @@ class ChimeOfflineDedisperser:
         data_mask_diff = []
         rfimask = None           # rfimask.npy, made after the first data chunk (the masks' shape is known then)
 
-        def put(file, saved_mask, prelude):
+        def put(file, saved_mask):
             """put_file(), then the handling of the chunk it launched, if any (see above).
 
             The data chunks need 'writer' and the rest, which exist before the first data file."""
             nonlocal nhandled, rfimask
 
             saved.append(saved_mask)
-            if not pipe.put_file(file, prelude=prelude):
+            if not pipe.put_file(file):
                 return
             (g, chunk_saved) = (nhandled, saved[:fpch])
             del saved[:fpch]
@@ -478,15 +485,16 @@ class ChimeOfflineDedisperser:
                 for (i, file) in enumerate(reader):
                     rf = file.time_reversed(b0 - (n - i) * span)
                     del file
-                    put(rf, rf.rfi_mask, True)
+                    put(rf, rf.rfi_mask)
         t_prelude = time.time() - t0
 
         # The data, forwards: the chain and the writer, chunk by chunk.
         t0 = t_start = time.time()
         # The run's chunk 0 is absolute chunk b0 / (fpc * ntime) (run() checks that b0 is a
-        # multiple), and the dedisperser starts there: the prelude is never dedispersed.
-        writer = ChimeRunWriter(rundir, nproc, chain, ctx, beam_id=int(first.beam_id),
-                                ichunk_first=b0 // (fpc * ntime), seq_per_frb_time_sample=fpc,
+        # multiple), and the dedisperser has started 'nprelude' chunks earlier.
+        ichunk_first = b0 // (fpc * ntime)
+        writer = ChimeRunWriter(rundir, nproc, chain, ctx, beam_id=int(first.beam_id), ichunk_first=ichunk_first,
+                                ichunk_producer_start=ichunk_first - nprelude, seq_per_frb_time_sample=fpc,
                                 dt_ns_per_seq=NANOSECONDS_PER_FPGA_COUNT, unix_ns_at_seq_0=int(first.frame0_nano),
                                 input_path=os.path.dirname(paths[0]))
         # On any exception (KeyboardInterrupt included), snrmap.asdf.tmp is deleted, so that no
@@ -494,7 +502,7 @@ class ChimeOfflineDedisperser:
         try:
             with MsgpackReader(paths, self.nthreads) as reader:
                 for file in reader:
-                    put(file, file.rfi_mask, False)
+                    put(file, file.rfi_mask)
                     del file
             pipe.finish()
             if (nhandled, pipe.nfiles_dropped) != (nprelude + nproc, (nchunks_tot - nproc) * fpch):

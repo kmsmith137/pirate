@@ -92,7 +92,8 @@ struct PipelineArray
 //
 //   for (...) {                     // chunks of data, in time order
 //       ctx.beam_ids = ...;
-//       ctx.t0 = ...;               // and is_prelude, ichunk
+//       ctx.t0 = ...;
+//       ctx.ichunk = ...;
 //       chain.launch(intensity, rfi_mask, ctx, stream);
 //       Array<float> a = ctx.get_global<float> ("name");    // valid on 'stream', until the next launch
 //   }
@@ -140,12 +141,7 @@ struct PipelineContext
     // What the transforms are told about the chunk, besides the data. Set by the caller before each launch.
     long t0 = -1;                  // absolute index (counted from FPGA count 0) of time sample intensity[:,:,0]. -1 = unknown
     std::vector<long> beam_ids;    // length nbeams. Empty = unknown
-
-    // A prelude is data that a stream starts with only to let slow transforms settle, before the data that
-    // are searched. In a prelude chunk, a transform that works on the chain's result (such as the SNR-map
-    // weights) does nothing, and does not write its globals.
-    bool is_prelude = false;
-    long ichunk = -1;              // chunks since the first one that is not prelude: 0, 1, 2, ... -1 = prelude, or unknown
+    long ichunk = -1;              // number of the chunk, counted from the start of the stream: 0, 1, 2, ... -1 = unknown
 
     // The rest is for initialize_checked() of a transform that runs other transforms, such as Pipeline and
     // RfiMaskPipeline in python.

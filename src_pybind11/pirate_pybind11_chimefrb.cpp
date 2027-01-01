@@ -711,7 +711,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "    for (...):                          # chunks of data, in time order\n"
         "        ctx.beam_ids = [...]\n"
-        "        ctx.t0 = ...                    # and is_prelude, ichunk\n"
+        "        (ctx.ichunk, ctx.t0) = ...\n"
         "        chain.launch(intensity, rfi_mask, ctx)\n"
         "        a = ctx.get_global('name')      # valid on the launch stream, until the next launch\n"
         "\n"
@@ -730,12 +730,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  -1 (the default) means unknown.\n"
         "- ``beam_ids`` (list of int) -- one per beam; empty (the default) means unknown. Assign a new list:\n"
         "  ``ctx.beam_ids.append(...)`` has no effect, since python gets a copy.\n"
-        "- ``is_prelude`` (bool, default False) -- whether the chunk is part of a prelude: data that a stream\n"
-        "  starts with only to let slow transforms settle, before the data that are searched. In a prelude\n"
-        "  chunk, a transform that works on the chain's result (such as the SNR-map weights) does nothing, and\n"
-        "  does not write its globals.\n"
-        "- ``ichunk`` (int) -- chunks since the first one that is not prelude: 0, 1, 2, ...; -1 (the default) in\n"
-        "  the prelude, or if unknown.\n"
+        "- ``ichunk`` (int) -- number of the chunk, counted from the start of the stream: 0, 1, 2, ... -1 (the default)\n"
+        "  means unknown.\n"
         "\n"
         "For ``initialize_checked()`` of a container, i.e. a transform that runs others (:class:`PipelineContainerBase`):\n"
         "\n"
@@ -781,7 +777,6 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def_readwrite("t0", &PipelineContext::t0)
         .def_readwrite("beam_ids", &PipelineContext::beam_ids)
-        .def_readwrite("is_prelude", &PipelineContext::is_prelude)
         .def_readwrite("ichunk", &PipelineContext::ichunk)
         .def_readwrite("scratch_pos", &PipelineContext::scratch_pos)
         .def_readonly("cuda_device_id", &PipelineContext::cuda_device_id)

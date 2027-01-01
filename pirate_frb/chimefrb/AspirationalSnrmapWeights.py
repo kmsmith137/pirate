@@ -128,8 +128,8 @@ class AspirationalSnrmapWeights(PythonTransform):
     **The dedispersion config** must have weights with a time resolution of 512 input samples in every tree. At low DM, the noise that the
     detrender removes changes quickly with DM, so ``wt_dm_downsampling = 16`` is recommended.
 
-    In a prelude chunk (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.ichunk`` must count the chunks 0, 1, 2,
-    ..., since the dedisperser starts at chunk 0 too. One beam only. It doesn't wait for the GPU.
+    ``ctx.ichunk`` must count the chunks 0, 1, 2, ..., from the start of the stream, where the dedisperser starts too. One beam
+    only. It doesn't wait for the GPU.
 
     **Start-up time.** The constructor only reads the data file. Constructing the :class:`PipelineContext` takes about 10 seconds at CHIME's size, since the transform computes tables
     that depend on the dedispersion config and the detrender. They are kept for the next AspirationalSnrmapWeights, if it has the
@@ -154,7 +154,7 @@ class AspirationalSnrmapWeights(PythonTransform):
     - ``nt_node``, ``nfreq_intervals`` (int) -- the splines of the detrender, from ``params``.
     - ``min_neff`` (float), ``channel_correlation`` (array), ``typical_noise`` (str) -- the constructor's
       arguments.
-    - ``nchunks`` (int) -- chunks so far, the prelude not included.
+    - ``nchunks`` (int) -- chunks so far.
 
     The rest is only defined after the initialization:
 
@@ -316,8 +316,6 @@ class AspirationalSnrmapWeights(PythonTransform):
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
 
-        if ctx.is_prelude:
-            return
         if ctx.ichunk != self.nchunks:
             raise RuntimeError(f'AspirationalSnrmapWeights: expected ctx.ichunk={self.nchunks}, got {ctx.ichunk}: either the code that'
                                f' launches the chain does not set ctx.ichunk, or it has skipped a chunk')

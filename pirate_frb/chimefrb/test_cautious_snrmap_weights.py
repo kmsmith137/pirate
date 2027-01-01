@@ -7,7 +7,7 @@ run, so it would be easy to miss.
 
   1. Against plain loops (_test_against_loops), in every iteration. A small random config, and a random N_out that
      changes with time, with masked parts, chunks without any noise, and sometimes inf or nan. For a few random
-     elements of the weights, the formula is written out with loops. Also: a prelude, the zeros at the start of the
+     elements of the weights, the formula is written out with loops. Also: the zeros at the start of the
      stream, and N_out in the postpadding, which must not be used.
 
   2. Exact variances (_test_exact), in every iteration. For one random output of a small config, the variance is
@@ -91,13 +91,13 @@ class _Stream:
                        cp.zeros((1, nfreq_coarse, nt_padded // 32), dtype=cp.uint32))
         self.nvbin = nt_unpadded // 32
 
-    def launch(self, N_out, ichunk, is_prelude=False):
+    def launch(self, N_out, ichunk):
         """One chunk, where N_out has shape (nfreq, nvbin), without the postpadding. There, the transform gets nan."""
         import cupy as cp
 
         padding = cp.full((N_out.shape[0], self.arrays[1].shape[2] - self.nvbin), cp.nan, dtype=cp.float32)
         self.source.values['N_out'] = cp.concatenate([cp.asarray(N_out, dtype=cp.float32), padding], axis=1)
-        (self.ctx.ichunk, self.ctx.is_prelude) = (ichunk, is_prelude)
+        self.ctx.ichunk = ichunk
         self.ctx.poison_for_test()
         self.chain.launch(*self.arrays, self.ctx)
         return [self.ctx.get_global(f'snrmap_weights_{i}')[0].get() for i in range(self.weights.ntrees)]
@@ -168,11 +168,6 @@ def _test_against_loops(rng):
     N_out = (spectra[:, which] * (1 if constant else rng.uniform(0.5, 1.5, size=(nfreq, len(which))))).astype(np.float32)
     if (not constant) and (rng.random() < 0.3):
         N_out[rng.integers(nfreq), rng.integers(N_out.shape[1])] = rng.choice([np.nan, np.inf])
-
-    # Prelude chunks do nothing.
-    for _ in range(rng.integers(3)):
-        assert all(np.all(np.isnan(w)) for w in stream.launch(spectra[:, which[:16*nsteps]], -1, is_prelude=True))
-        assert (t.nchunks == 0) and not stream.ctx[t.pa_group_sums].any()
 
     with np.errstate(invalid='ignore'):                                    # inf * 0
         history = t.map.noise_state(N_out.reshape(nfreq, nchunks * nsteps, 16).mean(axis=2, dtype=np.float64))
@@ -407,7 +402,7 @@ def _test_dedisperser_times(rng, config_name):
             N_out[F0:F1, 16*i:16*(i+1)] += 30
             intensity[0, F0:F1, 512*i:512*(i+1)] = cp.asarray(rng.normal(size=(F1-F0, 512)))
         source.values['N_out'] = N_out
-        (ctx.ichunk, ctx.is_prelude) = (k, False)
+        ctx.ichunk = k
         chain.launch(intensity, rfi_mask, ctx)
 
         for (i, tree) in enumerate(trees):

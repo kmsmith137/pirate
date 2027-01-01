@@ -17,9 +17,8 @@ buffer, then CoalescedDdKernel2 in place of ChimeDedisperser's GpuSbDedispersion
 GpuPeakFindingKernel, and has no sb_out or unweighted_dd_variance. ReferenceDedisperser (on the CPU) has an sb_out,
 and ReferencePfSquare on it gives the reference for unweighted_dd_variance.
 
-The chain has a random postpadding, whose samples are NaN, and starts with a random number of prelude
-launches, whose input is all NaN. Before every launch, scratch and globals are filled with NaNs. In half
-the draws, there is a second ChimeDedisperser, with no postpadding, no prelude and unweighted_dd_variance=False. Its
+The chain has a random postpadding, whose samples are NaN. Before every launch, scratch and globals are filled with NaNs. In half
+the draws, there is a second ChimeDedisperser, with no postpadding and unweighted_dd_variance=False. Its
 outputs must agree with the first one's bit for bit (the same kernels, on the same data, in the same order). In
 about 15% of the draws, a weight cell is not a multiple of 32 samples. Then the first one has unweighted_dd_variance=False too.
 
@@ -192,13 +191,12 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
         assert source.arrays == {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)}
         return (source, cd, chain, ctx)
 
-    def launch(chain, ctx, x, ctx_ichunk, is_prelude=False):
-        """Launches the chain on 'x' (NaN if None), with NaNs in the postpadding, scratch and globals."""
+    def launch(chain, ctx, x, ctx_ichunk):
+        """Launches the chain on 'x', with NaNs in the postpadding, scratch and globals."""
         intensity = cp.full((1, nfreq, chain.nt_padded), np.nan, dtype=cp.float32)
-        if x is not None:
-            intensity[:, :, :nt_in] = x
+        intensity[:, :, :nt_in] = x
         ctx.poison_for_test()
-        (ctx.ichunk, ctx.is_prelude) = (ctx_ichunk, is_prelude)
+        ctx.ichunk = ctx_ichunk
         chain.launch(intensity, cp.zeros((1, 1, chain.nt_padded // 32), dtype=cp.uint32), ctx)
 
     has_variance = not small_weight_cells(config)
@@ -215,13 +213,6 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
         (source2, cd2, chain2, ctx2) = new_chain(0, False)
         assert not ctx2.has_global('unweighted_dd_variance_0')
     assert ctx.has_global('unweighted_dd_variance_0') == has_variance
-
-    # The prelude, which changes nothing.
-    nprelude = int(rng.integers(0, 3))
-    source.values = {name: np.ones(1) for name in source.arrays}
-    for _ in range(nprelude):
-        launch(chain, ctx, None, -1, is_prelude=True)
-        assert (cd.nchunks == 0) and bool(cp.isnan(ctx.get_global('coarse_snr_0')).all())
 
     # nbatches_out = nbatches_wt = 1: one chunk in flight, one weight slot.
     gdd = GpuDedisperser(plan, CudaStreamPool(1), cuda_device_id=cp.cuda.Device().id,
@@ -356,7 +347,7 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
                      f' npri={cd.npri}, ntrees={ntrees}, K={K},'
                      f' subbands={list(config.frequency_subband_counts)},'
                      f' nfreq={nfreq}, nt_in={nt_in}, nt_postpadding={cd.nt_postpadding}, nchunks={nchunks},'
-                     f' prelude={nprelude}, sophistication={sophistication}, weight changes={nchanges},'
+                     f' sophistication={sophistication}, weight changes={nchanges},'
                      f' second={second}:'
                      f' max rel diff coarse_snr'
                      f' {ret["coarse_snr_ref"]:.2g} (ref), {ret["coarse_snr_gdd"]:.2g} (gdd,'
@@ -770,7 +761,7 @@ def test_unweighted_dd_variance(iteration=0, rng=None):
             weights.append(w)
         source.values = {f'snrmap_weights_{i}': w[None] for (i, w) in enumerate(weights)}
         ctx.poison_for_test()
-        (ctx.ichunk, ctx.is_prelude) = (k, False)
+        ctx.ichunk = k
         chain.launch(cp.asarray(rng.normal(size=(1, G[1], nt)), dtype=cp.float32), cp.zeros((1, 1, nt // 32), dtype=cp.uint32), ctx)
 
         for (i, tree) in enumerate(cd.trees):

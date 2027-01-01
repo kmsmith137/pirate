@@ -42,12 +42,12 @@ class BonsaiSnrmapWeights(PythonTransform):
     **Timing.** The launch for chunk k first finishes chunk k-1 (:meth:`finish_chunk`): the measured variance of its
     output gives the weights for chunk k. Then it predicts the variance of chunk k's output, which gives
     the trigger mask of chunk k. A row is masked where the predictions have not been stable for at least 5 chunks.
-    So a run has a startup, in which the weights are zero and everything is masked: a DM bin gets its first
+    So a stream has a startup, in which the weights are zero and everything is masked: a DM bin gets its first
     prediction in the chunk in which its outputs become steady (up to 36 s in tree 0, 262 s in tree 3 at CHIME's
     size). The first launch has no chunk before it, and its weights are 0.
 
-    In a prelude chunk (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.ichunk`` must count the
-    chunks 0, 1, 2, ..., since the estimators assume that the dedisperser starts at chunk 0.
+    ``ctx.ichunk`` must count the chunks 0, 1, 2, ..., from the start of the stream, since the estimators assume that the
+    dedisperser starts at chunk 0.
 
     **It waits for the GPU**, unlike other transforms: most of the work is done on the CPU, which takes a few
     milliseconds per chunk. One beam only.
@@ -63,7 +63,7 @@ class BonsaiSnrmapWeights(PythonTransform):
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
     - ``nfreq_bins``, ``nbins`` (int) -- frequency bins of the variance record, DM bins per tree.
-    - ``nchunks`` (int) -- chunks so far, the prelude not included.
+    - ``nchunks`` (int) -- chunks so far.
 
     The rest is only defined after the initialization:
 
@@ -141,8 +141,6 @@ class BonsaiSnrmapWeights(PythonTransform):
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
 
-        if ctx.is_prelude:
-            return
         if ctx.ichunk != self.nchunks:
             raise RuntimeError(f'BonsaiSnrmapWeights: expected ctx.ichunk={self.nchunks}, got {ctx.ichunk}: either the code'
                                f' that launches the chain does not set ctx.ichunk, or it has skipped a chunk')

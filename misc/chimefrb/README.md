@@ -349,7 +349,8 @@ The files are chosen as `02-run-oldpipe.py` chooses them (`acquisition.select_fi
 pirate's chunk k is the old pipeline's chunk k.  The prescale is 1e-4.  Before the data, the pipeline is fed
 a time-reversed prelude (the data's first min(T, 2 x prelude_timescale), played backwards: 800 s
 for the pipelines in `configs/chimefrb/` with a mask filler, whose prelude_timescale is 400 s), so that the filler's slow
-weights have settled when the data start; `--no-prelude` starts the whole search from zero at
+weights have settled when the data start. The prelude is dedispersed like the data, but its results are not
+written. So the data are searched from the first chunk on. `--no-prelude` starts the whole search from zero at
 the first data chunk, as bonsai did.  With postpadding (`nt_postpadding` in the pipeline file, 0 in
 `pipeline_fake_bonsai_original.yml` and 1024 in the other `pipeline_*.yml`), the transforms see each chunk followed by the samples after
 it, so the last chunk, which has none, is not searched: the run has one chunk fewer than the old
@@ -408,7 +409,9 @@ A report takes 3-8 s for 12 pirate beams, and about 20 s for 12 of the old pipel
 triggers it reads in full.
 
 **Results** on B0458+46 (2026-12-14; the runs of the previous section, made on 2026-12-13, and
-the old pipeline's `_masks` runs):
+the old pipeline's `_masks` runs). In these runs, the prelude was not dedispersed: it only settled the
+mask filler, and the dedisperser and the running estimator started with the data. So each DM has a
+startup, also in the runs with the prelude:
 
 - The front end: about half the mask samples are masked (median 48.5% per chunk over the 12
   beams, at most 73%), the same in both codes.  Pirate's masks differ from the saved ones in 42
@@ -499,7 +502,8 @@ B0037+56 (beam 3146, 299 chunks, 20 minutes): the old pipeline twice,
 
 **Results** (2026-12-14; pirate with running weights against stage 8's old runs; `sb`, the
 subband config, is the reference, as its half-bands are pirate's counterpart of bonsai's
-spectral-index trials; `nosb` beside it):
+spectral-index trials; `nosb` beside it). As in the previous section, the prelude was not
+dedispersed in these runs:
 
 - Identity: the second run of beam 2121 is IDENTICAL to the first. Every pirate run made again
   on 2026-12-13 is byte-identical to the earlier one in every file they share (it adds

@@ -31,8 +31,7 @@ cannot be caught reliably at these sizes, so this checks the plumbing (which str
 runs on), not the ordering. The files come from test_msgpack_file.py's writer, in sequences
 with contiguous fpga_begin.
 
-A random number of chunks at the start of the stream are put as prelude chunks (none, half of the time), and a
-spy at the end of the driver's chain records what ctx.is_prelude and ctx.ichunk are at each launch.
+A spy at the end of the driver's chain records what ctx.ichunk is at each launch.
 
 Also a wiring test of reproduce_rfimask(), the driver behind 'pirate_frb cfrb reproduce_rfimask':
 it must return, or raise, rather than hang (test_reproduce_rfimask()).
@@ -56,14 +55,14 @@ from .utils import pack_rfi_mask
 
 
 class ToyChunkSpy(PythonTransform):
-    """Appends (ctx.is_prelude, ctx.ichunk) to the list 'seen' in every launch, and does nothing else."""
+    """Appends ctx.ichunk to the list 'seen' in every launch, and does nothing else."""
 
     def __init__(self, params):
         super().__init__(params)
         self.seen = []
 
     def launch_checked(self, intensity, rfi_mask, ctx):
-        self.seen.append((ctx.is_prelude, ctx.ichunk))
+        self.seen.append(ctx.ichunk)
 
 
 def _expect_raise(exc, f, *args, **kwds):
@@ -325,19 +324,18 @@ def snapshot(cp, pipe):
     return (pipe.chunk_t0, pipe.beam_id, pipe.intensity.copy(), pipe.rfi_mask.copy(), V, W)
 
 
-def run_single_threaded(cp, pipe, filenames, nprelude, verbose, tag):
+def run_single_threaded(cp, pipe, filenames, verbose, tag):
     """Runs the driver single-threaded, following the protocol of its class docstring.
 
     That is, put files until put_file() returns True (it launched a chunk), snapshot the chunk, get
-    its masks (if the chain has an extractor), repeat; then finish() and the two trailing Nones. The
-    first 'nprelude' files are put as prelude. Returns (masks, snapshots, launches), 'launches' the
-    indices of the files whose put_file() returned True."""
+    its masks (if the chain has an extractor), repeat; then finish() and the two trailing Nones.
+    Returns (masks, snapshots, launches), 'launches' the indices of the files whose put_file() returned True."""
 
     got = []
     snaps = []
     launches = []
     for (i, fn) in enumerate(filenames):
-        launched = pipe.put_file(MsgpackFile.read(fn), prelude=(i < nprelude))
+        launched = pipe.put_file(MsgpackFile.read(fn))
         assert isinstance(launched, bool), f'{tag}: put_file() returned {launched!r}'
         if launched:
             launches.append(i)
@@ -350,15 +348,15 @@ def run_single_threaded(cp, pipe, filenames, nprelude, verbose, tag):
     return (got, snaps, launches)
 
 
-def run_two_threads(cp, pipe, filenames, nprelude, nthreads, allocator, stream_context, verbose, tag):
+def run_two_threads(cp, pipe, filenames, nthreads, allocator, stream_context, verbose, tag):
     """Runs the driver with a producer thread, and the caller's thread as the consumer.
 
     The producer feeds from a MsgpackReader, and takes a snapshot after each put_file() that
     launched a chunk (the producer thread is where the class's stream rule puts that), inside
     'stream_context' (cupy's current stream is per thread); the caller's thread consumes the masks,
     alternating between a caller-supplied 'out' and the pinned default, until get_rfimask() returns
-    None (without an extractor, it does nothing). 'nprelude' and the return value (masks, snapshots,
-    launches) are as in run_single_threaded()."""
+    None (without an extractor, it does nothing). The return value (masks, snapshots, launches) is as in
+    run_single_threaded()."""
 
     failure = []
     snaps = []
@@ -372,7 +370,7 @@ def run_two_threads(cp, pipe, filenames, nprelude, nthreads, allocator, stream_c
         try:
             with cp.cuda.Device(device), stream_context(), MsgpackReader(filenames, nthreads, allocator) as reader:
                 for (i, file) in enumerate(reader):
-                    if pipe.put_file(file, prelude=(i < nprelude)):
+                    if pipe.put_file(file):
                         launches.append(i)
                         snaps.append(snapshot(cp, pipe))
             pipe.finish()
@@ -418,7 +416,6 @@ def check_run(cp, rng, verbose):
     two_threads = bool(rng.uniform() < 0.5)
     pinned = bool(rng.uniform() < 0.5)
     beam_id = int(rng.integers(0, 1 << 31))
-    npre = int(rng.integers(1, nproc + 2)) if (rng.uniform() < 0.5) else 0      # prelude chunks
 
     # How the class gets its stream (see the module docstring), and the context in which the
     # loop runs: the stream's own, or none for the default stream.
@@ -433,7 +430,7 @@ def check_run(cp, rng, verbose):
         pipeline = append_filler(pipeline, filler)
     files = make_file_sequence(rng, nfiles, nfreq_coarse, nupfreq, nt_coarse, ifile0, beam_id)
     tag = (f'nfreq={nfreq} nt={nt} fpch={fpch} p={p} nfiles={nfiles} nproc={nproc} prescale={prescale:g}'
-           f' two_threads={two_threads} pinned={pinned} stream={stream_mode} npre={npre}'
+           f' two_threads={two_threads} pinned={pinned} stream={stream_mode}'
            f' filler={filler is not None} chain={pipeline!r}')
 
     # The driver's chain has a spy at the end, which the oracle's copy of 'pipeline' doesn't have.
@@ -457,11 +454,11 @@ def check_run(cp, rng, verbose):
 
         if two_threads:
             allocator = SlabAllocator('af_rhost') if pinned else None
-            (got, snaps, launches) = run_two_threads(cp, pipe, filenames, npre * fpch, int(rng.integers(1, 4)), allocator,
+            (got, snaps, launches) = run_two_threads(cp, pipe, filenames, int(rng.integers(1, 4)), allocator,
                                                      stream_context, verbose, tag)
         else:
             with stream_context():
-                (got, snaps, launches) = run_single_threaded(cp, pipe, filenames, npre * fpch, verbose, tag)
+                (got, snaps, launches) = run_single_threaded(cp, pipe, filenames, verbose, tag)
 
         # Chunk k is launched by its last postpadding file; the files after the last
         # processed chunk are dropped.
@@ -471,9 +468,7 @@ def check_run(cp, rng, verbose):
             (nfiles, nmasks, nproc, nfiles - nproc * fpch), \
             f'{tag}: (put, got, launched, dropped) = {(pipe.nfiles_put, pipe.nfiles_got, pipe.nchunks_launched, pipe.nfiles_dropped)}'
         assert len(got) == nmasks, f'{tag}: got {len(got)} masks'
-        # The flag is that of the chunk launched, also if (with postpadding) a later file launched it.
-        want = [(True, -1) if (k < npre) else (False, k - npre) for k in range(nproc)]
-        assert spy.seen == want, f'{tag}: (is_prelude, ichunk) = {spy.seen}, expected {want}'
+        assert spy.seen == list(range(nproc)), f'{tag}: ichunk = {spy.seen}'
         pipe.stream.synchronize()
 
         # The oracle's copy of the chain (filler included) has its own context, one
@@ -568,14 +563,6 @@ def check_errors(cp, rng):
         _expect_raise(RuntimeError, pipe.put_file, read(1))
         _expect_raise(RuntimeError, pipe.get_rfimask)
         _expect_raise(RuntimeError, pipe.finish)
-
-        # The prelude flag: it must be the same in all files of a chunk, and can't come back after data.
-        for flags in ((True, False), (False, True), (False, False, True), (True, True, False, False, True)):
-            pipe = new(chain())
-            for (i, flag) in enumerate(flags[:-1]):
-                if pipe.put_file(read(i), prelude=flag):
-                    assert (pipe.get_rfimask() is not None) and (pipe.get_rfimask() is not None)
-            _expect_raise(ValueError, pipe.put_file, read(len(flags) - 1), prelude=flags[-1])
 
         # Misaligned first file, unless the check is off.
         _expect_raise(ValueError, new(chain()).put_file, read(1))

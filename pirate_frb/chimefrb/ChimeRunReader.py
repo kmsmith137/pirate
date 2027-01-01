@@ -175,7 +175,8 @@ class ChimeRunReader:
       and seed are identical: every ``.npy`` file byte for byte, and ``snrmap.asdf``'s arrays
       and metadata other than its provenance. The exception is a run with a joint spline fit
       (:meth:`fits`): its results differ slightly every time.
-    - ``has_prelude`` (bool).
+    - ``nprelude`` (int) -- the chunks of the prelude, which were processed before the data and are not in the run directory. 0
+      if there was none.
     - ``has_bonsai_diagnostics``, ``has_group_sums``, ``has_nmsq`` (bool) -- which files there are, see above.
     - ``config`` -- the DedispersionConfig, and ``plan`` -- its minimal DedispersionPlan (built
       with ``input_freq_descending=True``, as ChimeDedisperser's).
@@ -207,7 +208,7 @@ class ChimeRunReader:
                              ' different version of ChimeOfflineDedisperser (pirate_frb cfrb run_acq), and must be'
                              ' regenerated.')
 
-        self.has_prelude = (m.get('prelude') is not None)
+        self.nprelude = 0 if (m['prelude'] is None) else int(m['prelude']['nchunks'])
         self.has_bonsai_diagnostics = (m['estimator'] is not None)
         self.has_group_sums = bool(m['has_group_sums'])
         self.has_nmsq = bool(m['has_nmsq'])
@@ -261,8 +262,9 @@ class ChimeRunReader:
             raise self._regenerate('it has no snrmap.asdf')
         f = SnrMapFile(path)
         tr = self.manifest['time_reference']
-        want = {'nchunks': self.nchunks, 'beam_id': int(tr['beam_id']),
-                'ichunk_first': int(tr['fpga0']) // (int(tr['fpga_counts_per_sample']) * self.nt_chunk)}
+        ichunk_first = int(tr['fpga0']) // (int(tr['fpga_counts_per_sample']) * self.nt_chunk)
+        want = {'nchunks': self.nchunks, 'beam_id': int(tr['beam_id']), 'ichunk_first': ichunk_first,
+                'ichunk_producer_start': ichunk_first - self.nprelude}
         for (key, val) in want.items():
             if getattr(f, key) != val:
                 raise self._regenerate(f'snrmap.asdf has {key}={getattr(f, key)}, but the manifest gives {val}')
@@ -340,7 +342,7 @@ class ChimeRunReader:
         m = self.manifest
         nsub = max(g.nspectral for g in self._geometry)
         parts = ['pirate'] + self._config_names()
-        parts += ['prelude' if self.has_prelude else 'no prelude', 'subbands' if (nsub > 1) else 'no subbands']
+        parts += ['prelude' if self.nprelude else 'no prelude', 'subbands' if (nsub > 1) else 'no subbands']
         parts += [f'postpadding {self.nt_postpadding}'] if self.nt_postpadding else []
         parts += [f'seed {m["inputs"]["seed"]}']
         return ', '.join(parts)
@@ -439,7 +441,7 @@ class ChimeRunReader:
         are still zero.
 
         Steadiness is separate (:meth:`steady`): a live row's triggers in its first chunks can
-        still come from sweeps that reach back before the run. (A row becomes live several
+        still come from sweeps that reach back to before the first dedispersed chunk. (A row becomes live several
         chunks after it becomes steady, since the estimator needs steady output to start.)"""
         if not self.has_bonsai_diagnostics:
             return self.trial_live(itree).all(axis=(2, 3))
@@ -607,10 +609,11 @@ class ChimeRunReader:
     def steady_it0(self, itree):
         """The first steady output time of each DM row of ``coarse_snr``.
 
-        Counted from the start of the run in ``coarse_snr`` time samples (``ichunk * nt_out + it``).
-        Before it, the row's sweeps reach back before the run, and its triggers are low artifacts.
-        ``DedispersionPlan.compute_steady_state_it0()``."""
-        return np.asarray(self.plan.compute_steady_state_it0(itree))
+        Counted from the start of the data in ``coarse_snr`` time samples (``ichunk * nt_out + it``). Before it, the row's
+        sweeps reach back to before the first chunk that was dedispersed, and its triggers are low artifacts. That
+        is the first chunk of the prelude, if there is one. So if the prelude is longer than the row's sweeps, then the
+        row is steady from the start, and the result is 0. See ``DedispersionPlan.compute_steady_state_it0()``."""
+        return np.maximum(self._snrmap.steady_it0(itree), 0)
 
     def steady(self, itree):
         """Bool, ``(nchunks, ndm_out, nt_out)``: which triggers are steady (see :meth:`steady_it0`)."""

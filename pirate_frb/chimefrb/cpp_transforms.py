@@ -177,7 +177,7 @@ class PipelineTransformInjections:
             (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format).
         ctx : PipelineContext
             The context that was constructed from this transform, or from the chain that contains it,
-            and allocated. Its ``beam_ids``, ``t0``, ``is_prelude`` and ``ichunk`` describe the chunk, and
+            and allocated. Its ``beam_ids``, ``t0`` and ``ichunk`` describe the chunk, and
             are set by the caller.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.

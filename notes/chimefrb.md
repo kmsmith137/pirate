@@ -203,8 +203,7 @@ start again from "no history", e.g. for another beam, make a new chain and a new
 tells the transforms which chunk it is: `ctx.beam_ids`, and `ctx.t0`, the absolute index (counted from FPGA
 count 0) of the time sample `intensity[..., 0]`, the first of the chunk. The driver sets
 them before each launch; either may be unknown, and a transform that needs them then raises an
-exception. The driver also sets `ctx.is_prelude` and `ctx.ichunk`: whether the chunk is part of a prelude
-(see `ChimeOfflineDedisperser` below), and the number of chunks since its end.
+exception. The driver also sets `ctx.ichunk`, which counts the chunks 0, 1, 2, ..., from the start of the stream.
 
 The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRunWriter` writes the run directory:
 
@@ -598,7 +597,7 @@ to a driver (the class docstring has the details):
     number of files, and at most one chunk.
   - *Context.* The class constructs the chain's context, so a second stream of files needs a new chain and a new
     `ChimePipelineRunner`. It tells the chain the files' beam id, the chunk's `t0` (from its first file, which must therefore start at a
-    whole sample), and whether the chunk is a prelude chunk (`put_file(file, prelude=True)`).
+    whole sample), and the number of the chunk.
   - *Validity.* `put_file()` returns True when it has launched a chunk. The chunk's results are then valid on the class's stream until
     the next `put_file()`. The stream is the constructor's argument, by default the cupy stream that is current when the class is
     built. So a driver that does everything inside one `with stream:` (or all on the default stream) is correct
@@ -644,10 +643,17 @@ postpadding is the data's first files). The filler's rules work the same in eith
 and so does the production RFI removal, `rfi_21_03_07_original.yml` (no state between chunks, no
 postpadding, aligned windows). So the data start with the filler in its steady state. (A chain
 with postpadding or pstate sees its context on the other side of a chunk in the prelude, so its
-decisions there are not those it makes on the same data played forwards; the prelude is only
-there to settle the filler.) The transforms that compute the peak finder's weights, and `ChimeDedisperser`, do nothing in the prelude, so the record, the
-estimators and the dedisperser start at the first data chunk. The prelude's length comes from all N selected chunks, so runs of the
-same files with and without postpadding play the same files backwards.
+decisions there are not those it makes on the same data played forwards.) The prelude's length comes from all N selected
+chunks, so runs of the same files with and without postpadding play the same files backwards.
+
+For the transforms, the prelude is data like any other, and its first chunk is `ctx.ichunk` = 0. Only `ChimeOfflineDedisperser`
+knows about it, and doesn't write its results. So the prelude is dedispersed, too, and the data are searched from the first
+sample on at every DM whose dispersion sweep is shorter than the prelude. In the pipelines with a mask filler, the prelude
+takes 800 s (if there are enough data), so this is every DM, and the running estimator has started, too. In the other
+pipelines, the prelude takes 119 s, and the longest sweep 259 s, so at the highest DMs the search starts up to 140 s after the
+data. (A sweep that starts in the prelude finds real noise and real RFI there, but no bursts, since the mirror image of a burst
+is dispersed the wrong way round.)
+
 `prelude=False` (`--no-prelude`) starts the whole search from zero at the first data chunk, as
 bonsai did, and has no minimum length.
 
@@ -668,8 +674,8 @@ On the 12 beams of B0458+46, the running weights normalize the output (the
 variance of the SNR is 0.99-1.01 at every DM and profile, where exact weights from a per-channel
 variance, the rule of `fill_analytic_weights()`, give 0.78 for the widest profile, since they
 ignore the detrenders), the pulsar remains the global maximum of beams 2121 and 3121, and
-each DM bin starts 4 chunks after its first prediction (24-52 s in tree 0, 165-278 s in tree 3;
-260-590 s without the prelude, against bonsai's 93-592 s). The strongest broadband RFI event
+all DMs are searched from the first chunk on (without the prelude, they start after 260-590 s,
+against bonsai's 93-592 s). The strongest broadband RFI event
 (349-354 s, undispersed) reaches SNR 33 with the prelude, against 11.5 in bonsai. That is a
 difference in widths, not in normalization: dedispersion turns an undispersed burst into a long
 pulse, best matched by pirate's widest profiles (31-47 ms), and bonsai's trees for widths above

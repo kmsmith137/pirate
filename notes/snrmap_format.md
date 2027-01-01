@@ -178,7 +178,7 @@ The root mapping has exactly two keys, `asdf_library` and `pirate_snrmap`.
 | `beam_id` | int | the beam's X-engine beam id (CHIME: the L1 beam id, e.g. 2121). |
 | `ichunk_first` | int >= 0 | absolute chunk index of array chunk 0. Absolute chunk i covers FPGA seq `[i*N*S, (i+1)*N*S)`, `N` = the config's `time_samples_per_chunk`, `S` = `seq_per_frb_time_sample`. |
 | `nchunks` | int > 0 | the number of chunks in the arrays; the file covers absolute chunks `ichunk_first` to `ichunk_first + nchunks - 1`. |
-| `ichunk_producer_start` | int, `0 <= . <= ichunk_first` | absolute index of the first chunk the dedisperser processed for this beam (its warm-up starts there). Both of pirate's producers write `ichunk_first`. |
+| `ichunk_producer_start` | int, `0 <= . <= ichunk_first` | absolute index of the first chunk the dedisperser processed for this beam (its warm-up starts there). `run offline_dedisperser` writes `ichunk_first`. In a CHIME run, it is the first chunk of the prelude (below). |
 | `timing.seq_per_frb_time_sample` | int > 0 | FPGA seq per time sample (CHIME: 384). Name as in XEngineMetadata. |
 | `timing.dt_ns_per_seq` | int > 0 | ns per seq (CHIME: 2560). |
 | `timing.unix_ns_at_seq_0` | int | unix time of seq 0, in ns (CHIME: `frame0_nano`). |
@@ -366,7 +366,8 @@ The two producers in pirate:
 - The CHIME port (`pirate_frb cfrb run_acq`) writes `snrmap.asdf` into each beam's run
   directory, one chunk per data block, with no X-engine metadata. Its chunks are on the absolute
   chunk grid: `ichunk_first` = the first data block's FPGA count / (384 *
-  time_samples_per_chunk), and `run_acq` refuses data that do not start on that grid. The
-  dedisperser starts at the first data block, so `ichunk_producer_start` = `ichunk_first`. The
+  time_samples_per_chunk), and `run_acq` refuses data that do not start on that grid. Before the
+  data, the dedisperser has processed a "prelude" (the beginning of the data, played backwards), which is not
+  in the file: `ichunk_producer_start` is `ichunk_first` minus the chunks of the prelude. The
   timing is CHIME's: 384 FPGA counts per sample, 2560 ns per count, and the data files'
   `frame0_nano`.

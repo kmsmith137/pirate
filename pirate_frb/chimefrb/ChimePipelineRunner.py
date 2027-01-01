@@ -49,11 +49,8 @@ class ChimePipelineRunner:
 
     **The context.** A chain belongs to one :class:`PipelineContext`, which this class constructs, and keeps state from
     chunk to chunk. So a second stream of files (another beam, or data after a gap) needs a new chain and a new
-    ChimePipelineRunner. Before each launch, the class sets ``ctx.beam_ids``, ``ctx.t0``, ``ctx.is_prelude`` and
-    ``ctx.ichunk``.
-
-    **Prelude.** A stream can start with chunks that are only there to let slow transforms settle (see ``is_prelude`` in
-    :class:`PipelineContext`). Their files are put with ``put_file(file, prelude=True)``.
+    ChimePipelineRunner. Before each launch, the class sets ``ctx.beam_ids``, ``ctx.t0`` and ``ctx.ichunk``, which is 0 for
+    the first chunk of the stream.
 
     **RFI masks.** If the chain has an RfiMaskExtractor with the default ``array_name`` (``has_rfimask``), its mask
     can be taken with :meth:`get_rfimask`, one file at a time, in the format of the masks in CHIME's data files. Then
@@ -192,16 +189,12 @@ class ChimePipelineRunner:
         self._g_scales = self._g_offsets = self._g_data = None
         self.beam_id = None
 
-        # Producer side only. The absolute time of each chunk's first sample, and whether it is a prelude
-        # chunk, recorded at its first file and taken when the chunk is launched: with postpadding, the
-        # next chunk's first file has been put by then, so two chunks are in assembly at once.
+        # Producer side only. The absolute time of each chunk's first sample, recorded at its first file and
+        # taken when the chunk is launched: with postpadding, the next chunk's first file has been put by
+        # then, so two chunks are in assembly at once.
         self._t0_by_chunk = {}
-        self._prelude_by_chunk = {}
-        # Also producer side only: the prelude flag of the last file put, the data chunks (not prelude)
-        # launched so far, and whether the previous put_file() launched a chunk whose postpadding must be
+        # Also producer side only: whether the previous put_file() launched a chunk whose postpadding must be
         # decoded again.
-        self._last_prelude = True
-        self._ndata_chunks = 0
         self._redecode = False
 
         # Published when a chunk is launched (under the condition, so a consumer woken by the
@@ -315,13 +308,12 @@ class ChimePipelineRunner:
                            fpga_counts_per_sample=file.fpga_counts_per_sample, nt=file.nt,
                            nfreq_coarse=file.nfreq_coarse, binning=file.binning)
 
-    def _validate(self, file, i, prelude):
+    def _validate(self, file, i):
         """Checks a file (the i-th of the stream) against the ones before it.
 
         The checks: the arrays are present, the parameters match the first file's, it starts where the
-        previous one ended, and (at a chunk start) it starts at a whole sample and is aligned. The
-        flag 'prelude' only changes at a chunk start, and only from True to False. At a chunk start,
-        also records the chunk's absolute time and its flag."""
+        previous one ended, and (at a chunk start) it starts at a whole sample and is aligned. At a
+        chunk start, also records the chunk's absolute time."""
 
         who = 'ChimePipelineRunner.put_file()'
         if file.metadata_only:
@@ -347,13 +339,6 @@ class ChimePipelineRunner:
                              f' files); files must be consecutive')
 
         (k, j) = divmod(i, self.files_per_chunk)
-        if (j != 0) and (prelude != self._last_prelude):
-            raise ValueError(f'{who}: {file.filename!r} has prelude={prelude}, but the file before it, in the same'
-                             f' chunk, had prelude={self._last_prelude}')
-        if prelude and not self._last_prelude:
-            raise ValueError(f'{who}: {file.filename!r} has prelude=True, but it follows data that are not prelude')
-        self._last_prelude = prelude
-
         if self.check_alignment and (j == 0):
             ifile = self._ifile(file)
             if ifile % self.files_per_chunk != 0:
@@ -373,7 +358,6 @@ class ChimePipelineRunner:
                                  f' which is not a multiple of fpga_counts_per_sample={fpc}, so the'
                                  f' chunk has no absolute sample index t0 for the chain')
             self._t0_by_chunk[k] = int(file.fpga_begin // fpc)
-            self._prelude_by_chunk[k] = prelude
 
     # ---------------------------------------------------------------------------------
     #
@@ -443,7 +427,7 @@ class ChimePipelineRunner:
                          self._g_scales[slot], self._g_offsets[slot], self._g_data[slot],
                          scale=self.prescale, stream=self.stream)
 
-    def put_file(self, file, prelude=False):
+    def put_file(self, file):
         """Feed the next file (producer side).
 
         Copies the file's arrays to the GPU and decodes them into the chunk in assembly or its
@@ -458,11 +442,6 @@ class ChimePipelineRunner:
         file : MsgpackFile
             Fully read (not ``metadata_only``), with the same parameters as the first file,
             starting where the previous one ended.
-        prelude : bool, optional
-            Whether the chunk that holds the file (not as postpadding) is a prelude chunk (see the
-            class docstring). It must be the same for all files of a chunk, and prelude chunks can only come
-            first. (With postpadding, the last prelude chunk is launched by the first files after the prelude,
-            and is still a prelude chunk.)
 
         Returns
         -------
@@ -473,13 +452,12 @@ class ChimePipelineRunner:
         Raises
         ------
         ValueError
-            If the file fails the checks in the class docstring, or ``prelude`` breaks the rules above.
+            If the file fails the checks in the class docstring.
         RuntimeError
             If the instance is stopped, or a previous call raised.
         """
         import cupy as cp
 
-        prelude = bool(prelude)
         with self._cond:
             self._raise_if_unusable('put_file')
             if self._finished:
@@ -489,7 +467,7 @@ class ChimePipelineRunner:
         try:
             with cp.cuda.Device(self.cuda_device_id):
                 # _validate() also initializes from the first file, which fixes files_per_chunk and files_postpadding.
-                self._validate(file, i, prelude)
+                self._validate(file, i)
                 (fpch, p) = (self.files_per_chunk, self.files_postpadding)
                 s = self.stream
 
@@ -527,15 +505,12 @@ class ChimePipelineRunner:
                         while self.has_rfimask and (self._chunks_consumed < b):
                             self._raise_if_unusable('put_file')
                             self._cond.wait()
-                    # Chunk b's own t0 and flag, taken BEFORE the launch: with postpadding, chunk b+1's first
-                    # file has been put by now, and 'chunk_t0' still holds chunk b-1's.
+                    # Chunk b's own t0, taken BEFORE the launch: with postpadding, chunk b+1's first file has
+                    # been put by now, and 'chunk_t0' still holds chunk b-1's.
                     t0 = self._t0_by_chunk.pop(b)
-                    is_prelude = self._prelude_by_chunk.pop(b)
                     self.ctx.beam_ids = [self.beam_id]
                     self.ctx.t0 = t0
-                    self.ctx.is_prelude = is_prelude
-                    self.ctx.ichunk = -1 if is_prelude else self._ndata_chunks
-                    self._ndata_chunks += (0 if is_prelude else 1)
+                    self.ctx.ichunk = b
                     self.chain.launch(self.intensity, self.rfi_mask, self.ctx, stream=s)
                     self._event.record(s)       # for get_rfimask(), which waits for the whole chain
                     self._redecode = (p > 0)

@@ -24,27 +24,28 @@ postpadding being the files fpch*g ... fpch*g + fpch + p - 1 of it, so that with
 last prelude chunk is the data's first files, and the last data chunk, which has no
 postpadding, is not processed (N-1 of the N data chunks are):
 
-  - the prelude: the files in reverse order, each decoded on the CPU (the intensity, and the
-    RFI mask from the CPU's weights) and reversed in time with numpy (not
-    MsgpackFile.time_reversed()), through a second copy of the chain WITHOUT its filler (with
-    one context, which the data chunks continue from too) and a BonsaiMaskFillingKernel on each
-    chunk, with one state (which the data chunks then continue from);
-    the masks compared with the saved masks reversed by numpy (the manifest's counts);
-  - the data, forwards, through the same chain and filler, a second ChimeDedisperser (in a chain of its own, with a toy
+  - Every chunk goes through a second copy of the chain WITHOUT its filler (with one context), a
+    BonsaiMaskFillingKernel (with one state), a second ChimeDedisperser (in a chain of its own, with a toy
     transform that creates the weights), and a
     ReferenceBonsaiSnrmapWeights, updated after every chunk from the record entry and unweighted_dd_variance, whose
-    weights are those of the next chunk: coarse_snr, argmax_token, nmsq (normalized_mean_square()), the
+    weights are those of the next chunk.
+  - In the prelude: the files are in reverse order, each decoded on the CPU (the intensity, and the
+    RFI mask from the CPU's weights) and reversed in time with numpy (not
+    MsgpackFile.time_reversed()). Only the masks are compared, with the saved masks reversed by numpy (the
+    manifest's counts).
+  - In the data, forwards, what is compared is: coarse_snr, argmax_token, nmsq (normalized_mean_square()), the
     weights in force, the trigger mask, Omega, m and vhat, the record and filler.npy, the mask
     counts, and the chain's mask of every file (rfimask.npy; in a fifth of the draws the run
     does not save it, and in a fifth the chain has no extractor: the reader then gives None, and without an
     extractor the counts are None too). The trigger mask is equal in every chunk and tree in which
     m is positive everywhere; otherwise more rows can be masked by hand, but not fewer (see
     test_bonsai_snrmap_weights.py). The files have stationary statistics, and
-    there are enough chunks, that the estimator's weights become nonzero within the run;
-  - the counters of failed fits, with toy transforms (_test_fit_counters());
-  - ChimeRunReader.live(), against the by-hand mask and weights in force; and the accessors
-    ChimeRunReader shares with BonsaiRunReader (tree_geometry(), trial_live(), weights_at(),
-    live_triggers(), winner()), against the by-hand arrays and decode().
+    there are enough chunks, that the estimator's weights become nonzero within the run.
+  - ChimeRunReader.live() is compared with the by-hand mask and weights in force; and the accessors
+    that ChimeRunReader shares with BonsaiRunReader (tree_geometry(), trial_live(), weights_at(),
+    live_triggers(), winner()) with the by-hand arrays and decode().
+
+Also the counters of failed fits, with toy transforms (_test_fit_counters()).
 
 Also the length rules: with the prelude, the number of prelude chunks is min(T, 2 tau) in whole
 chunks, but at least one (T the selected data, all N chunks, whatever the postpadding; tau the chain's
@@ -61,15 +62,15 @@ coarse_snr and global_max() by default, and refuses it when snrmap.asdf or anoth
 every run has is missing, or once a weights file has the wrong shape.
 
 MEASURED, by mutating the code: the iterations out of 20 (seed 137, this test alone) that fail. Of the 20 draws, 9
-have a prelude (8 of more than one file), 10 have a BonsaiSnrmapWeights, and 6 of these have nonzero weights in force
-within the run.
+have a prelude, 9 have a BonsaiSnrmapWeights, and 6 of these have nonzero weights in force within the run.
 
-  - The prelude's files in forward order (each still reversed): 8. The prelude's files put without the prelude
-    flag: 9.
-  - BonsaiSnrmapWeights uses unweighted_dd_variance_{i} of the chunk before: 10.
+  - The prelude's files in forward order (each still reversed): 9.
+  - The dedisperser's input is 0 in the prelude: 9.
+  - ChimeRunReader.steady_it0() counts from the first chunk of the data: 9.
+  - BonsaiSnrmapWeights uses unweighted_dd_variance_{i} of the chunk before: 9.
   - BonsaiSnrmapWeights gives each chunk the weights of the chunk before: 6.
-  - Omega, m and vhat written to the row of the next chunk, or the last chunk not finished: 10.
-  - The trigger mask written to the row of the next chunk: 6. The same for nmsq: 11.
+  - Omega, m and vhat written to the row of the next chunk, or the last chunk not finished: 9.
+  - The trigger mask written to the row of the next chunk: 13. The same for nmsq: 10.
   - A weight that is NaN doesn't stop the run: 3 (the draws with a ToyCautiousWeights and nmsq).
 """
 
@@ -316,7 +317,7 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
 
     # The sequence: the prelude's files (the first n, in reverse order, each reversed in time),
     # then the data's, as (file, reversed) pairs. Chunk g of it starts at sample t_prelude +
-    # g * ntime.
+    # g * ntime, and is the g-th chunk for the estimators and the dedisperser, too.
     seq = [(c, True) for c in files[:n][::-1]] + [(c, False) for c in files]
 
     def front_end(g):
@@ -332,11 +333,6 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
         filler.launch(x[0], state, gi[0, :, :ntime], gm[0, :, :ntime//32], beam_id, t0)
         return (x, masks, cp.asnumpy(state), [c for (c, _) in cs[:fpch]])
 
-    ret = {'prelude_masks': []}
-    for g in range(nprelude):
-        (_, masks, _, chunk) = front_end(g)
-        ret['prelude_masks'].append(_mask_diff(masks, [c.rfi_mask for c in chunk], True))
-
     rw = ReferenceBonsaiSnrmapWeights(config, nfreq_bins=nfreq_bins, nbins=nbins) if (toy is None) else None
     G = (1, nfreq, nfreq_coarse, ntime, 0)
     cd = ChimeDedisperser(make_params(*G[3:]), unweighted_dd_variance=has_variance)
@@ -347,15 +343,23 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
     rfi_mask = cp.zeros((1, nfreq_coarse, ntime // 32), dtype=cp.uint32)      # not used
 
     keys = ('coarse_snr', 'argmax_token', 'nmsq', 'weights', 'mask', 'omega', 'm', 'vhat')
-    ret.update({key: [[] for _ in range(cd.ntrees)] for key in keys})
-    ret.update(filler=[], record=[], masks=[], rfimask=[], v_nout=[], group_sums=[])
-    for k in range(nproc):
-        (x, masks, state_h, chunk) = front_end(nprelude + k)
-        weights = rw.weights if (toy is None) else toy.values(k)[0]               # in force for chunk k
+    ret = {key: [[] for _ in range(cd.ntrees)] for key in keys}
+    ret.update(filler=[], record=[], masks=[], prelude_masks=[], rfimask=[], v_nout=[], group_sums=[])
+    for g in range(nprelude + nproc):
+        (x, masks, state_h, chunk) = front_end(g)
+        weights = rw.weights if (toy is None) else toy.values(g)[0]               # in force for chunk g
         source.values = {f'snrmap_weights_{i}': w for (i, w) in enumerate(weights)}
         ctx.poison_for_test()
-        ctx.ichunk = k
+        ctx.ichunk = g
         dd_chain.launch(x, rfi_mask, ctx)
+        if toy is None:
+            vbar = variance_record(state_h[0], state_h[2], nfreq_bins)
+            rw.update(vbar, [ctx.get_global(f'unweighted_dd_variance_{i}') for i in range(cd.ntrees)])
+        if g < nprelude:
+            ret['prelude_masks'].append(_mask_diff(masks, [c.rfi_mask for c in chunk], True))
+            continue
+
+        # The run directory has the data chunks only.
         for itree in range(cd.ntrees):
             ret['coarse_snr'][itree].append(cp.asnumpy(ctx.get_global(f'coarse_snr_{itree}')[0]))
             ret['argmax_token'][itree].append(cp.asnumpy(ctx.get_global(f'argmax_token_{itree}')[0]))
@@ -366,17 +370,15 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
         ret['rfimask'] += masks
         if toy is not None:
             for (itree, tree) in enumerate(cd.trees):
-                mask = toy.values(k)[1][itree][0] if toy.trigger_mask else np.zeros(int(tree.ndm_out))
+                mask = toy.values(g)[1][itree][0] if toy.trigger_mask else np.zeros(int(tree.ndm_out))
                 ret['mask'][itree].append(mask.astype(bool))
                 ret['weights'][itree].append(weights[itree][0])                     # with a time axis: (ndm_wt, nt_wt, N, P)
             if isinstance(toy, ToyCautiousWeights):
-                (N_out, sums) = toy.noise(k)
+                (N_out, sums) = toy.noise(g)
                 ret['v_nout'].append(np.stack([state_h[0], N_out[0, :, ntime // 32 - 1]]))
                 ret['group_sums'].append(sums)
             continue
 
-        vbar = variance_record(state_h[0], state_h[2], nfreq_bins)
-        rw.update(vbar, [ctx.get_global(f'unweighted_dd_variance_{i}') for i in range(cd.ntrees)])
         for itree in range(cd.ntrees):
             ret['weights'][itree].append(np.array(weights[itree][0, :, 0]))
             ret['mask'][itree].append(rw.mask_rows[itree])
@@ -410,7 +412,8 @@ def _check_common_accessors(rng, run, want, tag, toy=None):
         mask = np.stack(want['mask'][itree])                          # (nchunks, ndm_out)
         w = np.stack(want['weights'][itree])                          # (nchunks, ndm_wt, N, P), or (nchunks, ndm_wt, nt_wt, N, P)
         ndm_wt = w.shape[1]
-        it0 = np.asarray(run.plan.compute_steady_state_it0(itree))
+        it0 = np.maximum(run.plan.compute_steady_state_it0(itree) - run.nprelude * nt_out, 0)     # the dedisperser starts with the prelude
+        assert np.array_equal(run.steady_it0(itree), it0), t
 
         # Without files of the weights, but with nmsq: a trial is live in a chunk if its nmsq is positive. (Then its weight is nonzero in some part of
         # the chunk. The converse is not true at the start of a run: the weight can be nonzero only at times when the output is
@@ -731,9 +734,10 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             assert not os.path.exists(rundir), tag
             # A weight that is NaN stops the run, if there is nmsq.
             if isinstance(toy, ToyCautiousWeights) and has_variance:
-                ToyCautiousWeights.nan_chunk = int(rng.integers(nproc))
+                k = int(rng.integers(nproc))
+                ToyCautiousWeights.nan_chunk = nprelude + k
                 try:
-                    _expect_raise(RuntimeError, s.run, filenames, rundir, match=f'chunk {ToyCautiousWeights.nan_chunk}')
+                    _expect_raise(RuntimeError, s.run, filenames, rundir, match=f'chunk {k},')
                 finally:
                     ToyCautiousWeights.nan_chunk = None
                 assert not ({'manifest.json', 'snrmap.asdf'} & set(os.listdir(rundir))), tag
@@ -744,7 +748,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             acqdir = os.path.dirname(os.path.abspath(filenames[0]))
 
         run = ChimeRunReader(rundir)
-        assert (run.nchunks, run.has_prelude) == (nproc, nprelude > 0), tag
+        assert (run.nchunks, run.nprelude) == (nproc, nprelude), tag
         # The manifest describes the pipeline.
         assert yaml.safe_load(m['inputs']['pipeline_yaml']) == s.pipeline.to_yaml_dict(), tag
         assert (m['inputs']['dd_config_yaml'], m['inputs']['seed']) == (config.to_yaml_string(), seed), tag
@@ -762,14 +766,14 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         assert (run.nt_postpadding, run.files_without_postpadding) == (p * nt, m['inputs']['files_without_postpadding']), tag
         assert (f'postpadding {p * nt}' in run.label()) == (p > 0), (tag, run.label())
 
-        # snrmap.asdf's metadata: the run's chunk 0 is absolute chunk fpga_begin / (fpc * ntime),
-        # where the dedisperser starts. (Its arrays are run.coarse_snr() and run.argmax_token(),
+        # snrmap.asdf's metadata: the run's chunk 0 is absolute chunk fpga_begin / (fpc * ntime), and the
+        # dedisperser starts at the prelude's first chunk. (Its arrays are run.coarse_snr() and run.argmax_token(),
         # compared below.)
         f = SnrMapFile(os.path.join(rundir, 'snrmap.asdf'), verify=True)
         fpc = int(files[0].fpga_counts_per_sample)
         ichunk_first = int(files[0].fpga_begin) // (fpc * ntime)
         assert (f.beam_id, f.ichunk_first, f.nchunks, f.ichunk_producer_start) == \
-            (int(files[0].beam_id), ichunk_first, nproc, ichunk_first), tag
+            (int(files[0].beam_id), ichunk_first, nproc, ichunk_first - nprelude), tag
         assert f.timing == {'seq_per_frb_time_sample': fpc, 'dt_ns_per_seq': 2560,
                             'unix_ns_at_seq_0': int(files[0].frame0_nano)}, (tag, f.timing)
         assert f.xengine_metadata_yaml is None, tag

@@ -5,7 +5,7 @@ a test of its own ('test --varmap', test_detrender_loss_table.py).
 
   1. Against plain loops (_test_against_loops), in every iteration. A small random config, and random V, W and RFI mask that change with
      time: gaps, dead channels, chunks without data, and sometimes nan or inf. A few random elements of the weights are compared with
-     ReferenceAspirationalSnrmapWeights. Also: a prelude, and V, W outside of the chunk, which must not be used.
+     ReferenceAspirationalSnrmapWeights. Also: V, W outside of the chunk, which must not be used.
 
   2. The tables (_test_tables), in every iteration. For noise that is constant in time, the variance without the detrender, from the factors U and
      rho, against the exact variance. And the factor c against the exact effect of correlated channels.
@@ -99,7 +99,7 @@ class _Stream:
         self.ctx = make_context(self.chain, plan)
         self.intensity = cp.full((1, nfreq, nt_unpadded + nt_postpadding), cp.nan, dtype=cp.float32)
 
-    def launch(self, good, V, W, ichunk, is_prelude=False):
+    def launch(self, good, V, W, ichunk):
         """One chunk. 'good' is a bool array of shape (nfreq_coarse, nt_unpadded). V and W have shape (nfreq, nt_unpadded/32), and the
         transform gets nan for the times before and after the chunk. Returns the weights as numpy arrays [dc, tc, n, p]."""
         import cupy as cp
@@ -115,14 +115,13 @@ class _Stream:
         mask = cp.asarray(pack_rfi_mask(mask))
         saved = mask.copy()
 
-        (self.ctx.ichunk, self.ctx.is_prelude) = (ichunk, is_prelude)
+        self.ctx.ichunk = ichunk
         self.ctx.poison_for_test()
         self.chain.launch(self.intensity, mask, self.ctx)
         assert bool(cp.all(mask == saved))
         out = [self.ctx.get_global(f'snrmap_weights_{i}')[0].get() for i in range(self.weights.ntrees)]
-        if not is_prelude:
-            for (w, shape) in zip(out, self.weights.wt_shapes):
-                assert (w.shape == shape[1:]) and np.all(np.isfinite(w)) and np.all(w >= 0)
+        for (w, shape) in zip(out, self.weights.wt_shapes):
+            assert (w.shape == shape[1:]) and np.all(np.isfinite(w)) and np.all(w >= 0)
         return out
 
 
@@ -181,10 +180,6 @@ def _test_against_loops(rng):
     longest = max(int(x.first_cell.max()) for x in t.tables.trees) * 512
     nchunks = min(-(-longest // nt), 24) + int(rng.integers(1, 4))   # often long enough for the last tree
     (good, V, W) = _random_chunks(rng, geometry, nchunks)
-
-    for _ in range(rng.integers(3)):
-        assert all(np.all(np.isnan(w)) for w in stream.launch(good[:, :nt], V[:, :nt//32], W[:, :nt//32], -1, is_prelude=True))
-        assert (t.nchunks == 0) and not any(stream.ctx[pa].any() for pa in t.pa_rings.values())
 
     ref = ReferenceAspirationalSnrmapWeights(t.tables, nt, t.min_neff)
     (worst, worst_q, nzero, nchecked) = (0.0, 0.0, 0, 0)
@@ -555,7 +550,7 @@ def _test_failed_fits(rng):
         weights = []
         for (((estimator, detrender, snrmap_weights), ctx), forced) in zip(runs, (True, False)):
             (x, m) = (intensity.copy(), good.copy())
-            (ctx.ichunk, ctx.is_prelude) = (k, False)
+            ctx.ichunk = k
             estimator.launch(x, m, ctx)
             if fail[k] and not forced:
                 m[:] = 0

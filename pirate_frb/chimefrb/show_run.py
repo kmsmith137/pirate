@@ -97,9 +97,9 @@ def _estimator_geometry(run, itree):
     """The geometry of pirate's running estimator of one tree.
 
     From the run's config and its manifest (the estimator's tuning, as the run used it), returns
-    (the estimator's kwargs, its DM bin edges in DM indices, and the chunk of each bin's first
-    prediction, which is where its sweeps lie inside the run; see
-    ChimeVarianceEstimator._update_vbuf())."""
+    (the estimator's kwargs, its DM bin edges in DM indices, and the data chunk of each bin's first
+    prediction, which is the first one whose sweeps lie inside the prelude and the data; see
+    ChimeVarianceEstimator._update_vbuf()). This is 0 if the first prediction was in the prelude."""
     from .ChimeTreeAdapter import ChimeTreeAdapter
     from .ChimeVarianceRingbuf import make_delim
 
@@ -107,7 +107,7 @@ def _estimator_geometry(run, itree):
     kw = ChimeTreeAdapter(run.config, nclip0=e['nclip'][0]).estimator_kwargs(itree)
     edges = make_delim(kw['nclip'], kw['ndm'], e['nbins'])
     c_pred = np.ceil((edges[1:] + kw['t_pad'] - 1 + kw['dm_offset']) / kw['nt_iter']).astype(int)
-    return (kw, edges, c_pred)
+    return (kw, edges, np.maximum(c_pred - run.nprelude, 0))
 
 
 def _estimator(run):
@@ -551,7 +551,7 @@ def _report_startup(say, res, G, verbose):
         return
     say('  The running estimator, per tree and estimator DM bin: the chunk of the bin\'s first prediction as the config gives it'
         ' ("pred"), and in seconds, median [min, max] over beams, its first prediction seen in vhat and its first estimate'
-        ' (every Omega of the bin > 0).')
+        ' (every Omega of the bin > 0). All are 0 if they were in the prelude.')
     for itree in range(len(res[0]['estimator'])):
         e0 = res[0]['estimator'][itree]
         say(f'    tree {itree}:  {"DM bin":>17s} {"pred":>5s} {"first prediction (s)":>24s} {"first estimate (s)":>24s}')

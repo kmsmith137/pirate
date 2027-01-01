@@ -392,8 +392,6 @@ class ToySnrmapWeights(PythonTransform):
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
-        if ctx.is_prelude:
-            return
         (weights, masks) = self.values(ctx.ichunk)
         for (pa, a) in zip(self.pa_weights + self.pa_masks, weights + masks):
             ctx[pa][...] = cp.asarray(a)
@@ -433,8 +431,7 @@ class ToyCautiousWeights(ToySnrmapWeights):
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
         super().launch_checked(intensity, rfi_mask, ctx)
-        if not ctx.is_prelude:
-            ctx[self.pa_N_out][...] = cp.asarray(self.noise(ctx.ichunk)[0])
+        ctx[self.pa_N_out][...] = cp.asarray(self.noise(ctx.ichunk)[0])
 
     def group_sums(self, ctx):
         import cupy as cp

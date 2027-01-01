@@ -84,8 +84,8 @@ namespace chimefrb {
 // The context also says which chunk it is: PipelineContext::beam_ids, and PipelineContext::t0, the
 // absolute index of the time sample intensity[:,:,0], the first of the chunk. (Postpadding sample
 // j is then t0 + nt_unpadded + j, the index the next chunk gives it.) Either can be unknown; a transform
-// that needs them throws an exception then. And it says whether the chunk is part of a prelude
-// (PipelineContext::is_prelude, ichunk).
+// that needs them throws an exception then. And PipelineContext::ichunk counts the chunks, from the start of the
+// stream.
 //
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, and launch(), which checks its arguments and then calls the virtual
@@ -216,7 +216,8 @@ struct PipelineTransform
 
     // How long the transform needs to settle, in seconds, if it starts with all pstate arrays zero. For example, the time constant
     // of its slowest running average. 0 if it settles within a chunk. A driver of saved data runs the chain for twice this time
-    // before it uses the output, on a "prelude" (PipelineContext::is_prelude). A real-time driver ignores it.
+    // before it uses the output, on a "prelude". (For the transforms, the prelude is data like any other, and its first chunk is
+    // chunk 0.) A real-time driver ignores it.
     //
     // Set by the subclass, in the constructor or in initialize_checked(). So it is only valid after initialize(). A container has the
     // maximum of its elements'.
@@ -244,7 +245,7 @@ struct PipelineTransform
     //
     //   ctx         the context that this transform was initialized with, i.e. the one that was
     //               constructed from the chain that contains it. The caller sets ctx.beam_ids, ctx.t0,
-    //               ctx.is_prelude and ctx.ichunk before each launch of the chain.
+    //               and ctx.ichunk before each launch of the chain.
     //
     // The intensity and the mask must not overlap, and may both be modified in place, as the subclass sees
     // fit. A failed check throws std::runtime_error with a message that names the transform and says what

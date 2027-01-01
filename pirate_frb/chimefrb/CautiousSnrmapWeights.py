@@ -76,8 +76,8 @@ class CautiousSnrmapWeights(PythonTransform):
       :meth:`DetrendedVarianceMap.flag() <pirate_frb.varmap.DetrendedVarianceMap.flag>`.
     - in DM cells whose middle is below ``dm_min``.
 
-    In a prelude chunk (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.ichunk`` must count the
-    chunks 0, 1, 2, ..., since the dedisperser starts at chunk 0 too. One beam only. It doesn't wait for the GPU.
+    ``ctx.ichunk`` must count the chunks 0, 1, 2, ..., from the start of the stream, where the dedisperser starts too.
+    One beam only. It doesn't wait for the GPU.
 
     In a yaml file (the numbers are those of CHIME)::
 
@@ -93,7 +93,7 @@ class CautiousSnrmapWeights(PythonTransform):
 
     - ``nt_node``, ``nfreq_intervals`` (int) -- the splines of the detrender, from ``params``.
     - ``guard`` (bool), ``dm_min`` (float), ``channel_correlation`` (list of float, or None) -- the constructor's arguments.
-    - ``nchunks`` (int) -- chunks so far, the prelude not included.
+    - ``nchunks`` (int) -- chunks so far.
 
     The rest is only defined after the initialization:
 
@@ -224,8 +224,6 @@ class CautiousSnrmapWeights(PythonTransform):
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
 
-        if ctx.is_prelude:
-            return
         if ctx.ichunk != self.nchunks:
             raise RuntimeError(f'CautiousSnrmapWeights: expected ctx.ichunk={self.nchunks}, got {ctx.ichunk}: either the'
                                f' code that launches the chain does not set ctx.ichunk, or it has skipped a chunk')

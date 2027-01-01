@@ -2181,7 +2181,7 @@ def parse_cfrb_run_acq(subparsers):
                         help="replaces the seed in the pipeline file, which selects the noise that is put under the mask")
     parser.add_argument('--no-prelude', action='store_true',
                         help='start from zero at the first data chunk, as bonsai did, instead of'
-                             ' after the time-reversed prelude')
+                             ' before it, with the time-reversed prelude')
     parser.add_argument('--max-chunks', type=int, default=0, metavar='N',
                         help="use only the first N chunks, of the pipeline file's nt_unpadded samples each (default: all)")
     parser.add_argument('--no-rfimask', action='store_true',
@@ -2362,7 +2362,7 @@ Each section gives the totals over beams first, then a line per beam:
     spline fit failed or did not converge, and with a CautiousSnrmapWeights, how N_out changes;
   - startup: per DM bin (8 per DM range of the grid), the first chunk in which the run is live at
     the bin's grid rows, for every trial ("fully live") or some trial; for pirate, also the running
-    estimator's first prediction and first estimate per estimator DM bin;
+    estimator's first prediction and first estimate per estimator DM bin (0 if it was in the prelude);
   - normalization (pirate): nmsq, the variance of the SNR per weight element (1 = normalized on
     noise), where the outputs are steady: averages per tree and DM range; the median per DM bin,
     subband and profile (with many subbands: only with -v). With bonsai's estimator: the scatter of its
