@@ -1,4 +1,4 @@
-# chimefrb
+# Chimefrb
 
 Pieces of the old CHIME FRB search, ported to pirate, and the programs that search CHIME's saved data: a reader for the data files;
 GPU ports of the transforms in the old production RFI chain and of
