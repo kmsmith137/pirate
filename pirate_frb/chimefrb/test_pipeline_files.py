@@ -112,9 +112,8 @@ def _check_random_pipeline(rng, tmp):
     if search:
         transforms.append({'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': int(rng.integers(1, min(16, G[1]) + 1)),
                            'nbins': random_search_nbins(rng, dd)})
-        flags = {k: bool(rng.uniform() < 0.5) for k in ('output_variance', 'normalized_mean_square')}
-        flags['normalized_mean_square'] &= (dd.num_primary_trees <= 5)      # with more, ChimeDedisperser refuses it
-        transforms.append({'class_name': 'ChimeDedisperser', **flags})
+        has_variance = bool(rng.uniform() < 0.5)
+        transforms.append({'class_name': 'ChimeDedisperser', 'unweighted_dd_variance': has_variance})
 
     d = {'class_name': 'Pipeline', 'nt_unpadded': G[3], 'nt_postpadding': G[4]}
     if splines != (0, 0):
@@ -146,15 +145,15 @@ def _check_random_pipeline(rng, tmp):
         assert q.params.seed == new_seed and q.to_yaml_dict() == {**d, 'seed': new_seed}, tag
         _expect_raise(ValueError, read, seed=0, match='must not be 0')
 
-    # The plan has the kernels if there is a dedisperser. Without a mask filler, or without the output variance, the weights have no
-    # input, so the pipeline can't be initialized. Then the two search transforms are left out.
+    # The plan has the kernels if there is a dedisperser. Without a mask filler, or without unweighted_dd_variance, BonsaiSnrmapWeights has
+    # no input, so the pipeline can't be initialized. Then the two search transforms are left out.
     plan = p.make_plan(dd, input_freq_descending=True)
     assert (plan.mega_ringbuf is not None, plan.gpu_kernels, plan.input_freq_descending) == (search, search, True), tag
     assert plan.config.to_yaml_string() == dd.to_yaml_string(), tag
     if search:
         has_filler = any(isinstance(t, BonsaiMaskFiller) for t in p.transforms)
-        if not (has_filler and flags['output_variance']):
-            _expect_raise(RuntimeError, PipelineContext, p, plan, match=(None if has_filler else "'V'"))
+        if not (has_filler and has_variance):
+            _expect_raise(RuntimeError, PipelineContext, p, plan, match=("'unweighted_dd_variance_0'" if has_filler else "'V'"))
             p = Pipeline(p.clone().transforms[:-2])
     PipelineContext(p, plan)
     assert (p.nbeams, p.nfreq, p.nfreq_coarse, p.nt_unpadded, p.nt_postpadding) == G, tag
@@ -167,7 +166,7 @@ def _check_random_pipeline(rng, tmp):
         if isinstance(t, (BonsaiSnrmapWeights, ChimeDedisperser)):
             assert t.config.to_yaml_string() == dd.to_yaml_string(), tag
         if isinstance(t, ChimeDedisperser):
-            assert {k: getattr(t, k) for k in flags} == flags, tag
+            assert t.unweighted_dd_variance is has_variance, tag
 
     return f'{[t["class_name"] for t in transforms]}, {nfiles} files'
 
@@ -245,9 +244,10 @@ def _check_errors(tmp):
     _expect_raise(ValueError, read, rfi=good_rfi + '- {class_name: GpuBadChannelMask, mask_range: []}\n',
                   match='p.yml: transforms[0] (RfiMaskPipeline): transforms[1]: GpuBadChannelMask.from_yaml_dict: missing key(s)')
     _expect_raise(ValueError, read, rfi=good_rfi + 'nt_unpadded: 4096\n', match='belong at the root of a pipeline file')
-    ext = '- {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}\n- {class_name: ChimeDedisperser, output_variance: %s, normalized_mean_square: %s}\n'
-    _expect_raise(ValueError, read, good + ext % ('"false"', 'false'), match='output_variance must be true or false')
-    _expect_raise(ValueError, read, good + ext % ('true', '1'), match='normalized_mean_square must be true or false')
+    ext = '- {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}\n- {class_name: ChimeDedisperser%s}\n'
+    for value in ('"false"', '1', 'null'):
+        _expect_raise(ValueError, read, good + ext % f', unweighted_dd_variance: {value}', match='unweighted_dd_variance must be true or false')
+    _expect_raise(ValueError, read, good + ext % '', match="missing key(s) ['unweighted_dd_variance']")
 
     # The number of beams is that of the dedispersion config. The other rules for the config are tested in test_pipeline.py.
     for (n, ngpu) in ((2, 2), (2, 4)):

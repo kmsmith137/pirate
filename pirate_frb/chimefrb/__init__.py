@@ -119,9 +119,8 @@ from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeTreeAdapter import ChimeTreeAdapter
 
 # The dedisperser, as a transform: one beam through pirate's kernels, with peak-finding weights from an
-# earlier transform. It also computes the output variance that the estimator reads. The functions in its
-# file (normalized_mean_square(), expand_pf_weights(), ...) are not re-exported: import them from
-# pirate_frb.chimefrb.ChimeDedisperser.
+# earlier transform. It also measures the variance of its output, which the estimator reads. The functions in its
+# file (expand_pf_weights(), ...) are not re-exported: import them from pirate_frb.chimefrb.ChimeDedisperser.
 from .ChimeDedisperser import ChimeDedisperser
 
 # The running estimator as a transform, before the dedisperser: it computes a chunk's weights and trigger mask

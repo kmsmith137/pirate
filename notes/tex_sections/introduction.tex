@@ -439,7 +439,7 @@ at once, the difference can be much larger. These errors cost sensitivity, but t
 estimation and the final detrend. The dashed arrow of Fig.\ \ref{fig:pipeline} is present here: the snrmap weights depend on the
 measured variance of the dedispersion output in previous chunks. In the code, $V$, $W$, $w$, $y$, $\Theta$ are the global pipeline
 arrays {\tt V}, {\tt W}, {\tt snrmap\_weights\_}$i$, {\tt coarse\_snr\_}$i$, {\tt argmax\_token\_}$i$, and the output variances are
-{\tt output\_variance\_}$i$, where $i$ is the dedispersion tree. The detrended intensity $x$ is written over $I$.}
+{\tt unweighted\_dd\_variance\_}$i$, where $i$ is the dedispersion tree. The detrended intensity $x$ is written over $I$.}
 \label{fig:fake_bonsai}
 \end{figure}
 

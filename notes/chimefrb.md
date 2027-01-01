@@ -216,11 +216,10 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 | `N_out` (cautious) | (1, nfreq, nt_padded/32) | `CautiousDetrender` | `CautiousSnrmapWeights`, `ChimeRunWriter` |
 | `V` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalVarianceEstimator` | `AspirationalSnrmapWeights` |
 | `W` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalVarianceEstimator` | `JointDetrender`, `AspirationalSnrmapWeights` |
-| `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights`, `CautiousSnrmapWeights` or `AspirationalSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` (only those of `BonsaiSnrmapWeights`) |
+| `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights`, `CautiousSnrmapWeights` or `AspirationalSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` |
 | `trigger_mask_{i}` | (1, ndm_out) | `BonsaiSnrmapWeights` | `ChimeRunWriter` |
 | `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `ChimeDedisperser` | `ChimeRunWriter` |
-| `output_variance_{i}` | (1, nrows, P) | `ChimeDedisperser` | `BonsaiSnrmapWeights`, in the next launch; `ChimeRunWriter` |
-| `normalized_mean_square_{i}` | (1, ndm_wt, N, P) | `ChimeDedisperser`, if asked | `ChimeRunWriter` |
+| `unweighted_dd_variance_{i}` | (1, ndm_wt, nt_wt, N, P) | `ChimeDedisperser`, if asked | `BonsaiSnrmapWeights`, in the next launch; `ChimeRunWriter` |
 
 `RfiMaskPipeline` is how a chain runs at 1024 channels. A launch downsamples the intensity
 from `nfreq` to `nfreq_coarse` channels with `GpuWiDownsamplingKernel` (each sample becomes the
@@ -387,13 +386,13 @@ loop).
 
 The estimator's two inputs from the dedisperser side come from `ChimeTransferMatrix`
 (`pirate_frb/chimefrb/ChimeTransferMatrix.py`, host-side python): the transfer matrix T of
-every tree of a `DedispersionConfig`, and `binned_mean_square()`, which reduces the output variances of a tree's
-rows (from `GpuPfSquare`, numpy or cupy) to the binned mean square m that T predicts. Both use
-one binning, implemented once: frequency bins in the record's order (highest frequency first,
+every tree of a `DedispersionConfig`, and `binned_mean_square()`, which averages the measured variance of a tree's
+output (the global `unweighted_dd_variance_{i}`, see `ChimeDedisperser` below) over time and over DM bins. The
+result is the binned mean square m that T predicts. Both use one binning, implemented once: frequency bins in the record's order (highest frequency first,
 which is the opposite of pirate's), DM bins over each tree's own fine DM index, and subbands in
 place of bonsai's spectral indices. A subband below the top level has coarser DM resolution,
 so each of its rows covers several fine DMs; T and m are means over the rows of a (DM bin,
-subband) cell, and the class docstring states the row -> cell mapping. A DM bin consists of whole
+subband) cell (the class docstring has the details). A DM bin consists of whole
 weight cells (the DM cells of the peak finder's weights, 64 fine DMs at CHIME's size): a weight cell
 goes into the bin that holds its center, with all its rows, and into none if its center is below
 `nclip`. So in tree 0, the lowest 64 fine DMs are left out, where bonsai leaves out 32. Every DM
@@ -419,11 +418,9 @@ The dedisperser is `ChimeDedisperser` (`pirate_frb/chimefrb/ChimeDedisperser.py`
 python on pirate's kernels, one beam), the last transform of a chain. It is a parallel path to `GpuDedisperser`,
 not a change to it. Up to the subband array `sb_out` that `GpuSbDedispersionKernel` writes, it
 launches the same kernels from python, on one cupy stream, as varmap's `_GpuPipeline` does; then
-it runs `GpuPeakFindingKernel` and `GpuPfSquare` on `sb_out`. `GpuDedisperser` fuses that second
-half into `CoalescedDdKernel2`, which never writes `sb_out`, so it cannot give the estimator its
-input: the mean square of the unweighted peak-finder output, from `GpuPfSquare`. The price is speed, which does not matter offline: at CHIME's size, 11.6 ms of GPU time
-per 4096-sample chunk (4.03 s of data) with no subbands, and 18.4 ms with half-bands, against 8.1
-and 8.9 ms for `GpuDedisperser`. With 16 subbands and early triggers (`dedisperser_sb2_et_wt64.yml`), it is 33 ms.
+it runs `GpuPeakFindingKernel` on `sb_out`, and also `GpuPfSquare`, if the variance of the output is wanted (see below).
+`GpuDedisperser` fuses that second half into `CoalescedDdKernel2`, which never writes `sb_out`, so it cannot compute
+this variance. The price is speed, which does not matter offline (see the table below).
 
 The config must be float32 (the subband kernel is float32-only), with one beam and the
 whole ring buffer on the GPU, as the files `configs/chimefrb/dedisperser_*.yml` are. The input is highest frequency first, as the mask filler writes it. The transform reads the chunk, without its postpadding, in
@@ -431,15 +428,38 @@ place (`GpuTreeGriddingKernel` takes a frequency stride), and changes neither th
 peak-finding weights from the globals `snrmap_weights_{i}`, and doesn't care which transform has created them: another way to compute weights
 is another transform. The weights are copied into the kernel's strided layout with cupy, on the launch stream
 (`expand_pf_weights()`; `GpuPfWeightLayout.to_gpu()`, a synchronous host loop, is only the test's reference). The outputs are the globals
-`coarse_snr_{i}`, `argmax_token_{i}`, and, unless `output_variance: false`, `output_variance_{i}`, the mean square over the
-chunk. With `normalized_mean_square: true`, there is also `normalized_mean_square_{i}`, the mean of (weight times output)^2, which is 1 if
-the weights are right. It is for weights that change within a chunk: the chunk is divided into pieces of 512 input samples, in which the
-weights must be constant. Nothing synchronizes. The ring buffer is a pstate array, but the kernels also have about 1 GB of their own, which
+`coarse_snr_{i}` and `argmax_token_{i}`, and optionally the variance of the output (below). Nothing synchronizes. The ring buffer is a pstate array, but the kernels also have about 1 GB of their own, which
 is allocated when the context is constructed. The test, in `test --cfrb` and by hand at CHIME size, feeds the same input and
 weights, changing from chunk to chunk, to the float32 `GpuDedisperser`, and to `ReferenceDedisperser`,
-which also checks `sb_out`, and the output variance through `ReferencePfSquare`. The `coarse_snr` of
+which also checks `sb_out`, and, through `ReferencePfSquare`, the variance of the output. (A second test compares this variance with its
+definition, in plain numpy.) The `coarse_snr` of
 `GpuDedisperser` agrees bit for bit with no subbands, and to a few float32 ulp with subbands,
 where the two kernels round the rows of some wide subbands differently.
+
+**The variance of the output.** With `unweighted_dd_variance: true`, `ChimeDedisperser` also creates the globals
+`unweighted_dd_variance_{i}`. They have the shape of the weights, and each element belongs to one weight. It is the mean of
+x^2 over all rows of `sb_out` and all time samples that use this weight, where x is the peak finder's output before it is
+multiplied by the weight. For noise, x has mean zero, so this is its variance. All our pipelines measure it, for two reasons:
+
+  - `BonsaiSnrmapWeights` computes the weights of the next chunk from it. (The other transforms that compute weights don't need it.)
+  - `ChimeRunWriter` checks the weights with it, whichever transform has computed them. It multiplies each element by the square of
+    its weight, and averages over the times in the chunk at which the weight is not 0. The result is the variance of the
+    signal-to-noise ratio, which is 1 if the weights are right. It is stored in the run directory, as `nmsq_tree<i>.npy` ("normalized mean
+    square").
+
+The mean is over all time samples, although the peak finder evaluates a wide profile only at every 2nd, 4th or 8th sample. For noise,
+this makes no difference on average. There is one restriction: `GpuPfSquare` works on blocks of 32 samples, so a weight must cover at
+least 32 time samples of its tree. This number is `wt_time_downsampling` in the dedispersion config. If it is smaller, then the
+initialization raises an exception.
+
+The cost of `ChimeDedisperser` without and with this output, per chunk of 4096 samples (4.03 s of data), on an L40S. The last column is the
+time of `GpuDedisperser`, for comparison:
+
+| dedispersion file | `unweighted_dd_variance: false` | `unweighted_dd_variance: true` | `GpuDedisperser` |
+|---|---|---|---|
+| `dedisperser_nosb.yml` | 10.7 ms, 6.1 GB | 14.0 ms, 6.4 GB | 8.2 ms |
+| `dedisperser_sb.yml` | 15.8 ms, 7.2 GB | 24.1 ms, 8.2 GB | 8.9 ms |
+| `dedisperser_sb2_et_wt64.yml` | 26.1 ms, 9.6 GB | 35.2 ms, 10.0 GB | 11.1 ms |
 
 What connects the estimator to the dedisperser is `ChimeTreeAdapter`
 (`pirate_frb/chimefrb/ChimeTreeAdapter.py`, host-side python). The estimator keeps bonsai's
@@ -487,7 +507,7 @@ The per-chunk loop over these pieces is the transform `BonsaiSnrmapWeights`
 (`pirate_frb/chimefrb/BonsaiSnrmapWeights.py`, python, one beam), between the mask filler and the dedisperser. It builds the
 adapter, the transfer matrix, the record and one estimator per tree, with bonsai's tuning. The launch for chunk k
 runs before chunk k is dedispersed, and does two things. First it finishes chunk k-1: it reads the measured
-variance of that chunk's output (the globals `output_variance_{i}` of the previous launch), reduces it to m, and gets Omega from the comparison with the
+variance of that chunk's output (the globals `unweighted_dd_variance_{i}` of the previous launch), reduces it to m, and gets Omega from the comparison with the
 prediction, which gives the weights for chunk k. Then it pushes chunk k's entry of the record, and predicts
 the variance of chunk k's output, which gives the trigger mask of chunk k. The results are the globals
 `snrmap_weights_{i}` and `trigger_mask_{i}`. The weights of the first chunk are zero. Omega, m and vhat of a chunk are
@@ -495,14 +515,13 @@ thus known one launch later; after the last launch, a driver that stores them ca
 other transforms, this one waits for the GPU, and works on the CPU, for a few milliseconds per chunk.
 
 `ReferenceBonsaiSnrmapWeights` (`pirate_frb/chimefrb/ReferenceBonsaiSnrmapWeights.py`, host-side python, one per beam) is the
-same loop outside of a chain, in bonsai's order: `update(vbar, output_variance)`, after a chunk is dedispersed, does the whole
+same loop outside of a chain, in bonsai's order: `update(vbar, unweighted_dd_variance)`, after a chunk is dedispersed, does the whole
 iteration, and leaves `weights[itree]` for the next chunk, and `mask_rows[itree]`, the rows of this chunk's `coarse_snr` to
 zero. Only a test uses it: that of `ChimeOfflineDedisperser` compares a run with the same pieces run by hand, this one in place of
 `BonsaiSnrmapWeights`. The two give the same numbers, except that `ReferenceBonsaiSnrmapWeights` also masks a row where
 m is exactly 0.
-Since the weights depend on m, `binned_mean_square()` reduces a cupy array deterministically (a
-padded gather and a plain sum; `cupyx.scatter_add`'s atomic adds gave different bits on every
-call), so a run's weights are reproducible bit for bit, if its
+The weights depend on m, so all averages that lead to m are plain sums on the GPU. (With the atomic adds of
+`cupyx.scatter_add`, the result would have different bits on every call.) So a run's weights are reproducible bit for bit, if its
 pipeline has no joint spline fit. `test --cfrb` checks `BonsaiSnrmapWeights` against
 the four pieces run by hand, and on Gaussian noise, followed by `ChimeDedisperser`. On noise at
 CHIME's size with a real beam's channel variances sigma_f^2 (measured once, by hand), the
@@ -638,11 +657,12 @@ The run directory holds, per data chunk, the triggers
 file, see [`notes/snrmap_format.md`](snrmap_format.md)), the trigger mask, if the chain has one (`ChimeRunReader.coarse_snr()` and `global_max()` apply it by
 default), and the RFI mask of every data file (`rfimask.npy`, unless `save_rfimask=False`). The manifest has the texts of the three yaml
 files, and per chunk the number of mask samples that differ from the saved masks (in the prelude, both reversed). If the
-chain has a `BonsaiSnrmapWeights`, there are also its diagnostics: the weights, `nmsq`, the variance of the SNR per weight
-element (`normalized_mean_square()` in `ChimeDedisperser.py`), Omega, m and vhat, the filler's V and W, and the variance record. If it has a
-`CautiousSnrmapWeights`, whose weights change within a chunk, there are other files: `nmsq` from the globals `normalized_mean_square_{i}`, V and
+dedisperser measures the variance of its output, there is also `nmsq`, the check of the weights that is described above (computed by
+`normalized_mean_square()` in `ChimeRunWriter.py`). If the
+chain has a `BonsaiSnrmapWeights`, there are also its diagnostics: the weights, Omega, m and vhat, the filler's V and W, and the variance record. If it has a
+`CautiousSnrmapWeights`, whose weights change within a chunk, there are other files: V and
 `N_out` at the end of each chunk, and the sums over groups of channels from which the weights are computed. The weights themselves are not
-stored. With an `AspirationalSnrmapWeights`, there is only `nmsq`. The manifest lists the chunks in which a spline fit failed or did not converge. `show_run` and `compare_runs` work on every run, and
+stored. With an `AspirationalSnrmapWeights`, there are no other files. The manifest lists the chunks in which a spline fit failed or did not converge. `show_run` and `compare_runs` work on every run, and
 say what they can't report for lack of data.
 
 On the 12 beams of B0458+46, the running weights normalize the output (the

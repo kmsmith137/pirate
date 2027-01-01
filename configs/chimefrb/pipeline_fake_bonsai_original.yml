@@ -47,5 +47,4 @@ transforms:
 
 # Dedispersion and peak finding, as described by the dedispersion file.
 - class_name: ChimeDedisperser
-  output_variance: true                 # measure the variance of the output, which BonsaiSnrmapWeights needs
-  normalized_mean_square: false         # a check of the weights. Not needed here: a run stores the same numbers, from the output variance
+  unweighted_dd_variance: true          # measure the variance of the output, which BonsaiSnrmapWeights needs

@@ -118,7 +118,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 :class: chimefrb-classes
 
 * - [`ChimeDedisperser`](ChimeDedisperser.md)
-  - A transform (subclass of `PythonTransform`), the last one of a chain. One beam through pirate's GPU kernels: *x*<sub>*ft*</sub> -> dedispersed trees -> peak finding with the weights &omega;<sub>*dsp*</sub> that an earlier transform has created. Also the variance of the output before weighting, which the normalization reads.
+  - A transform (subclass of `PythonTransform`), the last one of a chain. One beam through pirate's GPU kernels: *x*<sub>*ft*</sub> -> dedispersed trees -> peak finding with the weights &omega;<sub>*dsp*</sub> that an earlier transform has created. If asked, also the variance of the output before weighting, from which `BonsaiSnrmapWeights` computes the weights, and `ChimeRunWriter` a check of them.
 ```
 
 ## Normalization (once per chunk)
@@ -158,7 +158,7 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 * - [`ChimeOfflineDedisperser`](ChimeOfflineDedisperser.md)
   - Runs a `Pipeline` on saved data, one beam after another, with a `ChimePipelineRunner` (`pirate_frb cfrb run_acq`). Writes a run directory per beam. The data are preceded by a time-reversed prelude, whose length the chain's `prelude_timescale` sets.
 * - &emsp;&#8627;&nbsp;[`ChimeRunWriter`](ChimeRunWriter.md)
-  - *Helper.* Writes the run directory's per-chunk arrays: the triggers, the trigger mask, and the diagnostics of `BonsaiSnrmapWeights`, if the pipeline has one.
+  - *Helper.* Writes the run directory's per-chunk arrays: the triggers, a check of the peak finder's weights, the trigger mask, and the diagnostics of `BonsaiSnrmapWeights`, if the pipeline has one.
 ```
 
 ## Reading and comparing runs
@@ -264,7 +264,7 @@ transforms:
   reweighting_timescale: 400.0
   mask_fill_variance_floor: 0.02
 - {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}
-- {class_name: ChimeDedisperser, output_variance: true, normalized_mean_square: false}
+- {class_name: ChimeDedisperser, unweighted_dd_variance: true}
 ```
 
 Then give both files to `run_acq` (or to `time_pipeline`, to see how fast it is). Nothing in pirate has to be changed:
@@ -276,8 +276,9 @@ pirate_frb cfrb run_acq my_pipeline.yml ACQDIR --module my_transforms.py --outdi
 
 `--max-chunks 20 --no-prelude` makes a first test short. The other parts of the search can be replaced in the same way. For example,
 a transform that computes the peak finder's weights in a new way takes the place of `BonsaiSnrmapWeights`, and creates the globals
-`snrmap_weights_{i}`, which `ChimeDedisperser` reads. The run directory then has no diagnostics of `BonsaiSnrmapWeights` (see
-`ChimeRunReader`). The table of globals in [notes/chimefrb](../../notes/chimefrb.md) says who creates and who reads what.
+`snrmap_weights_{i}`, which `ChimeDedisperser` reads. The run directory then has no diagnostics of `BonsaiSnrmapWeights`, but
+its files `nmsq_tree<i>.npy` still say whether the weights are right (see `ChimeRunReader`). The table of globals in
+[notes/chimefrb](../../notes/chimefrb.md) says who creates and who reads what.
 
 The three kinds of arrays are described in the `PipelineContext` docstring. A transform declares scratch arrays
 with `add_scratch()`; arrays that keep their contents from chunk to chunk with `add_pstate()`; an array for

@@ -1588,6 +1588,24 @@ def _sec_chimefrb(rep, ndraw):
         rep.rate(f'{name}: 2 to 7 DM bins', ndraw - nbins.count(1) - nbins.count(8), ndraw, (25, 65), 'the ordinary case')
         rep.rate(f'{name}: 8 DM bins', nbins.count(8), ndraw, (5, 40), 'as in the pipeline files')
 
+    # ---- The weight cells of ChimeDedisperser: unweighted_dd_variance needs multiples of 32 samples
+
+    from ..chimefrb import test_chime_dedisperser as cddt
+    from ..pirate_pybind11 import DedispersionPlan
+
+    rep.section('chimefrb.test_chime_dedisperser: _draw_config(), _draw_variance_config()', subtitle=f'{ndraw} draws each',
+                consumer='test --cfrb: test_chime_dedisperser_random(), test_average_rows(); test_unweighted_dd_variance()')
+    small = [bool(cddt.small_weight_cells(cddt._draw_config(rng)[0])) for _ in range(ndraw)]
+    rep.rate('_draw_config: a weight cell that is not a multiple of 32 samples', sum(small), ndraw, (6, 30), 'a ChimeDedisperser without unweighted_dd_variance')
+    draws = [DedispersionPlan(cddt._draw_variance_config(rng)[0], mega_ringbuf=False, gpu_kernels=False).trees for _ in range(ndraw)]
+    cells = [[(int(t.nt_ds) // int(t.nt_wt), t) for t in trees] for trees in draws]
+    for (label, f, band, why) in (('a cell of 32 samples', lambda n, t: n == 32, (25, 75), 'the shortest that is possible'),
+                                  ('a cell shorter than the longest profile', lambda n, t: n < 2 * t.primary_tree.max_width, (4, 35), 'it reaches back over more than one cell'),
+                                  ('a cell of the whole chunk', lambda n, t: t.nt_wt == 1, (5, 40), 'no time dependence'),
+                                  ('5 or more cells per chunk', lambda n, t: t.nt_wt >= 5, (45, 95), 'the order of the cells'),
+                                  ('subbands, and several DM cells', lambda n, t: (t.frequency_subbands.N > 1) and (t.ndm_wt > 1), (25, 80), 'the map from rows to weights')):
+        rep.rate(f'_draw_variance_config: in some tree, {label}', sum(any(f(n, t) for (n, t) in x) for x in cells), ndraw, band, why)
+
     # ---- The joint spline fit, and the transforms that use it. Many rows need the kernels on the GPU, and a fit in float64: the tests'
     # own check functions make a record of every comparison.
 

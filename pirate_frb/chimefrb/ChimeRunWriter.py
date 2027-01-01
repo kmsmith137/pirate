@@ -1,6 +1,7 @@
 """ChimeRunWriter: writes the per-chunk arrays of a run directory that ChimeRunReader reads.
 
-Used by ChimeOfflineDedisperser.run().
+Used by ChimeOfflineDedisperser.run(). Also normalized_mean_square(), the check of the peak-finding weights that
+goes into the run directory.
 """
 
 import os
@@ -9,8 +10,39 @@ import numpy as np
 
 from ..SnrMapFile import SnrMapWriter
 from .BonsaiSnrmapWeights import BonsaiSnrmapWeights
-from .ChimeDedisperser import normalized_mean_square
 from .utils import yaml_string
+
+
+def normalized_mean_square(variance, weights):
+    """The variance of the signal-to-noise ratio in one chunk of one tree, per peak-finding weight.
+
+    This is the measured variance divided by the predicted one, for weights that are meant to be 1/sqrt(variance).
+    So for noise, it is 1 if the weights are right. It is ``weights^2 * variance``, averaged over the time cells of the chunk
+    in which the weight is not 0. If the weight is 0 in the whole chunk, then it is 0. A value that is inf or NaN gives
+    inf or NaN, if the weight is not 0.
+
+    Parameters
+    ----------
+    variance : cupy.ndarray
+        The tree's global ``unweighted_dd_variance_{i}`` (:class:`ChimeDedisperser`), shape (1, ndm_wt, nt_wt, N, P).
+    weights : cupy.ndarray
+        The tree's global ``snrmap_weights_{i}``, with which the chunk was dedispersed. The same shape.
+
+    Returns
+    -------
+    cupy.ndarray
+        Shape (ndm_wt, N, P), float64.
+    """
+    import cupy as cp
+
+    if (weights.ndim != 5) or (weights.shape[0] != 1) or (variance.shape != weights.shape):
+        raise ValueError(f'normalized_mean_square: expected two arrays of the same shape (1, ndm_wt, nt_wt, N, P), got {variance.shape}'
+                         f' and {weights.shape}')
+
+    w = weights[0].astype(cp.float64)
+    nonzero = (w != 0)
+    total = cp.where(nonzero, w * w * variance[0], 0.0).sum(axis=1)
+    return total / cp.maximum(nonzero.sum(axis=1), 1)
 
 
 class ChimeRunWriter:
@@ -21,8 +53,8 @@ class ChimeRunWriter:
 
     - ``snrmap.asdf``: every tree's ``coarse_snr`` and ``argmax_token``, from the chain's globals with these names.
     - ``mask_tree<i>.npy``, if the chain creates the globals ``trigger_mask_{i}``.
-    - ``nmsq_tree<i>.npy``, if the chain creates the globals ``normalized_mean_square_{i}``, or if it has a
-      :class:`BonsaiSnrmapWeights`.
+    - ``nmsq_tree<i>.npy``, if the chain creates the globals ``unweighted_dd_variance_{i}``: a check of the
+      weights, see :func:`~pirate_frb.chimefrb.ChimeRunWriter.normalized_mean_square`.
     - If the chain has a :class:`BonsaiSnrmapWeights`, its other diagnostics: ``filler.npy``, ``record.npy`` and
       ``weights_tree<i>.npy``; and ``omega_tree<i>.npy``, ``m_tree<i>.npy`` and ``vhat_tree<i>.npy``, which are known one
       chunk later (:meth:`write_estimator`).
@@ -89,7 +121,7 @@ class ChimeRunWriter:
             for (itree, tree) in enumerate(self.trees):
                 mm(f'mask_tree{itree}', bool, (int(tree.ndm_out),))
 
-        self.has_nmsq = (self.bonsai is not None) or ctx.has_global('normalized_mean_square_0')
+        self.has_nmsq = ctx.has_global('unweighted_dd_variance_0')
         if self.has_nmsq:
             for (itree, tree) in enumerate(self.trees):
                 mm(f'nmsq_tree{itree}', np.float32, self._weight_shape(tree))
@@ -140,9 +172,9 @@ class ChimeRunWriter:
         'ctx' is the chain's PipelineContext. The globals must include
         ``coarse_snr_{i}`` and ``argmax_token_{i}`` for every tree of the dedispersion config, as
         :class:`ChimeDedisperser` creates them. For every tree or for none: ``trigger_mask_{i}``, as
-        :class:`BonsaiSnrmapWeights` creates it, and ``normalized_mean_square_{i}``
-        (ChimeDedisperser). And ``V`` and ``N_out``, if a transform has a method
-        ``group_sums()``."""
+        :class:`BonsaiSnrmapWeights` creates it, and ``unweighted_dd_variance_{i}``
+        (ChimeDedisperser), which also needs ``snrmap_weights_{i}``. And ``V`` and ``N_out``, if a
+        transform has a method ``group_sums()``."""
         def check(want):
             for (name, (shape, dtype)) in want.items():
                 if not ctx.has_global(name):
@@ -162,8 +194,9 @@ class ChimeRunWriter:
                     f'argmax_token_{itree}': ((1, ndm_out, nt_out), np.dtype(np.uint32))}
             if ctx.has_global('trigger_mask_0'):
                 want[f'trigger_mask_{itree}'] = ((1, ndm_out), np.dtype(np.uint8))
-            if ctx.has_global('normalized_mean_square_0'):
-                want[f'normalized_mean_square_{itree}'] = ((1,) + ChimeRunWriter._weight_shape(tree), np.dtype(np.float32))
+            if ctx.has_global('unweighted_dd_variance_0'):
+                shape = (1, int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N), int(tree.nprofiles))
+                want[f'unweighted_dd_variance_{itree}'] = want[f'snrmap_weights_{itree}'] = (shape, np.dtype(np.float32))
             check(want)
 
     def write_chunk(self, ichunk, ctx):
@@ -184,8 +217,8 @@ class ChimeRunWriter:
         Raises
         ------
         RuntimeError
-            If a global ``normalized_mean_square_{i}`` has an element that is inf or NaN. Then the peak-finding
-            weights are wrong, or change faster than :class:`ChimeDedisperser` allows.
+            If the result of :func:`~pirate_frb.chimefrb.ChimeRunWriter.normalized_mean_square` has an element that is
+            inf or NaN. Then a peak-finding weight or the dedispersed data are inf or NaN.
 
         """
         import cupy as cp
@@ -208,24 +241,22 @@ class ChimeRunWriter:
                 self._create('group_sums', np.float32, sums.shape)     # the number of sums depends on the transform's parameters
             a['group_sums'][ichunk] = sums
 
-        if self.has_nmsq and (self.bonsai is None):
-            for (itree, x) in enumerate(get('normalized_mean_square')):
-                x = x[0].get()
+        if self.has_nmsq:
+            for (itree, (v, w)) in enumerate(zip(get('unweighted_dd_variance'), get('snrmap_weights'))):
+                x = normalized_mean_square(v, w).astype(cp.float32).get()
                 if not np.all(np.isfinite(x)):
                     (d, n, p) = np.argwhere(~np.isfinite(x))[0]
-                    raise RuntimeError(f"ChimeRunWriter: chunk {ichunk}: the global 'normalized_mean_square_{itree}' is {x[d, n, p]} in"
-                                       f' DM cell {d}, subband {n}, profile {p}. So the peak-finding weight there is inf or NaN, or it'
-                                       f' changes within a piece of 512 samples (see ChimeDedisperser)')
+                    raise RuntimeError(f'ChimeRunWriter: chunk {ichunk}, tree {itree}: the variance of the SNR is {x[d, n, p]} in weight DM'
+                                       f" cell {d}, subband {n}, profile {p}. So there is an inf or NaN in 'snrmap_weights_{itree}' or"
+                                       f" 'unweighted_dd_variance_{itree}'")
                 a[f'nmsq_tree{itree}'][ichunk] = x
 
         if self.bonsai is not None:
             a['filler'][ichunk] = cp.stack([ctx.get_global('W')[0, :, s], ctx.get_global('V')[0, :, s]]).get()
             a['record'][ichunk] = self.bonsai.record
-            (weights, variances) = (get('snrmap_weights'), get('output_variance'))
-            for (itree, tree) in enumerate(self.trees):
-                a[f'nmsq_tree{itree}'][ichunk] = normalized_mean_square(tree, variances[itree], weights[itree]).get()
+            for (itree, w) in enumerate(get('snrmap_weights')):
                 # BonsaiSnrmapWeights gives all times of the chunk the same weights.
-                a[f'weights_tree{itree}'][ichunk] = weights[itree][0, :, 0].get()
+                a[f'weights_tree{itree}'][ichunk] = w[0, :, 0].get()
 
     def write_estimator(self, ichunk):
         """Copy the results of the BonsaiSnrmapWeights for chunk 'ichunk' to the files.

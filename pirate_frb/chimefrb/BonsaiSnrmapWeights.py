@@ -31,9 +31,9 @@ class BonsaiSnrmapWeights(PythonTransform):
     **Globals** (see :class:`PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
 
     - Reads ``V`` and ``W``, the mask filler's variance and weight per channel, at the end of the chunk.
-    - Reads ``output_variance_{i}``, shape (1, nrows, P), float64, of the PREVIOUS launch: the mean square of the
-      peak finder's unweighted output over the chunk. It is created by a later transform
-      (:class:`ChimeDedisperser`), or by the code that launches the chain.
+    - Reads ``unweighted_dd_variance_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32, of the PREVIOUS launch: the
+      measured variance of the peak finder's unweighted output. It is created by a later transform: a
+      :class:`ChimeDedisperser` with ``unweighted_dd_variance: true``.
     - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the chunk's peak-finding weights, which
       :class:`ChimeDedisperser` reads. They are finite and nonnegative.
     - Creates ``trigger_mask_{i}``, shape (1, ndm_out), uint8: 1 where the weights of the chunk are not
@@ -73,7 +73,7 @@ class BonsaiSnrmapWeights(PythonTransform):
     - ``record`` -- shape (nfreq_bins,), float64: the last chunk's entry of the variance record
       (:func:`variance_record`). None before the first chunk.
     - ``m`` -- per tree, shape (nbins, N, P), float64: the measured variance of the last FINISHED chunk, averaged
-      over DM bins (:meth:`ChimeTransferMatrix.binned_mean_square`). Zero before that. Its prediction and
+      over DM bins and time (:meth:`ChimeTransferMatrix.binned_mean_square`). Zero before that. Its prediction and
       the resulting bin weights are ``estimators[i].vhat`` and ``estimators[i].omega``.
 
     """
@@ -116,7 +116,7 @@ class BonsaiSnrmapWeights(PythonTransform):
         self.m = [np.zeros(est.omega.shape) for est in self.estimators]
         self._unfinished = False        # the last chunk's launch was not followed by finish_chunk() yet
 
-        (self.pa_output_variance, self.pa_weights, self.pa_trigger_mask) = ([], [], [])
+        (self.pa_unweighted_dd_variance, self.pa_weights, self.pa_trigger_mask) = ([], [], [])
 
         shape = (1, self.nfreq, self.nt_padded // 32)
         self.pa_V = self.attach_global(ctx, 'V', shape, 'float32')
@@ -124,9 +124,8 @@ class BonsaiSnrmapWeights(PythonTransform):
 
         for i in range(self.ntrees):
             wt_shape = self.adapter.wt_shapes[i]        # (1, ndm_wt, nt_wt, N, P)
-            var_shape = (1, self.transfer_matrix.nrows[i], wt_shape[4])
-            self.pa_output_variance.append(self.attach_global(ctx, f'output_variance_{i}', var_shape, 'float64',
-                                                              previous_launch=True))
+            self.pa_unweighted_dd_variance.append(self.attach_global(ctx, f'unweighted_dd_variance_{i}', wt_shape, 'float32',
+                                                                     previous_launch=True))
             self.pa_weights.append(self.create_global(ctx, f'snrmap_weights_{i}', wt_shape, 'float32'))
             self.pa_trigger_mask.append(self.create_global(ctx, f'trigger_mask_{i}', (1, self.adapter.ndm_out[i]), 'uint8'))
 
@@ -176,15 +175,15 @@ class BonsaiSnrmapWeights(PythonTransform):
         This gives the chunk's ``m``, ``omega`` and ``vhat``, and the weights for the next chunk.
 
         Every launch calls this for the chunk before. After the last launch of a stream, a driver that stores
-        these numbers calls it once itself, after the chunk's ``output_variance_{i}`` was written. It must be called
+        these numbers calls it once itself, after the chunk's ``unweighted_dd_variance_{i}`` was written. It must be called
         with the CUDA stream current on which that was done, and waits for this stream."""
         if not self._unfinished:
             raise RuntimeError('BonsaiSnrmapWeights.finish_chunk(): there is no launched chunk that is not finished yet')
 
-        m = [self.transfer_matrix.binned_mean_square(i, ctx[pa], 1) for (i, pa) in enumerate(self.pa_output_variance)]
+        m = [self.transfer_matrix.binned_mean_square(i, ctx[pa]) for (i, pa) in enumerate(self.pa_unweighted_dd_variance)]
         for (i, x) in enumerate(m):
             if not np.all(np.isfinite(x) & (x >= 0)):
-                raise ValueError(f"BonsaiSnrmapWeights: 'output_variance_{i}' has values that are negative, inf or nan")
+                raise ValueError(f"BonsaiSnrmapWeights: 'unweighted_dd_variance_{i}' has values that are negative, inf or nan")
 
         for (est, x) in zip(self.estimators, m):
             est.finish(x)

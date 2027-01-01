@@ -166,13 +166,12 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 | `MaskFillingJointDetrender` | `variance_timescale: 200.0`, `reweighting_timescale: 400.0` | bonsai's production config (`bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015.txt` in `misc/chimefrb/configs/`), in seconds |
 | | `mask_fill_variance_floor: 0.02` | keeps a nearly dead channel from dominating a fit. Below about 0.003, some fits don't converge |
 | `BonsaiSnrmapWeights` | `nfreq_bins: 16`, `nbins: 8` | bonsai's defaults, which the production config uses |
-| `ChimeDedisperser` | `output_variance: true` | required by `BonsaiSnrmapWeights` |
-| | `normalized_mean_square: false` | see below |
+| `ChimeDedisperser` | `unweighted_dd_variance: true` | required by `BonsaiSnrmapWeights` |
 
-`normalized_mean_square` is a check of the peak finder's weights: the measured variance of the output divided by the predicted one,
-which is 1 if the weights are right. It is made for weights that change within a chunk. Those of `BonsaiSnrmapWeights` don't, and
-`run_acq` then computes the same numbers from the output variance (`nmsq_tree<i>.npy` in the run directory). `true` costs time (5 ms per
-chunk with `dedisperser_sb.yml`), and changes nothing else.
+With `unweighted_dd_variance: true`, the dedisperser also measures the variance of its output, before the weights are applied. All our
+pipelines do this, for two reasons. `BonsaiSnrmapWeights` computes the weights from it. And in every pipeline, `run_acq` uses it to check the
+weights: `nmsq_tree<i>.npy` in the run directory is the measured variance divided by the one that the weights were made for, so it is 1 if
+the weights are right. It costs time and GPU memory. `notes/chimefrb.md` says how much (search for `unweighted_dd_variance: true`).
 
 A trap: `variance_timescale` is not an averaging time of 200 seconds. Bonsai converts it, with the sample length dt, to
 200^(2/3) * dt^(1/3) = 3.4 seconds, and so does pirate.
@@ -242,8 +241,7 @@ following places.
 | `CautiousSnrmapWeights` | `guard: true` | raises the predicted variance if few channels have most of the noise, since the approximation could then be too low |
 | | `dm_min: 13.0` | at lower DMs, the prediction is inaccurate, and most of what is found is RFI |
 | | `channel_correlation` | measured in one beam. A property of CHIME's channelizer: neighboring coarse channels overlap |
-| `ChimeDedisperser` | `output_variance: false` | only `BonsaiSnrmapWeights` needs it |
-| | `normalized_mean_square: true` | for the check in the run directory. `false` saves 5 to 11 ms per chunk |
+| `ChimeDedisperser` | `unweighted_dd_variance: true` | only for the check in the run directory. `false` saves time and GPU memory |
 
 ### `pipeline_aspirational.yml`
 
@@ -277,7 +275,7 @@ numbers come from the following places.
 | `AspirationalSnrmapWeights` | `min_neff: 0.1` | our choice. If the noise of an output comes from very few channels, then it is not searched |
 | | `channel_correlation` | as in `pipeline_cautious.yml` |
 | | `typical_noise` | a file in `pirate_frb/chimefrb/data/`. Its array `description` says how it was made |
-| `ChimeDedisperser` | both | as in `pipeline_cautious.yml` |
+| `ChimeDedisperser` | `unweighted_dd_variance: true` | as in `pipeline_cautious.yml` |
 
 ### `dedisperser_nosb.yml` and `dedisperser_sb.yml`
 
@@ -292,7 +290,7 @@ differ in `frequency_subband_counts`.
 **What it is.** A dedispersion config with 16 frequency subbands, which overlap and have different widths, and with early
 triggers: the trees and subbands of `configs/dedispersion/chime_sb2_et.yml`. An early trigger is an additional tree that only
 uses the upper part of the band, so that a pulse with a high DM is found before it reaches the lowest frequencies. There are 10
-trees instead of 4, and the dedisperser needs about 10 GB of GPU memory instead of 7.
+trees instead of 4, and the dedisperser needs 10 GB of GPU memory instead of 6 to 8.
 
 **When to use it.** With `pipeline_cautious.yml`. The `pipeline_fake_bonsai*.yml` don't work with this file, since `BonsaiSnrmapWeights`
 can't handle early triggers, and says so.
@@ -330,7 +328,8 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
   pipeline file OR in the rfi file, it must also be a multiple of `detrender_nt_node`, and not 0.
 - **`nt_unpadded`** must be `time_samples_per_chunk` of the dedispersion file (this is checked). Each clipper works on one chunk (and its
   postpadding), so another value changes the RFI removal.
-- **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
+- **`unweighted_dd_variance`** must be true if there is a `BonsaiSnrmapWeights` (this is checked). And if it is true, then
+  `wt_time_downsampling` in the dedispersion file must be at least 32 for all trees (also checked).
 - **`nbins`** of `BonsaiSnrmapWeights` is limited by `wt_dm_downsampling` in the dedispersion file: each DM bin of each tree must hold at least
   one cell of the peak finder's weights (this is checked).
 - **`detrender_nt_node` and `detrender_nfreq_intervals`** are given once, at the root of the pipeline file, and all transforms get them,

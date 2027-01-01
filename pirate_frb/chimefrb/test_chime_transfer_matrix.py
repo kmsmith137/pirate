@@ -3,8 +3,8 @@
 Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
 
 Gaussian noise, with variance V[fbar] in every channel of frequency bin fbar, goes through
-pirate's dedisperser and GpuPfSquare (varmap's _GpuPipeline), and
-ChimeTransferMatrix.binned_mean_square() reduces each tree's accumulator. The V are all
+pirate's dedisperser and GpuPfSquare (varmap's _GpuPipeline). The mean squares of the rows, averaged over the rows
+of each weight, are what ChimeTransferMatrix.binned_mean_square() gets from a ChimeDedisperser. The V are all
 different and spread over a factor 10, so T V depends strongly on getting the frequency bins
 right. Four checks, for every tree, DM bin, subband and profile:
 
@@ -15,24 +15,24 @@ right. Four checks, for every tree, DM bin, subband and profile:
      is long enough that sigma is well below it (see SIGMA_TARGET).
   2. Zero bins: in some draws, some of the V are exactly 0. A subband that sees only
      zero-variance channels must have m = 0 exactly, and one that sees a nonzero channel well
-     inside its band must have m > 0. This is the only check on which subband a row belongs
-     to: T and m share the row -> cell mapping, so a wrong mapping still gives E[m] = T V.
-  3. The two reductions of the same accumulator, with cupy and with numpy, agree to roundoff,
-     and the cupy one, done twice, gives the same bits.
+     inside its band must have m > 0.
+  3. binned_mean_square() of the same array, with cupy and with numpy, agrees to roundoff, and done twice with
+     cupy, it gives the same bits.
   4. The DM binning: ChimeTransferMatrix.T against T recomputed by a plain loop over
      varfine()'s rows (_check_binning()), to float64 roundoff. Checks 1-3 cannot see the DM
      binning, which T and m share, and the bonsai spot check
      (misc/chimefrb/spot_checks/transfer_matrix/) sees it only to bonsai's float32 rounding.
-     Also: all rows of a weight cell go in the same DM bin (_check_weight_cells()), and the
-     constructor refuses a number of DM bins that leaves a bin without a weight cell.
+     Also: which weight cells binned_mean_square() averages, and that it averages over time (_check_weight_cells()),
+     and the constructor refuses a number of DM bins that leaves a bin without a weight cell.
 
-MEASURED, by mutating ChimeTransferMatrix by hand, with checks 1-3 alone or check 4 alone, over
-20 to 200 iterations: reversing the frequency order fails check 1 in 95% of the iterations (with one
-frequency bin, it changes nothing), and dropping the division by nsamples in all of them. Swapping the
-cells of subbands 0 and 1 fails check 2 in 22%: it needs a tree with both a blanked and a live
-subband. Checks 1-3 don't see a wrong DM bin, as expected. Check 4 fails in 76% of the iterations
-if each weight cell gets the DM bin of the next one (with one DM bin, this often changes nothing), and in
-95% if each row is assigned to a DM bin by its own fine DM, instead of its weight cell.
+T gets its means over rows from average_rows(), and m from a plain loop (test_chime_dedisperser._average_rows_by_hand()). So check 1 also
+sees if average_rows() takes the wrong rows.
+
+MEASURED, by mutating the code: the iterations out of 40 (seed 137) that fail, with checks 1-3 alone. The frequency order reversed: 38 (with
+one frequency bin, it changes nothing). In average_rows(), two subbands swapped or the rows of the next weight cell: 31 each; a wrong number of
+rows in the mean: 38. Checks 1-3 don't see a wrong DM bin, as expected. With all checks: each weight cell in the DM bin of the next
+one: 32 (with one DM bin, this often changes nothing); in the DM bin of its first fine DM, instead of its center: 34; only the first time cell
+used in binned_mean_square(): 40; no error for an empty DM bin: 34.
 """
 
 import numpy as np
@@ -42,7 +42,7 @@ from ..utils import atomic_print
 from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim
-from .test_chime_dedisperser import _row_cells
+from .test_chime_dedisperser import _average_rows_by_hand, _row_cells
 from .test_pipeline import _expect_raise
 from .testutils import default_rng as _default_rng
 
@@ -249,12 +249,23 @@ def _draw_variances(rng, config, geom, ctm):
 ####################################   running the noise   ####################################
 
 
+def _binned_mean_square(ctm, itree, variance):
+    """ctm.binned_mean_square(itree, variance) for a numpy array 'variance', after check 3: the same with cupy."""
+    import cupy as cp
+
+    m = ctm.binned_mean_square(itree, variance)
+    (gpu, again) = (ctm.binned_mean_square(itree, cp.asarray(variance)) for _ in range(2))
+    for x in (m, gpu):
+        assert isinstance(x, np.ndarray) and (x.shape, x.dtype) == (ctm.T[itree].shape[1:], np.float64), (itree, type(x), x.shape, x.dtype)
+    assert np.allclose(gpu, m, rtol=1.0e-12, atol=0.0), (itree, np.abs(gpu - m).max())
+    assert np.array_equal(gpu, again), f'tree {itree}: the GPU reduction is not deterministic'
+    return m
+
+
 def _run_noise(rng, geom, pipe, ctm, V, batch_chunks, settle_chunks):
     """Feed Gaussian noise through the pipeline, and return each batch's m.
 
-    Returns a list over trees of arrays of shape (NBATCHES, nbins, N, P). Also checks, once per
-    batch, that the numpy and cupy reductions of the same accumulator agree (check 3).
-    """
+    Returns a list over trees of arrays of shape (NBATCHES, nbins, N, P)."""
     import cupy as cp
 
     # The noise is drawn in pirate's channel order (lowest frequency first), and V is in the
@@ -273,29 +284,23 @@ def _run_noise(rng, geom, pipe, ctm, V, batch_chunks, settle_chunks):
     for acc in pipe.acc:
         acc.fill(0.0)
 
-    m = [[] for _ in range(geom.ntrees)]
+    acc = [[] for _ in range(geom.ntrees)]      # the sums over the samples of each batch, shape (nrows, P)
     ichunk = settle_chunks
 
     for _ in range(NBATCHES):
         for _ in range(batch_chunks):
             run_chunk(ichunk)
             ichunk += 1
-
         for itree in range(geom.ntrees):
-            nsamples = batch_chunks * geom.tree_nt_ds[itree]
-            m_gpu = ctm.binned_mean_square(itree, pipe.acc[itree], nsamples)
-            m_cpu = ctm.binned_mean_square(itree, cp.asnumpy(pipe.acc[itree])[0], nsamples)
-
-            # Float64 sums of the same terms in different orders: roundoff. And the GPU
-            # reduction again, which must give the same bits (no atomics).
-            assert np.allclose(m_gpu, m_cpu, rtol=1.0e-12, atol=0.0), (itree, np.abs(m_gpu - m_cpu).max())
-            assert np.array_equal(ctm.binned_mean_square(itree, pipe.acc[itree], nsamples), m_gpu), \
-                f'tree {itree}: the GPU reduction is not deterministic'
-
-            m[itree].append(m_gpu)
+            acc[itree].append(cp.asnumpy(pipe.acc[itree])[0])
             pipe.acc[itree].fill(0.0)
 
-    return [np.array(x) for x in m]
+    # The mean squares as a ChimeDedisperser gives them, shape (1, ndm_wt, nt_wt, N, P), but with a single time cell for each batch.
+    m = []
+    for (itree, tree) in enumerate(geom.plan.trees):
+        var = _average_rows_by_hand(tree, np.stack(acc[itree], axis=1)) / (batch_chunks * geom.tree_nt_ds[itree])      # (ndm_wt, NBATCHES, N, P)
+        m.append(np.array([_binned_mean_square(ctm, itree, var[None, :, k:k+1]) for k in range(NBATCHES)]))
+    return m
 
 
 ####################################   the checks   ####################################
@@ -402,12 +407,11 @@ def _check_expectation(geom, ctm, V, m):
 def _check_binning(config, ctm):
     """ChimeTransferMatrix.T against T recomputed by a plain loop over varfine()'s rows.
 
-    The class bins with flattened row indices, searchsorted() and one scatter; this loops over
-    (coarse DM row c, multiplet mu) of varfine()'s (Dpf, M, P) output. The weight cell of each row is
+    The loop is over the rows (coarse DM c, multiplet mu) of varfine()'s (Dpf, M, P) output. The weight cell of each row is
     that of the test of the peak finder's weights (test_chime_dedisperser._row_cells()), and the DM bin of
     each weight cell is found by a linear scan. The rule is the class docstring's, so this checks the
-    implementation, not the rule: an off-by-one in a row's weight cell or DM bin, the row flattening, the
-    shift for lower-level subbands, nclip, and the cell means. It is the exact check of the DM
+    implementation, not the rule: an off-by-one in a row's weight cell or DM bin, the row flattening,
+    nclip, and the means. It is the exact check of the DM
     binning, which neither check 1 (T and m share the binning) nor the bonsai spot check (whose
     tolerance on T is bonsai's float32 rounding, about 1e-3) can make.
     """
@@ -449,28 +453,27 @@ def _check_binning(config, ctm):
                                      f' {got[i]:.17g}, but the loop over rows gives {want[i]:.17g}')
 
 
-def _check_weight_cells(ctm):
-    """All rows of a weight cell go in the same DM bin, or in none.
+def _check_weight_cells(rng, ctm):
+    """binned_mean_square() of a random array is the mean over the weight cells of each DM bin, and over time.
 
-    For each weight cell, binned_mean_square() gets an accumulator that is 1 in the rows of that cell, and 0
-    elsewhere. All weight cells of a tree have the same number of rows of a subband. So the result is
-    1/(number of weight cells in the bin) in the cell's DM bin, for all subbands and profiles, and 0 in the
-    other bins."""
+    The array is float32, as the one from a ChimeDedisperser. A factor that depends on the weight cell makes them all very
+    different, so that the result tells which cells were used."""
     for (itree, tree) in enumerate(_minimal_trees(ctm.config)):
-        (Dpf, M, ndm_wt, cells) = _row_cells(tree)
-        row_cell = np.array([[i for (i, _) in x] for x in cells]).reshape(-1)               # (Dpf*M,)
+        (ndm_wt, nt_wt) = (int(tree.ndm_wt), int(tree.nt_wt))
         bins = _weight_cell_bins(tree, ctm.dm_bin_edges[itree])
         (_, nbins, N, P) = ctm.T[itree].shape
 
+        x = rng.uniform(size=(1, ndm_wt, nt_wt, N, P)) * 10.0**rng.uniform(-3, 3, size=(1, ndm_wt, 1, 1, 1))
+        x = x.astype(np.float32)
+        want = np.zeros((nbins, N, P))
         for i in range(ndm_wt):
-            acc = np.repeat((row_cell == i).astype(np.float64)[:, None], P, axis=1)
-            want = np.zeros((nbins, N, P))
             if bins[i] is not None:
-                want[bins[i]] = 1.0 / bins.count(bins[i])
-            got = ctm.binned_mean_square(itree, acc, 1)
-            assert np.allclose(got, want, rtol=1e-12, atol=0.0), \
-                (f'test_chime_transfer_matrix: tree {itree}, weight cell {i} of {ndm_wt}: expected its rows in DM bin {bins[i]},'
-                 f' they are in {np.flatnonzero(got.any(axis=(1, 2)))}')
+                want[bins[i]] += x[0, i].mean(axis=0, dtype=np.float64) / bins.count(bins[i])
+
+        got = _binned_mean_square(ctm, itree, x)
+        assert np.allclose(got, want, rtol=1e-12, atol=0.0), \
+            (f'test_chime_transfer_matrix: tree {itree}: binned_mean_square() is not the mean over the weight cells of each DM bin'
+             f' ({ndm_wt} weight cells in the DM bins {bins}; largest relative difference {np.abs(got/want - 1).max():.2g})')
 
 
 def _check_empty_bin(rng, config, nclip):
@@ -502,9 +505,9 @@ def _check_bad_arguments(config, ctm):
             return
         raise AssertionError(f'expected a ValueError from {args}, {kwds}')
 
-    (D, M, N, P) = ctm._shapes[0]
+    tree = _minimal_trees(config)[0]
+    x = np.zeros((1, int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N), int(tree.nprofiles)))
     ndm = ctm.ndm[0]
-    acc = np.zeros((D*M, P))
 
     expect_raise(ChimeTransferMatrix, config, nfreq_bins=0)
     expect_raise(ChimeTransferMatrix, config, nfreq_bins=ctm.nfreq + 1)
@@ -512,9 +515,10 @@ def _check_bad_arguments(config, ctm):
     expect_raise(ChimeTransferMatrix, config, nbins=1, nclip=-1)
     expect_raise(ChimeTransferMatrix, config, nbins=1, nclip=ndm)
     expect_raise(ChimeTransferMatrix, config, nbins=1, nclip=[0] * (ctm.ntrees + 1))
-    expect_raise(ctm.binned_mean_square, 0, acc[:-1], 1)
-    expect_raise(ctm.binned_mean_square, 0, acc[None, None], 1)
-    expect_raise(ctm.binned_mean_square, 0, acc, 0)
+    ctm.binned_mean_square(0, x)
+    expect_raise(ctm.binned_mean_square, 0, x[0])
+    for axis in (0, 1, 3, 4):                   # the time axis can have any length
+        expect_raise(ctm.binned_mean_square, 0, np.concatenate([x, x], axis=axis))
 
 
 def test_chime_transfer_matrix(iteration=0, rng=None):
@@ -525,7 +529,7 @@ def test_chime_transfer_matrix(iteration=0, rng=None):
     ctm = ChimeTransferMatrix(config, nfreq_bins=nfreq_bins, nbins=nbins, nclip=nclip)
     V = _draw_variances(rng, config, geom, ctm)
     _check_binning(config, ctm)
-    _check_weight_cells(ctm)
+    _check_weight_cells(rng, ctm)
     _check_empty_bin(rng, config, ctm.nclip)
     _check_estimator_conventions(ctm)
 

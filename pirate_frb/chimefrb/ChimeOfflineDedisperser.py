@@ -111,9 +111,9 @@ class ChimeOfflineDedisperser:
     files, and both choose them with :func:`select_files`.
 
     THE CHAIN of transforms is whatever the pipeline has. It must create the globals ``coarse_snr_{i}`` and ``argmax_token_{i}``
-    for every tree of the dedispersion config, as :class:`ChimeDedisperser` does. If it has a :class:`BonsaiSnrmapWeights`,
-    or a ChimeDedisperser with ``normalized_mean_square: true``, then the run directory also gets data that show whether the
-    weights are right (see :class:`ChimeRunReader`). :meth:`run` makes a new copy of the pipeline for each beam's data, since the transforms keep state from chunk to chunk.
+    for every tree of the dedispersion config, as :class:`ChimeDedisperser` does. If the ChimeDedisperser has
+    ``unweighted_dd_variance: true``, then the run directory also gets data that show whether the weights are right
+    (``nmsq_tree<i>.npy``, see :class:`ChimeRunReader`). :meth:`run` makes a new copy of the pipeline for each beam's data, since the transforms keep state from chunk to chunk.
 
     POSTPADDING. With a pipeline whose ``nt_postpadding`` is not 0, every chunk is processed with
     the data after it as context (see :class:`ChimePipelineRunner`), so the run's last chunk,

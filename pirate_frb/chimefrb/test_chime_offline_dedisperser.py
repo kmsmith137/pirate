@@ -12,12 +12,12 @@ sometimes capped at twice the timescale. Half the draws have the prelude, and ha
 zero without it. The run directory is then compared, BIT FOR BIT, with the same pieces run by
 hand, which share nothing with the driver but the kernels and the classes that the estimator consists of (tested
 on their own): the driver has a BonsaiSnrmapWeights in its chain, and by hand it is a ReferenceBonsaiSnrmapWeights. (A
-chunk has fpch = 1, 2 or 4 files, since ChimeDedisperser's output variance is exact only if the number of samples is a power
-of 2.) A third of the draws have a testutils.ToySnrmapWeights instead of the BonsaiSnrmapWeights, and no output
-variance: random weights, and half of the time a random trigger mask. Then the run directory has no diagnostics of
-BonsaiSnrmapWeights, and ChimeRunReader must say so when it is asked for them. Another third have a testutils.ToyCautiousWeights,
-and the global normalized_mean_square_{i}: then there are files with it, with V and N_out, and with the sums over groups of
-channels, and a weight that is NaN must stop the run. The by-hand filler is BonsaiMaskFillingKernel launched directly (not the chain's
+chunk has fpch = 1 to 4 files.) A third of the draws have a testutils.ToySnrmapWeights instead of the BonsaiSnrmapWeights:
+random weights, and half of the time a random trigger mask. Then the run directory has no diagnostics of
+BonsaiSnrmapWeights, and ChimeRunReader must say so when it is asked for them. Another third have a testutils.ToyCautiousWeights:
+then there are files with V and N_out, and with the sums over groups of channels. In half of the draws without BonsaiSnrmapWeights,
+ChimeDedisperser has unweighted_dd_variance=False. Then there are no files nmsq_tree<i>.npy, and otherwise a weight that is NaN must
+stop the run. The by-hand filler is BonsaiMaskFillingKernel launched directly (not the chain's
 BonsaiMaskFiller), built from the filler's own var_weight and w_clamp, so that the two sides
 share every number. By hand, the prelude and the data are ONE sequence of files, chunk g and its
 postpadding being the files fpch*g ... fpch*g + fpch + p - 1 of it, so that with postpadding, that of the
@@ -32,7 +32,7 @@ postpadding, is not processed (N-1 of the N data chunks are):
     the masks compared with the saved masks reversed by numpy (the manifest's counts);
   - the data, forwards, through the same chain and filler, a second ChimeDedisperser (in a chain of its own, with a toy
     transform that creates the weights), and a
-    ReferenceBonsaiSnrmapWeights, updated after every chunk from the record entry and the output variance, whose
+    ReferenceBonsaiSnrmapWeights, updated after every chunk from the record entry and unweighted_dd_variance, whose
     weights are those of the next chunk: coarse_snr, argmax_token, nmsq (normalized_mean_square()), the
     weights in force, the trigger mask, Omega, m and vhat, the record and filler.npy, the mask
     counts, and the chain's mask of every file (rfimask.npy; in a fifth of the draws the run
@@ -51,7 +51,8 @@ chunks, but at least one (T the selected data, all N chunks, whatever the postpa
 prelude_timescale, which is the filler's reweighting timescale), and data shorter than tau raise before anything is written; without the
 prelude, data shorter than tau run.
 The refusals of a chain with BonsaiSnrmapWeights but without
-a filler, and of one without a dedisperser, which leave no run directory. The
+a filler, and of one without a dedisperser, which leave no run directory; and of globals with a wrong shape or dtype
+(_test_check_globals()). The
 chain is freed at the end of the run. With postpadding, the run directory covers the N-1 processed chunks (files.txt, rfimask.npy, the
 manifest's nchunks), and the manifest records nt_postpadding and the last chunk's files, which
 ChimeRunReader reads back (and its label() names the postpadding). The metadata of snrmap.asdf
@@ -59,16 +60,17 @@ ChimeRunReader reads back (and its label() names the postpadding). The metadata 
 coarse_snr and global_max() by default, and refuses it when snrmap.asdf or another file that
 every run has is missing, or once a weights file has the wrong shape.
 
-MEASURED, by mutating the code: the iterations out of 20 (seed 1, this test alone) that fail. Of the 20 draws, 10
-have a prelude (9 of more than one file), 14 have a BonsaiSnrmapWeights, and 10 of these have nonzero weights in force
+MEASURED, by mutating the code: the iterations out of 20 (seed 137, this test alone) that fail. Of the 20 draws, 9
+have a prelude (8 of more than one file), 10 have a BonsaiSnrmapWeights, and 6 of these have nonzero weights in force
 within the run.
 
-  - The prelude's files in forward order (each still reversed): 9. The prelude's files put without the prelude
-    flag: 10.
-  - BonsaiSnrmapWeights uses the output variances of the chunk before: 14.
-  - BonsaiSnrmapWeights gives each chunk the weights of the chunk before: 10.
-  - Omega, m and vhat written to the row of the next chunk, or the last chunk not finished: 14.
-  - The trigger mask written to the row of the next chunk: 20.
+  - The prelude's files in forward order (each still reversed): 8. The prelude's files put without the prelude
+    flag: 9.
+  - BonsaiSnrmapWeights uses unweighted_dd_variance_{i} of the chunk before: 10.
+  - BonsaiSnrmapWeights gives each chunk the weights of the chunk before: 6.
+  - Omega, m and vhat written to the row of the next chunk, or the last chunk not finished: 10.
+  - The trigger mask written to the row of the next chunk: 6. The same for nmsq: 11.
+  - A weight that is NaN doesn't stop the run: 3 (the draws with a ToyCautiousWeights and nmsq).
 """
 
 import gc
@@ -90,7 +92,7 @@ def random_search_config(rng):
     """A small random DedispersionConfig for data in files, and the geometry of the files.
 
     Returns (config, nfreq_coarse, nupfreq, nt_coarse, fpch), with fpch files per chunk. Configs that
-    ChimeDedisperser rejects are redrawn, and so are those that BonsaiSnrmapWeights rejects for every
+    ChimeDedisperser rejects with unweighted_dd_variance=True are redrawn, and so are those that BonsaiSnrmapWeights rejects for every
     number of DM bins (tree 0 too small for nclip0 = 32). For the others, :func:`random_search_nbins`
     draws the number of DM bins."""
 
@@ -106,7 +108,7 @@ def random_search_config(rng):
         nfreq = nfreq_coarse * nupfreq
         nt_coarse = 64 * int(rng.integers(1, 3))            # nt = 1024 or 2048
         nt = 16 * nt_coarse
-        fpch = int(rng.choice([1, 2, 4]))                   # not 3: see the module docstring
+        fpch = int(rng.integers(1, 5))
 
         config = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=0,
                                                 force_float32=True, no_host_mega_ringbuf=True,
@@ -124,7 +126,8 @@ def random_search_config(rng):
             if min(int(p.dd_rank) for p in plan.stage2_dd_kernel_params) < 3:
                 continue
             params = make_params(fpch * nt, 0)
-            PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params)]), plan)
+            dedisperser = ChimeDedisperser(params, unweighted_dd_variance=True)
+            PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), dedisperser]), plan)
             nclip = ChimeTreeAdapter(config).nclip
         except (RuntimeError, ValueError):
             continue
@@ -195,13 +198,13 @@ def with_filler(chain, tau, seed):
     return append_filler(chain, BonsaiMaskFiller(make_params(chain.nt_unpadded, chain.nt_postpadding, seed=seed), 200.0, tau))
 
 
-def search_pipeline(chain, nfreq_bins, nbins, toy=None, dedisperse=True):
+def search_pipeline(chain, nfreq_bins, nbins, toy=None, dedisperse=True, unweighted_dd_variance=True):
     """The Pipeline of a search.
 
     Its transforms are those of 'chain' (which ends in its filler, :func:`with_filler`), then
     BonsaiSnrmapWeights (with 'nfreq_bins' and 'nbins') and ChimeDedisperser. With 'toy', a
-    testutils.ToySnrmapWeights, that one is used instead of BonsaiSnrmapWeights, and there is no output
-    variance. With a ToyCautiousWeights, there is normalized_mean_square_{i}. With dedisperse=False, there is no ChimeDedisperser."""
+    testutils.ToySnrmapWeights, that one is used instead of BonsaiSnrmapWeights. With dedisperse=False, there is no
+    ChimeDedisperser. Otherwise, it gets 'unweighted_dd_variance', which BonsaiSnrmapWeights needs to be True."""
     from . import BonsaiSnrmapWeights, ChimeDedisperser
     transforms = list(chain.clone().transforms)
     if toy is None:
@@ -209,7 +212,7 @@ def search_pipeline(chain, nfreq_bins, nbins, toy=None, dedisperse=True):
     else:
         transforms.append(type(toy).from_yaml_dict(toy.to_yaml_dict(), chain.params))
     if dedisperse:
-        transforms.append(ChimeDedisperser(chain.params, output_variance=(toy is None), normalized_mean_square=isinstance(toy, ToyCautiousWeights)))
+        transforms.append(ChimeDedisperser(chain.params, unweighted_dd_variance=unweighted_dd_variance))
     return Pipeline(transforms)
 
 
@@ -274,17 +277,18 @@ def _run_and_check_freed(s, files, rundir):
     return m
 
 
-def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale, nfreq_bins, nbins, toy):
+def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale, nfreq_bins, nbins, toy, has_variance):
     """The run done by hand (module docstring).
 
     It has a prelude of 'nprelude' chunks (0 for none), on data of 'nchunks_tot' chunks, of which all but
     the last are processed if the chain has postpadding. 'chain' ends in its BonsaiMaskFiller
     (with_filler()). The weights are those of a ReferenceBonsaiSnrmapWeights, or of 'toy' (a
-    ToySnrmapWeights) if it is not None. Returns a dict of what the run directory should hold (with
-    'toy': without BonsaiSnrmapWeights' diagnostics)."""
+    ToySnrmapWeights) if it is not None. 'has_variance' is ChimeDedisperser's argument unweighted_dd_variance.
+    Returns a dict of what the run directory should hold (with 'toy': without BonsaiSnrmapWeights' diagnostics)."""
 
     from . import MsgpackFile, BonsaiMaskFiller, BonsaiMaskFillingKernel, ReferenceBonsaiSnrmapWeights
-    from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
+    from .ChimeDedisperser import ChimeDedisperser
+    from .ChimeRunWriter import normalized_mean_square
     from .ChimeVarianceRingbuf import variance_record
     from .test_chime_pipeline_runner import OracleChain, decode_chunk
 
@@ -335,8 +339,7 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
 
     rw = ReferenceBonsaiSnrmapWeights(config, nfreq_bins=nfreq_bins, nbins=nbins) if (toy is None) else None
     G = (1, nfreq, nfreq_coarse, ntime, 0)
-    cautious = isinstance(toy, ToyCautiousWeights)
-    cd = ChimeDedisperser(make_params(*G[3:]), normalized_mean_square=cautious)
+    cd = ChimeDedisperser(make_params(*G[3:]), unweighted_dd_variance=has_variance)
     plan = make_plan(*G, config=config, complete=True)
     source = ToyGlobalSource(cd.params, weight_arrays(plan))
     dd_chain = Pipeline([source, cd])
@@ -356,6 +359,9 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
         for itree in range(cd.ntrees):
             ret['coarse_snr'][itree].append(cp.asnumpy(ctx.get_global(f'coarse_snr_{itree}')[0]))
             ret['argmax_token'][itree].append(cp.asnumpy(ctx.get_global(f'argmax_token_{itree}')[0]))
+            if has_variance:
+                nmsq = normalized_mean_square(ctx.get_global(f'unweighted_dd_variance_{itree}'), ctx.get_global(f'snrmap_weights_{itree}'))
+                ret['nmsq'][itree].append(cp.asnumpy(nmsq).astype(np.float32))
         ret['masks'].append(_mask_diff(masks, [c.rfi_mask for c in chunk], False))
         ret['rfimask'] += masks
         if toy is not None:
@@ -363,20 +369,15 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
                 mask = toy.values(k)[1][itree][0] if toy.trigger_mask else np.zeros(int(tree.ndm_out))
                 ret['mask'][itree].append(mask.astype(bool))
                 ret['weights'][itree].append(weights[itree][0])                     # with a time axis: (ndm_wt, nt_wt, N, P)
-                if cautious:
-                    ret['nmsq'][itree].append(cp.asnumpy(ctx.get_global(f'normalized_mean_square_{itree}')[0]))
-            if cautious:
+            if isinstance(toy, ToyCautiousWeights):
                 (N_out, sums) = toy.noise(k)
                 ret['v_nout'].append(np.stack([state_h[0], N_out[0, :, ntime // 32 - 1]]))
                 ret['group_sums'].append(sums)
             continue
 
         vbar = variance_record(state_h[0], state_h[2], nfreq_bins)
-        variances = [ctx.get_global(f'output_variance_{i}') for i in range(cd.ntrees)]
-        rw.update(vbar, variances)
-        for (itree, tree) in enumerate(cd.trees):
-            nmsq = normalized_mean_square(tree, variances[itree], ctx.get_global(f'snrmap_weights_{itree}'))
-            ret['nmsq'][itree].append(cp.asnumpy(nmsq).astype(np.float32))
+        rw.update(vbar, [ctx.get_global(f'unweighted_dd_variance_{i}') for i in range(cd.ntrees)])
+        for itree in range(cd.ntrees):
             ret['weights'][itree].append(np.array(weights[itree][0, :, 0]))
             ret['mask'][itree].append(rw.mask_rows[itree])
             ret['omega'][itree].append(rw.estimators[itree].omega)
@@ -411,14 +412,14 @@ def _check_common_accessors(rng, run, want, tag, toy=None):
         ndm_wt = w.shape[1]
         it0 = np.asarray(run.plan.compute_steady_state_it0(itree))
 
-        # Without files of the weights: a trial is live in a chunk if its nmsq is positive. (Then its weight is nonzero in some part of
+        # Without files of the weights, but with nmsq: a trial is live in a chunk if its nmsq is positive. (Then its weight is nonzero in some part of
         # the chunk. The converse is not true at the start of a run: the weight can be nonzero only at times when the output is
         # still 0.) Without nmsq, all trials are taken to be live in all chunks with a steady output.
         if toy is not None:
             tl = run.trial_live(itree)
             assert tl.shape == (run.nchunks, ndm_out, g.nspectral, g.nprofiles), t
             for row in range(ndm_out):
-                if isinstance(toy, ToyCautiousWeights):
+                if run.has_nmsq:
                     cell = (row * ndm_wt) // ndm_out
                     on = np.stack(want['nmsq'][itree])[:, cell] > 0                 # (nchunks, N, P)
                     has_weight = (w[:, cell] > 0).any(axis=1)
@@ -536,29 +537,29 @@ def _check_diagnostics(rng, run, m, want, tag):
     return nonzero
 
 
-def _check_with_toy(rng, run, m, want, toy, tag):
+def _check_with_toy(rng, run, m, want, toy, has_variance, tag):
     """The same as _check_diagnostics(), for a run with 'toy', a ToySnrmapWeights.
 
     Here, there are no files of BonsaiSnrmapWeights, and what needs them says so. With a
-    ToyCautiousWeights, there are other files."""
+    ToyCautiousWeights, there are other files. 'has_variance' is ChimeDedisperser's argument unweighted_dd_variance."""
     from .run_helpers import open_run
 
     cautious = isinstance(toy, ToyCautiousWeights)
-    assert (run.has_bonsai_diagnostics, run.has_nmsq, run.has_group_sums) == (False, cautious, cautious), tag
+    assert (run.has_bonsai_diagnostics, run.has_nmsq, run.has_group_sums) == (False, has_variance, cautious), tag
     assert (m['estimator'] is None) and (m['trigger_mask_percentage'] is None), tag
     files = {'manifest.json', 'files.txt', 'snrmap.asdf'}
     files |= {f'mask_tree{i}.npy' for i in range(run.ntrees) if toy.trigger_mask}
-    files |= {f'nmsq_tree{i}.npy' for i in range(run.ntrees) if cautious} | ({'v_nout.npy', 'group_sums.npy'} if cautious else set())
+    files |= {f'nmsq_tree{i}.npy' for i in range(run.ntrees) if has_variance} | ({'v_nout.npy', 'group_sums.npy'} if cautious else set())
     assert set(os.listdir(run.rundir)) - {'rfimask.npy'} == files, (tag, os.listdir(run.rundir))
 
     for itree in range(run.ntrees):
         _bitwise_equal(run.trigger_mask(itree), np.stack(want['mask'][itree]), f'{tag}: tree {itree}: trigger_mask')
         for f in (run.weights, run.omega, run.m, run.vhat):
             _expect_raise(ValueError, f, itree, match='no BonsaiSnrmapWeights')
-        if cautious:
+        if has_variance:
             _bitwise_equal(run.nmsq(itree), np.stack(want['nmsq'][itree]), f'{tag}: tree {itree}: nmsq')
         else:
-            _expect_raise(ValueError, run.nmsq, itree, match='normalized_mean_square')
+            _expect_raise(ValueError, run.nmsq, itree, match='unweighted_dd_variance')
     assert (run.filler() is None) and (run.record() is None), tag
     if cautious:
         _bitwise_equal(run.v_nout(), np.stack(want['v_nout']), f'{tag}: v_nout')
@@ -570,6 +571,34 @@ def _check_with_toy(rng, run, m, want, toy, tag):
     assert run.fits() == [], (tag, run.fits())          # no transform of these chains has a spline fit
     _check_common_accessors(rng, run, want, tag, toy)
     assert type(open_run(run.rundir)) is type(run), tag
+
+
+def _test_check_globals(rng, config):
+    """ChimeRunWriter.check_globals(): a global that is missing, or has a wrong shape or dtype, is refused."""
+    from .ChimeRunWriter import ChimeRunWriter
+
+    G = (1, config.zone_nfreq[0], config.zone_nfreq_coarse[0], int(config.time_samples_per_chunk), 0)
+    plan = make_plan(*G, config=config)
+    arrays = weight_arrays(plan)
+    for (i, tree) in enumerate(plan.trees):
+        shape = (1, int(tree.ndm_out), int(tree.nt_out))
+        arrays.update({f'coarse_snr_{i}': (shape, 'float32'), f'argmax_token_{i}': (shape, 'uint32'),
+                       f'unweighted_dd_variance_{i}': (arrays[f'snrmap_weights_{i}'][0], 'float32'),
+                       f'trigger_mask_{i}': (shape[:2], 'uint8')})
+
+    def check(arrays):
+        chain = Pipeline([ToyGlobalSource(make_params(*G[3:]), arrays)])
+        ChimeRunWriter.check_globals(chain, make_context(chain, plan))
+
+    check(arrays)
+    name = str(rng.choice(['coarse_snr', 'argmax_token', 'trigger_mask', 'unweighted_dd_variance', 'snrmap_weights'])) + f'_{rng.integers(len(plan.trees))}'
+    (shape, dtype) = arrays[name]
+    axis = int(rng.integers(len(shape)))
+    for bad in ((shape[:axis] + (shape[axis] + 1,) + shape[axis+1:], dtype), (shape, 'float64')):
+        _expect_raise(ValueError, check, {**arrays, name: bad}, match=f"'{name}'")
+    del arrays[name]
+    if name not in ('trigger_mask_0', 'unweighted_dd_variance_0'):           # without these two, the run directory has less files
+        _expect_raise(ValueError, check, arrays, match=f"'{name}'")
 
 
 class _ToyFit:
@@ -650,6 +679,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     nfreq_bins = int(rng.integers(1, min(16, nfreq) + 1))
     nbins = random_search_nbins(rng, config)
     save_rfimask = (rng.uniform() < 0.8)
+    _test_check_globals(rng, config)
     # Two thirds of the draws have a ToySnrmapWeights or a ToyCautiousWeights in place of BonsaiSnrmapWeights.
     toy = None
     toy_class = [None, ToySnrmapWeights, ToyCautiousWeights][int(rng.integers(3))]
@@ -657,9 +687,10 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         toy = toy_class(make_params(ntime, chain.nt_postpadding),
                         toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
         PipelineContext(toy, make_plan(1, nfreq, config.zone_nfreq_coarse[0], ntime, config=config))        # for _by_hand()
+    has_variance = (toy is None) or bool(rng.uniform() < 0.5)
     filenames_arg = [None, {}, {'pipeline': 'p.yml', 'dedispersion': '/a/d.yml'}][int(rng.integers(3))]
-    new = lambda chain, **kw: ChimeOfflineDedisperser(search_pipeline(chain, nfreq_bins, nbins, toy, **kw), config, filenames=filenames_arg, prelude=prelude,
-                                                      prescale=prescale, save_rfimask=save_rfimask, nthreads=int(rng.integers(1, 4)))
+    new = lambda chain, **kw: ChimeOfflineDedisperser(search_pipeline(chain, nfreq_bins, nbins, toy, unweighted_dd_variance=has_variance, **kw), config,
+                                                      filenames=filenames_arg, prelude=prelude, prescale=prescale, save_rfimask=save_rfimask, nthreads=int(rng.integers(1, 4)))
 
     no_filler = chain.clone()
     chain = with_filler(chain, tau, seed)
@@ -677,7 +708,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     tag = (f'{"prelude" if prelude else "no prelude"}: nfreq={nfreq} nt={nt} fpch={fpch} p={p}'
            f' nchunks_tot={nchunks_tot} nprelude={nprelude} tau={tau / t_chunk:.2f} chunks'
            f' prescale={prescale:g}'
-           f'{"" if (toy is None) else f" {type(toy).__name__} (trigger mask: {toy.trigger_mask})"}'
+           f'{"" if (toy is None) else f" {type(toy).__name__} (trigger mask: {toy.trigger_mask}, nmsq: {has_variance})"}'
            f' ntrees={config.num_primary_trees}+et subbands={list(config.frequency_subband_counts)}')
 
     d = _SCRATCH_DIR if (_SCRATCH_DIR is not None) else __import__('tempfile').gettempdir()
@@ -698,18 +729,18 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             else:
                 _expect_raise(ValueError, new(chain, dedisperse=False).run, filenames, rundir, match="'coarse_snr_0'")
             assert not os.path.exists(rundir), tag
-            # A NaN in normalized_mean_square_{i} stops the run.
-            if isinstance(toy, ToyCautiousWeights):
+            # A weight that is NaN stops the run, if there is nmsq.
+            if isinstance(toy, ToyCautiousWeights) and has_variance:
                 ToyCautiousWeights.nan_chunk = int(rng.integers(nproc))
                 try:
-                    _expect_raise(RuntimeError, s.run, filenames, rundir, match=f'chunk {ToyCautiousWeights.nan_chunk}: the global')
+                    _expect_raise(RuntimeError, s.run, filenames, rundir, match=f'chunk {ToyCautiousWeights.nan_chunk}')
                 finally:
                     ToyCautiousWeights.nan_chunk = None
                 assert not ({'manifest.json', 'snrmap.asdf'} & set(os.listdir(rundir))), tag
                 shutil.rmtree(rundir)
             m = _run_and_check_freed(s, filenames, rundir)
             _expect_raise(ValueError, s.run, filenames, rundir, match='not empty')
-            want = _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale, nfreq_bins, nbins, toy)
+            want = _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale, nfreq_bins, nbins, toy, has_variance)
             acqdir = os.path.dirname(os.path.abspath(filenames[0]))
 
         run = ChimeRunReader(rundir)
@@ -772,7 +803,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         if toy is None:
             nonzero = _check_diagnostics(rng, run, m, want, tag)
         else:
-            _check_with_toy(rng, run, m, want, toy, tag)
+            _check_with_toy(rng, run, m, want, toy, has_variance, tag)
 
         # By default, coarse_snr() is zero in the rows of the trigger mask.
         for itree in range(run.ntrees):
@@ -813,9 +844,11 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         always = ['files.txt']
         if toy is None:
             always += ['filler.npy', 'record.npy']
-            always += [f'{key}_tree{i}.npy' for i in range(run.ntrees) for key in ('weights', 'nmsq', 'mask', 'omega', 'm', 'vhat')]
+            always += [f'{key}_tree{i}.npy' for i in range(run.ntrees) for key in ('weights', 'mask', 'omega', 'm', 'vhat')]
         if isinstance(toy, ToyCautiousWeights):
-            always += ['v_nout.npy', 'group_sums.npy'] + [f'nmsq_tree{i}.npy' for i in range(run.ntrees)]
+            always += ['v_nout.npy', 'group_sums.npy']
+        if has_variance:
+            always += [f'nmsq_tree{i}.npy' for i in range(run.ntrees)]
         for name in ('snrmap.asdf', always[int(rng.integers(len(always)))]):
             path = os.path.join(rundir, name)
             os.rename(path, path + '.away')

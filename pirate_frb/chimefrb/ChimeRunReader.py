@@ -107,13 +107,12 @@ class ChimeRunReader:
       was not stable for long enough, up to and including this chunk. (It doesn't depend on the measured variance.) Not
       in runs of a pipeline that doesn't create the globals ``trigger_mask_{i}``.
 
-    The rest depends on the pipeline. First, whether the weights are right:
+    The rest depends on the pipeline. First, whether the weights are right, if its :class:`ChimeDedisperser` has
+    ``unweighted_dd_variance: true`` (``has_nmsq``):
 
     - ``nmsq_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the variance of the SNR in each
-      chunk, per weight element, with the weights in force. 1 is a perfect normalization, and 0 means that the weight is
-      0 in the whole chunk. With a :class:`BonsaiSnrmapWeights`, it is computed by
-      :func:`~pirate_frb.chimefrb.ChimeDedisperser.normalized_mean_square`. Otherwise it is the global
-      ``normalized_mean_square_{i}`` of :class:`ChimeDedisperser`, if the pipeline asks for it (``has_nmsq``).
+      chunk, per weight element, with the weights in force. 1 is a perfect normalization. 0 means that the weight is
+      0 in the whole chunk, or that the output is (at the start of a run). See :func:`~pirate_frb.chimefrb.ChimeRunWriter.normalized_mean_square`.
 
     With a :class:`CautiousSnrmapWeights` (``has_group_sums``), whose weights change within a chunk, and are not saved:
 
@@ -575,9 +574,8 @@ class ChimeRunReader:
         """The variance of the SNR in each chunk, per weight element.
 
         ``(nchunks, ndm_wt, N, P)`` float32, memory-mapped. It is 1 if the weights are right. Leave out the
-        zeros in averages: there, the weight is 0."""
-        return self._load_or_raise(f'nmsq_tree{itree}.npy', self.has_nmsq,
-                                   'BonsaiSnrmapWeights, and no ChimeDedisperser with normalized_mean_square: true')
+        zeros in averages: there, the weight or the output is 0."""
+        return self._load_or_raise(f'nmsq_tree{itree}.npy', self.has_nmsq, 'ChimeDedisperser with unweighted_dd_variance: true')
 
     def v_nout(self):
         """The noise variances V [:, 0] and N_out [:, 1] at the end of each chunk.

@@ -262,7 +262,10 @@ def test_show_run_pirate(iteration=0, rng=None):
         rundir = os.path.join(tmp, 'set', 'beam_0007')
         with TempMsgpackFiles(files, rng) as filenames:
             nfreq_bins = int(rng.integers(1, min(16, config.zone_nfreq[0]) + 1))
-            s = ChimeOfflineDedisperser(search_pipeline(chain, nfreq_bins, random_search_nbins(rng, config), toy), config,
+            # Without BonsaiSnrmapWeights, nmsq is optional.
+            pipeline = search_pipeline(chain, nfreq_bins, random_search_nbins(rng, config), toy,
+                                       unweighted_dd_variance=((toy is None) or bool(rng.uniform() < 0.5)))
+            s = ChimeOfflineDedisperser(pipeline, config,
                                         prelude=prelude, prescale=prescale, save_rfimask=bool(rng.uniform() < 0.8), nthreads=1)
             s.run(filenames, rundir)
         run = ChimeRunReader(rundir)

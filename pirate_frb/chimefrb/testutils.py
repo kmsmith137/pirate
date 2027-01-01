@@ -403,9 +403,8 @@ class ToyCautiousWeights(ToySnrmapWeights):
     """Takes the place of a CautiousDetrender and a CautiousSnrmapWeights in a test.
 
     It creates what these two give to the run directory: the global ``N_out``, and :meth:`group_sums`.
-    The values are random (:meth:`noise`), and have nothing to do with the weights. The weights are
-    constant in pieces of 512 samples, as a ChimeDedisperser with ``normalized_mean_square: true``
-    needs them, and many are 0, for a part of the chunk or for all of it. In the chunk ``nan_chunk``
+    The values are random (:meth:`noise`), and have nothing to do with the weights. Many of the weights
+    are 0, for a part of the chunk or for all of it. In the chunk ``nan_chunk``
     (an attribute for tests, None by default), one weight is NaN."""
 
     nan_chunk = None
@@ -413,13 +412,10 @@ class ToyCautiousWeights(ToySnrmapWeights):
     def values(self, ichunk):
         (weights, masks) = super().values(ichunk)
         rng = np.random.default_rng([self.toy_seed, ichunk, 1])
-        npieces = self.nt_unpadded // 512
         out = []
-        for (i, w) in enumerate(weights):
-            (_, ndm_wt, nt_wt, N, P) = w.shape
-            n = min(nt_wt, npieces)
-            w = w[:, :, :n] * (rng.uniform(size=(1, ndm_wt, n, N, P)) < 0.8) * (rng.uniform(size=(1, ndm_wt, 1, N, P)) < 0.7)
-            out.append(np.repeat(w.astype(np.float32), nt_wt // n, axis=2))
+        for w in weights:
+            (_, ndm_wt, _, N, P) = w.shape
+            out.append((w * (rng.uniform(size=w.shape) < 0.8) * (rng.uniform(size=(1, ndm_wt, 1, N, P)) < 0.7)).astype(np.float32))
         if ichunk == self.nan_chunk:
             out[-1][0, 0, 0, 0, 0] = np.nan
         return (out, masks)

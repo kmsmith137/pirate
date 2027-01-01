@@ -1118,8 +1118,8 @@ the chain. {\tt ChimeVarianceEstimator} (one per tree) is a port of steps (a)--(
 float32 roundoff, step by step and over long simulated runs. Its inputs come from pirate's own
 pieces: {\tt ChimeTransferMatrix} computes $T$ for pirate's trees (on a tree that both codes can
 build, it agrees with bonsai's to the roundoff of bonsai's float32 sums, apart from pirate's
-normalization of the tree and the profiles), and $m$ comes from the dedisperser's accumulator of
-squared profile outputs, binned the same way. The differences:
+normalization of the tree and the profiles), and $m$ is the variance of the peak finder's unweighted
+output, which {\tt ChimeDedisperser} measures, binned the same way. The differences:
 \begin{itemize}
 \item {\bf One iteration per chunk.} The estimator is updated once per 4096-sample chunk (4.03 s)
 in every tree, where bonsai's iterations last 1--4 s (Table~\ref{tab:cf_trees}). The weights from

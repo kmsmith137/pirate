@@ -25,7 +25,7 @@ class ReferenceBonsaiSnrmapWeights:
         for each chunk:
             ... dedisperse, with the weights rw.weights[itree] (for the first chunk: zeros)
             vbar = variance_record(V, W, rw.nfreq_bins)    # the mask filler's V and W after the chunk
-            rw.update(vbar, output_variance)               # the dedisperser's output_variance_{i}
+            rw.update(vbar, unweighted_dd_variance)        # the dedisperser's unweighted_dd_variance_{i}
             ... this chunk's triggers: coarse_snr_{i}, with rows rw.mask_rows[itree] zeroed
 
     It holds the pieces, and applies nothing: a :class:`ChimeTreeAdapter` (the conventions
@@ -102,10 +102,10 @@ class ReferenceBonsaiSnrmapWeights:
         self.nchunks = 0
         self._set_outputs([np.zeros(est.omega.shape) for est in self.estimators])
 
-    def update(self, vbar, output_variance):
+    def update(self, vbar, unweighted_dd_variance):
         """Update with one chunk.
 
-        Push the record entry, compute each tree's ``m`` from its ``output_variance``, update the
+        Push the record entry, compute each tree's ``m`` from its ``unweighted_dd_variance``, update the
         estimators, and replace ``weights``, ``mask_rows`` and ``m``.
 
         The arguments are checked before anything changes. With cupy arrays, the reduction
@@ -117,9 +117,9 @@ class ReferenceBonsaiSnrmapWeights:
         vbar : array_like
             Shape ``(nfreq_bins,)``, finite and ``>= 0``: the record entry for the chunk,
             :func:`variance_record` of the mask filler's V and W after it.
-        output_variance : list of numpy.ndarray or cupy.ndarray
-            One per tree: the mean square over the chunk of the unweighted peak-finder output, shape
-            ``(1, Dpf*M, P)`` (the global ``output_variance_{i}`` of :class:`ChimeDedisperser`).
+        unweighted_dd_variance : list of numpy.ndarray or cupy.ndarray
+            One per tree: the measured variance of the unweighted peak-finder output, shape ``(1, ndm_wt, nt_wt, N, P)``
+            (the global ``unweighted_dd_variance_{i}`` of :class:`ChimeDedisperser`).
 
         """
         vbar = np.asarray(vbar, dtype=np.float64)
@@ -127,14 +127,14 @@ class ReferenceBonsaiSnrmapWeights:
             raise ValueError(f'ReferenceBonsaiSnrmapWeights.update(): expected vbar of shape ({self.nfreq_bins},), got {vbar.shape}')
         if not np.all(np.isfinite(vbar) & (vbar >= 0)):
             raise ValueError('ReferenceBonsaiSnrmapWeights.update(): expected vbar to be finite and >= 0')
-        if len(output_variance) != self.ntrees:
-            raise ValueError(f'ReferenceBonsaiSnrmapWeights.update(): expected {self.ntrees} output_variance arrays (one per tree),'
-                             f' got {len(output_variance)}')
+        if len(unweighted_dd_variance) != self.ntrees:
+            raise ValueError(f'ReferenceBonsaiSnrmapWeights.update(): expected {self.ntrees} unweighted_dd_variance arrays (one per tree),'
+                             f' got {len(unweighted_dd_variance)}')
 
-        m = [self.transfer_matrix.binned_mean_square(i, x, 1) for (i, x) in enumerate(output_variance)]
+        m = [self.transfer_matrix.binned_mean_square(i, x) for (i, x) in enumerate(unweighted_dd_variance)]
         for (i, x) in enumerate(m):
             if not np.all(np.isfinite(x) & (x >= 0)):
-                raise ValueError(f'ReferenceBonsaiSnrmapWeights.update(): tree {i}\'s output_variance has values that are negative, inf or nan')
+                raise ValueError(f'ReferenceBonsaiSnrmapWeights.update(): tree {i}\'s unweighted_dd_variance has values that are negative, inf or nan')
 
         self.vrb.push(vbar)
         for (est, x) in zip(self.estimators, m):

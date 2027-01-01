@@ -1,12 +1,10 @@
-"""Tests of ChimeDedisperser.
+"""Tests of ChimeDedisperser, and of two functions that belong to its global unweighted_dd_variance_{i}.
 
-It is tested against the float32 GpuDedisperser and ReferenceDedisperser. There is also a test of
-normalized_mean_square().
+Dispatched from ``python -m pirate_frb test --cfrb``: test_chime_dedisperser_random(), and test_average_rows(),
+test_unweighted_dd_variance() and test_normalized_mean_square(), which are described at the end.
 
-Dispatched from ``python -m pirate_frb test --cfrb`` (test_chime_dedisperser_random(), and
-test_normalized_mean_square() and test_normalized_mean_square_global(), described at the end),
-which runs the test body on a small random config. test_chime_dedisperser_random() also checks what the
-initialization refuses. The same body, test_chime_dedisperser(), is run
+test_chime_dedisperser_random() tests the class against the float32 GpuDedisperser and ReferenceDedisperser, on a small random
+config. It also checks what the initialization refuses. The same body, test_chime_dedisperser(), is run
 by hand on the CHIME configs, since at that size the CPU reference takes minutes::
 
     from pirate_frb.chimefrb.test_chime_dedisperser import test_chime_configs
@@ -16,43 +14,48 @@ The chain is a toy transform, which creates the weights, and ChimeDedisperser. T
 get the same input and the same weights, including weights that change
 mid-stream, and share one DedispersionPlan. GpuDedisperser runs the same kernels up to the ring
 buffer, then CoalescedDdKernel2 in place of ChimeDedisperser's GpuSbDedispersionKernel ->
-GpuPeakFindingKernel, and has no sb_out or output variance. ReferenceDedisperser (on the CPU) has an sb_out,
-and ReferencePfSquare on it gives the reference for the output variance.
+GpuPeakFindingKernel, and has no sb_out or unweighted_dd_variance. ReferenceDedisperser (on the CPU) has an sb_out,
+and ReferencePfSquare on it gives the reference for unweighted_dd_variance.
 
 The chain has a random postpadding, whose samples are NaN, and starts with a random number of prelude
 launches, whose input is all NaN. Before every launch, scratch and globals are filled with NaNs. In half
-the draws, there is a second ChimeDedisperser, with no postpadding, no prelude and output_variance=False. Its
-outputs must agree with the first one's bit for bit (the same kernels, on the same data, in the same order).
+the draws, there is a second ChimeDedisperser, with no postpadding, no prelude and unweighted_dd_variance=False. Its
+outputs must agree with the first one's bit for bit (the same kernels, on the same data, in the same order). In
+about 15% of the draws, a weight cell is not a multiple of 32 samples. Then the first one has unweighted_dd_variance=False too.
 
-MEASURED, by mutating ChimeDedisperser by hand: the iterations out of 20 (default seed) that
-fail. (Approximate: the draws have shifted since these were measured, so the same mutations
-may now fail in other iterations, and the counts may differ a little.)
+MEASURED, by mutating ChimeDedisperser: the iterations out of 20 (seed 137) in which test_chime_dedisperser_random() fails.
 
-  - Skipping the lagged downsampler: 8 (it needs two or more primary trees).
-  - ichunk+1, or max(ichunk-1, 0), passed to the stage-1 kernels: 16. (ichunk-1 itself fails a
+  - Skipping the lagged downsampler: 6 (it needs two or more primary trees).
+  - ichunk+1, or max(ichunk-1, 0), passed to the stage-1 kernels: 15. (ichunk-1 itself fails a
     C++ assert at chunk 0.)
   - The weights applied one chunk late, after chunk 0: 17 (it needs a weight change).
-  - The plan built without input_freq_descending: 20 (the assert in _run()).
   - Two profiles swapped in expand_pf_weights(): 20, also with _test_weight_expansion() off.
-  - sb_out flattened as (M, Dpf) for GpuPfSquare: 15 (it needs subbands).
-  - GpuPfSquare launched with accumulate=True: 20 (every draw has two or more chunks).
+  - sb_out flattened as (M, Dpf) for GpuPfSquare: 11 (it needs subbands).
+  - GpuPfSquare launched with accumulate=True, or the time cells of unweighted_dd_variance shifted by one: 17.
+  - No check that weight cells are multiples of 32 samples: 20.
 
-test_normalized_mean_square() checks normalized_mean_square() (to float64 roundoff)
-against a plain loop over the rows of ``output_variance``, with the row -> weight element mapping written
-out here (_row_cells()), for every tree of a random config (with subbands in some draws), random
-variances, and random weights that are constant along the weight grid's time axis, some of them zero. Also its
-errors: weights that vary along the time axis, and wrong shapes. MEASURED, by
-mutating normalized_mean_square() (20 iterations, default seed, this test alone): the time check removed: 20; the
-rows per cell left out of the mean, or w not squared: 19 each; the
-subbands in reverse order: 11.
+test_average_rows() checks average_rows() (chimefrb/utils.py) against a plain loop over the rows, for numpy and cupy arrays with 0, 1
+or 2 axes between the rows and the profiles. The map from rows to weights is written out here (_row_cells()).
 
-test_normalized_mean_square_global() checks the globals ``normalized_mean_square_{i}`` of a ChimeDedisperser on a few
-chunks of noise against their definition, in plain numpy: the kernels h_p applied to ``sb_out``, a weight for every sample, and a
-loop over the rows. The weights change within the chunk, and some are 0, for a part of the chunk or for all of it. If their
-time grid is finer than 512 input samples, some elements change too fast, and must be NaN. Elements with constant weights must
-also agree with normalized_mean_square(). MEASURED, by mutating ChimeDedisperser (20 cases, this test alone): the pieces in reverse
-order, the history lost at the start of a chunk, w not squared, or accumulate=True: 20 each; the weights of the next piece: 17; pieces
-with weight 0 counted in the mean: 16; no NaN: 14; the subbands in reverse order: 10; coarse time cells in the wrong order: 2.
+test_unweighted_dd_variance() checks the globals ``unweighted_dd_variance_{i}`` on a few chunks of noise against their definition, in
+plain numpy: the kernels h_p applied to ``sb_out``, and a loop over the rows and time cells. The weights are random, and change with
+time, which must have no effect. A weight cell is between 32 samples and the whole chunk. Sometimes the weights of a tree are 0 except for one
+of them. Then the SNR map must come from the rows and times that belong to this weight (_check_single_weight()). So the weight that the
+peak finder uses for a row, sample and profile is the one in whose element unweighted_dd_variance counts them.
+
+test_normalized_mean_square() checks normalized_mean_square() (ChimeRunWriter.py) against a plain loop over its elements. The weights change
+with time, and some are 0, in some of the time cells or in all of them. Some elements are inf or NaN. Also wrong shapes.
+
+MEASURED, by mutating the code: the iterations out of 20 (seed 137) that fail.
+
+  - In ChimeDedisperser, test_unweighted_dd_variance(): the time cells shifted by one, or in reverse order, or a division by the samples
+    of the chunk instead of those of a cell: 19 each (in the other draw, a chunk is one cell). The history lost at the start of a chunk,
+    accumulate=True, or 0 where the weight is 0: 20 each.
+  - In average_rows(), test_average_rows() and test_unweighted_dd_variance(): the rows of the next DM cell: 18 and 15; the subbands in
+    reverse order: 14 and 12; a wrong number of rows in the mean: 15 and 13.
+  - The same wrong order of the subbands in average_rows() and _row_cells(), test_unweighted_dd_variance(): 7, by the SNR maps with a single weight.
+  - In normalized_mean_square(), test_normalized_mean_square(): the weights not squared: 20; the mean of weights^2 times the mean of
+    the variance: 18; time cells with weight 0 counted in the mean: 10.
 """
 
 import numpy as np
@@ -65,8 +68,10 @@ from ..pirate_pybind11 import (DedispersionConfig, DedispersionPlan, ReferenceDe
 from ..core import BumpAllocator, CudaStreamPool
 from ..kernels import GpuPeakFindingKernel, ReferencePfSquare
 from ..utils import atomic_print
-from .ChimeDedisperser import ChimeDedisperser, expand_pf_weights, normalized_mean_square, strided_pf_weights
+from .ChimeDedisperser import ChimeDedisperser, expand_pf_weights, strided_pf_weights
+from .ChimeRunWriter import normalized_mean_square
 from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_plan, weight_arrays, merge_zones, random_nt_postpadding
+from .utils import average_rows
 
 
 # sb_out tolerance (epsabs and epsrel, in the sense of ksgpu.assert_arrays_equal()): the default
@@ -76,16 +81,14 @@ from .testutils import ToyGlobalSource, default_rng as _default_rng, make_contex
 # largest difference is 3.6e-7 of max |out_sb|, over 100 random draws and the two CHIME configs.
 SB_EPS = 1.0e-5
 
-# Tolerance of the sum of squares over a chunk, i.e. of the output variance times nt_ds: that of
-# 'pirate_frb test --pfsq' (GpuPfSquare.test_random()). Both sides sum the same non-negative
-# squares in float32, in different orders, from sb_out arrays that agree to SB_EPS, so the error
-# is float32 roundoff, well below 1e-4 relative. MEASURED: at most 2.4e-7 of the largest value,
-# over the same runs.
-ACC_EPS = 1.0e-4
+# Tolerance of unweighted_dd_variance_{i} (epsabs and epsrel) against ReferencePfSquare on the reference's sb_out. Both sides sum
+# the same non-negative squares in float32, in different orders, from sb_out arrays that agree to SB_EPS. MEASURED: at most
+# 6.1e-7 of the largest value, over 1800 random draws, and 2.1e-7 for the CHIME configs.
+VAR_EPS = 1.0e-5
 
-# Tolerance of the globals normalized_mean_square_{i}, relative. They are sums of squares in float32, and rounded to
-# float32 at the end. MEASURED: at most 2.3e-7 in 65 random cases.
-NMSQ_EPS = 1.0e-6
+# Tolerance of unweighted_dd_variance_{i}, relative, against a float64 computation from the same sb_out. The global is a sum of squares in
+# float32, and rounded to float32 at the end. MEASURED: at most 5.9e-7 in 1800 random cases.
+VAR_EPS_SAME_INPUT = 2.0e-6
 
 # Cost cap for the wired test, on the number of input samples (nfreq * nt_in * nchunks), a proxy
 # for the CPU reference's time. MEASURED over 100 iterations: median 0.2 s, at most 1.6 s.
@@ -128,8 +131,8 @@ def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, ve
       the same chunk, which checks that a weight change takes effect at exactly the next chunk.
     - Compares ``coarse_snr`` with both, at ``peak_finding_test_tolerance()``; ``argmax_token``
       through the reference peak-finder's ``eval_tokens()`` (ties make token equality too
-      strict); ``sb_out`` with the reference's ``out_sb``; and ``output_variance`` with ReferencePfSquare
-      (one chunk's sum) on ``out_sb``.
+      strict); ``sb_out`` with the reference's ``out_sb``; and ``unweighted_dd_variance`` with ReferencePfSquare
+      on ``out_sb``, averaged over the rows of each weight.
     - In half the draws (per run), the outputs must equal, bit for bit, those of a second
       ChimeDedisperser (module docstring). At CHIME's size, it doubles ChimeDedisperser's memory.
     - Sometimes, a launch with a wrong ``ctx.ichunk`` comes first, which must be refused.
@@ -155,8 +158,8 @@ def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, ve
     -------
     dict
         The largest ``max|a-b| / max|b|`` over trees and chunks, for ``coarse_snr``, ``sb_out``
-        and ``output_variance`` against the reference (keys ``'coarse_snr_ref'``, ``'sb_out_ref'``,
-        ``'variance_ref'``) and ``coarse_snr`` against GpuDedisperser (``'coarse_snr_gdd'``); and
+        and ``unweighted_dd_variance`` against the reference (keys ``'coarse_snr_ref'``, ``'sb_out_ref'``,
+        ``'variance_ref'``, which is 0 without this global) and ``coarse_snr`` against GpuDedisperser (``'coarse_snr_gdd'``); and
         whether ``coarse_snr`` and ``argmax_token`` agree with GpuDedisperser's bit for bit
         (``'coarse_snr_gdd_exact'``, ``'argmax_token_gdd_exact'``).
     """
@@ -178,11 +181,11 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
 
     (nfreq, nt_in) = (int(config.get_total_nfreq()), int(config.time_samples_per_chunk))
 
-    def new_chain(nt_postpadding, **kwds):
+    def new_chain(nt_postpadding, unweighted_dd_variance):
         """Returns (the toy transform that creates the weights, ChimeDedisperser, their chain, its context)."""
         G = (1, nfreq, 1, nt_in, nt_postpadding)
         plan = make_plan(*G, config=config, complete=True)
-        cd = ChimeDedisperser(make_params(*G[3:]), **kwds)
+        cd = ChimeDedisperser(make_params(*G[3:]), unweighted_dd_variance=unweighted_dd_variance)
         source = ToyGlobalSource(make_params(*G[3:]), weight_arrays(plan))
         chain = Pipeline([source, cd])
         ctx = make_context(chain, plan)
@@ -198,7 +201,8 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
         (ctx.ichunk, ctx.is_prelude) = (ctx_ichunk, is_prelude)
         chain.launch(intensity, cp.zeros((1, 1, chain.nt_padded // 32), dtype=cp.uint32), ctx)
 
-    (source, cd, chain, ctx) = new_chain(random_nt_postpadding(rng))
+    has_variance = not small_weight_cells(config)
+    (source, cd, chain, ctx) = new_chain(random_nt_postpadding(rng), has_variance)
     plan = cd.plan
 
     # The three dedispersers share this plan, so they would agree even if ChimeDedisperser
@@ -208,8 +212,9 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
     # In half the runs, a second one (module docstring).
     second = (rng.uniform() < 0.5)
     if second:
-        (source2, cd2, chain2, ctx2) = new_chain(0, output_variance=False)
-        assert ctx.has_global('output_variance_0') and not ctx2.has_global('output_variance_0')
+        (source2, cd2, chain2, ctx2) = new_chain(0, False)
+        assert not ctx2.has_global('unweighted_dd_variance_0')
+    assert ctx.has_global('unweighted_dd_variance_0') == has_variance
 
     # The prelude, which changes nothing.
     nprelude = int(rng.integers(0, 3))
@@ -235,9 +240,8 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
     ref_pfsq, acc_ref = [], []
     for (itree, tree) in enumerate(trees):
         (Dpf, M, nt_ds) = sb_shapes[itree]
-        P = int(tree.nprofiles)
-        ref_pfsq.append(ReferencePfSquare(int(tree.primary_tree.max_width), 1, 1, Dpf * M, nt_ds, nt_out=1))
-        acc_ref.append(np.zeros((1, Dpf * M, P)))
+        ref_pfsq.append(ReferencePfSquare(int(tree.primary_tree.max_width), 1, 1, Dpf * M, nt_ds, nt_out=int(tree.nt_wt)))
+        acc_ref.append(np.zeros((1, Dpf * M, int(tree.nt_wt), int(tree.nprofiles))))
 
     # Weight changes happen at a rate drawn per run.
     p_change = rng.uniform(0.3, 0.8)
@@ -290,13 +294,10 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             cd_coarse_snr = cp.asnumpy(ctx.get_global(f'coarse_snr_{itree}'))
             cd_argmax_token = cp.asnumpy(ctx.get_global(f'argmax_token_{itree}'))
             cd_sb = cp.asnumpy(ctx[cd.pa_sb_out[itree]])
-            cd_acc = cp.asnumpy(ctx.get_global(f'output_variance_{itree}')) * nt_ds
 
             ref_coarse_snr = np.asarray(rdd.coarse_snr[itree])
             ref_sb = np.ascontiguousarray(rdd.out_sb[itree])
             wt_ref = np.asarray(rdd.wt_arrays[itree])
-            ref_pfsq[itree].apply(acc_ref[itree].reshape(1, Dpf * M, 1, -1), ref_sb.reshape(1, Dpf * M, nt_ds), 0,
-                                  accumulate=False)
 
             # coarse_snr: the tolerance of GpuDedisperser::test_one(), whose reasons are stated at
             # peak_finding_test_tolerance() in src_lib/GpuDedisperser.cpp. The comparison with
@@ -321,8 +322,14 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
 
             _assert_equal(ref_sb, cd_sb, f'ref out_sb ({where})', 'cd sb_out',
                           ['beam', 'dpf', 'm', 't'], SB_EPS, SB_EPS)
-            _assert_equal(acc_ref[itree], cd_acc, f'ReferencePfSquare ({where})', 'cd output_variance * nt_ds',
-                          ['beam', 'row', 'p'], ACC_EPS, ACC_EPS)
+
+            if has_variance:
+                ref_pfsq[itree].apply(acc_ref[itree], ref_sb.reshape(1, Dpf * M, nt_ds), 0, accumulate=False)
+                ref_var = _average_rows_by_hand(tree, acc_ref[itree][0])[None] / (nt_ds // int(tree.nt_wt))
+                cd_var = cp.asnumpy(ctx.get_global(f'unweighted_dd_variance_{itree}'))
+                _assert_equal(ref_var, cd_var, f'ReferencePfSquare ({where})', 'cd unweighted_dd_variance',
+                              ['beam', 'dm_wt', 't_wt', 'n', 'p'], VAR_EPS, VAR_EPS)
+                stats['variance_ref'].add(cd_var, ref_var)
 
             if second:
                 for (name, a, b) in [('coarse_snr', cd_coarse_snr, ctx2.get_global(f'coarse_snr_{itree}')),
@@ -334,7 +341,6 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             stats['coarse_snr_ref'].add(cd_coarse_snr, ref_coarse_snr)
             stats['coarse_snr_gdd'].add(cd_coarse_snr, gdd_coarse_snr[itree])
             stats['sb_out_ref'].add(cd_sb, ref_sb)
-            stats['variance_ref'].add(cd_acc, acc_ref[itree])
             coarse_snr_exact = (coarse_snr_exact
                                 and np.array_equal(cd_coarse_snr, gdd_coarse_snr[itree]))
             argmax_token_exact = (argmax_token_exact
@@ -355,9 +361,20 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
                      f' max rel diff coarse_snr'
                      f' {ret["coarse_snr_ref"]:.2g} (ref), {ret["coarse_snr_gdd"]:.2g} (gdd,'
                      f' {"bit for bit" if coarse_snr_exact else "not bit for bit"}),'
-                     f' sb_out {ret["sb_out_ref"]:.2g}, output_variance {ret["variance_ref"]:.2g}')
+                     f' sb_out {ret["sb_out_ref"]:.2g}, unweighted_dd_variance'
+                     f' {format(ret["variance_ref"], ".2g") if has_variance else "not computed"}')
 
     return ret
+
+
+def small_weight_cells(config):
+    """The trees of 'config' whose weight cells are not multiples of 32 samples of the tree: {tree index: samples per cell}.
+
+    ChimeDedisperser accepts these only with unweighted_dd_variance=False."""
+
+    trees = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False).trees
+    cells = {i: int(t.nt_ds) // int(t.nt_wt) for (i, t) in enumerate(trees)}
+    return {i: n for (i, n) in cells.items() if n % 32}
 
 
 def _expect_raise(exc, f, *args, match, **kwds):
@@ -456,21 +473,27 @@ def _test_rejects(good_config, rng):
     """Checks that the initialization rejects a wrong geometry, and a bad config.
 
     The geometry is one other than the config's. The error for a bad config must list every problem. The
-    config has a random set of problems: float16, host ring-buffer segments, and stage-2
-    dd_rank < 3.
+    config has a random set of problems: float16, host ring-buffer segments, stage-2
+    dd_rank < 3, and (only a problem with unweighted_dd_variance=True) weight cells that are not
+    multiples of 32 samples.
 
     The first two are mutations of a good config. dd_rank < 3 needs a config with small
     trees, drawn with gpu_valid=False (whose kernels need not be compiled: the check comes
-    before any kernel is built), and half the time the mutations are applied to that instead.
+    before any kernel is built), and half the time the mutations are applied to that instead. The weight
+    cells are those of the config (see also _test_small_weight_cells()).
 
     """
 
     G = _geometry(good_config)
     for (exc, bad) in ((ValueError, (2,) + G[1:]), (RuntimeError, G[:3] + (G[3] + 32, 0))):
         plan = make_plan(bad[0], *G[1:4], config=good_config, complete=True)
-        _expect_raise(exc, PipelineContext, ChimeDedisperser(make_params(*bad[3:])), plan, match='dedispersion config')
-    if G[3] % 512:
-        _expect_raise(ValueError, ChimeDedisperser, make_params(*G[3:]), normalized_mean_square=True, match='multiple of 512')
+        cd = ChimeDedisperser(make_params(*bad[3:]), unweighted_dd_variance=bool(rng.integers(2)))
+        _expect_raise(exc, PipelineContext, cd, plan, match='dedispersion config')
+
+    # The flag has no default, and must be given by name.
+    _expect_raise(TypeError, ChimeDedisperser, make_params(*G[3:]), match='unweighted_dd_variance')
+    _expect_raise(TypeError, ChimeDedisperser, make_params(*G[3:]), True, match='positional')
+    _expect_raise(ValueError, ChimeDedisperser, make_params(*G[3:]), unweighted_dd_variance=1, match='must be true or false')
 
     base, expected = good_config, []
     if rng.uniform() < 0.5:
@@ -506,17 +529,58 @@ def _test_rejects(good_config, rng):
             continue
         (config, expected) = (c, expected + [key])
 
-    if not expected:
+    flag = (rng.uniform() < 0.5)
+    small = small_weight_cells(config) if flag else {}
+    if not (expected or small):
         return
 
+    cd = ChimeDedisperser(make_params(*_geometry(config)[3:]), unweighted_dd_variance=flag)
     try:
-        PipelineContext(ChimeDedisperser(make_params(*_geometry(config)[3:])), make_plan(*_geometry(config), config=config, complete=True))
+        PipelineContext(cd, make_plan(*_geometry(config), config=config, complete=True))
     except RuntimeError as e:
         msg = str(e)
         missing = [k for k in expected if k not in msg]
         assert not missing, f'expected the message to mention {missing}:\n{msg}'
+        _check_small_cell_message(msg, small)
     else:
-        raise AssertionError(f'ChimeDedisperser accepted a config with problems {expected}')
+        raise AssertionError(f'ChimeDedisperser accepted a config with problems {expected}, small weight cells {small}')
+
+
+def _check_small_cell_message(msg, small):
+    """The error message has one line for each tree in 'small' (small_weight_cells()), and no other line about weight cells."""
+
+    lines = [x for x in msg.split('\n') if 'wt_time_downsampling' in x]
+    assert len(lines) == len(small), f'expected {len(small)} line(s) about the trees {small}:\n{msg}'
+    for ((itree, n), line) in zip(small.items(), lines):
+        assert (f'tree {itree} ' in line) and (f'{n} ' in line), f'expected a line about tree {itree} with {n} samples:\n{msg}'
+
+
+def _test_small_weight_cells(rng):
+    """A config with weight cells that are not multiples of 32 samples is refused with unweighted_dd_variance=True, and accepted with False.
+
+    (test_chime_dedisperser() runs on such configs too, with False.)"""
+
+    while True:
+        (config, _) = _draw_config(rng)
+        small = small_weight_cells(config)
+        if small:
+            break
+
+    G = _geometry(config)
+    plan = make_plan(*G, config=config, complete=True)
+
+    def initialize(flag):
+        params = make_params(*G[3:])
+        PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params, unweighted_dd_variance=flag)]), plan)
+
+    initialize(False)
+    try:
+        initialize(True)
+    except RuntimeError as e:
+        assert 'the config is not usable' in str(e), str(e)
+        _check_small_cell_message(str(e), small)
+    else:
+        raise AssertionError(f'ChimeDedisperser accepted weight cells of {small} samples with unweighted_dd_variance=True')
 
 
 def test_chime_dedisperser_random(iteration=0, rng=None):
@@ -529,18 +593,18 @@ def test_chime_dedisperser_random(iteration=0, rng=None):
 
     (config, nchunks) = _draw_config(rng)
     _test_rejects(config, rng)
+    _test_small_weight_cells(rng)
     test_chime_dedisperser(config, nchunks, rng=rng)
 
 
-#############################   normalized_mean_square   #####################################
+####################################   unweighted_dd_variance   ####################################
 
 
 def _row_cells(tree):
     """The row -> weight element mapping, written out.
 
-    A row (c, mult) of sb_out, row c*M + mult of acc, is in weight DM cell c >>
-    (log2(wt_dm_downsampling) - R) and subband m_to_n[mult]. Returns (Dpf, M, ndm_wt, cells), with
-    cells[c, mult] = (d, n)."""
+    A row (c, mult) of sb_out is in weight DM cell c >> (log2(wt_dm_downsampling) - R) and subband
+    m_to_n[mult]. Returns (Dpf, M, ndm_wt, cells), with cells[c][mult] = (d, n)."""
 
     fs = tree.frequency_subbands
     (r, R, M) = (int(tree.tree_rank), int(fs.pf_rank), int(fs.M))
@@ -551,26 +615,26 @@ def _row_cells(tree):
     return (Dpf, M, Dpf >> shift, cells)
 
 
-def _nmsq_reference(tree, var, wt):
-    """normalized_mean_square(), by a plain loop over the rows.
+def _average_rows_by_hand(tree, x):
+    """average_rows(), by a plain loop over the rows.
 
-    The arguments are numpy arrays without the beam axis: 'var' has shape (nrows, P), and 'wt' has shape
-    (ndm_wt, N, P), without the time axis too."""
+    'x' is a numpy array of shape (nrows, ..., P), whose rows are those of sb_out: row c*M + m is sb_out[0, c, m].
+    Returns shape (ndm_wt, ..., N, P)."""
 
     (Dpf, M, ndm_wt, cells) = _row_cells(tree)
-    assert ndm_wt == wt.shape[0]
-    sums = np.zeros(wt.shape)
-    count = np.zeros(wt.shape)
+    N = int(tree.frequency_subbands.N)
+    assert x.shape[0] == Dpf * M
+    sums = np.zeros((ndm_wt, N) + x.shape[1:])
+    count = np.zeros((ndm_wt, N) + (1,) * (x.ndim - 1))
     for c in range(Dpf):
         for m in range(M):
-            (d, n) = cells[c][m]
-            sums[d, n, :] += var[c*M + m]
-            count[d, n, :] += 1
-    return sums / count * wt.astype(np.float64)**2
+            sums[cells[c][m]] += x[c*M + m]
+            count[cells[c][m]] += 1
+    return np.moveaxis(sums / count, 1, -2)
 
 
-def test_normalized_mean_square(iteration=0, rng=None):
-    """One random case of the normalized_mean_square() test (module docstring)."""
+def test_average_rows(iteration=0, rng=None):
+    """One random case of the test of average_rows() (module docstring)."""
 
     import cupy as cp
 
@@ -578,71 +642,68 @@ def test_normalized_mean_square(iteration=0, rng=None):
     (config, _) = _draw_config(rng)
 
     for (itree, tree) in enumerate(DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False).trees):
-        (Dpf, M, ndm_wt, _) = _row_cells(tree)
-        (nt_wt, N, P) = (int(tree.nt_wt), int(tree.frequency_subbands.N), int(tree.nprofiles))
-        var = rng.uniform(size=(Dpf*M, P)) * (rng.uniform(size=(Dpf*M, 1)) < rng.uniform(0.5, 1.5))      # some rows are zero
-        w = _random_weights(rng, (ndm_wt, N, P))
-        g_var = cp.asarray(var[None])
-        g_wt = cp.asarray(np.ascontiguousarray(np.broadcast_to(w[None, :, None], (1, ndm_wt, nt_wt, N, P))))
+        (Dpf, M, _, _) = _row_cells(tree)
+        between = tuple(int(n) for n in rng.integers(1, 5, size=int(rng.integers(3))))
+        x = rng.uniform(size=(Dpf*M,) + between + (int(tree.nprofiles),)).astype(rng.choice([np.float32, np.float64]))
+        want = _average_rows_by_hand(tree, x)
 
-        got = cp.asnumpy(normalized_mean_square(tree, g_var, g_wt))
-        assert got.shape == (ndm_wt, N, P), (itree, got.shape)
-        assert np.allclose(got, _nmsq_reference(tree, var, w), rtol=1e-12, atol=0), \
-            f'tree {itree}: normalized_mean_square() is not the mean over the rows of output_variance, times w^2'
-
-        _expect_raise(ValueError, normalized_mean_square, tree, g_var[:, 1:], g_wt, match='shape')
-        _expect_raise(ValueError, normalized_mean_square, tree, g_var, g_wt[:, 1:], match='shape')
-        if nt_wt > 1:
-            g_wt[0, int(rng.integers(ndm_wt)), 1:, int(rng.integers(N)), int(rng.integers(P))] += 1.0
-            _expect_raise(ValueError, normalized_mean_square, tree, g_var, g_wt, match='time axis')
+        for a in (x, cp.asarray(x)):
+            got = average_rows(tree, a)
+            where = f'average_rows(), tree {itree}, {type(a)} {a.dtype} of shape {a.shape}'
+            assert (type(got) is type(a)) and (got.shape, got.dtype) == (want.shape, np.float64), (where, type(got), got.shape, got.dtype)
+            assert np.allclose(cp.asnumpy(got), want, rtol=1e-12, atol=0), f'{where}: not the mean over the rows'
+            assert bool((average_rows(tree, a) == got).all()), f'{where}: a second call gives a different result'
+            _expect_raise(ValueError, average_rows, tree, a[1:], match='shape')
 
 
-def _random_chunk_weights(rng, tree, npieces):
-    """Random weights for one chunk, some of them 0.
+def _draw_variance_config(rng):
+    """A random config for test_unweighted_dd_variance(), and a number of chunks: returns (config, nchunks).
 
-    The chunk has 'npieces' pieces of 512 input samples. The weights have shape (ndm_wt, nt_wt, N, P),
-    float32. In a third of the calls, they are constant in the chunk. In half of the others, if
-    there is more than one time cell per piece, some elements change within a piece."""
+    It is a config from _draw_config(), whose weight cells were made longer by a random power of 2 (the same for all trees: validate()
+    wants the ratios of their lengths to be 1 or 2). They have at least 32 samples of their tree, and at most the whole chunk."""
 
-    (ndm_wt, nt_wt, N, P) = (int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N), int(tree.nprofiles))
-    if rng.uniform() < 0.33:
-        return np.repeat(_random_weights(rng, (ndm_wt, 1, N, P)), nt_wt, axis=1)
+    while True:
+        (config, nchunks) = _draw_config(rng, tspc_multiple=int(rng.choice([32, 1024])))
+        trees = config.primary_trees
+        cells = [(int(config.time_samples_per_chunk) >> i, int(t.wt_time_downsampling)) for (i, t) in enumerate(trees)]
+        factors = [1 << k for k in range(14) if all((nt_ds % (n << k) == 0) and ((n << k) % 32 == 0) for (nt_ds, n) in cells)]
+        if factors:
+            factor = [factors[0], factors[-1], int(rng.choice(factors))][rng.choice(3, p=[0.4, 0.1, 0.5])]
+            for t in trees:
+                t.wt_time_downsampling *= factor
+            config.primary_trees = trees
+            config.validate()
+            return (config, nchunks)
 
-    ncoarse = min(nt_wt, npieces)
-    w = np.repeat(_random_weights(rng, (ndm_wt, ncoarse, N, P)), nt_wt // ncoarse, axis=1)
-    if (nt_wt > npieces) and (rng.uniform() < 0.5):
-        some = (rng.uniform(size=(ndm_wt, N, P)) < rng.uniform())
-        w[:, int(rng.integers(nt_wt)), :, :] += some
-    return w
 
-
-def _nmsq_from_definition(tree, sb, w, npieces, dcell):
-    """The global normalized_mean_square_{i} of a ChimeDedisperser from its definition, for one DM cell of the weights: shape (N, P).
-
-    'sb' is a list with the dedispersed subband arrays of the chunks so far, this one last, each of shape (Dpf, M, nt_ds). 'w' are
-    the weights of this chunk in the DM cell 'dcell', shape (nt_wt, N, P)."""
+def _convolve(x, p, nt):
+    """The peak finder's output for the profile 'p' before weights are applied, at the last 'nt' samples of the rows 'x', shape (nrows, *)."""
 
     from ..varmap import PfVarianceConvolver
 
+    h = PfVarianceConvolver().kernels[p]
+    t0 = x.shape[1] - nt
+    return sum(h[j] * x[:, (t0-j):(t0-j+nt)] for j in range(len(h)))
+
+
+def _variance_from_definition(tree, sb, dcell):
+    """unweighted_dd_variance in one chunk, from its definition, for the weight DM cell 'dcell': shape (nt_wt, N, P).
+
+    'sb' has shape (Dpf, M, nt): the dedispersed array of the chunk, after at least 2*max_width samples from before it."""
+
     (Dpf, M, _, cells) = _row_cells(tree)
-    (nt_ds, P, Wmax) = (int(tree.nt_ds), int(tree.nprofiles), int(tree.primary_tree.max_width))
+    (nt_ds, nt_wt, N, P) = (int(tree.nt_ds), int(tree.nt_wt), int(tree.frequency_subbands.N), int(tree.nprofiles))
     rows = [(c, m) for c in range(Dpf) for m in range(M) if (cells[c][m][0] == dcell)]
-    x = [np.concatenate([np.zeros(2*Wmax)] + [a[c, m] for a in sb[-3:]]) for (c, m) in rows]
-    t0 = len(x[0]) - nt_ds                                          # where this chunk starts
+    x = np.stack([sb[c, m] for (c, m) in rows])
 
-    w = np.repeat(w.astype(np.float64), nt_ds // len(w), axis=0)    # one for every sample: (nt_ds, N, P)
-    (sums, count) = (np.zeros(w.shape[1:]), np.zeros(w.shape[1:]))
-    for (p, h) in enumerate(PfVarianceConvolver().kernels[:P]):
-        for ((c, m), x1) in zip(rows, x):
-            n = cells[c][m][1]
-            y = np.convolve(x1[(t0-len(h)+1):], h, mode='valid')    # the output of the peak finder in this chunk
-            sums[n, p] += np.sum((w[:, n, p] * y)**2)
-            count[n, p] += np.count_nonzero(w[:, n, p] > 0)
-    ret = np.divide(sums, count, out=np.zeros_like(sums), where=(count > 0))
-
-    pieces = w.reshape((npieces, -1) + w.shape[1:])
-    changes = (pieces.max(axis=1) != pieces.min(axis=1)).any(axis=0)
-    return np.where(changes, np.nan, ret)
+    (sums, count) = (np.zeros((nt_wt, N, P)), np.zeros(N))
+    for (c, m) in rows:
+        count[cells[c][m][1]] += nt_ds // nt_wt
+    for p in range(P):
+        y2 = (_convolve(x, p, nt_ds)**2).reshape(len(rows), nt_wt, -1).sum(axis=2)
+        for ((c, m), s) in zip(rows, y2):
+            sums[:, cells[c][m][1], p] += s
+    return sums / count[:, None]
 
 
 def _max_rel(a, b):
@@ -651,72 +712,133 @@ def _max_rel(a, b):
     return float(np.max(d / np.maximum(np.abs(b), 1e-300), initial=0.0))
 
 
-def test_normalized_mean_square_global(iteration=0, rng=None):
-    """One random case of the test of the globals normalized_mean_square_{i} (module docstring).
+def _check_single_weight(tree, Dcore, sb, coarse_snr, element, where):
+    """The SNR map, if the weight 'element' = (DM cell, time cell, subband, profile) is 1, and all others are 0.
 
-    On iteration 0, also a config that is refused with this option."""
+    It must be 0 except in the part that belongs to this weight, whose largest element must be the largest output of the peak finder among
+    the weight's rows and times. The peak finder evaluates a profile of level l (3*l+1, 3*l+2 or 3*l+3) at the last of every min(2^l, Dcore)
+    samples. 'sb' is as in _variance_from_definition()."""
+
+    (dcell, tcell, n, p) = element
+    (Dpf, M, ndm_wt, cells) = _row_cells(tree)
+    (nt_ds, nt_wt) = (int(tree.nt_ds), int(tree.nt_wt))
+
+    x = np.stack([sb[c, m] for c in range(Dpf) for m in range(M) if cells[c][m] == (dcell, n)])
+    step = min(1 << max((p - 1) // 3, 0), Dcore)
+    y = _convolve(x, p, nt_ds).reshape(len(x), nt_wt, -1)[:, tcell, (step-1)::step]
+
+    (k, nt) = (coarse_snr.shape[0] // ndm_wt, coarse_snr.shape[1] // nt_wt)
+    part = coarse_snr[dcell*k:(dcell+1)*k, tcell*nt:(tcell+1)*nt]
+    (got, want) = (part.max(), max(y.max(), 0))
+    assert abs(got - want) <= 1.0e-5 * np.abs(x).max(), f'{where}: single weight {element}: expected the largest SNR {want}, got {got}'
+    assert np.count_nonzero(coarse_snr) == np.count_nonzero(part), f'{where}: single weight {element}: the SNR map is not 0 in other cells'
+
+
+# Cost cap for test_unweighted_dd_variance(): multiplications in _variance_from_definition() per case.
+MAX_CONVOLUTION = 3.0e8
+
+
+def test_unweighted_dd_variance(iteration=0, rng=None):
+    """One random case of the test of the globals unweighted_dd_variance_{i} (module docstring)."""
 
     import cupy as cp
-    import yaml
-    from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
 
     rng = _default_rng(rng)
-    (config, nchunks) = _draw_config(rng, tspc_multiple=512)
-    nchunks = min(nchunks, 4)
+    (config, nchunks) = _draw_variance_config(rng)
     nt = int(config.time_samples_per_chunk)
-    npieces = nt // 512
 
     G = _geometry(config)
     plan = make_plan(*G, config=config, complete=True)
-    cd = ChimeDedisperser(make_params(*G[3:]), output_variance=True, normalized_mean_square=True)
+    cd = ChimeDedisperser(make_params(*G[3:]), unweighted_dd_variance=True)
     source = ToyGlobalSource(make_params(*G[3:]), weight_arrays(plan))
     chain = Pipeline([source, cd])
     ctx = make_context(chain, plan)
 
-    sb = [[] for _ in cd.trees]
-    (nnan, npart, nelts, maxdiff, maxdiff_const) = (0, 0, 0, 0.0, 0.0)
+    # The end of the dedispersed array of the chunks before, long enough for the longest kernel.
+    history = [np.zeros(tuple(pa.shape[1:3]) + (2 * int(tree.primary_tree.max_width),)) for (pa, tree) in zip(cd.pa_sb_out, cd.trees)]
+    (nelts, nsingle, maxdiff) = (0, 0, 0.0)
+
     for k in range(nchunks):
-        weights = [_random_chunk_weights(rng, tree, npieces) for tree in cd.trees]
+        (weights, single) = ([], {})
+        for (i, tree) in enumerate(cd.trees):
+            shape = (int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N), int(tree.nprofiles))
+            w = _random_weights(rng, shape)
+            if rng.uniform() < 0.3:
+                single[i] = tuple(int(rng.integers(n)) for n in shape)
+                w[:] = 0
+                w[single[i]] = 1
+            weights.append(w)
         source.values = {f'snrmap_weights_{i}': w[None] for (i, w) in enumerate(weights)}
         ctx.poison_for_test()
         (ctx.ichunk, ctx.is_prelude) = (k, False)
         chain.launch(cp.asarray(rng.normal(size=(1, G[1], nt)), dtype=cp.float32), cp.zeros((1, 1, nt // 32), dtype=cp.uint32), ctx)
 
-        for (i, (tree, w)) in enumerate(zip(cd.trees, weights)):
-            sb[i].append(cp.asnumpy(ctx[cd.pa_sb_out[i]])[0].astype(np.float64))
-            got = cp.asnumpy(ctx.get_global(f'normalized_mean_square_{i}'))
-            where = f'chunk {k}, tree {i}: normalized_mean_square_{i}'
-            assert (got.shape == (1,) + w[:, 0].shape) and (got.dtype == np.float32), (where, got.shape, got.dtype)
-            got = got[0]
+        for (i, tree) in enumerate(cd.trees):
+            (ndm_wt, nt_wt, N, P) = weights[i].shape
+            where = f'chunk {k}, tree {i}'
+            sb = np.concatenate([history[i], cp.asnumpy(ctx[cd.pa_sb_out[i]])[0]], axis=2)
+            history[i] = sb[:, :, -history[i].shape[2]:]
+            if i in single:
+                _check_single_weight(tree, int(cd.pf_kernels[i].Dcore), sb, cp.asnumpy(ctx.get_global(f'coarse_snr_{i}'))[0], single[i], where)
+                nsingle += 1
 
-            if np.all(w == w[:, :1]):
-                f = normalized_mean_square(tree, ctx.get_global(f'output_variance_{i}'), ctx.get_global(f'snrmap_weights_{i}'))
-                maxdiff_const = max(maxdiff_const, _max_rel(got, cp.asnumpy(f)))
+            got = cp.asnumpy(ctx.get_global(f'unweighted_dd_variance_{i}'))
+            assert (got.shape, got.dtype) == ((1, ndm_wt, nt_wt, N, P), np.float32), (where, got.shape, got.dtype)
 
-            # A few of the DM cells, since numpy is slow.
-            dcells = rng.choice(len(w), size=min(len(w), 2), replace=False)
-            want = np.stack([_nmsq_from_definition(tree, sb[i], w[d], npieces, d) for d in dcells])
-            (got, w) = (got[dcells], w[dcells])
-            good = ~np.isnan(want)
-            assert np.array_equal(~np.isnan(got), good), f'{where}: NaN in the wrong places'
-            assert np.array_equal(got[good] == 0, want[good] == 0), f'{where}: 0 in the wrong places'
-            maxdiff = max(maxdiff, _max_rel(got[good], want[good]))
-            nnan += int((~good).sum())
-            npart += int(((w == 0).any(axis=1) & (w != 0).any(axis=1)).sum())
-            nelts += good.size
+            # Some of the DM cells, since numpy is slow. The kernels have 9 * max_width samples in total.
+            cost = 9 * int(tree.primary_tree.max_width) * sb.size / ndm_wt
+            ncells = int(np.clip(MAX_CONVOLUTION / (nchunks * cd.ntrees) / cost, 1, ndm_wt))
+            for d in rng.choice(ndm_wt, size=ncells, replace=False):
+                diff = _max_rel(got[0, d], _variance_from_definition(tree, sb, d))       # NaN if 'got' has one
+                assert diff <= VAR_EPS_SAME_INPUT, (f'{where}: unweighted_dd_variance_{i}, DM cell {d} of {ndm_wt}: relative difference'
+                                                    f' {diff:.2g} from the definition')
+                maxdiff = max(maxdiff, diff)
+                nelts += nt_wt * N * P
 
-    atomic_print(f'test_normalized_mean_square_global: {len(cd.trees)} tree(s), nt_in={nt}, nt_wt={[int(t.nt_wt) for t in cd.trees]}, {nchunks} chunks,'
-                 f' {nelts} elements, {nnan} of them NaN, {npart} with weight 0 in a part of the chunk: max rel diff {maxdiff:.2g}, constant weights'
-                 f' {maxdiff_const:.2g}')
-    assert maxdiff <= NMSQ_EPS, f'normalized_mean_square_i: relative difference {maxdiff:.2g} from the definition'
-    assert maxdiff_const <= NMSQ_EPS, f'normalized_mean_square_i: relative difference {maxdiff_const:.2g} from normalized_mean_square()'
+    atomic_print(f'test_unweighted_dd_variance: {cd.ntrees} tree(s), nt_in={nt}, nt_wt={[int(t.nt_wt) for t in cd.trees]}, {nchunks} chunks,'
+                 f' {nelts} elements: max rel diff {maxdiff:.2g}; {nsingle} SNR maps with a single weight')
 
-    if iteration == 0:
-        d = yaml.safe_load(CHIME_CONFIG_YAML['dedisperser_nosb.yml'])
-        d['primary_trees'] = 6 * [d['primary_trees'][-1]]
-        c = DedispersionConfig.from_yaml_string(yaml.safe_dump(d))
-        cd = ChimeDedisperser(make_params(*_geometry(c)[3:]), normalized_mean_square=True)
-        _expect_raise(RuntimeError, PipelineContext, cd, make_plan(*_geometry(c), config=c, complete=True), match='downsampled in time by 32')
+
+####################################   normalized_mean_square   ####################################
+
+
+def test_normalized_mean_square(iteration=0, rng=None):
+    """One random case of the test of normalized_mean_square() (module docstring)."""
+
+    import cupy as cp
+
+    rng = _default_rng(rng)
+    shape = (1,) + tuple(int(rng.integers(1, n + 1)) for n in (12, 16, 6, 8))        # (1, ndm_wt, nt_wt, N, P)
+    (_, ndm_wt, nt_wt, N, P) = shape
+
+    # Some weights are 0, and in some elements all of them.
+    w = _random_weights(rng, shape) * (rng.uniform(size=(1, ndm_wt, 1, N, P)) < 0.8)
+    v = rng.uniform(size=shape) * (rng.uniform(size=shape) < 0.9) * 10.0**rng.uniform(-3, 3)
+
+    # Sometimes, a few elements are inf or NaN.
+    for a in (w, v):
+        if rng.uniform() < 0.5:
+            some = (rng.uniform(size=shape) < rng.choice([0.002, 0.05]))
+            a[some] = rng.choice([np.inf, np.nan], size=int(some.sum()))
+    (w, v) = (w.astype(np.float32), v.astype(np.float32))
+
+    want = np.zeros((ndm_wt, N, P))
+    for (d, n, p) in np.ndindex(want.shape):
+        x = [float(w[0, d, k, n, p])**2 * float(v[0, d, k, n, p]) for k in range(nt_wt) if (w[0, d, k, n, p] != 0)]
+        want[d, n, p] = (sum(x) / len(x)) if x else 0
+
+    got = normalized_mean_square(cp.asarray(v), cp.asarray(w))
+    assert isinstance(got, cp.ndarray) and (got.shape, got.dtype) == (want.shape, np.float64), (type(got), got.shape, got.dtype)
+    assert np.allclose(got.get(), want, rtol=1e-12, atol=0, equal_nan=True), \
+        f'normalized_mean_square(): not the mean of weights^2 * variance over the times when the weight is not 0, for shape {shape}'
+
+    # A wrong shape, of one of the arguments or of both.
+    (g_v, g_w) = (cp.asarray(v), cp.asarray(w))
+    axis = int(rng.integers(5))
+    longer = lambda a: cp.concatenate([a, a], axis=axis)
+    _expect_raise(ValueError, normalized_mean_square, longer(g_v), g_w, match='shape')
+    _expect_raise(ValueError, normalized_mean_square, g_v, longer(g_w), match='shape')
+    _expect_raise(ValueError, normalized_mean_square, g_v[0], g_w[0], match='shape')
 
 
 ####################################   by hand, CHIME size   ####################################

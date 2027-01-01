@@ -922,7 +922,8 @@ def _check_initialize(rng):
             _expect_raise(RuntimeError, f, match=match)
         _expect_raise(RuntimeError, PipelineContext, Pipeline([_ToyAdd(params, 1.0), make()]), plan, match=match.replace('_ToyFlags', 'Pipeline'))
         if plan is not complete:
-            _expect_raise(RuntimeError, PipelineContext, ChimeDedisperser(params), plan, match='ChimeDedisperser: expected a dedispersion plan with')
+            dedisperser = ChimeDedisperser(params, unweighted_dd_variance=bool(rng.integers(2)))
+            _expect_raise(RuntimeError, PipelineContext, dedisperser, plan, match='ChimeDedisperser: expected a dedispersion plan with')
 
     # The search needs the data at full resolution.
     _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(params, 1.0), _ToyFlags(params, True, False)], match='_ToyFlags is a part of the search')
@@ -1034,7 +1035,7 @@ def _check_fail_fast():
     refused(cautious, 'n_out_timescale: 8.0', 'n_out_timescal: 8.0', 'n_out_timescal')
     refused(cautious, 'guard: true', 'guard: 1', 'guard')
     refused(cautious, 'channel_correlation: [0.187,', 'channel_correlation: [', 'channel_correlation')
-    refused(cautious, 'normalized_mean_square: true', 'normalized_mean_square: 1', 'normalized_mean_square')
+    refused(cautious, 'unweighted_dd_variance: true', 'unweighted_dd_variance: 1', 'unweighted_dd_variance')
     refused(aspirational, 'chime_typical_noise.npz', 'chime_typical_nois.npz', 'no such file')
     refused(aspirational, 'max_drift: 0.5', 'max_drift: 0.0', 'max_drift')
     refused(original, 'include: rfi_21_03_07_original.yml', 'include: rfi_21_03_07_original.yaml', 'no such file')
@@ -1042,7 +1043,7 @@ def _check_fail_fast():
     refused(original, 'class_name: ChimeDedisperser', 'class_name: ChimeDedispenser', 'ChimeDedispenser')
     refused(original, 'mask_ranges:', 'mask_range:', 'mask_range', role='rfi')
     refused(original, '- [440.2099609375, 440.4052734375]', '- [440.4052734375, 440.2099609375]', 'lo < hi', role='rfi')
-    refused(cautious, '-   class_name: GpuBadChannelMask', '-   {class_name: ChimeDedisperser, output_variance: true, normalized_mean_square: false}\n-   class_name: GpuBadChannelMask',
+    refused(cautious, '-   class_name: GpuBadChannelMask', '-   {class_name: ChimeDedisperser, unweighted_dd_variance: true}\n-   class_name: GpuBadChannelMask',
             'ChimeDedisperser is a part of the search', role='rfi')
 
 
@@ -1153,7 +1154,7 @@ def _check_config_files(verbose=False):
         value per 512 samples.
       - An rfi file (class_name RfiMaskPipeline) is read, for chunks of 4096 samples with a postpadding of 1024, and its
         yaml form is the dict in the file.
-      - Any other file is a dedispersion config, which ChimeDedisperser accepts.
+      - Any other file is a dedispersion config, which ChimeDedisperser accepts (with unweighted_dd_variance=True, as in our pipelines).
 
     Some files are checked further:
 
@@ -1201,7 +1202,7 @@ def _check_config_files(verbose=False):
         plan = DedispersionPlan(DedispersionConfig.from_yaml(path), input_freq_descending=True)
         plans.append(plan)
         params = make_params(4096, 0)
-        PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params)]), plan)
+        PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params, unweighted_dd_variance=True)]), plan)
 
     for path in pipelines:
         pipeline = Pipeline.read_yaml_file(path)

@@ -724,7 +724,8 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
 
             # The transforms before the extractor are run, and those after it are not: a search would be refused.
             path = os.path.join(d, 'p.yml')
-            Pipeline([RfiMaskPipeline([ExamplePythonTransform(params, sigma=5.0)]), chain, ChimeDedisperser(params)]).write_yaml_file(path)
+            Pipeline([RfiMaskPipeline([ExamplePythonTransform(params, sigma=5.0)]), chain,
+                      ChimeDedisperser(params, unweighted_dd_variance=False)]).write_yaml_file(path)
             out = []
 
             def target():
