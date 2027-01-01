@@ -354,9 +354,8 @@ to a driver (the class docstring has the details):
   - *Validity.* `process_chunk()` runs inside the chunk's `with ctx.batch(...)`, and the class's stream is current there. The results can only be used there, and on
     this stream (or copied). The stream is the constructor's argument, by default the cupy stream that is current when the class is
     built.
-  - *RFI masks.* `get_rfimask()` returns the extracted mask of one file: a range of columns of the chunk's mask, which, seen as
-    bytes, is what a data file stores as its `rfi_mask`. With one thread, `process_chunk()`
-    takes all masks of its chunk. Without an extractor in the chain there are none.
+  - *RFI masks.* `get_file_masks(ctx, files_per_chunk)`, to be called in `process_chunk()`, returns the extracted mask, in one array per file: a range of columns of the chunk's mask, which, seen as
+    bytes, is what a data file stores as its `rfi_mask`.
   - *Device.* The class runs on the chain's device (see "The GPU of a chain" in [notes/vibe_coded.md](vibe_coded.md)).
 
 `pirate_frb cfrb reproduce_rfimask` runs the transforms of a pipeline file up to the one with the `RfiMaskExtractor` over an acquisition, and compares

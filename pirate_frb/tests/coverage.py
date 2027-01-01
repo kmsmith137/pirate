@@ -1748,7 +1748,7 @@ def _sec_chimefrb(rep, ndraw):
              'its pstate array, declared two containers deep')
     rep.rate('random_chain_layout: ToyClockTransform in the Pipeline', clock, ndraw, (35, 65),
              'the driver must launch the chain with the chunk\'s own beam_id and t0')
-    rep.rate('random_chain_layout: no RfiMaskExtractor', no_ext, ndraw, (8, 35), 'nobody takes masks, and put_file() must not wait for that')
+    rep.rate('random_chain_layout: no RfiMaskExtractor', no_ext, ndraw, (8, 35), 'a chain that only changes the data')
 
     # ---- The DM bins of bonsai's variance estimator: each must hold a weight cell, so small configs allow only a few
 

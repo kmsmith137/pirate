@@ -21,6 +21,7 @@ from ..utils import atomic_print
 from .ChimeRunReader import _live_rows, _trigger_mask_percentage
 from .ChimeRunWriter import ChimeRunWriter
 from ..vibe_coded.Pipeline import Pipeline
+from ..vibe_coded.RfiMaskExtractor import RfiMaskExtractor
 from ..vibe_coded.utils import yaml_string
 
 
@@ -389,7 +390,7 @@ class ChimeOfflineDedisperser:
         first files of the next one, so the last prelude chunk is handled during the data's first files, and the last data
         chunk is never launched (pipe.finish() drops it): nproc data chunks are handled."""
         import cupy as cp
-        from . import MsgpackReader, ChimePipelineRunner
+        from . import MsgpackReader, ChimePipelineRunner, get_file_masks
 
         ntime = self.pipeline.nt_unpadded
         fpc = int(first.fpga_counts_per_sample)
@@ -410,20 +411,13 @@ class ChimeOfflineDedisperser:
                              f' the prelude\'s length ({n} files of {span} FPGA counts) after count 0,'
                              f' so the prelude\'s timestamps would be negative')
 
-        mask_out = None      # pipe.get_rfimask()'s 'out' arrays, made after the first file
-
-        def take_masks(saved):
-            """Takes the chunk's extracted masks (into mask_out), and compares them with the saved ones.
-
-            Returns the number of samples where they differ from the files' masks 'saved'. None if the chain has
-            no extractor."""
-            nonlocal mask_out
-            if not pipe.has_rfimask:
-                return None
-            if mask_out is None:
-                mask_out = [np.empty((pipe.nfreq_coarse, pipe.nt_per_file // 8), dtype=np.uint8) for _ in range(fpch)]
-            new = [pipe.get_rfimask(out=mask_out[j]) for j in range(fpch)]
-            return _count_mask_differences(new, saved)
+        def take_masks(ctx, saved):
+            """Returns the chunk's extracted masks, and the number of samples where they differ from the files' masks 'saved'. None twice if the chain
+            has no extractor."""
+            if not ctx.has_global(RfiMaskExtractor.DEFAULT_ARRAY_NAME):
+                return (None, None)
+            new = get_file_masks(ctx, fpch)
+            return (new, _count_mask_differences(new, saved))
 
         saved = []               # the saved masks of the files put whose chunk is not handled yet, in order
         nhandled = 0             # chunks handled so far, prelude first
@@ -440,9 +434,10 @@ class ChimeOfflineDedisperser:
             del saved[:fpch]
             nhandled += 1
             fits.chunk_done(g - nprelude, ctx)
+            (new, mask_diff) = take_masks(ctx, chunk_saved)
 
             if g < nprelude:
-                prelude_mask_diff.append(take_masks(chunk_saved))
+                prelude_mask_diff.append(mask_diff)
                 if self.verbose and ((g + 1) % 50 == 0):
                     atomic_print(f'    prelude: {g+1} / {nprelude} chunks, {time.time() - t_start:.1f} s')
                 return
@@ -454,13 +449,13 @@ class ChimeOfflineDedisperser:
             if (writer.bonsai is not None) and (k == nproc - 1):
                 writer.bonsai.finish_chunk(ctx)             # no launch follows the last chunk, to finish it
                 writer.write_estimator(k)
-            data_mask_diff.append(take_masks(chunk_saved))
-            if self.save_rfimask and pipe.has_rfimask:
+            data_mask_diff.append(mask_diff)
+            if self.save_rfimask and (new is not None):
                 if rfimask is None:
                     from numpy.lib.format import open_memmap
                     rfimask = open_memmap(os.path.join(rundir, 'rfimask.npy'), mode='w+', dtype=np.uint8,
-                                          shape=(nproc * fpch,) + mask_out[0].shape)
-                rfimask[k*fpch:(k+1)*fpch] = mask_out       # take_masks() just filled mask_out
+                                          shape=(nproc * fpch,) + new[0].shape)
+                rfimask[k*fpch:(k+1)*fpch] = new
             if self.verbose and ((k + 1) % 50 == 0):
                 atomic_print(f'    data: {k+1} / {nproc} chunks, {time.time() - t_start:.1f} s')
 

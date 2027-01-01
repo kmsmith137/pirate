@@ -12,10 +12,10 @@ is not processed, since it has none (see ChimePipelineRunner): its
 files are listed, and not compared.
 """
 
+import collections
+import concurrent.futures
 import os
-import queue
 import re
-import threading
 import time
 
 import numpy as np
@@ -87,7 +87,7 @@ def _unpack(packed):
 
 
 def _rfi_removal(filename):
-    """The beginning of the Pipeline in a file, up to the transform that has the RfiMaskExtractor whose mask ChimePipelineRunner.get_rfimask() returns."""
+    """The beginning of the Pipeline in a file, up to the transform that has the RfiMaskExtractor whose mask is compared."""
 
     from ..vibe_coded import Pipeline, RfiMaskExtractor
 
@@ -109,7 +109,7 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
     Only the transforms up to the one with the RfiMaskExtractor are run. The files of the last chunk are not compared if the pipeline has
     postpadding."""
 
-    from . import MsgpackFile, MsgpackReader, ChimePipelineRunner
+    from . import MsgpackFile, MsgpackReader, ChimePipelineRunner, get_file_masks
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
     from ..vibe_coded.utils import check_no_search, make_placeholder_plan
     from ..core import SlabAllocator
@@ -142,81 +142,68 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
                      f' ({files_per_chunk} files) is not processed')
 
     # A non-blocking stream of its own, so that the driver's work is not ordered with
-    # anything else on the GPU (the default stream would be). Nothing here reads the driver's
-    # GPU arrays, so no other code needs to know which stream it is.
+    # anything else on the GPU (the default stream would be).
     import cupy as cp
     with cp.cuda.Device(gpu):
         stream = cp.cuda.Stream(non_blocking=True)
-    first = MsgpackFile.read(paths[0], metadata_only=True)
-    pipe = ChimePipelineRunner(chain, plan, prescale, first.beam_id, first.fpga_begin // first.fpga_counts_per_sample,
-                               process_chunk=lambda ichunk, ctx: None, stream=stream, cuda_device_id=gpu)
 
-    # The producer: reads the files and puts them into the driver, passing each file's saved mask to the
-    # consumer through a queue (the MsgpackFile itself is dropped once put_file() returns).
-    saved_masks = queue.Queue()
-    producer_error = []
-
-    def producer():
-        try:
-            allocator = SlabAllocator('af_rhost') if pinned else None
-            with MsgpackReader(paths, nthreads, allocator) as reader:
-                for file in reader:
-                    if not file.has_rfi_mask:
-                        raise ValueError(f'{file.filename}: no RFI mask saved (nrfifreq={file.nrfifreq});'
-                                         f' the L1 server that wrote this acquisition was not saving masks')
-                    saved_masks.put(np.array(file.rfi_mask))
-                    pipe.put_file(file)
-            pipe.finish()
-        except BaseException as e:
-            producer_error.append(e)
-            pipe.stop(e)
-
-    t0 = time.time()
-    thread = threading.Thread(target=producer, name='reproduce_rfimask_producer')
-    thread.start()
-
-    # The consumer: one mask per file, against the saved one. counts[saved][new], 1 = unmasked.
+    # The comparison of the masks is on a second thread, so that the GPU doesn't wait for it. counts[saved][new], 1 = unmasked.
+    saved_masks = collections.deque()          # of the files whose chunk was not processed yet
     counts = np.zeros((2, 2), dtype=np.int64)
     disagreements = []
     nfiles_done = 0
-    try:
-        while True:
-            new = pipe.get_rfimask()
-            if new is None:
-                break
-            saved = saved_masks.get()
-            if np.shape(saved) != np.shape(new):
-                raise ValueError(f'{names[nfiles_done]}: the saved mask has shape {np.shape(saved)}, but the'
-                                 f' chain\'s extractor gives {np.shape(new)}, one channel per coarse channel'
-                                 f' (the file has nrfifreq={np.shape(saved)[0]})')
-            (s, n) = (_unpack(saved), _unpack(new))
-            n11 = int(np.count_nonzero(s & n))
-            n10 = int(np.count_nonzero(s & ~n))
-            n01 = int(np.count_nonzero(~s & n))
-            n00 = s.size - n11 - n10 - n01
-            counts += np.array([[n00, n01], [n10, n11]], dtype=np.int64)
 
-            name = names[nfiles_done]
-            if n10 + n01:
-                nrows = int(np.count_nonzero((s != n).all(axis=1)))
-                disagreements.append((name, n10 + n01, nrows))
-            nfiles_done += 1
-            if verbose:
-                atomic_print(f'    {name}: {n10 + n01} samples disagree, unmasked fraction saved'
-                             f' {s.mean():.4f} new {n.mean():.4f}')
-            elif nfiles_done % 200 == 0:
-                atomic_print(f'    {nfiles_done} / {len(names)} files, {time.time() - t0:.0f} s')
-    except BaseException as e:
-        # Wake the producer, which may be blocked in put_file() waiting for masks that this
-        # thread will no longer take: without this, join() below would wait forever.
-        pipe.stop(e)
-        raise
-    finally:
-        thread.join()
+    def compare(saved, new):
+        """Compares the masks of the next file. Only called by the second thread."""
+        nonlocal nfiles_done
+        name = names[nfiles_done]
+        if np.shape(saved) != np.shape(new):
+            raise ValueError(f'{name}: the saved mask has shape {np.shape(saved)}, but the'
+                             f' chain\'s extractor gives {np.shape(new)}, one channel per coarse channel'
+                             f' (the file has nrfifreq={np.shape(saved)[0]})')
+        (s, n) = (_unpack(saved), _unpack(new))
+        n11 = int(np.count_nonzero(s & n))
+        n10 = int(np.count_nonzero(s & ~n))
+        n01 = int(np.count_nonzero(~s & n))
+        n00 = s.size - n11 - n10 - n01
+        counts[:] += np.array([[n00, n01], [n10, n11]], dtype=np.int64)
+
+        if n10 + n01:
+            nrows = int(np.count_nonzero((s != n).all(axis=1)))
+            disagreements.append((name, n10 + n01, nrows))
+        nfiles_done += 1
+        if verbose:
+            atomic_print(f'    {name}: {n10 + n01} samples disagree, unmasked fraction saved'
+                         f' {s.mean():.4f} new {n.mean():.4f}')
+        elif nfiles_done % 200 == 0:
+            atomic_print(f'    {nfiles_done} / {len(names)} files, {time.time() - t0:.0f} s')
+
+    pending = collections.deque()              # comparisons that are not known to be finished
+
+    def process_chunk(ichunk, ctx):
+        for new in get_file_masks(ctx, files_per_chunk):
+            pending.append(executor.submit(compare, saved_masks.popleft(), new))
+        # Don't let the masks pile up. This also raises the exception of a comparison here.
+        while len(pending) > 4 * files_per_chunk:
+            pending.popleft().result()
+
+    first = MsgpackFile.read(paths[0], metadata_only=True)
+    pipe = ChimePipelineRunner(chain, plan, prescale, first.beam_id, first.fpga_begin // first.fpga_counts_per_sample, process_chunk,
+                               stream=stream, cuda_device_id=gpu)
+    allocator = SlabAllocator('af_rhost') if pinned else None
+    t0 = time.time()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor, MsgpackReader(paths, nthreads, allocator) as reader:
+        for file in reader:
+            if not file.has_rfi_mask:
+                raise ValueError(f'{file.filename}: no RFI mask saved (nrfifreq={file.nrfifreq});'
+                                 f' the L1 server that wrote this acquisition was not saving masks')
+            saved_masks.append(np.array(file.rfi_mask))
+            pipe.put_file(file)
+        pipe.finish()
+        for p in pending:
+            p.result()
     run_time = time.time() - t0
 
-    if producer_error:
-        raise producer_error[0]
     # The files whose chunk was not processed (the last chunk, with postpadding) have no mask.
     ndropped = pipe.nfiles_dropped
     if nfiles_done + ndropped != len(names):

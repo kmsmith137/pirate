@@ -231,7 +231,7 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 
 | global | shape | created by | read by |
 |---|---|---|---|
-| `extracted_rfi_mask` | (1, nfreq_coarse, nt_unpadded/32) | `RfiMaskExtractor` (exported) | `ChimePipelineRunner.get_rfimask()` |
+| `extracted_rfi_mask` | (1, nfreq_coarse, nt_unpadded/32) | `RfiMaskExtractor` (exported) | `chimefrb.get_file_masks()` |
 | `V`, `W` | (1, nfreq, nt_padded/32) | the mask filler | `BonsaiSnrmapWeights`, `ChimeRunWriter` |
 | `V` (cautious) | (1, nfreq, nt_padded/32) | `CautiousVarianceEstimator` | `CautiousDetrender`, `ChimeRunWriter` |
 | `N_out` (cautious) | (1, nfreq, nt_padded/32) | `CautiousDetrender` | `CautiousSnrmapWeights`, `ChimeRunWriter` |

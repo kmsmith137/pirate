@@ -60,7 +60,7 @@ from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimat
 
 # The driver: runs a chain on a stream of MsgpackFiles. The results are the chain's globals, and
 # one RFI mask per file. Not a transform.
-from .ChimePipelineRunner import ChimePipelineRunner
+from .ChimePipelineRunner import ChimePipelineRunner, get_file_masks
 
 # Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host
 # only): the beam's variance record, and one estimator per tree. The record's entries are

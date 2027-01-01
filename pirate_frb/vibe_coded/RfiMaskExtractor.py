@@ -31,7 +31,7 @@ class RfiMaskExtractor(PythonTransform):
     The global is exported: an extractor inside an :class:`RfiMaskPipeline`, where most chains have it,
     creates it in the outermost pipeline. So the code that launches the chain gets the mask with
     ``ctx.get_global(array_name)``, or, if ``array_name`` is the default, with
-    :meth:`ChimePipelineRunner.get_rfimask <pirate_frb.chimefrb.ChimePipelineRunner.get_rfimask>`. A chain can have several extractors with
+    :func:`~pirate_frb.chimefrb.get_file_masks`. A chain can have several extractors with
     different array names, e.g. to compare the masks at different points of the chain.
 
     In a yaml file, ``array_name`` can be omitted if it is the default.
@@ -43,7 +43,7 @@ class RfiMaskExtractor(PythonTransform):
     - ``array_name`` (str) -- the name of the global.
     """
 
-    DEFAULT_ARRAY_NAME = 'extracted_rfi_mask'     # the one that ChimePipelineRunner reads
+    DEFAULT_ARRAY_NAME = 'extracted_rfi_mask'     # the one that chimefrb.get_file_masks() reads
 
     def __init__(self, params, array_name=DEFAULT_ARRAY_NAME):
         """Create an RfiMaskExtractor.
@@ -53,7 +53,7 @@ class RfiMaskExtractor(PythonTransform):
         params : PipelineTransformParams
         array_name : str, optional
             The name of the global that the mask is copied to. The default is the one that
-            :class:`~pirate_frb.chimefrb.ChimePipelineRunner` reads.
+            :func:`~pirate_frb.chimefrb.get_file_masks` reads.
         """
         super().__init__(params)
         if not (isinstance(array_name, str) and array_name):
