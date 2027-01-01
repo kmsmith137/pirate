@@ -389,7 +389,8 @@ class GpuWrmsKernelInjections:
         if stream is None:
             stream = cp.cuda.get_current_stream()
         if scratch is None:
-            scratch = cp.empty(self.scratch_nelts(in_i.shape[0]), dtype=cp.float32)
+            with stream:    # so that cupy reuses the memory in the order of this stream
+                scratch = cp.empty(self.scratch_nelts(in_i.shape[0]), dtype=cp.float32)
 
         self._cpp_launch(mean, var, in_i, in_w, scratch, stream.ptr)
 
@@ -419,7 +420,8 @@ class GpuWrmsKernelInjections:
         if stream is None:
             stream = cp.cuda.get_current_stream()
         if scratch is None:
-            scratch = cp.empty(self.scratch_nelts(in_i.shape[0]), dtype=cp.float32)
+            with stream:    # so that cupy reuses the memory in the order of this stream
+                scratch = cp.empty(self.scratch_nelts(in_i.shape[0]), dtype=cp.float32)
 
         self._cpp_launch_masked(mean, var, in_i, rfi_mask, scratch, stream.ptr)
 
@@ -509,7 +511,8 @@ class JointFitTransformInjections:
         import cupy as cp
         if stream is None:
             stream = cp.cuda.get_current_stream()
-        force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
+        with stream:    # so that the copy is finished when the kernels run, and cupy reuses its memory in the order of this stream
+            force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
         return self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream.ptr, force_fail)
 
     def launch_timed(self, intensity, rfi_mask, ctx, stream=None):
