@@ -88,8 +88,6 @@ class PipelineTransformInjections:
 
     Rules for the dedispersion config:
 
-    - ``beams_per_gpu == beams_per_batch``. A chain keeps state from chunk to chunk, for the beams of one batch. If there
-      are several batches, then every batch needs its own chain, and a config with the beam counts of one batch.
     - There is one frequency zone.
     - ``time_samples_per_chunk == nt_unpadded``.
 
@@ -110,15 +108,25 @@ class PipelineTransformInjections:
     (globals). A transform declares the arrays that it needs in :meth:`initialize_checked`, with the methods
     :meth:`create_array` and :meth:`attach_global`. So a transform belongs to the one context that is constructed from its chain.
 
-    The context also says which chunk it is: ``ctx.beam_ids``, and ``ctx.t0``, the absolute index
+    The context also says which chunk and which beams it is: ``ctx.beam_ids``, and ``ctx.t0``, the absolute index
     (counted from FPGA count 0) of the time sample ``intensity[..., 0]``, the first of the chunk.
     (Postpadding sample j is then ``t0 + nt_unpadded + j``, the index the next chunk gives it.)
     Either may be unknown; a transform that needs them raises an exception then. And ``ctx.ichunk`` counts the chunks 0, 1, 2, ...,
-    from the start of the stream. This is always known, and ``launch()`` of the chain checks it.
+    from the start of the stream, and ``ctx.ibatch`` the batches of a chunk. These are always known, and ``launch()`` of the chain checks them.
 
-    **All state is in the context.** What a transform remembers from one chunk to the next is in persistent arrays, and its
-    attributes are constants after the initialization. There are two exceptions: :class:`BonsaiSnrmapWeights`, whose algorithm runs on
-    the CPU, and :class:`ChimeDedisperser`, whose kernels have memory of their own.
+    **Batches.** One transform processes all beams of a GPU, in batches: each launch is for one chunk and one batch, and the chunk is
+    repeated for every batch. A batch can start on another CUDA stream, before the GPU has finished the batch before. The context
+    keeps the batches apart, and orders them where necessary (see :class:`PipelineContext`). So most transforms can ignore
+    that there are batches, if they follow three rules:
+
+    1. All state is in the context. What a transform remembers from one chunk to the next is in persistent arrays, and its
+       attributes are constants after the initialization.
+    2. Shapes are per beam, when an array is declared.
+    3. ``launch_checked()`` doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
+
+    A transform that can't follow them calls :meth:`require_single_batch` in its ``initialize_checked()``. For example, the algorithm of
+    :class:`BonsaiSnrmapWeights` runs on the CPU, and its state is there. :class:`ChimeDedisperser` has state outside of the context, too,
+    but this is in a :class:`~pirate_frb.GpuDedisperser`, which keeps the batches apart itself.
 
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
     data (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). It has ``nfreq_coarse``
@@ -140,8 +148,11 @@ class PipelineTransformInjections:
 
     These are only known after the initialization, and raise RuntimeError before:
 
-    - ``dedispersion_plan`` -- the :class:`~pirate_frb.DedispersionPlan`. The next five attributes are from its config.
-    - ``nbeams``, ``nfreq``, ``nfreq_coarse`` -- the other dimensions of the two arrays. ``nfreq`` is a multiple of ``nfreq_coarse``.
+    - ``dedispersion_plan`` -- the :class:`~pirate_frb.DedispersionPlan`. The next seven attributes are from its config.
+    - ``nbeams``, ``nfreq``, ``nfreq_coarse`` -- the other dimensions of the two arrays. ``nbeams`` is the number of beams in one launch
+      (``beams_per_batch``), and ``nfreq`` is a multiple of ``nfreq_coarse``.
+    - ``nbatches`` -- launches per chunk (``beams_per_gpu / beams_per_batch``).
+    - ``num_active_batches`` -- how many batches can be in progress on the GPU at the same time.
     - ``dt_sample`` (float) -- the length of a time sample, in seconds.
     - ``freq_range`` (tuple) -- the (lowest, highest) frequency of the band, in MHz. Channel 0 has the HIGHEST frequency.
     - ``cuda_device_id`` -- the CUDA device that was current at the initialization. The transform's
@@ -167,7 +178,7 @@ class PipelineTransformInjections:
     _cpp_launch = PipelineTransform.launch
 
     def launch(self, intensity, rfi_mask, ctx, stream=None):
-        """Run the transform on one chunk (async; does not sync the stream).
+        """Run the transform on one chunk of one batch of beams (async; does not sync the stream).
 
         Checks the arguments, then runs the transform's ``launch_checked()`` on ``stream``. Which
         of the two arrays a transform modifies is stated in its class docstring.
@@ -182,17 +193,18 @@ class PipelineTransformInjections:
             (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format).
         ctx : PipelineContext
             The context that was constructed from this transform, or from the chain that contains it,
-            and allocated. Its ``beam_ids``, ``t0`` and ``ichunk`` describe the chunk, and
-            are set by the caller. In the n-th launch of the chain (n = 0, 1, ...), ``ichunk`` must be n.
+            and allocated. Its ``beam_ids``, ``t0``, ``ichunk`` and ``ibatch`` describe the chunk and the batch, and
+            are set by the caller. In launch n = 0, 1, 2, ... of the chain, ``(ichunk, ibatch)`` must be ``divmod(n, nbatches)``.
         stream : cupy.cuda.Stream or None, optional
-            CUDA stream to use. If None, uses current cupy stream. Must be the same in all launches of the chain.
+            CUDA stream to use. If None, uses current cupy stream. Launch n of the chain must be on the same stream as
+            launch ``n - num_active_batches``.
 
         Raises
         ------
         RuntimeError
             If the transform has not been initialized; if the current CUDA device is not ``cuda_device_id``; if an array has the wrong shape, is
             not C-contiguous, is not on the GPU, or overlaps the other one; if ``ctx`` is not
-            allocated, or if its ``beam_ids``, ``t0`` or ``ichunk`` are invalid; if this transform's arrays were
+            allocated, or if its ``beam_ids``, ``t0``, ``ichunk`` or ``ibatch`` are invalid; if this transform's arrays were
             declared in another context; or if a rule for the launches is broken, see :class:`PipelineContext`.
         TypeError
             If an argument is not a cupy array, or has the wrong dtype.
@@ -266,8 +278,8 @@ class PipelineContextInjections:
     def poison_for_test(self, stream=None):
         """For tests: fills all arrays that aren't persistent with bytes 0xff, i.e. NaN for floating-point arrays.
 
-        This is to detect a transform that reads what it hasn't written.
-        Asynchronous on ``stream`` (default: the current cupy stream)."""
+        This is to detect a transform that reads what it hasn't written. Only fills the copy that the next launch will use.
+        Asynchronous on ``stream`` (default: the current cupy stream), which must be the stream of the next launch."""
         import cupy as cp
 
         if stream is None:

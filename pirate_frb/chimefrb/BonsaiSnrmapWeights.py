@@ -31,7 +31,7 @@ class BonsaiSnrmapWeights(PythonTransform):
     **Globals** (see :class:`PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
 
     - Reads ``V`` and ``W``, the mask filler's variance and weight per channel, at the end of the chunk.
-    - Reads ``unweighted_dd_variance_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32, of the PREVIOUS launch: the
+    - Reads ``unweighted_dd_variance_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32, of the PREVIOUS chunk: the
       measured variance of the peak finder's unweighted output. It is a persistent global, which a later transform
       creates: a :class:`ChimeDedisperser` with ``unweighted_dd_variance: true``.
     - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the chunk's peak-finding weights, which
@@ -48,7 +48,7 @@ class BonsaiSnrmapWeights(PythonTransform):
 
     **It waits for the GPU**, unlike other transforms: most of the work is done on the CPU, which takes a few
     milliseconds per chunk. And its history of earlier chunks is not in the :class:`PipelineContext`, but in numpy arrays, in
-    the attributes below. One beam only.
+    the attributes below. So it can only be used with one batch of beams, and the batch must have one beam.
 
     It is built from a :class:`ChimeTreeAdapter`, a :class:`ChimeTransferMatrix`, the variance record (a
     :class:`ChimeVarianceRingbuf`), and one :class:`ChimeVarianceEstimator` per tree, with bonsai's production
@@ -81,7 +81,7 @@ class BonsaiSnrmapWeights(PythonTransform):
         Parameters
         ----------
         params : PipelineTransformParams
-            The dedispersion config must have one beam, and no early triggers (:class:`ChimeTreeAdapter`).
+            The dedispersion config must have one batch with one beam, and no early triggers (:class:`ChimeTreeAdapter`).
         nfreq_bins, nbins, nclip0 : int, optional
             Frequency bins of the variance record, DM bins per tree, and the DM index at which the DM bins start, in
             the tree that starts at DM 0. The defaults are bonsai's production values. (``nclip0`` is for tests: a
@@ -97,6 +97,7 @@ class BonsaiSnrmapWeights(PythonTransform):
         (self.nfreq_bins, self.nbins, self._nclip0) = (int(nfreq_bins), int(nbins), nclip0)
 
     def initialize_checked(self, ctx):
+        self.require_single_batch()
         config = get_search_config(self)
         ad = ChimeTreeAdapter(config, nclip0=self._nclip0)
         ctm = ChimeTransferMatrix(config, nfreq_bins=self.nfreq_bins, nbins=self.nbins, nclip=ad.nclip)

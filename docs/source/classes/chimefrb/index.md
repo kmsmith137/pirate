@@ -289,7 +289,9 @@ docstring has more.) Shapes are per beam.
 | `is_global=False` | workspace ("scratch"), undefined at the start of a launch | keeps its contents from chunk to chunk ("pstate"), and is zero before the first one |
 | `is_global=True` | for later transforms, and for the caller | the same, but kept from chunk to chunk, so an earlier transform can use it too |
 
-What a transform remembers from one chunk to the next must be in persistent arrays, not in python attributes.
+What a transform remembers from one chunk to the next must be in persistent arrays, not in python attributes. Then the transform also works if
+there are several batches of beams: one chain processes all of them, and the context keeps their arrays apart. (If you have a reason to keep state
+elsewhere, call `self.require_single_batch()` in `initialize_checked()`.)
 
 `attach_global()` gives a transform access to a global that another transform creates. Two special cases:
 
@@ -297,7 +299,7 @@ What a transform remembers from one chunk to the next must be in persistent arra
   pipeline. The caller and later transforms outside can then read it. (Otherwise the elements of an
   `RfiMaskPipeline` have globals of their own.)
 - `attach_global(..., persistent=True)`: for a global that was created with `persistent=True`. Its creator can be a *later* transform. Then
-  the transform sees the values of the previous launch, or zeros in the first launch.
+  the transform sees the values of the previous chunk, or zeros in the first chunk.
 
 To run a chain by hand, construct its context, and allocate it. (`ChimePipelineRunner` does this for a stream of files.) The context
 needs a dedispersion plan, which also says what the data look like:
@@ -313,6 +315,8 @@ for (ichunk, (intensity, rfi_mask, t0)) in enumerate(chunks):
     chain.launch(intensity, rfi_mask, ctx)
     var = ctx.get_global('channel_var')        # valid until the next launch
 ```
+
+This is for one batch of beams. With several, each chunk is launched once for each batch: see the docstring of `PipelineContext`.
 
 The mask is a cupy uint32 array of shape `(nbeams, nfreq_coarse, nt_padded//32)`, one bit per sample,
 a set bit meaning good data. `unpack_rfi_mask(rfi_mask, nfreq)` (in `pirate_frb.chimefrb.utils`)

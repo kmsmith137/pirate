@@ -48,10 +48,21 @@ namespace chimefrb {
 // All other arrays belong to a PipelineContext (PipelineContext.hpp, which describes the kinds of
 // arrays: scratch, pstate and globals).
 //
-// ALL STATE IS IN THE CONTEXT. After the initialization, the members of a transform are constants. What it remembers from
-// one chunk to the next must be in persistent arrays, and the position in a ring buffer comes from PipelineContext::ichunk.
-// There are two exceptions, both in python: BonsaiSnrmapWeights, whose algorithm runs on the CPU, and ChimeDedisperser, whose
-// kernels have memory of their own.
+// BATCHES. One transform processes all beams of a GPU, in batches: each launch is for one chunk and one batch, and the chunk is
+// repeated for every batch. A batch can start on another cuda stream, before the GPU has finished the batch before. The
+// context keeps the batches apart, and orders them where necessary (PipelineContext.hpp has the details). So most
+// transforms can ignore that there are batches, if they follow three rules:
+//
+//   1. All state is in the context. After the initialization, the members of a transform are constants. What it remembers from
+//      one chunk to the next must be in persistent arrays, and the position in a ring buffer comes from PipelineContext::ichunk.
+//
+//   2. Shapes are per beam, when an array is declared.
+//
+//   3. launch_checked() doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
+//
+// A transform that can't follow them calls require_single_batch() in its initialize_checked(). For example, the algorithm of
+// BonsaiSnrmapWeights (in python) runs on the CPU, and its state is there. ChimeDedisperser (in python) has state outside of the context,
+// too, but this is in a GpuDedisperser, which keeps the batches apart itself.
 //
 // A TRANSFORM IS INITIALIZED IN TWO STAGES. The reason is that a real-time server reads its yaml files when it starts, but learns
 // the shape of the data much later.
@@ -86,11 +97,11 @@ namespace chimefrb {
 //       // ... launch kernels
 //   }
 //
-// The context also says which chunk it is: PipelineContext::beam_ids, and PipelineContext::t0, the
+// The context also says which chunk and which beams it is: PipelineContext::beam_ids, and PipelineContext::t0, the
 // absolute index of the time sample intensity[:,:,0], the first of the chunk. (Postpadding sample
 // j is then t0 + nt_unpadded + j, the index the next chunk gives it.) Either can be unknown; a transform
 // that needs them throws an exception then. And PipelineContext::ichunk counts the chunks 0, 1, 2, ..., from the start of the
-// stream. This is always known, and launch() of the chain checks it.
+// stream, and PipelineContext::ibatch the batches of a chunk. These are always known, and launch() of the chain checks them.
 //
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, and launch(), which checks its arguments and then calls the virtual
@@ -182,15 +193,12 @@ struct PipelineTransform
     //
     // Rules for the config:
     //
-    //    - beams_per_gpu == beams_per_batch. A chain keeps state from chunk to chunk, for the beams of ONE batch. If several
-    //      batches went through one chain, then their histories would be mixed. So every batch needs its own chain, and a config with
-    //      the beam counts of one batch.
     //    - There is one frequency zone.
     //    - time_samples_per_chunk == nt_unpadded.
     //
     // The config doesn't say how the channels are ordered: in a chain, channel 0 has the highest frequency.
     //
-    // Throws std::runtime_error if there is no plan; if its config breaks one of these rules, or has another beams_per_batch than the
+    // Throws std::runtime_error if there is no plan; if its config breaks one of these rules, or has other numbers of beams and batches than the
     // plan of the context; if the plan doesn't have what the two flags say; or if the transform was initialized before. If it throws, then the transform can't be used any more.
     void initialize(const std::shared_ptr<DedispersionPlan> &plan, PipelineContext &ctx);
 
@@ -205,7 +213,9 @@ struct PipelineTransform
     // Known after initialize(), and in initialize_checked(). NOT IN THE CONSTRUCTOR, where they are zero. All but the first are from
     // the plan's config.
     std::shared_ptr<DedispersionPlan> dedispersion_plan;     // empty before initialize()
-    long nbeams = 0;                 // beams_per_batch
+    long nbeams = 0;                 // beams in one launch (beams_per_batch)
+    long nbatches = 0;               // launches per chunk (beams_per_gpu / beams_per_batch)
+    long num_active_batches = 0;     // how many batches can be in progress on the GPU at the same time
     long nfreq = 0;                  // channels of the intensity (zone_nfreq)
     long nfreq_coarse = 0;           // channels of the RFI mask, a divisor of nfreq: the coarse channels of the telescope (zone_nfreq_coarse)
     double dt_sample = 0.0;          // length of a time sample, in seconds (time_sample_ms)
@@ -218,6 +228,10 @@ struct PipelineTransform
     // For the initialize_checked() of a transform whose mask must have the resolution of the intensity: throws
     // std::runtime_error if nfreq != nfreq_coarse.
     void require_full_resolution_mask() const;
+
+    // For the initialize_checked() of a transform that can't keep several batches apart (see "batches" above): throws
+    // std::runtime_error if nbatches > 1.
+    void require_single_batch() const;
 
     // How long the transform needs to settle, in seconds, if it starts with all persistent arrays zero. For example, the time constant
     // of its slowest running average. 0 if it settles within a chunk. A driver of saved data runs the chain for twice this time
@@ -240,7 +254,7 @@ struct PipelineTransform
     int cuda_device_id = -1;
 
     // launch(): check that the transform is initialized, that the current device is cuda_device_id, and the arguments, then call
-    // launch_checked(). Asynchronous on 'stream'; nothing synchronizes. stream=NULL is allowed.
+    // launch_checked(). Asynchronous on 'stream'. stream=NULL is allowed.
     //
     //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
     //
@@ -250,11 +264,13 @@ struct PipelineTransform
     //
     //   ctx         the context that this transform was initialized with, i.e. the one that was
     //               constructed from the chain that contains it. The caller sets ctx.beam_ids, ctx.t0,
-    //               and ctx.ichunk before each launch of the chain. In the n-th launch (n = 0, 1, ...), ctx.ichunk must be n.
+    //               ctx.ichunk and ctx.ibatch before each launch of the chain. In launch n = 0, 1, 2, ..., ctx.ichunk must be
+    //               (n / nbatches), and ctx.ibatch must be (n % nbatches).
     //
-    //   stream      the same for all launches of the chain.
+    //   stream      launch n must be on the same stream as launch (n - num_active_batches).
     //
-    // (If an element of the chain is launched alone, as in some tests, then ctx.ichunk and the stream are not checked.)
+    // (If there is one batch, then an element of the chain can also be launched alone, as in some tests. Then ctx.ichunk and the stream are not
+    // checked.)
     //
     // The intensity and the mask must not overlap, and may both be modified in place, as the subclass sees
     // fit. A failed check throws std::runtime_error with a message that names the transform and says what
@@ -276,7 +292,7 @@ struct PipelineTransform
     //                    number per beam. Dimensions can be zero.
     //
     //   is_global        whether other transforms can attach the array by its name, and the code that launches the chain can read it.
-    //   persistent       whether the array keeps its contents from one launch to the next, and is zero before the first launch.
+    //   persistent       whether the array keeps its contents from one chunk to the next, and is zero before the first chunk.
     //                    See PipelineContext for the four combinations. The two flags have no default values, so that the choice is
     //                    visible where the array is created. By convention, a comment says what they are:
     //
@@ -320,7 +336,7 @@ protected:
     // What launch() does before and after launch_checked(), for a subclass with another entry point. The first one makes all checks.
     // If there is an exception between the two, then end_launch() must not be called.
     void begin_launch(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const;
-    void end_launch(PipelineContext &ctx) const;
+    void end_launch(PipelineContext &ctx, cudaStream_t stream) const;
 
 private:
     void _check_launch_args(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,

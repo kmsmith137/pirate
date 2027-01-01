@@ -21,7 +21,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
 
   2. On noise (_test_noise): the whole feedback loop, as in a real chain. The chain is a toy transform that
      creates the globals V and W, then BonsaiSnrmapWeights, then ChimeDedisperser, whose unweighted_dd_variance_{i}
-     BonsaiSnrmapWeights reads in the next launch. A random small config (no early
+     BonsaiSnrmapWeights reads in the next chunk. A random small config (no early
      triggers, one zone, every tree's chunk at least MIN_NT_PER_WMAX times its widest
      profile), Gaussian noise with variance vbar[fbar] in every channel of the record's
      frequency bin fbar, and constant globals V = vbar[fbar] and W = 1: vbar has a slope of a factor 100

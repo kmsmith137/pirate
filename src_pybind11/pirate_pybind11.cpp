@@ -313,6 +313,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def_static("make_placeholder_for_rfi", &DedispersionConfig::make_placeholder_for_rfi,
                py::kw_only(), py::arg("nfreq"), py::arg("nfreq_coarse"), py::arg("freq_min_MHz"), py::arg("freq_max_MHz"),
                py::arg("time_sample_ms"), py::arg("time_samples_per_chunk"), py::arg("nbeams"),
+               py::arg("nbatches") = 1, py::arg("num_active_batches") = 1,
                "A config for code that runs RFI removal without a search, e.g. unit tests and timing.\n\n"
                "(A chimefrb transform gets the shape of its data from a DedispersionConfig, see\n"
                ":class:`~pirate_frb.chimefrb.PipelineTransformParams`.) The arguments define the data. Everything\n"
@@ -324,7 +325,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "    freq_min_MHz, freq_max_MHz: The edges of the band.\n"
                "    time_sample_ms: Length of a time sample, in milliseconds.\n"
                "    time_samples_per_chunk: A multiple of 32.\n"
-               "    nbeams: Both beams_per_gpu and beams_per_batch.\n\n"
+               "    nbeams, nbatches: beams_per_batch = nbeams, and beams_per_gpu = nbeams * nbatches.\n"
+               "    num_active_batches: At most nbatches.\n\n"
                "Returns:\n"
                "    A valid DedispersionConfig")
           .def_static("make_mini_chord", &DedispersionConfig::make_mini_chord,

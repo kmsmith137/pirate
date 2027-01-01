@@ -1851,7 +1851,8 @@ DedispersionConfig DedispersionConfig::make_mini_chord(Dtype dtype)
 
 // static member function
 DedispersionConfig DedispersionConfig::make_placeholder_for_rfi(long nfreq, long nfreq_coarse, double freq_min_MHz, double freq_max_MHz,
-                                                                double time_sample_ms, long time_samples_per_chunk, long nbeams)
+                                                                double time_sample_ms, long time_samples_per_chunk, long nbeams,
+                                                                long nbatches, long num_active_batches)
 {
     // ceil(log2(nfreq)), but at least 1, the smallest rank that is allowed. (The bound on nfreq keeps the loop finite. If it
     // is exceeded, then validate() throws.)
@@ -1871,9 +1872,9 @@ DedispersionConfig DedispersionConfig::make_placeholder_for_rfi(long nfreq, long
     ret.toplevel_tree_rank = rank;
     ret.time_samples_per_chunk = time_samples_per_chunk;
     ret.dtype = Dtype::native<float> ();
-    ret.beams_per_gpu = nbeams;
+    ret.beams_per_gpu = nbeams * nbatches;
     ret.beams_per_batch = nbeams;
-    ret.num_active_batches = 1;
+    ret.num_active_batches = num_active_batches;
     ret.frequency_subband_counts = { 1 };
 
     // (num_early_triggers, max_width, wt_dm_downsampling, wt_time_downsampling)

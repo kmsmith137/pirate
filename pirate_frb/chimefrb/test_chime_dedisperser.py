@@ -150,7 +150,7 @@ def _run(config, nchunks, rng, verbose):
         x = cp.asarray(rng.normal(size=(1, nfreq, nt_in)), dtype=cp.float32)
 
         if rng.uniform() < 0.1:
-            _expect_raise(RuntimeError, launch, x, ichunk + int(rng.choice([-1, 1])), match='expected ctx.ichunk=')
+            _expect_raise(RuntimeError, launch, x, ichunk + int(rng.choice([-1, 1])), match='expected (ctx.ichunk, ctx.ibatch) =')
         launch(x, ichunk)
         assert cd.nchunks == ichunk + 1
 

@@ -82,7 +82,8 @@ class PythonTransform(PipelineTransform):
 
     **All state is in the context.** After the initialization, the attributes of a transform are constants. What it remembers from
     one chunk to the next must be in persistent arrays. To find the position in a ring buffer, use ``ctx.ichunk``, and don't count
-    the chunks.
+    the launches: there is one for each batch of beams, and ``ctx[...]`` is the memory of this batch. (If there is a reason to keep state elsewhere,
+    call ``self.require_single_batch()`` in ``initialize_checked()``. Then the transform can only be used with one batch.)
 
     **What launch_checked() may assume, and must respect:**
 
@@ -100,10 +101,12 @@ class PythonTransform(PipelineTransform):
       write through them -- ``rfi_mask &= ...``, ``intensity += c`` -- and never rebind them.
     - ``ctx.beam_ids`` is a list with one id per beam, or empty if the caller doesn't know them, and
       ``ctx.t0`` the absolute index of the chunk's first time sample, or -1. A transform that needs
-      them must refuse unknown ones. ``ctx.ichunk`` counts the chunks 0, 1, 2, ..., from the start of the stream. It is always
-      right, since the context checks it. See :class:`PipelineContext`.
+      them must refuse unknown ones. ``ctx.ichunk`` counts the chunks 0, 1, 2, ..., from the start of the stream, and ``ctx.ibatch``
+      the batches of a chunk. These two are always right, since the context checks them. See :class:`PipelineContext`.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
-      stream, in order with everything else in the chain. Do not synchronize.
+      stream, in order with everything else in the chain. Do not synchronize: other batches, on other
+      streams, would have to wait. This also happens if you pass a cupy array to a C++ function, e.g. a kernel. To avoid it, pass
+      ``pirate_frb.utils.no_stream_sync(x)`` instead of ``x``.
     - The arguments have been checked. A failed check raises ``RuntimeError`` with a message that
       starts with your class's name.
 
@@ -133,8 +136,8 @@ class PythonTransform(PipelineTransform):
     - ``params`` (:class:`PipelineTransformParams`) -- the constructor's argument.
     - ``nt_unpadded``, ``nt_postpadding`` -- the time samples of a chunk, and those after it, from ``params``; ``nt_padded`` -- the
       arrays' time length, ``nt_unpadded + nt_postpadding``.
-    - From the second stage on: ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``dt_sample``, ``freq_range``, ``dedispersion_plan`` and
-      ``cuda_device_id``, on which ``launch()`` must run (see :class:`PipelineTransform`).
+    - From the second stage on: ``nbeams`` (beams in one launch), ``nbatches``, ``num_active_batches``, ``nfreq``, ``nfreq_coarse``, ``dt_sample``,
+      ``freq_range``, ``dedispersion_plan`` and ``cuda_device_id``, on which ``launch()`` must run (see :class:`PipelineTransform`).
     """
 
     def __init__(self, params):

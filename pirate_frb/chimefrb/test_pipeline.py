@@ -894,7 +894,6 @@ def _check_initialize(rng):
         for make in (lambda: _ToyAdd(params, 1.0), lambda: Pipeline([RfiMaskPipeline([_ToyAdd(params, 1.0)])])):
             _expect_raise(RuntimeError, PipelineContext, make(), bad, match=match)
 
-    refused('beams_per_gpu == beams_per_batch', beams_per_gpu=2*B)
     refused('nt_unpadded to be time_samples_per_chunk', time_samples_per_chunk=2*U)
     refused('single frequency zone', zone_nfreq=[F//2, F//2], zone_nfreq_coarse=[C//2, C//2], zone_freq_edges=[lo, 1.5*lo, 2*lo])
     _expect_raise(TypeError, PipelineContext, _ToyAdd(params, 1.0), None)

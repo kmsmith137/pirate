@@ -6,17 +6,35 @@ The random test builds a tree of toy transforms, which declare random arrays, an
 array is with a python model of the context (_Model). Some globals are exported from a sub-pipeline, and some
 are persistent, and are attached by transforms before and after their creator.
 
-The tree is launched a few times. In every launch, each array that isn't persistent gets another value from its
-creator. A persistent array gets another value from random transforms that have declared it, or from none. Each
-transform checks that it sees what was written last, or zero if nothing was. Sometimes, the test first makes a mistake, such as another
-stream or a chunk that is skipped, which must be refused before any transform runs. After that, the test writes a different
-value to each array, and checks that arrays with different memory keep their values.
+Then it launches the tree for a few chunks, with a random number of beam batches, and a random choice of streams (_Driver).
 
-On iteration 0, also the errors: each mistake in declaring or using arrays, and the message that it should give. After an exception in a transform, the
-context must refuse all launches. And allocate() must wait for what the transforms have queued in their initialization, and the destructor for everything
-(_check_waits()).
+  - In every launch, each array that isn't persistent gets another value from its creator. A persistent array gets another value
+    from random transforms that have declared it, or from none. Each transform checks that it sees what was written last for the same
+    batch, or zero if nothing was. And it checks its scratch arrays again at its end, a container after its elements.
+  - The test keeps the arrays of each launch for as long as it is allowed to, and then checks their values. So arrays that overlap are
+    found, and so is a later launch that overwrites them too early.
+  - All of this is queued on the GPU, without waiting for results, and there are slow kernels at random places. So if the context doesn't
+    make a launch wait when it should, then another batch is still running, and a check fails.
+  - Sometimes, the test first makes a mistake, such as a wrong stream or a batch that is skipped, and checks that it is refused before any transform
+    runs. In the end, a transform sometimes raises an exception. After that, the context must refuse all launches.
+
+On iteration 0, also the errors: each mistake in declaring or using arrays, and the message that it should give. And
+allocate() must wait for what the transforms have queued in their initialization, and the destructor for everything (_check_waits()).
+And _check_batch_rules() has a transform that only works with one batch, and an element of a chain that is launched alone.
 
 The containers and transforms of the package are tested in their own files.
+
+MEASURED, by planting mistakes in PipelineContext.cpp: the iterations out of 100 in which the random test fails.
+
+  - A launch doesn't wait for the last launch of the same batch: 40. (This only matters if nbatches is not a multiple of num_active_batches,
+    there are several streams, and a transform reads or writes a persistent array.)
+  - The launch streams are not checked, and the driver uses one stream too many in rotation: 100.
+  - The scratch arrays have one copy, instead of one per slot: 80. The same for globals: 90.
+  - The persistent arrays have one copy, instead of one per batch: 99.
+  - poison_for_test() fills the memory of all slots: 90.
+
+In the first and the second case, the results are only wrong if kernels run at the same time. This needs the slow kernels. And it
+needs launches that don't make other streams wait by accident, see no_stream_sync() in pirate_frb/utils.py.
 """
 
 import gc
@@ -25,7 +43,7 @@ import numpy as np
 
 from . import PythonTransform, PipelineContext
 from ..utils import atomic_print
-from .testutils import default_rng as _default_rng, make_params, make_plan
+from .testutils import SlowKernels, default_rng as _default_rng, free_stream_memory, make_params, make_plan, random_batches, random_streams
 
 
 # The geometry of every toy, without the number of beams. It doesn't matter, since the arrays have random shapes.
@@ -40,26 +58,46 @@ _ALIGNMENT = 128
 # Toy transforms.
 
 
-def _new_context(t, nbeams=2):
-    """A PipelineContext for the transform t, at the geometry of our toys."""
-    return PipelineContext(t, make_plan(nbeams, *_GEOMETRY))
+def _new_context(t, nbeams=2, **batches):
+    """A PipelineContext for the transform t, at the geometry of our toys. 'batches' has nbatches and num_active_batches, which are 1 by default."""
+    return PipelineContext(t, make_plan(nbeams, *_GEOMETRY, **batches))
 
 
 class _Values:
-    """What the arrays of a tree should contain: for each, the value that was written last.
+    """What the arrays of a tree should contain: for each batch and array, the value that was written last.
 
     All toys of the tree share one. An array is filled with one number. The key is the name of a global, or the pair
-    (toy, name) for a private array."""
+    (toy, name) for a private array. 'slow' is a SlowKernels.
 
-    def __init__(self, rng):
-        self.rng = rng
-        self.values = {}
-        self.count = 0
+    The comparisons are done on the GPU. finish() waits for them, and raises an exception if one has failed."""
 
-    def new(self):
-        """Another value than last time. Every dtype can represent it."""
-        self.count = (self.count % 100) + 1
-        return self.count
+    def __init__(self, rng, nbatches, slow):
+        (self.rng, self.slow) = (rng, slow)
+        self.batches = [{} for _ in range(nbatches)]
+        self.count = 0          # number of values that were written
+        self.checks = []
+
+    def write(self, a, batch, key):
+        """Fills an array with another number than last time. Every dtype can represent it."""
+        self.slow.maybe()
+        self.count += 1
+        batch[key] = a[...] = (self.count % 100) + 1
+
+    def check(self, a, want, what):
+        """All elements of the array 'a' should be equal to 'want'."""
+        self.slow.maybe()
+        self.checks.append(((a == want).all(), want, what))
+
+    def finish(self):
+        import cupy as cp
+        cp.cuda.Device().synchronize()      # the results are on several streams
+        for (ok, want, what) in self.checks:
+            assert ok, f'test_pipeline_context: {what}: expected {want}'
+        self.checks = []
+
+
+class _ToyError(Exception):
+    pass
 
 
 class _Toy(PythonTransform):
@@ -69,33 +107,47 @@ class _Toy(PythonTransform):
     'attach_global'. Keeps the PipelineArrays in 'pas', in the same order.
 
     A launch checks the values of all arrays that are defined at this point, and writes new values to those that the
-    toy may write. 'values' is a _Values. The test sets it before the first launch."""
+    toy may write. 'values' is a _Values. The test sets it before the first launch. If 'fails' is True, then a launch raises a _ToyError."""
 
     def __init__(self, decls=()):
         super().__init__(make_params(*_GEOMETRY[2:]))
         self.decls = list(decls)
         self.pas = []
         self.values = None
+        self.fails = False
 
     def initialize_checked(self, ctx):
         for (method, name, shape, dtype, kwargs) in self.decls:
             self.pas.append(getattr(self, method)(ctx, name, shape, dtype, **kwargs))
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
-        v = self.values
+    def arrays(self):
+        """Yields (PipelineArray, key in _Values, is this its creator?)."""
         for ((method, name, _, _, kwargs), pa) in zip(self.decls, self.pas):
-            creator = (method == 'create_array')
-            persistent = kwargs.get('persistent', False)
-            key = name if kwargs.get('is_global', True) else (self, name)
+            yield (pa, name if kwargs.get('is_global', True) else (self, name), method == 'create_array')
 
-            if persistent or not creator:
-                want = v.values.get(key, 0)
-                assert (ctx[pa] == want).all(), \
-                    f'test_pipeline_context: launch {ctx.ichunk}: {method}({name!r}, {kwargs}): expected {want}, got {ctx[pa]}'
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        if self.values is None:
+            return
+        (v, batch) = (self.values, self.values.batches[ctx.ibatch])
+        where = f'launch (ichunk, ibatch) = ({ctx.ichunk}, {ctx.ibatch})'
 
-            if (v.rng.uniform() < 0.5) if persistent else creator:
-                v.values[key] = v.new()
-                ctx[pa][...] = v.values[key]
+        for (pa, key, creator) in self.arrays():
+            if pa.persistent or not creator:
+                v.check(ctx[pa], batch.get(key, 0), f'{where}: {pa.array_name!r}, which this transform has {"created" if creator else "attached"},'
+                                                    f' at its start, persistent={pa.persistent}')
+            if (v.rng.uniform() < 0.5) if pa.persistent else creator:
+                v.write(ctx[pa], batch, key)
+
+        self.run_elements(intensity, rfi_mask, ctx)
+
+        for (pa, key, _) in self.arrays():
+            if _is_scratch(pa):
+                v.check(ctx[pa], batch[key], f'{where}: the scratch array {pa.array_name!r} at the end of the transform')
+        if self.fails:
+            raise _ToyError
+
+    def run_elements(self, intensity, rfi_mask, ctx):
+        pass
 
 
 class _ToyContainer(_Toy):
@@ -120,8 +172,7 @@ class _ToyContainer(_Toy):
         if self.own_globals:
             ctx.pop_globals()
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
-        super().launch_checked(intensity, rfi_mask, ctx)
+    def run_elements(self, intensity, rfi_mask, ctx):
         for t in self.elements:
             t.launch(intensity, rfi_mask, ctx)
 
@@ -295,68 +346,122 @@ def _is_scratch(pa):
     return not (pa.is_global or pa.persistent)
 
 
-def _check_values(ctx, arrays, what):
-    """'arrays' is a list of (PipelineArray, value): all elements of the array should have this value."""
-    for (pa, value) in arrays:
-        a = ctx[pa]
-        assert (a == value).all(), (f'test_pipeline_context: {what}: array {pa.array_name!r} (is_global={pa.is_global},'
-                                    f' persistent={pa.persistent}) was overwritten')
+class _Driver:
+    """Launches a tree of toys, for random numbers of batches and random streams (testutils.py)."""
 
+    def __init__(self, cp, rng, root, nbeams, nbatches, num_active_batches):
+        (self.cp, self.rng, self.root) = (cp, rng, root)
+        (self.nbatches, self.S) = (nbatches, num_active_batches)
+        self.ctx = _new_context(root, nbeams, nbatches=nbatches, num_active_batches=num_active_batches)
+        (self.streams, names) = random_streams(rng, self.S)
+        self.toys = list(_walk(root))
 
-def _check_scratch(ctx, t, parents, next_value):
-    """Fills the scratch arrays of 't', and then those of its elements, one after the other.
+        # Not too many launches, if there are many toys.
+        nchunks = int(rng.integers(1, 2 + min(4, 400 // (nbatches * len(self.toys)))))
+        self.nlaunches = nbatches * nchunks
+        self.what = f'nbeams={nbeams}, nbatches={nbatches}, num_active_batches={self.S}, {nchunks} chunks, streams: {names}'
 
-    After each, the scratch arrays of 't' and of the containers around it ('parents', a list as in
-    _check_values()) should have kept their values."""
-    mine = []
-    for pa in t.pas:
-        if _is_scratch(pa):
-            mine.append((pa, next_value()))
-            ctx[pa][...] = mine[-1][1]
-    _check_values(ctx, parents + mine, 'scratch')
-    for e in getattr(t, 'elements', []):
-        _check_scratch(ctx, e, parents + mine, next_value)
-    _check_values(ctx, mine, 'scratch, after the elements')
+        # The expected time in slow kernels is 0.1 seconds.
+        slow = SlowKernels(rng, 5 * self.nlaunches * len(self.toys), 0.1)
+        self.values = _Values(rng, nbatches, slow)
+        for t in self.toys:
+            t.values = self.values
 
+        (nfreq, nfreq_coarse, nt, _) = _GEOMETRY
+        self.intensity = cp.zeros((nbeams, nfreq, nt), dtype=cp.float32)
+        self.rfi_mask = cp.zeros((nbeams, nfreq_coarse, nt // 32), dtype=cp.uint32)
 
-def _check_launches(cp, rng, ctx, root, nbeams):
-    """Launches the tree a few times. The toys check the values of their arrays (_Toy)."""
-    (nfreq, nfreq_coarse, nt, _) = _GEOMETRY
-    intensity = cp.zeros((nbeams, nfreq, nt), dtype=cp.float32)
-    rfi_mask = cp.zeros((nbeams, nfreq_coarse, nt // 32), dtype=cp.uint32)
+        # Half of the time, the beams are known.
+        ids = [int(x) for x in rng.choice(1000, size=nbeams * nbatches, replace=False)] if (rng.uniform() < 0.5) else None
+        self.beam_ids = [ids[b*nbeams:(b+1)*nbeams] if ids else [] for b in range(nbatches)]
 
-    values = _Values(rng)
-    for t in _walk(root):
-        t.values = values
+        # If this is false, then the driver can only read persistent arrays during a launch.
+        self.can_read_persistent = (nbatches % self.S == 0)
+        self.kept = []       # what is still to be checked: (launch number, arrays, launch number before which this must happen)
 
-    (stream, other) = (cp.cuda.Stream(), cp.cuda.Stream())
-    beam_ids = list(range(nbeams)) if (rng.uniform() < 0.5) else []
+    def set_members(self, n):
+        """Sets the members of the context for launch n."""
+        (self.ctx.ichunk, self.ctx.ibatch) = divmod(n, self.nbatches)
+        self.ctx.beam_ids = self.beam_ids[n % self.nbatches]
 
-    for i in range(int(rng.integers(1, 5))):
-        ctx.poison_for_test(stream)        # must not touch the persistent arrays
-        (ctx.ichunk, ctx.beam_ids) = (i, beam_ids)
+    def launch(self, stream):
+        self.root.launch(self.intensity, self.rfi_mask, self.ctx, stream=stream)
 
-        # A launch with a mistake, which must be refused.
-        mistake = str(rng.choice(['none', 'chunk', 'stream', 'beams']))
-        s = stream
-        if mistake == 'chunk':
-            ctx.ichunk = i + int(rng.choice([-1, 1]))
-            match = f'expected ctx.ichunk={i}, got {ctx.ichunk}'
-        elif (mistake == 'stream') and (i > 0):
-            (s, match) = (other, f'launch {i} must be on the same cuda stream as launch {i-1}')
-        elif (mistake == 'beams') and (i > 0) and beam_ids:
-            ctx.beam_ids = [x + 1 for x in beam_ids]
-            match = 'as in the previous launch'
+    def make_mistake(self, n):
+        """Instead of launch n, a launch with a mistake."""
+        (ctx, rng, S, nbatches) = (self.ctx, self.rng, self.S, self.nbatches)
+        (known, stream) = (bool(self.beam_ids[0]), self.streams[n % S])
+
+        kinds = ['order'] + ['stream'] * (n >= S) + ['new beams'] * (known and (n >= nbatches)) + ['beams of another batch'] * (known and (0 < n < nbatches))
+        kind = str(rng.choice(kinds))
+        if kind == 'order':
+            m = (n + int(rng.choice([-1, 1]))) if (rng.uniform() < 0.5) else int(rng.integers(0, n + 2*nbatches))
+            (ctx.ichunk, ctx.ibatch) = divmod(m + (m == n), nbatches) if (rng.uniform() < 0.8) else (n + nbatches, 0)
+            match = f'(ctx.ichunk, ctx.ibatch) = {divmod(n, nbatches)}, got {(ctx.ichunk, ctx.ibatch)}'
+        elif kind == 'stream':
+            others = [s for s in self.streams if s.ptr != stream.ptr] + [self.cp.cuda.Stream()]
+            stream = others[int(rng.integers(len(others)))]
+            match = f'launch {n} must be on the same cuda stream as launch {n-S}'
+        elif kind == 'new beams':
+            ctx.beam_ids = [x + 1000 for x in ctx.beam_ids]
+            match = f'as in the last launch for ctx.ibatch={n % nbatches}'
         else:
-            match = None
-        if match is not None:
-            count = values.count
-            _expect(lambda: root.launch(intensity, rfi_mask, ctx, stream=s), match)
-            assert values.count == count
-            (ctx.ichunk, ctx.beam_ids) = (i, beam_ids)
+            b = int(rng.integers(n))
+            ctx.beam_ids = self.beam_ids[b]
+            match = f'are the beams of ctx.ibatch={b}'
 
-        root.launch(intensity, rfi_mask, ctx, stream=stream)
-    stream.synchronize()
+        count = self.values.count
+        _expect(lambda: self.launch(stream), match)
+        assert self.values.count == count, 'test_pipeline_context: a launch was refused, but a transform has run'
+        self.set_members(n)
+
+    def keep_arrays(self, n):
+        """After launch n: its arrays, except scratch, which should keep their values until launch n+S."""
+        (ctx, batch) = (self.ctx, dict(self.values.batches[n % self.nbatches]))
+        arrays = []
+        for t in self.toys:
+            for (pa, key, creator) in t.arrays():
+                if pa.persistent and not self.can_read_persistent:
+                    _expect(lambda: ctx[pa], pa.array_name, 'can only be used during a launch')
+                elif creator and not _is_scratch(pa):
+                    arrays.append((ctx[pa], batch.get(key, 0), f'after launch {n} (nbatches={self.nbatches}): {pa.array_name!r}, persistent={pa.persistent}'))
+        self.kept.append((n, arrays, n + int(self.rng.integers(1, self.S + 1))))
+
+    def check_kept(self, n):
+        """Before launch n: checks some of the arrays that were kept, and all of those that launch n can overwrite."""
+        for (m, arrays, _) in [x for x in self.kept if (x[2] <= n)]:
+            with self.streams[m % self.S]:
+                for args in arrays:
+                    self.values.check(*args)
+        self.kept = [x for x in self.kept if (x[2] > n)]
+
+    def run(self):
+        for n in range(self.nlaunches):
+            self.check_kept(n)
+            self.ctx.poison_for_test(self.streams[n % self.S])      # the next launch's memory only, and not the persistent arrays
+            self.set_members(n)
+            if self.rng.uniform() < 0.2:
+                self.make_mistake(n)
+            self.launch(self.streams[n % self.S])
+            self.keep_arrays(n)
+        self.check_kept(self.nlaunches + self.S)
+        self.values.finish()
+
+        # An exception in the computation.
+        if self.rng.uniform() < 0.3:
+            n = self.nlaunches
+            self.set_members(n)
+            self.toys[int(self.rng.integers(len(self.toys)))].fails = True
+            try:
+                self.launch(self.streams[n % self.S])
+                raise AssertionError('test_pipeline_context: an exception in launch_checked() was lost')
+            except _ToyError:
+                pass
+            for t in self.toys:
+                t.fails = False
+            for m in (n, n + 1):
+                self.set_members(m)
+                _expect(lambda: self.launch(self.streams[m % self.S]), 'an earlier launch has thrown an exception')
 
 
 def _check_random_tree(cp, rng):
@@ -368,17 +473,20 @@ def _check_random_tree(cp, rng):
         root = _ToyContainer([], [root] + creators, own_globals=False)
         root.expected = []
     assert not model.waiting[0]
-    ctx = _new_context(root, nbeams)
 
-    toys = list(_walk(root))
-    pas = [pa for t in toys for pa in t.pas]
-    expected = [e for t in toys for e in t.expected]
-    decls = [d for t in toys for d in t.decls]
+    (nbatches, S) = random_batches(rng)
+    driver = _Driver(cp, rng, root, nbeams, nbatches, S)
+    ctx = driver.ctx
+
+    pas = [pa for t in driver.toys for pa in t.pas]
+    expected = [e for t in driver.toys for e in t.expected]
+    decls = [d for t in driver.toys for d in t.decls]
     assert len(pas) == len(expected) == len(decls)
     for (pa, e) in zip(pas, expected):
         got = {k: getattr(pa, k) for k in e}
         assert got == e, f'test_pipeline_context: got {got}, expected {e}'
         assert pa.class_name in ('_Toy', '_ToyContainer')
+    assert all((t.nbeams, t.nbatches, t.num_active_batches) == (nbeams, nbatches, S) for t in driver.toys)
 
     sizes = {'scratch': ctx.scratch_nbytes, 'persistent': ctx.persistent_nbytes, 'global': ctx.global_nbytes}
     assert sizes == model.nbytes, f'test_pipeline_context: sizes {sizes}, expected {model.nbytes}'
@@ -391,37 +499,22 @@ def _check_random_tree(cp, rng):
     ctx.allocate()
     assert ctx.is_allocated and (ctx.cuda_device_id == cp.cuda.Device().id)
 
-    for (pa, e) in zip(pas, expected):
-        a = ctx[pa]
+    try:
+        driver.run()
+    except AssertionError as e:
+        raise AssertionError(f'{e} ({driver.what})') from e
+
+    # The shapes, and the globals by name.
+    def check_shape(a, e):
         assert isinstance(a, cp.ndarray) and (a.shape == (nbeams,) + e['shape_per_beam']) and (a.dtype == e['dtype'])
         assert (a.size == 0) or (a.data.ptr % _ALIGNMENT == 0)
-    _check_values(ctx, [(pa, 0) for pa in pas if pa.persistent], 'after allocate()')
 
-    _check_launches(cp, rng, ctx, root, nbeams)
-
-    # Every array has memory of its own, except the scratch arrays. An attached global is the creator's array.
-    next_value = _Values(rng).new
-    owners = [pa for ((method, *_), pa) in zip(decls, pas) if (method == 'create_array') and not _is_scratch(pa)]
-    kept = [(pa, next_value()) for pa in owners]
-    for (pa, value) in kept:
-        ctx[pa][...] = value
-    _check_scratch(ctx, root, [], next_value)
-    _check_values(ctx, kept, 'after writing scratch')
-
-    value = {pa.array_name: v for (pa, v) in kept if pa.is_global}
-    _check_values(ctx, [(pa, value[d[1]]) for (d, pa) in zip(decls, pas) if d[0] == 'attach_global'], 'an attached global')
-    for name in model.globals[0]:
-        a = ctx.get_global(name)
-        assert (a.shape == (nbeams,) + model.globals[0][name]['shape_per_beam']) and (a == value[name]).all()
-
-    # poison_for_test(): all arrays that aren't persistent become NaN (or the largest unsigned integer).
-    ctx.poison_for_test()
-    _check_values(ctx, [(pa, v) for (pa, v) in kept if pa.persistent], 'after poison_for_test()')
-    for pa in pas:
-        if (not pa.persistent) and (pa.dtype.kind in 'fc'):
-            assert cp.isnan(ctx[pa]).all()
-        elif (not pa.persistent) and (pa.dtype.kind == 'u'):
-            assert (ctx[pa] == np.iinfo(pa.dtype).max).all()
+    for (pa, e) in zip(pas, expected):
+        if driver.can_read_persistent or not pa.persistent:
+            check_shape(ctx[pa], e)
+            if pa.is_global and (model.globals[0].get(pa.array_name) is e):
+                check_shape(ctx.get_global(pa.array_name), e)
+                assert ctx.get_global(pa.array_name).data.ptr == ctx[pa].data.ptr
 
 
 # -------------------------------------------------------------------------------------------------
@@ -559,7 +652,9 @@ def _check_errors(cp):
     for pos in (-128, 64):
         _expect(context(_Bad(set_pos(pos))), '_Bad', "'x'", f'scratch_pos={pos}')
     _new_context(_Bad(set_pos(256)))
-    _expect(context(_Bad(lambda ctx: _B().initialize(make_plan(3, *_GEOMETRY), ctx))), '_B', 'beams_per_batch=2', 'beams_per_batch=3')
+    for (args, batches, match) in ((3, {}, 'got beams_per_batch=3'), (2, dict(nbatches=2), 'beams_per_gpu=4 and'), (1, dict(nbatches=2), 'got beams_per_batch=1')):
+        plan = make_plan(args, *_GEOMETRY, **batches)
+        _expect(context(_Bad(lambda ctx: _B().initialize(plan, ctx))), '_B', 'expected a dedispersion plan with beams_per_batch=2, beams_per_gpu=2', match)
 
     # A python exception in initialize_checked() comes out unchanged.
     def fail(ctx):
@@ -608,16 +703,50 @@ def _check_errors(cp):
     assert (ctx.t0, ctx.beam_ids) == (-1, [])
     (ctx.t0, ctx.beam_ids) = (1 << 40, [3, 7])
     assert (ctx.t0, ctx.beam_ids) == (1 << 40, [3, 7])
-    assert ctx.ichunk == 0
-    ctx.ichunk = 1 << 40
-    assert ctx.ichunk == 1 << 40
+    assert (ctx.ichunk, ctx.ibatch) == (0, 0)
+    (ctx.ichunk, ctx.ibatch) = (1 << 40, 5)
+    assert (ctx.ichunk, ctx.ibatch) == (1 << 40, 5)
+
+
+def _check_batch_rules(cp):
+    """What only some transforms can do: a transform that only works with one batch, and an element of a chain that is launched alone.
+
+    Also what a driver sees before the first launch."""
+
+    (nfreq, nfreq_coarse, nt, _) = _GEOMETRY
+    intensity = cp.zeros((2, nfreq, nt), dtype=cp.float32)
+    rfi_mask = cp.zeros((2, nfreq_coarse, nt // 32), dtype=cp.uint32)
+
+    class _Single(_Toy):
+        def initialize_checked(self, ctx):
+            self.require_single_batch()
+
+    _new_context(_Single())
+    _expect(lambda: _new_context(_Single(), nbatches=3), '_Single', 'nbatches=3', 'one batch of beams')
+
+    for (nbatches, S) in ((1, 1), (2, 1), (3, 2)):
+        decls = [('create_array', f'V{i}', (4,), 'float32', dict(is_global=True, persistent=p)) for (i, p) in enumerate((False, True))]
+        element = _A(decls)
+        ctx = _new_context(_ToyContainer([], [element], own_globals=False), nbatches=nbatches, num_active_batches=S)
+        ctx.allocate()
+        assert ctx.get_global('V0').shape == (2, 4)
+        if nbatches % S:
+            _expect(lambda: ctx.get_global('V1'), '_A', "'V1'", 'can only be used during a launch', 'nbatches=3', 'num_active_batches=2')
+        else:
+            assert (ctx.get_global('V1') == 0).all()
+        if nbatches == 1:
+            (ctx.ichunk, ctx.ibatch) = (5, 7)           # not checked
+            for _ in range(2):
+                element.launch(intensity, rfi_mask, ctx, stream=cp.cuda.Stream())
+        else:
+            _expect(lambda: element.launch(intensity, rfi_mask, ctx), '_A', 'was launched alone', f'nbatches={nbatches}')
 
 
 def _check_waits(cp):
     """After allocate(), everything that a transform has queued in its initialization is finished, whatever stream it was on. And the destructor
-    waits for all launches, since it frees the memory."""
+    waits for all launches, since it frees the memory. The chain exists until then, since its memory may be in use too."""
     import time
-    from ksgpu.tests import launch_busy_wait_kernel
+    import weakref
     stream = cp.cuda.Stream(non_blocking=True)
 
     class _SlowUpload(_Toy):
@@ -626,36 +755,18 @@ def _check_waits(cp):
             with stream:
                 self.table = cp.asarray(np.arange(1000))
 
-    ctx = _new_context(_SlowUpload())
+    chain = _SlowUpload()
+    ctx = _new_context(chain)
     ctx.allocate()
     assert stream.done, 'test_pipeline_context: allocate() has not waited for an upload'
 
     with stream:
-        launch_busy_wait_kernel(cp.zeros(32, dtype=cp.uint32), 0.1)
-    was_done = stream.done
+        SlowKernels(np.random.default_rng(0), 1, 1).launch(100.0)
+    chain = weakref.ref(chain)
+    assert (chain() is not None) and not stream.done
     del ctx
     gc.collect()
-    assert stream.done and not was_done, 'test_pipeline_context: the destructor of PipelineContext has not waited for the GPU'
-
-
-def _check_exception(cp):
-    """After an exception in the computation, the context can't be used any more."""
-    (nfreq, nfreq_coarse, nt, _) = _GEOMETRY
-    (intensity, rfi_mask) = (cp.zeros((2, nfreq, nt), dtype=cp.float32), cp.zeros((2, nfreq_coarse, nt // 32), dtype=cp.uint32))
-
-    class _Fails(PythonTransform):
-        def launch_checked(self, intensity, rfi_mask, ctx):
-            if ctx.ichunk == 1:
-                raise KeyError('hello')
-
-    t = _Fails(make_params(*_GEOMETRY[2:]))
-    ctx = _new_context(t)
-    ctx.allocate()
-    t.launch(intensity, rfi_mask, ctx)
-    ctx.ichunk = 1
-    _expect(lambda: t.launch(intensity, rfi_mask, ctx), 'hello', exc=KeyError)
-    for ctx.ichunk in (1, 2):
-        _expect(lambda: t.launch(intensity, rfi_mask, ctx), '_Fails', 'an earlier launch has thrown an exception')
+    assert (chain() is None) and stream.done, 'test_pipeline_context: the destructor of PipelineContext has not waited for the GPU'
 
 
 def test_pipeline_context(iteration=0, rng=None, verbose=False):
@@ -671,7 +782,8 @@ def test_pipeline_context(iteration=0, rng=None, verbose=False):
     rng = _default_rng(rng)
     if iteration == 0:
         _check_errors(cp)
+        _check_batch_rules(cp)
         _check_waits(cp)
-        _check_exception(cp)
     for _ in range(5):
         _check_random_tree(cp, rng)
+    free_stream_memory()

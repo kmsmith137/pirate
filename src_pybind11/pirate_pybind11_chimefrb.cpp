@@ -690,7 +690,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  True, then other transforms can attach it by its name (:meth:`PipelineTransform.attach_global`), and the\n"
         "  code that launches the chain can read it (:meth:`get_global`).\n"
         "- ``persistent``: if False, then the contents are undefined at the start of a launch. If True, then the array\n"
-        "  is zero before the first launch, and keeps its contents from one launch to the next.\n"
+        "  is zero before the first chunk, and keeps its contents from one chunk to the next.\n"
         "\n"
         "A transform has no state of its own: what it remembers of earlier chunks is in persistent arrays.\n"
         "(:class:`PipelineTransform` has the two exceptions.)\n"
@@ -704,11 +704,24 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  of it in every launch, and nobody else modifies it.\n"
         "- global, persistent: for feedback from a late step of the chain to an early step of the next chunk. Any\n"
         "  transform can attach it, before or after its creator, and read and write it. A reader sees what was written\n"
-        "  last: if the writer is a later transform, then that was in the previous launch.\n"
+        "  last: if the writer is a later transform, then that was in the previous chunk.\n"
         "\n"
-        "The chain is launched once per *chunk*, the pipeline's unit of time: ``nt_unpadded`` new samples, which is\n"
+        "**Chunks and batches.** A *chunk* is the pipeline's unit of time: ``nt_unpadded`` new samples, which is\n"
         "``time_samples_per_chunk`` of the dedispersion config. The arrays also have the postpadding, which is not a part\n"
         "of the chunk (see :class:`PipelineTransform`).\n"
+        "\n"
+        "One chain processes all beams of a GPU, in batches. Each launch is for one chunk and one batch. These numbers\n"
+        "are from the dedispersion config:\n"
+        "\n"
+        "- B = ``beams_per_batch``: beams in one launch, the length of the beam axis.\n"
+        "- nbatches = ``beams_per_gpu / beams_per_batch``: launches per chunk.\n"
+        "- S = ``num_active_batches``: how many batches can be in progress on the GPU at the same time.\n"
+        "\n"
+        "Launch n (n = 0, 1, 2, ...) is for chunk ``n // nbatches`` and batch ``n % nbatches``.\n"
+        "\n"
+        "The context keeps the batches apart. It has one copy of each persistent array for each batch, and S copies of all\n"
+        "others. Launch n uses copy ``n % S``, its *slot*. During the launch, ``ctx[...]`` is the right copy, so a transform\n"
+        "doesn't have to know about the batches.\n"
         "\n"
         "Usage::\n"
         "\n"
@@ -716,19 +729,28 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    ctx = PipelineContext(chain, plan)  # initializes all transforms, in order\n"
         "    ctx.allocate()\n"
         "\n"
-        "    for (...):                          # chunks of data, in time order\n"
-        "        ctx.beam_ids = [...]\n"
-        "        (ctx.ichunk, ctx.t0) = ...      # ichunk = 0, 1, 2, ...\n"
-        "        chain.launch(intensity, rfi_mask, ctx)\n"
-        "        a = ctx.get_global('name')      # valid on the launch stream, until the next launch\n"
+        "    # The caller's arrays: one copy per slot. (With one batch, or one stream for all batches, one copy is enough.)\n"
+        "    intensity = cp.empty((S, B, nfreq, nt_padded), dtype=cp.float32)\n"
+        "    rfi_mask = cp.empty((S, B, nfreq_coarse, nt_padded // 32), dtype=cp.uint32)\n"
+        "    streams = [cp.cuda.Stream() for _ in range(S)]\n"
+        "\n"
+        "    for n in range(nchunks * nbatches):\n"
+        "        i = n % S\n"
+        "        with streams[i]:\n"
+        "            (ctx.ichunk, ctx.ibatch) = divmod(n, nbatches)\n"
+        "            (ctx.beam_ids, ctx.t0) = ...        # the beams of this batch, and the time of the chunk\n"
+        "            ...                                 # fill intensity[i] and rfi_mask[i]\n"
+        "            chain.launch(intensity[i], rfi_mask[i], ctx)\n"
+        "            a = ctx.get_global('name')          # this batch's results, valid until launch n+S\n"
         "\n"
         "The :class:`~pirate_frb.DedispersionPlan` ``plan`` also says what the data look like, see :class:`PipelineTransform`.\n"
         "\n"
         "**Rules for the launches.** If one is broken, then :meth:`PipelineTransform.launch` raises an exception:\n"
         "\n"
-        "- They are in time order, and no chunk is skipped or repeated.\n"
-        "- They are all on the same CUDA stream.\n"
-        "- The beams don't change. (This is checked if ``beam_ids`` is known.)\n"
+        "- The order is ``(ichunk, ibatch)`` = (0,0), (0,1), ..., (0,nbatches-1), (1,0), ... No batch is skipped or repeated.\n"
+        "- Launch n is on the same CUDA stream as launch n-S. The usual choices are S streams in rotation, or one stream\n"
+        "  for everything.\n"
+        "- The beams of a batch don't change, and two batches have different beams. (This is checked if ``beam_ids`` is known.)\n"
         "- A transform can only be used in one context, and a context for one stream of chunks: to start again\n"
         "  from \"no history\", make a new chain and a new context.\n"
         "\n"
@@ -736,19 +758,27 @@ void register_chimefrb_bindings(pybind11::module &m)
         "happened, and you can correct the mistake and launch again. But after an exception in the computation (i.e. in the\n"
         "``launch_checked()`` of a transform), the context can't be used any more.\n"
         "\n"
+        "**Reading the results.** ``ctx[a]`` is the array that the :class:`PipelineArray` ``a`` describes: a cupy array which\n"
+        "is a view of the context's memory. After launch n, this and :meth:`get_global` return the arrays of this launch.\n"
+        "(Before the first launch, they return the arrays of slot 0 and batch 0, e.g. to look at the shapes.) You can keep\n"
+        "them, and read them on the stream of the launch, at any time before launch n+S. By the second rule above, this\n"
+        "needs no synchronization. If you read them on another stream, then two waits are needed: that stream must wait for\n"
+        "the launch, and the launch stream must wait for the reader, before launch n+S.\n"
+        "\n"
+        "There is one restriction. If nbatches is not a multiple of S, then the next launch for the same batch can be on\n"
+        "another stream. Then it isn't safe to read persistent arrays, and ``ctx[a]`` and :meth:`get_global` raise an\n"
+        "exception for them, except during a launch.\n"
+        "\n"
         "One thread at a time may use the context.\n"
         "\n"
-        "``ctx[a]`` is the array that the :class:`PipelineArray` ``a`` describes: a cupy array which is a view of\n"
-        "the context's memory.\n"
-        "\n"
-        "Attributes that are set before each launch, to tell the transforms about the chunk:\n"
+        "Attributes that are set before each launch, to tell the transforms about the chunk and the batch:\n"
         "\n"
         "- ``t0`` (int) -- absolute index (counted from FPGA count 0) of the time sample ``intensity[:,:,0]``;\n"
         "  -1 (the default) means unknown.\n"
         "- ``beam_ids`` (list of int) -- one per beam; empty (the default) means unknown. Assign a new list:\n"
         "  ``ctx.beam_ids.append(...)`` has no effect, since python gets a copy.\n"
-        "- ``ichunk`` (int) -- number of the chunk, counted from the start of the stream: 0 (the default), 1, 2, ... This one must\n"
-        "  always be right: otherwise, ``launch()`` of the chain raises an exception.\n"
+        "- ``ichunk`` (int) -- number of the chunk, counted from the start of the stream: 0 (the default), 1, 2, ...\n"
+        "- ``ibatch`` (int) -- number of the batch, from 0 (the default) to nbatches-1. These two must always be right.\n"
         "\n"
         "For ``initialize_checked()`` of a container, i.e. a transform that runs others (:class:`PipelineContainerBase`):\n"
         "\n"
@@ -760,10 +790,14 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "- ``cuda_device_id`` (int) -- the CUDA device that was current at construction. The chain runs there.\n"
         "- ``is_allocated`` (bool).\n"
-        "- ``scratch_nbytes``, ``persistent_nbytes``, ``global_nbytes`` (int) -- sizes of the memory blocks. The second one has all\n"
-        "  persistent arrays, and the last one the globals that aren't persistent. They can be used before :meth:`allocate`.\n")
+        "- ``scratch_nbytes``, ``persistent_nbytes``, ``global_nbytes`` (int) -- sizes of the memory blocks for ONE batch. The\n"
+        "  second one has all persistent arrays, and the last one the globals that aren't persistent. :meth:`allocate` allocates\n"
+        "  S, nbatches and S copies. The sizes can be used before.\n")
 
+        // keep_alive<1,2>: the python object of the context keeps the chain. So the chain, which also has GPU memory, is destroyed after the
+        // context's destructor has waited for the GPU.
         .def(py::init<PipelineTransform &, const std::shared_ptr<DedispersionPlan> &>(), py::arg("chain"), py::arg("plan").none(false),
+            py::keep_alive<1, 2>(),
             "Initializes the chain (a :class:`PipelineTransform`) with a :class:`~pirate_frb.DedispersionPlan`, see\n"
             ":meth:`PipelineTransform.initialize`. The chain runs on the CUDA device that is current now. The context's own memory is\n"
             "not allocated yet.")
@@ -796,6 +830,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readwrite("t0", &PipelineContext::t0)
         .def_readwrite("beam_ids", &PipelineContext::beam_ids)
         .def_readwrite("ichunk", &PipelineContext::ichunk)
+        .def_readwrite("ibatch", &PipelineContext::ibatch)
         .def_readwrite("scratch_pos", &PipelineContext::scratch_pos)
         .def_readonly("cuda_device_id", &PipelineContext::cuda_device_id)
         .def_property_readonly("is_allocated", &PipelineContext::is_allocated)
@@ -886,6 +921,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         // Known after initialize().
         .def_property_readonly("dedispersion_plan", _late("dedispersion_plan", &PipelineTransform::dedispersion_plan))
         .def_property_readonly("nbeams", _late("nbeams", &PipelineTransform::nbeams))
+        .def_property_readonly("nbatches", _late("nbatches", &PipelineTransform::nbatches))
+        .def_property_readonly("num_active_batches", _late("num_active_batches", &PipelineTransform::num_active_batches))
         .def_property_readonly("nfreq", _late("nfreq", &PipelineTransform::nfreq))
         .def_property_readonly("nfreq_coarse", _late("nfreq_coarse", &PipelineTransform::nfreq_coarse))
         .def_property_readonly("dt_sample", _late("dt_sample", &PipelineTransform::dt_sample))
@@ -927,6 +964,9 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def("require_full_resolution_mask", &PipelineTransform::require_full_resolution_mask,
             "For ``initialize_checked()``: raises RuntimeError if ``nfreq != nfreq_coarse``.")
+        .def("require_single_batch", &PipelineTransform::require_single_batch,
+            "For ``initialize_checked()`` of a transform that can't keep several batches of beams apart, e.g. since it has state outside\n"
+            "of the :class:`PipelineContext`: raises RuntimeError if ``nbatches > 1``.")
 
         // The two flags are keyword-only in python, so that one can see in the call what they are.
         .def("create_array",
@@ -947,8 +987,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "  empty tuple means one number per beam. Dimensions can be zero.\n"
             "- ``is_global``: whether other transforms can attach the array by its name, and the code that launches the chain can\n"
             "  read it.\n"
-            "- ``persistent``: whether the array keeps its contents from one launch to the next, and is zero before the first\n"
-            "  launch. See :class:`PipelineContext` for the four combinations of the two flags.\n"
+            "- ``persistent``: whether the array keeps its contents from one chunk to the next, and is zero before the first\n"
+            "  chunk. See :class:`PipelineContext` for the four combinations of the two flags.\n"
             "- ``export``: only for a global. If True, then a transform inside an :class:`RfiMaskPipeline` creates the global in the\n"
             "  outermost pipeline. So the code that launches the chain can read it, and so can later transforms of the\n"
             "  outermost pipeline, but not those inside the RfiMaskPipeline.\n")
@@ -1127,7 +1167,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "The theory is in ``notes/tex_sections/detrending_joint_spline_fit.tex``.\n"
         "\n"
         "**The window** of the fit is the ``nt_node`` samples before the chunk (the \"lookback\"), then the chunk and its\n"
-        "postpadding. The lookback is the raw input of the previous launch, which is kept in pstate. So launches must be\n"
+        "postpadding. The lookback is the raw input of the previous chunk, which is kept in pstate. So launches must be\n"
         "consecutive chunks of one stream (this can't be checked). At the start of a stream, the lookback counts as masked.\n"
         "\n"
         "**Failed fits.** A fit that the solver stops before it has converged is *flagged*. That is often harmless. It has *failed*\n"

@@ -28,7 +28,7 @@ struct JdArgs;    // defined in JointSplineFitKernels.hpp
 //   joint_spline_fit()       the fit of any data, without a transform
 //
 // WHAT IS FITTED. A WINDOW of nt_node + nt_padded samples: the nt_node samples before the chunk (the "lookback", which the
-// previous launch has saved), then the chunk and its postpadding. Two families of cubic splines with a continuous slope are fitted at
+// launch for the previous chunk has saved), then the chunk and its postpadding. Two families of cubic splines with a continuous slope are fitted at
 // once: in time, one spline per channel, with a node every nt_node samples; in frequency, one spline per time sample, with nfreq_intervals
 // equal intervals over the band. It is a least-squares fit with weights (RFI mask) x (weights W). Splines that the good
 // samples hardly constrain (dead channels, long gaps) are left out.
@@ -234,7 +234,7 @@ struct FitOutput
 //
 // FAILED FITS. If a joint fit fails, then the beam has no good samples in this window: its window mask is cleared. So write() gives
 // 0 or noise, sum_squares() gives 0, a later fit has nothing to do, and a kernel of the transform that reads mask() sees only masked samples.
-// At the end, finish() clears the RFI mask, for the transforms that follow, and the saved lookback, for the next launch.
+// At the end, finish() clears the RFI mask, for the transforms that follow, and the saved lookback, for the next chunk.
 // JointSplineFitSettings::failed_residual says what a failure is.
 //
 // "Vbin array" means shape (nbeams, nfreq, nt_window/32), one value per channel and vbin (32 samples in time) of the window.
@@ -243,7 +243,7 @@ struct FitOutput
 class FitWindow
 {
 public:
-    // Replaces the saved lookback by the one for the next launch, the last samples of the chunk. So this must happen exactly
+    // Replaces the saved lookback by the one for the next chunk, the last samples of the chunk. So this must happen exactly
     // once per launch, before the intensity is changed.
     FitWindow(const JointSplineFit &fit, const FitWindowArgs &args);
     ~FitWindow();

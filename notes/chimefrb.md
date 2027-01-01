@@ -120,9 +120,8 @@ that no transform creates.
 
 **The dedispersion config defines the data.** (It is a member of the plan.) It describes the data that the
 transform receives: an `RfiMaskPipeline` initializes its transforms with another plan, where `zone_nfreq = zone_nfreq_coarse`. `PipelineTransform::initialize()` checks
-three rules. The config has one frequency zone. Its `time_samples_per_chunk` is `nt_unpadded`. And `beams_per_gpu` is `beams_per_batch`: a
-chain keeps state from chunk to chunk (a chunk is the pipeline's unit of time, see below), for the beams of one batch, so if there were
-several batches, then every batch would need its own chain.
+two rules. The config has one frequency zone. And its `time_samples_per_chunk` is `nt_unpadded`. The config also has the number of beams, and how they are divided into
+batches (see "batches of beams" below).
 For RFI removal without a search, `DedispersionConfig::make_placeholder_for_rfi()` makes a config whose trees are made up.
 
 **What a transform needs from the plan** is in two flags, members of `PipelineTransform` that its constructor sets. The transforms that compute the weights
@@ -170,7 +169,7 @@ initialization raises an exception.
 
 **Chunks and postpadding.** A *chunk* is the pipeline's unit of time, as in the rest of pirate: `nt_unpadded` new
 samples, which is `time_samples_per_chunk` of the dedispersion file (4096 samples, or 4 data files, in our
-pipelines). A chain is launched once per chunk. The arrays are longer. Their time axis has two parts: the chunk, followed by
+pipelines). A chain is launched once per chunk (for each batch of beams, see below). The arrays are longer. Their time axis has two parts: the chunk, followed by
 `nt_postpadding` samples of the data after it (the "postpadding", which may be 0), so
 `nt_padded = nt_unpadded + nt_postpadding`. The postpadding is not a part of the chunk. A driver gives each chunk its
 postpadding as context, and keeps only the chain's output for the chunk; the postpadding samples come
@@ -191,35 +190,47 @@ beam axis, so its shape is `(nbeams, *shape_per_beam)`.
   - `is_global=False`: the array is private to the transform. `is_global=True`: a *global*. Other transforms can use it, if they
     declare it with `attach_global()` and its name, and so can the driver (`ctx.get_global()`).
   - `persistent=False`: the contents are undefined at the start of a launch. `persistent=True`: the array is zero before the first
-    launch, and keeps its contents from chunk to chunk.
+    chunk, and keeps its contents from chunk to chunk.
 
 A private array is called *scratch* if it isn't persistent. This is workspace: the transforms of a chain use the same
 memory, one after another. It is called *pstate* ("persistent state") if it is. The ported RFI transforms have none. Others
 keep their input at the end of the chunk (a "lookback", which their next fit needs), or running averages.
 
 A global that isn't persistent is written by its creator in every launch, and read by later transforms, and by the
-driver until the next launch. A persistent global is for feedback to an earlier transform: this one also attaches it, with
-`persistent=True`, and sees what the creator has written in the previous launch. The elements of an `RfiMaskPipeline` work at another
+driver. A persistent global is for feedback to an earlier transform: this one also attaches it, with
+`persistent=True`, and sees what the creator has written in the previous chunk. The elements of an `RfiMaskPipeline` work at another
 frequency resolution, so they have globals of their own. With `export=True`, such an element creates a global of the
 outermost pipeline instead.
 
 **All state is in the context.** What a transform remembers from one chunk to the next is in persistent arrays, and the number of
 the chunk is `ctx.ichunk` (below). Everything else in a transform is constant after the initialization. There are two exceptions:
-`BonsaiSnrmapWeights`, whose algorithm runs on the CPU, and `ChimeDedisperser`, whose kernels have memory of their own.
+`BonsaiSnrmapWeights`, whose algorithm runs on the CPU, and `ChimeDedisperser`, whose `GpuDedisperser` has memory of its own.
 
 The context is constructed from the chain and a dedispersion plan: its constructor initializes every transform, in
 the order of the chain, and `ctx.allocate()` then allocates the memory. So a transform belongs to one
 context, and a context to one stream of chunks, which are launched in order, by one thread at a time. To
-start again from "no history", e.g. for another beam, make a new chain and a new context. The context also
-tells the transforms which chunk it is: `ctx.beam_ids`, and `ctx.t0`, the absolute index (counted from FPGA
+start again from "no history", e.g. for other beams, make a new chain and a new context. The context also
+tells the transforms which chunk and which beams it is: `ctx.beam_ids`, and `ctx.t0`, the absolute index (counted from FPGA
 count 0) of the time sample `intensity[..., 0]`, the first of the chunk. The driver sets
 them before each launch; either may be unknown, and a transform that needs them then raises an
 exception. The driver also sets `ctx.ichunk`, which counts the chunks 0, 1, 2, ..., from the start of the
-stream. This is not optional.
+stream, and `ctx.ibatch`, the number of the batch. These are not optional.
 
-`launch()` of the chain raises an exception if a chunk is skipped or repeated, if `ctx.beam_ids` changes, or if the launch is on another CUDA
-stream than the one before. Then nothing has happened, and the driver can correct its mistake. But after an exception in the computation (in the `launch_checked()` of a
-transform), the context can't be used any more.
+**Batches of beams.** One chain with one context processes all beams of a GPU, in batches, in the same way as `GpuDedisperser`. With
+B = `beams_per_batch`, nbatches = `beams_per_gpu / beams_per_batch` and S = `num_active_batches` from the dedispersion config, launch n = 0, 1, 2, ...
+is for chunk `n // nbatches` and batch `n % nbatches`. Up to S batches can be in progress on the GPU at the same time. `PipelineContext` keeps them apart:
+
+  - It has one copy of every persistent array for each batch, and S copies ("slots") of all others. Launch n uses slot `n % S`. During the launch, `ctx[...]` is
+    the right copy. So a transform doesn't see that there are batches, if all its state is in the context. One that has state elsewhere calls
+    `require_single_batch()` in its `initialize_checked()`.
+  - Launch n must be on the same CUDA stream as launch n-S. The driver uses S streams in rotation, or one stream for everything. Then launch n can't overwrite a slot
+    before launch n-S has finished, and the driver can read the globals of a launch on its stream until launch n+S. No other synchronization is needed for the slots.
+  - Persistent arrays are protected by an event: launch n waits for launch n-nbatches, the last one for the same batch. (If nbatches is a multiple
+    of S, then it was on the same stream anyway. If not, then the driver can't read persistent arrays, see `PipelineContext`.)
+
+`launch()` of the chain raises an exception if a batch is skipped or repeated, if the launch is on the wrong stream, or if `ctx.beam_ids` are not the
+beams of this batch. Then nothing has happened, and the driver can correct its mistake. But after an exception in the computation (in the `launch_checked()` of a
+transform), the context can't be used any more. The test is `test_pipeline_context.py`, with toy transforms, slow kernels and random streams.
 
 The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRunWriter` writes the run directory:
 
@@ -234,7 +245,7 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 | `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights`, `CautiousSnrmapWeights` or `AspirationalSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` |
 | `trigger_mask_{i}` | (1, ndm_out) | `BonsaiSnrmapWeights` | `ChimeRunWriter` |
 | `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `ChimeDedisperser` | `ChimeRunWriter` |
-| `unweighted_dd_variance_{i}` (persistent) | (1, ndm_wt, nt_wt, N, P) | `ChimeDedisperser`, if asked | `BonsaiSnrmapWeights`, in the next launch; `ChimeRunWriter` |
+| `unweighted_dd_variance_{i}` (persistent) | (1, ndm_wt, nt_wt, N, P) | `ChimeDedisperser`, if asked | `BonsaiSnrmapWeights`, in the next chunk; `ChimeRunWriter` |
 
 `RfiMaskPipeline` is how a chain runs at 1024 channels. A launch downsamples the intensity
 from `nfreq` to `nfreq_coarse` channels with `GpuWiDownsamplingKernel` (each sample becomes the
@@ -520,10 +531,10 @@ profile at its leading edge, pirate at its trailing edge), and the largest SNRs 
 inside the bound that pirate's coarser weights set.
 
 The per-chunk loop over these pieces is the transform `BonsaiSnrmapWeights`
-(`pirate_frb/chimefrb/BonsaiSnrmapWeights.py`, python, one beam), between the mask filler and the dedisperser. It builds the
+(`pirate_frb/chimefrb/BonsaiSnrmapWeights.py`, python, one batch with one beam), between the mask filler and the dedisperser. It builds the
 adapter, the transfer matrix, the record and one estimator per tree, with bonsai's tuning. The launch for chunk k
 runs before chunk k is dedispersed, and does two things. First it finishes chunk k-1: it reads the measured
-variance of that chunk's output (the globals `unweighted_dd_variance_{i}` of the previous launch), reduces it to m, and gets Omega from the comparison with the
+variance of that chunk's output (the globals `unweighted_dd_variance_{i}` of the previous chunk), reduces it to m, and gets Omega from the comparison with the
 prediction, which gives the weights for chunk k. Then it pushes chunk k's entry of the record, and predicts
 the variance of chunk k's output, which gives the trigger mask of chunk k. The results are the globals
 `snrmap_weights_{i}` and `trigger_mask_{i}`. The weights of the first chunk are zero. Omega, m and vhat of a chunk are
@@ -561,7 +572,7 @@ ports. The theory is in `notes/tex_sections/introduction.tex` and
     filled with noise of variance V, and every channel is scaled to a variance `N_out` that we choose, and that changes over
     about 8 s. At last, it detrends with equal weights in all channels. This step is the same linear operation in every
     chunk. So the variance of every dedispersed output is a fixed function of the global `N_out`.
-  - `CautiousSnrmapWeights` (python, one beam) evaluates this function, with `pirate_frb.varmap.DetrendedVarianceMap`. A pulse can
+  - `CautiousSnrmapWeights` (python, one beam per batch) evaluates this function, with `pirate_frb.varmap.DetrendedVarianceMap`. A pulse can
     take 4 minutes to cross the band, and each channel must contribute the `N_out` of the time when the pulse was there. So
     the transform keeps the last 4.4 minutes of `N_out`, as sums over 256 groups of channels, in steps of 512 samples. The
     weights change from step to step, i.e. 8 times per chunk.
@@ -582,7 +593,7 @@ ports. The theory is in `notes/tex_sections/introduction.tex` and `notes/tex_sec
     reliable or the channel is dead. It leaves the intensity and the mask alone.
   - `JointDetrender` (C++), with weights, subtracts a joint spline fit, in which every good sample counts with weight W, and
     multiplies the result by W. It works for any weights, and knows nothing about variances.
-  - `AspirationalSnrmapWeights` (python, one beam) predicts the variance of every dedispersed output from the RFI mask, `V` and
+  - `AspirationalSnrmapWeights` (python, one beam per batch) predicts the variance of every dedispersed output from the RFI mask, `V` and
     `W`. It adds up the noise along the dispersion sweep, from sums over 256 groups of channels that it keeps for the last 40 s (in
     steps of 32 samples, for the first tree) and 4.4 minutes (128 samples, for the others). Then it multiplies by the share of the noise
     that survives the detrender (`pirate_frb.varmap.DetrenderLossTable`), which depends on W. In the first tree, this share is

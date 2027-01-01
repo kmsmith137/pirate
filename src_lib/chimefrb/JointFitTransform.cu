@@ -123,7 +123,7 @@ map<string, Array<float>> JointFitTransform::launch_for_test(Array<float> &inten
     begin_launch(intensity, rfi_mask, ctx, stream);
     map<string, Array<float>> kept;
     _launch(intensity, rfi_mask, ctx, stream, nullptr, &kept, force_fail);
-    end_launch(ctx);
+    end_launch(ctx, stream);
     return kept;
 }
 
@@ -134,7 +134,7 @@ vector<pair<string,double>> JointFitTransform::launch_timed(Array<float> &intens
     begin_launch(intensity, rfi_mask, ctx, stream);
     StageTimer timer(stream);
     _launch(intensity, rfi_mask, ctx, stream, &timer, nullptr, {});
-    end_launch(ctx);
+    end_launch(ctx, stream);
     return timer.finish();
 }
 

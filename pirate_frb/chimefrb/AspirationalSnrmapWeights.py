@@ -168,7 +168,7 @@ class AspirationalSnrmapWeights(PythonTransform):
         Parameters
         ----------
         params : PipelineTransformParams
-            It must have the splines of the detrender. The dedispersion config must have one beam. See the class docstring for the other
+            It must have the splines of the detrender. The dedispersion config must have one beam per batch. See the class docstring for the other
             requirements on it. Early triggers and any set of subbands are allowed.
         min_neff : float
             In [0,1): smallest effective number of channels, as a fraction of the channels of the subband.

@@ -152,9 +152,9 @@ class ChimePipelineRunner:
         if not isinstance(chain, PipelineTransform):
             raise TypeError(f'ChimePipelineRunner: expected a transform (a PipelineTransform subclass),'
                             f' got {type(chain).__name__}')
-        if plan.config.beams_per_batch != 1:
+        if plan.config.beams_per_gpu != 1:
             raise ValueError(f'ChimePipelineRunner: expected a dedispersion plan for one beam (this version'
-                             f' drives one beam), got {plan.config.beams_per_batch}')
+                             f' drives one beam), got beams_per_gpu={plan.config.beams_per_gpu}')
         # A longer postpadding would have three chunks or more in assembly at once, which the
         # single padded array (see put_file()) does not support.
         if chain.nt_postpadding > chain.nt_unpadded:

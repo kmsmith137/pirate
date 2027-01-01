@@ -26,6 +26,8 @@ class Pipeline(PipelineContainerBase):
         for (ctx.ichunk, (intensity, rfi_mask)) in enumerate(chunks):
             pipeline.launch(intensity, rfi_mask, ctx)
 
+    This is for one batch of beams. :class:`PipelineContext` shows the loop for several.
+
     The first line needs neither the GPU nor the dedispersion config, and finds nearly all mistakes in the file. The rest is only
     known when the pipeline is initialized, by :class:`PipelineContext` (see "two stages" in :class:`PipelineTransform`).
 
@@ -51,7 +53,7 @@ class Pipeline(PipelineContainerBase):
     A pipeline can only be used for one stream of data, and by one PipelineContext. Use :meth:`clone` to get another one. In a yaml file, a
     Pipeline is always at the root, never in a list of transforms.
 
-    One ``launch()`` processes exactly one chunk, in an array of shape (nbeams, nfreq, nt_padded) that also has the samples after the
+    One ``launch()`` processes exactly one chunk of one batch of beams, in an array of shape (nbeams, nfreq, nt_padded) that also has the samples after the
     chunk (see :class:`PipelineTransform`). Assembling these arrays from a stream of data is the caller's job. For CHIME's data files,
     :class:`ChimePipelineRunner` does it. All transforms use the same scratch memory (see :class:`PipelineContext`), and each sees the
     globals that those before it have created.
@@ -105,7 +107,7 @@ class Pipeline(PipelineContainerBase):
         Parameters
         ----------
         dedispersion_config : DedispersionConfig
-            With a single frequency zone, ``time_samples_per_chunk = nt_unpadded``, and ``beams_per_gpu = beams_per_batch``.
+            With a single frequency zone, and ``time_samples_per_chunk = nt_unpadded``. It also has the number of beams and batches.
         input_freq_descending : bool
             Whether the first frequency channel of the data is the highest, as in CHIME's. (The transforms only support True.)
 

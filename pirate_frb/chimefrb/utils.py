@@ -43,8 +43,8 @@ A clipper's mask has the resolution of the intensity, so its initialization rais
 ARRAYS. The intensity and the RFI mask are arguments of ``launch()``. All other arrays belong to a
 :class:`PipelineContext`, whose docstring describes the kinds: scratch, pstate and globals. A
 transform declares its arrays in ``initialize_checked()``, which the context's constructor calls, with
-the methods ``create_array()`` and ``attach_global()`` of :class:`PipelineTransform`. So a transform belongs to one context, and a context to one stream of chunks. A new
-stream (another beam, or data after a gap) needs a new chain and a new context.
+the methods ``create_array()`` and ``attach_global()`` of :class:`PipelineTransform`. So a transform belongs to one context, and a context to one stream of chunks, for all
+beams of a GPU. A new stream (other beams, or data after a gap) needs a new chain and a new context.
 
 THE launch() CONTRACT. ``launch()`` is PipelineTransform's; it checks everything below and
 raises RuntimeError, naming the transform, on a violation, before running the transform's
@@ -60,10 +60,10 @@ raises RuntimeError, naming the transform, on a violation, before running the tr
 - ``ctx`` is the context that was constructed from the chain, and allocated. The caller sets
   ``ctx.beam_ids``, one id per beam in [0, 2**32), and ``ctx.t0``, the absolute index of
   the time sample ``intensity[..., 0]``, before each launch. The defaults, an empty list and -1, mean
-  "unknown", which a transform that needs them refuses. The caller also numbers the chunks: ``ctx.ichunk`` must be
-  0, 1, 2, ..., which ``launch()`` of the chain checks.
+  "unknown", which a transform that needs them refuses. The caller also numbers the launches n = 0, 1, 2, ...:
+  ``(ctx.ichunk, ctx.ibatch)`` must be ``divmod(n, nbatches)``, which ``launch()`` of the chain checks.
 - ``stream`` is a cupy stream, or None for the current cupy stream. The launch is asynchronous
-  on that stream; nothing synchronizes.
+  on that stream. :class:`PipelineContext` has the rule for the streams of different batches.
 
 SERIALIZATION.
 
@@ -127,18 +127,19 @@ def channel_frequencies(dedispersion_config):
     return np.interp(np.arange(first[-1]) + 0.5, first, edges)[::-1].copy()
 
 
-def make_placeholder_plan(nbeams, nfreq, nfreq_coarse, nt_unpadded, *, freq_range=CHIME_FREQ_RANGE, time_sample_ms=None):
+def make_placeholder_plan(nbeams, nfreq, nfreq_coarse, nt_unpadded, *, nbatches=1, num_active_batches=1, freq_range=CHIME_FREQ_RANGE,
+                          time_sample_ms=None):
     """A dedispersion plan for a chain that is used without a search (see :func:`check_no_search`).
 
     It says what the data look like. Its trees are made up, see
     :meth:`DedispersionConfig.make_placeholder_for_rfi() <pirate_frb.DedispersionConfig.make_placeholder_for_rfi>`.
-    ``freq_range`` is in MHz, and ``time_sample_ms=None`` means CHIME's sample length."""
+    ``nbeams`` is the number of beams in a batch. ``freq_range`` is in MHz, and ``time_sample_ms=None`` means CHIME's sample length."""
 
     from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
     config = DedispersionConfig.make_placeholder_for_rfi(
         nfreq=nfreq, nfreq_coarse=nfreq_coarse, freq_min_MHz=freq_range[0], freq_max_MHz=freq_range[1],
         time_sample_ms=(CHIME_TIME_SAMPLE_MS if (time_sample_ms is None) else time_sample_ms),
-        time_samples_per_chunk=nt_unpadded, nbeams=nbeams)
+        time_samples_per_chunk=nt_unpadded, nbeams=nbeams, nbatches=nbatches, num_active_batches=num_active_batches)
     return DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
 
 
@@ -152,12 +153,15 @@ def check_no_search(chain, where):
 
 
 def get_search_config(transform):
-    """The dedispersion config, for ``initialize_checked()`` of the dedisperser or of a transform that computes its weights.
+    """The dedispersion config for one beam, for ``initialize_checked()`` of a transform that computes the weights of the search.
 
-    These transforms take one beam only. Raises an exception if there are more."""
+    These transforms take one beam per batch, so this raises an exception if there are more. The result is a copy of the config, with one
+    beam and one batch: the tables of the weights don't depend on the number of batches."""
     if transform.nbeams != 1:
-        raise ValueError(f'{type(transform).__name__}: expected a dedispersion config with one beam, got {transform.nbeams}')
-    return transform.dedispersion_plan.config
+        raise ValueError(f'{type(transform).__name__}: expected a dedispersion config with one beam per batch, got beams_per_batch={transform.nbeams}')
+    config = transform.dedispersion_plan.config        # (this is a copy)
+    config.beams_per_gpu = config.num_active_batches = 1
+    return config
 
 
 def source_configs_dir():

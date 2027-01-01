@@ -252,13 +252,14 @@ struct DedispersionConfig
     // transform gets the shape of its data from a DedispersionConfig, see PipelineTransform::initialize().) Nothing marks the config as a
     // placeholder, so the caller must check that no transform needs a real one (PipelineTransform::uses_dedispersion_weights).
     //
-    // The arguments define the data: one frequency zone, and beams_per_gpu = beams_per_batch = nbeams. Everything else is
+    // The arguments define the data: one frequency zone, beams_per_batch = nbeams, and beams_per_gpu = nbeams * nbatches. Everything else is
     // made up, so that validate() succeeds: float32, and a single tree of rank ceil(log2(nfreq)). Don't search with it.
     //
     // Throws an exception if validate() does. In particular, nfreq is at most 65536, a multiple of nfreq_coarse, and
     // time_samples_per_chunk is a multiple of 32.
     static DedispersionConfig make_placeholder_for_rfi(long nfreq, long nfreq_coarse, double freq_min_MHz, double freq_max_MHz,
-                                                       double time_sample_ms, long time_samples_per_chunk, long nbeams);
+                                                       double time_sample_ms, long time_samples_per_chunk, long nbeams,
+                                                       long nbatches = 1, long num_active_batches = 1);
 };
 
 

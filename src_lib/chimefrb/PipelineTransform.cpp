@@ -131,15 +131,26 @@ static void _check_config(const string &class_name, const DedispersionConfig &co
     if ((config.zone_nfreq.size() != 1) || (config.zone_nfreq_coarse.size() != 1) || (config.zone_freq_edges.size() != 2))
         ss << "expected a dedispersion config with a single frequency zone, got zone_nfreq=" << ksgpu::tuple_str(config.zone_nfreq)
            << ", zone_nfreq_coarse=" << ksgpu::tuple_str(config.zone_nfreq_coarse) << " and " << config.zone_freq_edges.size() << " zone_freq_edges";
-    else if (config.beams_per_gpu != config.beams_per_batch)
-        ss << "expected a dedispersion config with beams_per_gpu == beams_per_batch, since a chain is for the beams of one batch, got beams_per_gpu="
-           << config.beams_per_gpu << " and beams_per_batch=" << config.beams_per_batch;
     else if (config.time_samples_per_chunk != nt_unpadded)
         ss << "expected nt_unpadded to be time_samples_per_chunk of the dedispersion config, got nt_unpadded=" << nt_unpadded
            << " and time_samples_per_chunk=" << config.time_samples_per_chunk;
     else
         return;
 
+    throw runtime_error(ss.str());
+}
+
+
+// The numbers of beams and batches must be those that the context was constructed with, since it allocates the arrays.
+static void _check_beams(const string &class_name, const DedispersionConfig &config, long nbeams, long nbatches, long num_active_batches)
+{
+    if ((config.beams_per_batch == nbeams) && (config.beams_per_gpu == nbeams * nbatches) && (config.num_active_batches == num_active_batches))
+        return;
+
+    stringstream ss;
+    ss << class_name << ": expected a dedispersion plan with beams_per_batch=" << nbeams << ", beams_per_gpu=" << (nbeams * nbatches)
+       << " and num_active_batches=" << num_active_batches << ", as in the plan that the PipelineContext was constructed with, got beams_per_batch="
+       << config.beams_per_batch << ", beams_per_gpu=" << config.beams_per_gpu << " and num_active_batches=" << config.num_active_batches;
     throw runtime_error(ss.str());
 }
 
@@ -171,10 +182,7 @@ void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pip
 
     const DedispersionConfig &config = plan->config;
     _check_config(class_name, config, nt_unpadded);
-
-    if (config.beams_per_batch != ctx._nbeams)
-        throw runtime_error(class_name + ": expected a dedispersion plan with beams_per_batch=" + to_string(ctx._nbeams) + ", as in the plan"
-                            " that the PipelineContext was constructed with, got beams_per_batch=" + to_string(config.beams_per_batch));
+    _check_beams(class_name, config, ctx._nbeams, ctx._nbatches, ctx._num_slots);
 
     if (uses_dedispersion_kernels && !uses_dedispersion_weights)
         throw runtime_error(class_name + ": the transform has uses_dedispersion_kernels=true, but uses_dedispersion_weights=false. The first one"
@@ -185,7 +193,9 @@ void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pip
     _initialize_called = true;
 
     dedispersion_plan = plan;
-    nbeams = config.beams_per_batch;
+    nbeams = ctx._nbeams;
+    nbatches = ctx._nbatches;
+    num_active_batches = ctx._num_slots;
     nfreq = config.zone_nfreq[0];
     nfreq_coarse = config.zone_nfreq_coarse[0];
     dt_sample = 1.0e-3 * config.time_sample_ms;
@@ -208,6 +218,14 @@ void PipelineTransform::require_full_resolution_mask() const
            << " and nfreq_coarse=" << nfreq_coarse << ". Put it inside an RfiMaskPipeline, which runs its transforms at nfreq_coarse channels";
         throw runtime_error(ss.str());
     }
+}
+
+
+void PipelineTransform::require_single_batch() const
+{
+    if (nbatches > 1)
+        throw runtime_error(class_name + ": the transform has state that is not in the PipelineContext, so it can only be used with one batch of beams."
+                            " Expected a dedispersion config with beams_per_gpu == beams_per_batch, got nbatches=" + to_string(nbatches));
 }
 
 
@@ -308,9 +326,9 @@ void PipelineTransform::begin_launch(const Array<float> &intensity, const Array<
 }
 
 
-void PipelineTransform::end_launch(PipelineContext &ctx) const
+void PipelineTransform::end_launch(PipelineContext &ctx, cudaStream_t stream) const
 {
-    ctx._end_launch(*this);
+    ctx._end_launch(*this, stream);
 }
 
 
@@ -318,7 +336,7 @@ void PipelineTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, P
 {
     begin_launch(intensity, rfi_mask, ctx, stream);
     launch_checked(intensity, rfi_mask, ctx, stream);
-    end_launch(ctx);
+    end_launch(ctx, stream);
 }
 
 

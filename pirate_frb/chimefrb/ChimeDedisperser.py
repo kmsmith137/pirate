@@ -181,6 +181,7 @@ class ChimeDedisperser(PythonTransform):
         self.nchunks = 0
 
     def initialize_checked(self, ctx):
+        self.require_single_batch()
         config = get_search_config(self)        # raises an exception if there is more than one beam
         if np.dtype(config.dtype) != np.float32:
             raise ValueError(f'ChimeDedisperser: expected a dedispersion config with dtype float32, which is the dtype of the intensity,'

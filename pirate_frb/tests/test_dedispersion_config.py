@@ -255,12 +255,19 @@ def test_placeholder_for_rfi(iteration=0):
     args = dict(nfreq=nfreq, nfreq_coarse=nfreq_coarse, freq_min_MHz=lo, freq_max_MHz=lo * float(np.random.uniform(1.01, 4)),
                 time_sample_ms=float(np.random.uniform(0.1, 3)), time_samples_per_chunk=32 * int(np.random.randint(1, 200)), nbeams=int(np.random.randint(1, 5)))
 
+    # The number of batches is often left at its default value.
+    (nbatches, active) = (1, 1)
+    if np.random.uniform() < 0.5:
+        nbatches = int(np.random.randint(1, 5))
+        active = int(np.random.randint(1, nbatches + 1))
+        args.update(nbatches=nbatches, num_active_batches=active)
+
     c = make(**args)
     c.validate()
     assert (list(c.zone_nfreq), list(c.zone_nfreq_coarse)) == ([nfreq], [nfreq_coarse]), args
     assert list(c.zone_freq_edges) == [args['freq_min_MHz'], args['freq_max_MHz']], args
     assert (c.time_sample_ms, c.time_samples_per_chunk) == (args['time_sample_ms'], args['time_samples_per_chunk']), args
-    assert (c.beams_per_gpu, c.beams_per_batch, c.num_active_batches) == (args['nbeams'], args['nbeams'], 1), args
+    assert (c.beams_per_gpu, c.beams_per_batch, c.num_active_batches) == (args['nbeams'] * nbatches, args['nbeams'], active), args
     rank = c.toplevel_tree_rank
     assert (rank == 1) if (nfreq <= 2) else (2**(rank-1) < nfreq <= 2**rank), (rank, args)
     assert DedispersionConfig.from_yaml_string(c.to_yaml_string()).to_yaml_string() == c.to_yaml_string(), args
@@ -271,7 +278,8 @@ def test_placeholder_for_rfi(iteration=0):
         for nfreq in (1, max_nfreq):
             make(**{**ok, 'nfreq': nfreq, 'nfreq_coarse': 1})
         for bad in (dict(nfreq=max_nfreq + 1, nfreq_coarse=1), dict(nfreq=0), dict(nfreq_coarse=0), dict(nfreq_coarse=60), dict(freq_min_MHz=0.0),
-                    dict(freq_max_MHz=400.0), dict(time_sample_ms=0.0), dict(time_samples_per_chunk=0), dict(time_samples_per_chunk=48), dict(nbeams=0)):
+                    dict(freq_max_MHz=400.0), dict(time_sample_ms=0.0), dict(time_samples_per_chunk=0), dict(time_samples_per_chunk=48), dict(nbeams=0),
+                    dict(nbatches=0), dict(nbatches=2, num_active_batches=3), dict(num_active_batches=0)):
             expect_raises(RuntimeError, make, words=[], what=str(bad), **{**ok, **bad})
 
 

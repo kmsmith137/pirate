@@ -116,7 +116,7 @@ class CautiousSnrmapWeights(PythonTransform):
         ----------
         params : PipelineTransformParams
             ``nt_unpadded`` must be a multiple of 512, and it must have the splines of the detrender. The dedispersion config
-            must have one beam. Early triggers and any set of subbands are allowed. See
+            must have one beam per batch. Early triggers and any set of subbands are allowed. See
             :class:`~pirate_frb.varmap.DetrendedVarianceMap` for the other requirements on the config.
         guard : bool
             Whether to raise the predicted variance by an amount that matters if few channels have most of the noise.

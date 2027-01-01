@@ -1744,6 +1744,25 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('more than 1% of the times skipped', sum(r['skipped'] > 0.01 for r in recs), len(recs), (0, 20),
              'sigma is at the threshold, so nothing is compared')
 
+    # ---- Several batches of beams in one PipelineContext
+
+    from ..chimefrb.testutils import random_batches, random_streams
+
+    rep.section('chimefrb.testutils: batches of beams', subtitle=f'{ndraw} draws of random_batches() + random_streams()',
+                consumer='test --cfrb: test_pipeline_context and other tests with several batches')
+
+    rng = default_rng()
+    one, race = 0, 0
+    for _ in range(ndraw):
+        (nbatches, active) = random_batches(rng)
+        ids = [s.ptr for s in random_streams(rng, active)[0]]
+        one += (nbatches == 1)
+        race += any(ids[n % active] != ids[(n + nbatches) % active] for n in range(active))
+
+    rep.rate('one batch', one, ndraw, (8, 30), 'the case of all drivers that process one beam')
+    rep.rate('consecutive chunks of a batch on different streams', race, ndraw, (8, 30),
+             'PipelineContext: needs the wait for the last launch of the same batch')
+
 
 def report_coverage(select=(), scale=1.0):
     """Print the coverage report. 'select' is a subset of _SECTIONS (empty = all).

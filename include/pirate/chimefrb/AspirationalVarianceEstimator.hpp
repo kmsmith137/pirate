@@ -33,9 +33,9 @@ namespace chimefrb {
 //
 // THE GLOBALS 'V' and 'W' have shape (nbeams, nfreq, (nt_lookback + nt_padded)/32). They start nt_lookback samples BEFORE the
 // chunk. All of V and W is computed again in every launch, so the values in the lookback can differ from what the
-// previous launch gave for the same samples: the mask in its postpadding was provisional.
+// launch for the previous chunk gave for the same samples: the mask in its postpadding was provisional.
 //
-// PERSISTENT STATE: S and nu of the last vbins of the chunk, as many as the next launch needs. All zeros is the start of a
+// PERSISTENT STATE: S and nu of the last vbins of the chunk, as many as the next chunk needs. All zeros is the start of a
 // stream. Launches must be for consecutive chunks.
 //
 // GEOMETRY RULES, besides those of PipelineTransform: nfreq is a multiple of 64, nt_lookback a multiple of 32, and the saved
