@@ -28,12 +28,12 @@ $d = 0$, the DM index $d_{\rm sub}=0$ maximizes the column. Second, and more use
 {\em dyadic-block property}: in every aligned dyadic block of $d_{\rm sub}$ indices, the {\em first}
 entry is the largest,
 \begin{equation}
-A\big[ 2^k j \big] \;=\; \max_{0 \le i < 2^k} A\big[ 2^k j + i \big]
-  \qquad \mbox{for every $k \ge 0$, $j \ge 0$ with indices in range,}
+A\big[ 2^c j \big] \;=\; \max_{0 \le i < 2^c} A\big[ 2^c j + i \big]
+  \qquad \mbox{for every $c \ge 0$, $j \ge 0$ with indices in range,}
 \label{eq:dyadic_property}
 \end{equation}
-which follows from (\ref{eq:bitwise_property}) because $2^kj$ is the bitwise-minimal element
-of its own dyadic block ($2^kj$ and $i < 2^k$ have disjoint bits). The practical consequence
+which follows from (\ref{eq:bitwise_property}) because $2^c j$ is the bitwise-minimal element
+of its own dyadic block ($2^c j$ and $i < 2^c$ have disjoint bits). The practical consequence
 is that an approximation to the variance map which resolves only the top DM bits, and which
 must never {\em under}estimate a variance (\S\ref{ssec:variance_map_setup}), can simply be
 evaluated at the bottom of each dyadic DM block: no maximization over the block is needed,
@@ -68,23 +68,23 @@ input has uncorrelated entries with per-channel variance $v_F$.
 Fix a {\tt DedispersionTree} with early-trigger level $e$ and primary-tree index $\gamma$,
 and write
 \begin{equation}
-\hat r \;\equiv\; r_{\rm top} - e
+r \;\equiv\; r_{\rm top} - e
 \end{equation}
-for the rank of the dedispersion it performs: the tree dedisperses the lowest $2^{\hat r}$
-tree-freq channels of the band (\S\ref{sec:downsampled_early}). (In the code, {\tt tree\_r}
-is $\hat r$ for $\gamma = 0$ and $\hat r - 1$ for $\gamma > 0$, because the upper-DM-half
-restriction is folded into the rank.) Fix a subband $(l,s)$, $0 \le l \le R$, and let
+for the rank of the dedispersion it performs: the tree dedisperses the lowest $2^{r}$
+tree-freq channels of the band (\S\ref{sec:downsampled_early}). (In the code, {\tt tree\_rank}
+is $r$ for $\gamma = 0$ and $r - 1$ for $\gamma > 0$, because the upper-DM-half
+restriction is folded into the rank.) Let $R = R_{\rm top} - e$ be the tree's pf\_rank. Fix a subband $n = (l,s)$, $0 \le l \le R$, and let
 \begin{equation}
-K \;\equiv\; \hat r - R + l,
+k_n \;\equiv\; r - R + l,
   \hspace{1.5cm}
-a \;\equiv\; 2^{\hat r - R} \times (\mbox{index of the subband's first coarse-freq block}),
+a \;\equiv\; 2^{r - R} \times (\mbox{index of the subband's first coarse-freq block}),
 \end{equation}
-so that the subband occupies the $2^K$ contiguous tree-freq channels $a \le f < a+2^K$
+so that the subband occupies the $2^{k_n}$ contiguous tree-freq channels $a \le f < a+2^{k_n}$
 (\S\ref{sec:subband_search}) and its DM index runs over
-$0 \le d_{\rm sub} < 2^K$. Finally let
+$0 \le d_{\rm sub} < 2^{k_n}$. Finally let
 \begin{equation}
 w_u \;\equiv\; w_{(a+u)F} \;\ge\; 0
-  \hspace{1.5cm} (0 \le u < 2^K)
+  \hspace{1.5cm} (0 \le u < 2^{k_n})
 \end{equation}
 be the tree-gridding weights (\S\ref{sec:gridding}) of input channel $F$ on the subband's
 channels. Non-negativity is the only property of them we use (they are overlap lengths; that
@@ -95,42 +95,42 @@ their support is a short contiguous run is not needed).
 {\bf Lemma 1 (closed form).}
 {\em For a $\gamma=0$ tree, the variance-map column is}
 \begin{equation}
-A[d_{\rm sub}] \;=\; 2^{-K} \sum_{u=0}^{2^K-1} \sum_{v=0}^{2^K-1}
-   w_u \, w_v \; A_p\big( L_K(u,d_{\rm sub}) - L_K(v,d_{\rm sub}) \big),
+A[d_{\rm sub}] \;=\; 2^{-k_n} \sum_{u=0}^{2^{k_n}-1} \sum_{v=0}^{2^{k_n}-1}
+   w_u \, w_v \; A_p\big( L_{k_n}(u,d_{\rm sub}) - L_{k_n}(v,d_{\rm sub}) \big),
 \label{eq:dyadic_closedform}
 \end{equation}
-{\em where $L_K$ is the lag function of \S\ref{ssec:nonrecursive}
+{\em where $L_{k_n}$ is the lag function of \S\ref{ssec:nonrecursive}
 and $A_p$ is the autocorrelation of the
 peak-finding kernel $h_p$. For a $\gamma>0$ tree, the exported array is the upper DM half of
-(\ref{eq:dyadic_closedform}): $A[d_{\rm sub}] = (\mbox{RHS evaluated at } d_{\rm sub} + 2^{K-1})$.}
+(\ref{eq:dyadic_closedform}): $A[d_{\rm sub}] = (\mbox{RHS evaluated at } d_{\rm sub} + 2^{k_n-1})$.}
 
 \medskip
 \par\noindent
 {\em Proof.} Both cases of subbanded dedispersion (\S\ref{sec:subband_search}) compute
-exactly $\DD(K)$ applied to the subband's $2^K$ tree-freq channels, followed by a time shift.
+exactly $\DD(k_n)$ applied to the subband's $2^{k_n}$ tree-freq channels, followed by a time shift.
 In Case 1 ($l=0$ or even $s$) the subband output is read off the intermediate array after
-$K = \hat r - R + l$ dedispersion steps, whose coarse-freq block $f$ is $\DD(K)$ applied to
-tree-freq channels $2^K f \le \cdot < 2^K (f+1)$ (Observation 1 of
-Appendix \ref{app:nonrecursive_proof}). In Case 2 ($l>0$, odd $s$) the two adjacent level-$(K-1)$
+$k_n = r - R + l$ dedispersion steps, whose coarse-freq block $f$ is $\DD(k_n)$ applied to
+tree-freq channels $2^{k_n} f \le \cdot < 2^{k_n} (f+1)$ (Observation 1 of
+Appendix \ref{app:nonrecursive_proof}). In Case 2 ($l>0$, odd $s$) the two adjacent level-$(k_n-1)$
 blocks $2f+1$ and $2f+2$ are combined by one further $\DDS$ step, in which block $2f+1$ plays
 the ``lower'' role and $2f+2$ the ``upper'' role. This pair is not aligned in the ambient
 tree, but the $\DDS$ formulas do not depend on the block index (Observation 1), so
-the last-step identity $\DD(K) = \DDS(K-1) \circ (1 \otimes \DD(K-1))$ applies to the pair
-verbatim: the result is $\DD(K)$ applied to
+the last-step identity $\DD(k_n) = \DDS(k_n-1) \circ (1 \otimes \DD(k_n-1))$ applies to the pair
+verbatim: the result is $\DD(k_n)$ applied to
 their union, which is precisely the subband.
 
-In both cases the rank-$K$ DM index of that $\DD(K)$ is the subband DM index
+In both cases the rank-$k_n$ DM index of that $\DD(k_n)$ is the subband DM index
 $d_{\rm sub} = 2^l d_{\rm hi} + d_{\rm lo}$. In Case 1 this is immediate ($d = d_{\rm hi}2^l +
 d_{\rm lo}$ in the notation of \S\ref{sec:subband_search}). In Case 2 the extra $\DDS$ step
-maps the level-$(K-1)$ index $d = d_{\rm hi}2^{l-1} + d_{\rm lo}$ to $2d + b$, i.e.\ to
+maps the level-$(k_n-1)$ index $d = d_{\rm hi}2^{l-1} + d_{\rm lo}$ to $2d + b$, i.e.\ to
 $2^l d_{\rm hi} + (2 d_{\rm lo} + b)$, and $2d_{\rm lo}+b$ is exactly the fine index of the
 multiplet which receives it.
 
-Therefore, by the non-recursive form of $\DD(K)$ (\S\ref{ssec:nonrecursive}) and the one-hot
+Therefore, by the non-recursive form of $\DD(k_n)$ (\S\ref{ssec:nonrecursive}) and the one-hot
 impulse response (\ref{eq:avar_impulse}), the impulse response of input channel $F$ in this
 subband is
 \begin{equation}
-G_{F,d_{\rm sub}}[t] \;=\; 2^{-K/2} \sum_u w_u \, \delta_{t,\, L_K(u,d_{\rm sub}) + T},
+G_{F,d_{\rm sub}}[t] \;=\; 2^{-k_n/2} \sum_u w_u \, \delta_{t,\, L_{k_n}(u,d_{\rm sub}) + T},
 \label{eq:dyadic_impulse}
 \end{equation}
 and Eqs.\ (\ref{eq:avar_master}), (\ref{eq:avar_autocorr}) give (\ref{eq:dyadic_closedform}),
@@ -144,12 +144,12 @@ Downsampling adds $2^\gamma$ samples and multiplies by $2^{-\gamma/2}$, so the d
 array again has uncorrelated entries with per-channel variance $v_F$, and the argument above
 applies verbatim on the downsampled time grid. The only other difference is that the tree
 keeps just the upper half of the coarse DM range (\S\ref{sec:downsampled_early}): the top bit
-of $d_{\rm hi}$ is fixed to 1 and dropped, which is the DM range $d_{\rm sub} \ge 2^{K-1}$. $\square$
+of $d_{\rm hi}$ is fixed to 1 and dropped, which is the DM range $d_{\rm sub} \ge 2^{k_n-1}$. $\square$
 
 \medskip
 \par\noindent
-Two remarks. First, early triggers have disappeared into the definition of $\hat r$: a tree
-with $e>0$ performs ordinary rank-$\hat r$ dedispersion on the first $2^{\hat r}$ tree-freq
+Two remarks. First, early triggers have disappeared into the definition of $r$: a tree
+with $e>0$ performs ordinary rank-$r$ dedispersion on the first $2^{r}$ tree-freq
 channels, i.e.\ the same statement with a truncated channel map. Second, only
 $w_u \ge 0$ is used below,
 so everything that follows holds for an arbitrary channel map and an arbitrary set of subband
@@ -161,7 +161,7 @@ non-negative combination of input channels.
 
 \par\noindent
 {\bf Lemma 2 (bitwise form of $L$).}
-{\em Write $d_m$ for bit $m$ of $d$. Then}
+{\em Let $r$ be any rank. Write $d_m$ for bit $m$ of $d$. Then}
 \begin{equation}
 L_r(f,d) \;=\; \sum_{m=0}^{r-1} \big( 1 - f_{r-1-m} \big) \, c^{(m)}(d),
   \hspace{1.2cm}
@@ -257,7 +257,7 @@ being the rounding built into $\Omega_{-1}=1$.)
 \medskip
 \par\noindent
 {\bf Lemma 5 (bit spreading).}
-{\em Write $\Delta_{uv}(d) \equiv L_K(u,d) - L_K(v,d)$. Then for all $u \le v$ and all
+{\em Write $\Delta_{uv}(d) \equiv L_{k_n}(u,d) - L_{k_n}(v,d)$. Then for all $u \le v$ and all
 bitwise-disjoint $d, e$,}
 \begin{equation}
 \Delta_{uv}\big( d \,|\, e \big) \;=\; \Delta_{uv}(d) + \Delta_{uv}(e) \;\ge\; \Delta_{uv}(d)
@@ -281,30 +281,30 @@ Three remarks.
 
 First, {\em when is the increment zero?} By (\ref{eq:dyadic_bitwise}),
 $\Delta_{uv}(2^b) = \sum_{m \le b} \alpha_m c^{(m)}(2^b)$ with
-$\alpha_m = v_{K-1-m}-u_{K-1-m}$, since $c^{(m)}(2^b) = 0$ for $m > b$. If $i_0$ is the
-highest bit in which $u$ and $v$ differ and $m_0 = K-1-i_0$, then $\alpha_m = 0$ for $m<m_0$,
+$\alpha_m = v_{k_n-1-m}-u_{k_n-1-m}$, since $c^{(m)}(2^b) = 0$ for $m > b$. If $i_0$ is the
+highest bit in which $u$ and $v$ differ and $m_0 = k_n-1-i_0$, then $\alpha_m = 0$ for $m<m_0$,
 so $\Delta_{uv}(2^b) = 0$ whenever $b < m_0$, while $\Delta_{uv}(2^{m_0}) \ge 1$ by
 (\ref{eq:dyadic_monotone}). (For $b > m_0$ the increment can also vanish accidentally, by the
 cancellation noted after Lemma 3.) So a low DM bit $b$ is felt only by pairs of channels lying
-in different coarse-frequency blocks of size $2^{K-b}$; a pair of nearby channels sees no
+in different coarse-frequency blocks of size $2^{k_n-b}$; a pair of nearby channels sees no
 change at all. This is why, numerically, most instances of (\ref{eq:bitwise_property}) are
 exact equalities, increasingly so for the low DM bits: the gridding weights $w_u$ of one input
 channel are supported on a short contiguous run of tree-freq channels.
 
 Second, Lemma 5 contains the ``dyadic'' statement that within an aligned dyadic block of DM
 indices every pairwise separation is smallest at the first index of the block: that is the
-case $(d,e) = (2^kj,\, i)$ with $0 \le i < 2^k$.
+case $(d,e) = (2^c j,\, i)$ with $0 \le i < 2^c$.
 
 Third, the same dyadic statement can be read off the lag-additivity identity of
-Appendix \ref{app:splitting_proof} with $r''=k$, $r'=K-k$: writing $u = 2^{K-k}\bar u + u'$,
+Appendix \ref{app:splitting_proof} with $r''=c$, $r'=k_n-c$: writing $u = 2^{k_n-c}\bar u + u'$,
 \begin{equation}
-L_K\big(u,\, 2^k j + i\big) \;=\; L_{K-k}(u', j) \;+\; \big(2^k - 1 - \bar u\big) \, j
-   \;+\; L_k(\bar u, i),
+L_{k_n}\big(u,\, 2^c j + i\big) \;=\; L_{k_n-c}(u', j) \;+\; \big(2^c - 1 - \bar u\big) \, j
+   \;+\; L_{c}(\bar u, i),
 \label{eq:dyadic_split}
 \end{equation}
-whose only $i$-dependent term $L_k(\bar u, i)$ depends on $u$ only through its coarse block
+whose only $i$-dependent term $L_{c}(\bar u, i)$ depends on $u$ only through its coarse block
 index $\bar u$, and is non-increasing in $\bar u$ by Lemma 3. In words: the low DM bits
-perform a rank-$k$ dedispersion {\em of the coarse blocks}, sliding them apart while leaving
+perform a rank-$c$ dedispersion {\em of the coarse blocks}, sliding them apart while leaving
 the arrangement of channels within each block untouched. This is a useful picture, but it is
 not needed for the proof: Lemma 4 supersedes it.
 
@@ -346,16 +346,16 @@ has the same property. $\square$
 
 \par\noindent
 {\bf Theorem 7.}
-{\em Let $K \ge 0$, let $w_u \ge 0$ for $0 \le u < 2^K$, and let
+{\em Let $k_n \ge 0$, let $w_u \ge 0$ for $0 \le u < 2^{k_n}$, and let
 $\phi : \mathbb{Z} \rightarrow \mathbb{R}$ be even and non-increasing on $\delta \ge 0$.
 Define}
 \begin{equation}
-A[d] \;=\; \sum_{u,v} w_u \, w_v \; \phi\big( L_K(u,d) - L_K(v,d) \big),
-  \hspace{1.5cm} 0 \le d < 2^K.
+A[d] \;=\; \sum_{u,v} w_u \, w_v \; \phi\big( L_{k_n}(u,d) - L_{k_n}(v,d) \big),
+  \hspace{1.5cm} 0 \le d < 2^{k_n}.
 \label{eq:dyadic_abstract}
 \end{equation}
 {\em Then $A[d'] \le A[d]$ whenever $d \subseteq d'$ bitwise. In particular
-$A[2^kj] \ge A[2^kj+i]$ for all $0 \le k \le K$, $0 \le j < 2^{K-k}$, $0 \le i < 2^k$, and
+$A[2^c j] \ge A[2^c j+i]$ for all $0 \le c \le k_n$, $0 \le j < 2^{k_n-c}$, $0 \le i < 2^c$, and
 $A[0] \ge A[d]$ for every $d$.}
 
 \medskip
@@ -365,7 +365,7 @@ $0 \le \Delta_{uv}(d) \le \Delta_{uv}(d')$, whence $\phi(\Delta_{uv}(d)) \ge
 \phi(\Delta_{uv}(d'))$ because $\phi$ is even and non-increasing on non-negative arguments.
 Multiply by $w_uw_v \ge 0$ and sum over pairs (the sum over $u>v$ duplicates the sum over
 $u<v$, since $\phi$ is even and $\Delta_{vu} = -\Delta_{uv}$). The dyadic-block statement is
-the case $d = 2^kj$, $d' = 2^kj+i$, whose bits are disjoint. $\square$
+the case $d = 2^c j$, $d' = 2^c j+i$, whose bits are disjoint. $\square$
 
 \medskip
 \par\noindent
@@ -381,9 +381,9 @@ profile $p$, and every input channel $F$.}
 \par\noindent
 {\em Proof.} Lemma 1 writes the column in the form (\ref{eq:dyadic_abstract}) with
 $w_u \ge 0$; Lemma 6 gives $\phi = A_p$ the required monotonicity; apply Theorem 7. For
-$\gamma>0$ the exported array is $A[d_{\rm sub}] = \tilde A[d_{\rm sub} + 2^{K-1}]$, where $\tilde A$
-satisfies the theorem; since $d_{\rm sub} \subseteq d'_{\rm sub}$ (with both $< 2^{K-1}$) implies
-$d_{\rm sub} + 2^{K-1} \subseteq d'_{\rm sub} + 2^{K-1}$, the property is inherited. $\square$
+$\gamma>0$ the exported array is $A[d_{\rm sub}] = \tilde A[d_{\rm sub} + 2^{k_n-1}]$, where $\tilde A$
+satisfies the theorem; since $d_{\rm sub} \subseteq d'_{\rm sub}$ (with both $< 2^{k_n-1}$) implies
+$d_{\rm sub} + 2^{k_n-1} \subseteq d'_{\rm sub} + 2^{k_n-1}$, the property is inherited. $\square$
 
 \medskip
 \par\noindent
@@ -417,7 +417,7 @@ $i \subseteq i'$ implies $2^c i \subseteq 2^c i'$, so the coarse array inherits 
 
 Neither hypothesis of Theorem 7 can be dropped.
 \begin{itemize}
-\item {\em Non-negative weights.} Take $K=1$, $h=[1]$ (profile $p=0$) and $w = (1,-1)$. Then
+\item {\em Non-negative weights.} Take $k_n=1$, $h=[1]$ (profile $p=0$) and $w = (1,-1)$. Then
 $A[0]=0$ and $A[1]=2$, so even the two-element instance $0 \subseteq 1$ of
 (\ref{eq:bitwise_property}) fails. This is why the argument does not survive a
 detrender in front of the dedisperser: the effective per-channel response is no longer
@@ -427,7 +427,7 @@ mode in the full band, so $A[0] = 0$ for every $F$, and is the {\em minimum} of 
 variance usually grows with $d_{\rm sub}$. For CHIME, with the same $v_F$ in all channels, the largest variance in a cell of 64 DMs exceeds the first one by a
 factor of up to 3.1 at DM 3--7, 1.4 at DM 13--16, and 1.07 at DM 53--56 (full band, worst kernel). For
 the longer kernels, the largest one is the last.
-\item {\em Unimodal kernel autocorrelation.} Take $K=3$, $w=(1,1,1,1,1,1,1,1)$ (a full-band,
+\item {\em Unimodal kernel autocorrelation.} Take $k_n=3$, $w=(1,1,1,1,1,1,1,1)$ (a full-band,
 uniform gridding footprint) and the two-hump kernel $h = [1,0,0,0,1]$, whose autocorrelation
 $A_h = [2,0,0,0,1]$ is not monotone. Then $A = (128,64,48,32,30,32,26,24)$, which violates
 (\ref{eq:bitwise_property}) at $4 \subseteq 5$ ($A[5] = 32 > A[4] = 30$), and violates the
@@ -443,7 +443,7 @@ hypotheses of Theorem 7 constrain.
 \medskip
 \par\noindent
 {\bf Proposition 9 (the order is exactly right).}
-{\em Fix $K$ and $0 \le d, d' < 2^K$. The following are equivalent:}
+{\em Fix $k_n$ and $0 \le d, d' < 2^{k_n}$. The following are equivalent:}
 \begin{itemize}
 \item[(i)] $A[d'] \le A[d]$ for every $w \ge 0$ and every even, non-increasing $\phi$ in
 (\ref{eq:dyadic_abstract});
@@ -464,14 +464,14 @@ $\Delta_{uv}(d') < \Delta_{uv}(d)$, then $t = \Delta_{uv}(d')$ gives $A[d'] > A[
 
 (ii)$\Rightarrow$(iii): write $\epsilon_m = c^{(m)}(d') - c^{(m)}(d)$ and
 $D_m = \lfloor d'/2^m \rfloor - \lfloor d/2^m \rfloor$, so that $\epsilon_m = D_m - D_{m+1}$
-and $D_K = 0$ by (\ref{eq:dyadic_telescope}). By (\ref{eq:dyadic_bitwise}),
-$\Delta_{uv}(x) = \sum_m \alpha_m c^{(m)}(x)$ with $\alpha_m = v_{K-1-m} - u_{K-1-m}$; for a
-pair $u \le v$ whose highest differing bit is $i_0 = K-1-m_0$ we have $\alpha_m = 0$ for
+and $D_{k_n} = 0$ by (\ref{eq:dyadic_telescope}). By (\ref{eq:dyadic_bitwise}),
+$\Delta_{uv}(x) = \sum_m \alpha_m c^{(m)}(x)$ with $\alpha_m = v_{k_n-1-m} - u_{k_n-1-m}$; for a
+pair $u \le v$ whose highest differing bit is $i_0 = k_n-1-m_0$ we have $\alpha_m = 0$ for
 $m<m_0$, $\alpha_{m_0}=1$, and $\alpha_m \in \{-1,0,1\}$ arbitrary and independent for
 $m>m_0$ (the lower bits of $u$ and $v$ are unconstrained). Hence (ii) says exactly
 \begin{equation}
 \epsilon_{m_0} \;\ge\; \sum_{m>m_0} |\epsilon_m|
-  \hspace{1.5cm} \mbox{for every } 0 \le m_0 < K .
+  \hspace{1.5cm} \mbox{for every } 0 \le m_0 < k_n .
 \end{equation}
 Since the right side is $\ge 0$, every $\epsilon_m \ge 0$, so the constraint becomes
 $\epsilon_{m_0} \ge \sum_{m>m_0}\epsilon_m = D_{m_0+1}$, i.e.\ $D_{m_0} \ge 2 D_{m_0+1}$. But
@@ -482,13 +482,13 @@ $d \subseteq d'$. $\square$
 \par\noindent
 In particular $A$ need not be monotone in $d_{\rm sub}$ as an integer, and no weaker hypothesis on the
 DM indices will do. A minimal example within the hypotheses of Theorem 7, using a real
-peak-finding kernel: $K=2$, $w = (0,1,1,0)$, $h = B_2 = [1,1]$ (so $\phi = A_h = [2,1,0,\dots]$)
+peak-finding kernel: $k_n=2$, $w = (0,1,1,0)$, $h = B_2 = [1,1]$ (so $\phi = A_h = [2,1,0,\dots]$)
 gives $A = (8,6,8,6)$, which increases from $d=1$ to $d=2$. The reason is visible in
 (\ref{eq:dyadic_bitwise}): channels $u=1$ and $v=2$ have lags $(1,0)$ at $d=1$ but $(1,1)$ at
 $d=2$, so the pair is {\em less} spread out at the larger DM index -- while at $d=3 = 1|2$,
 which is above both in the subset order, the separation is back to 1. The same effect is easy
 to see in the real variance map: for instance in {\tt configs/dedispersion/toy.yml}, tree 0,
-subband $n=0$ ($l=0$, $K=10$), channel $F=328$, profile $p=0$, one finds
+subband $n=0$ ($l=0$, $k_n=10$), channel $F=328$, profile $p=0$, one finds
 $A[255] = 5.08\times10^{-4} < A[256] = 6.71\times10^{-4}$, with
 $A[255 \,\&\, 256] = A[0] = 9.77\times10^{-4}$ above both.
 

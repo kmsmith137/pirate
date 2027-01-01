@@ -12,7 +12,7 @@ The dedisperser's input is a shape $(N_{\rm freq}, N_{\rm time})$ array of chann
 The frequency channels need not be evenly spaced (in CHORD they are not).
 Tree dedispersion (\S\ref{sec:tree_dedispersion}) searches for {\em straight lines}, so the first step is a change of variables on the frequency axis which makes the dispersion sweep straight.
 This is the tree gridding kernel.
-Its output is a shape $(N_{\rm tree}, N_{\rm time})$ array, where $N_{\rm tree} = 2^r$ and $r$ is the tree ``rank'' specified in the config file.
+Its output is a shape $(N_{\rm tree}, N_{\rm time})$ array, where $N_{\rm tree} = 2^{r_{\rm top}}$ and $r_{\rm top}$ is the tree ``rank'' specified in the config file ({\tt toplevel\_tree\_rank}).
 We index input frequency channels by $0 \le F < N_{\rm freq}$, and output ``tree-freq'' channels by $0 \le f < N_{\rm tree}$.
 The time axis is a spectator: the kernel applies the same linear map to every time sample.
 
@@ -160,7 +160,8 @@ Next, we introduce a ``sub-band'' search for searching a configurable set of sub
 
 Our dedispersion config files contain a length-$(R+1)$ integer-valued array of subband counts $C_l$.\footnote{In 
 the code, $R$ is denoted {\tt pf\_rank}, $l$ is denoted {\tt pf\_level}, and $C_l$ is denoted {\tt frequency\_subband\_counts}.}
-Here $0 \le R \le r$, where $r$ is the tree rank.
+Here $0 \le R \le r$, where $r$ is the tree rank. (In this section, we consider one tree without early triggers, so $r$ and $R$ are the values in the config
+file. Other trees are discussed in \S\ref{sec:downsampled_early}.)
 The counts $C_l$ parameterize a set of subbands as follows:
 \begin{itemize}
 \item Frequency subbands are indexed by a pair $(l,s)$ where $0 \le l \le R$ and $0 \le s < C_l$.
@@ -180,6 +181,10 @@ is the total number of subbands.
 \end{equation}
 Thus, level 0 consists of non-overlapping bands whose fractional width is $1/2^R$.
 Levels $l>0$ consist of bands whose fractional width is $1/2^{R-l}$, and overlap by a factor 2.
+In terms of the flattened index $n$, let $l_n$ be the level of subband $n$. Then subband $n$ consists of $2^{k_n}$ tree-freq channels, where
+\begin{equation}
+k_n = r - R + l_n  \label{eq:kn_def}
+\end{equation}
 \item
 To avoid ``overflowing'' the band, $C_l$ must satisfy
 \begin{equation}
@@ -414,7 +419,7 @@ Thus, each value of $\gamma$ corresponds to a different DM range, ordered from l
 
 \item {\bf Early triggers} in order to reduce triggering latency, especially at high DM. 
 By default, we only trigger when the pulse arrives at the highest tree-freq $f=2^r$ (i.e.\ lowest radio frequency).
-If we run parallel tree dedispersion over the lowest $2^{r-e}$ tree-freqs (i.e.\ highest radio frequencies),
+If we run parallel tree dedispersion over the lowest $2^{r_{\rm top}-e}$ tree-freqs (i.e.\ highest radio frequencies),
 then the triggering time will be smaller by a factor $2^e$.
 This comes at the expense of losing low frequencies, so not all bursts will be detected in the early trigger.
 
@@ -424,7 +429,7 @@ This comes at the expense of losing low frequencies, so not all bursts will be d
 The {\tt Dedisperser} consists of multiple trees parameterized by $(\gamma,e)$.
 In the dedispersion config file, the syntax is (from {\tt chord\_sb2\_et.yml}):
 \begin{verbatim}
-  toplevel_tree_rank: 16    # rank r of "top-level" tree (gamma=0, e=0)
+  toplevel_tree_rank: 16    # rank r_top of "top-level" tree (gamma=0, e=0)
 
   primary_trees:
     - {num_early_triggers: 0, ...}   # This line creates one tree with gamma=0, e=0
@@ -434,22 +439,25 @@ In the dedispersion config file, the syntax is (from {\tt chord\_sb2\_et.yml}):
 \end{verbatim}
 In the code, data structures are as follows:
 \begin{itemize}
-\item There is one ``top-level'' tree with $\gamma=e=0$ (no time downsampling, no early triggers) and rank $r = {\tt toplevel\_tree\_rank}$.
+\item There is one ``top-level'' tree with $\gamma=e=0$ (no time downsampling, no early triggers) and rank $r_{\rm top} = {\tt toplevel\_tree\_rank}$.
 \item There are four ``primary'' trees with $e=0$ (no early triggers) and $\gamma=0,1,2,3$.
 Each primary tree searches a different DM range, ordered from low to high DM.
 \item Each primary tree corresponds to multiple {\tt DedispersionTrees} with $0 \le e \le {\tt num\_early\_triggers}$.
 These trees (for fixed $\gamma$) search the same DM range, with different threshold frequencies for triggering, ordered from latest in time (lowest frequency) to earliest (highest frequency).
 \end{itemize}
 The integer $\gamma$ is called the {\em primary tree index}, and the integer $e$ is called the {\em early trigger level}.
-Conceptually, each {\tt DedispersionTree} just runs ``vanilla'' rank-$(r-e$) tree dedispersion on the first $2^{r-e}$ tree-freqs, downsampled in time by $2^\gamma$, and then drops the lower DM-half of the outputs if $\gamma > 0$.\footnote{This description suggests that each tree is an independent computation run ``from scratch''. There are a lot of tricks in the code that reuse computations between trees, i.e.\ the {\tt Dedisperser} is faster than running the constituent {\tt DedispersionTrees} independently.}
+Conceptually, each {\tt DedispersionTree} just runs ``vanilla'' rank-$r$ tree dedispersion on the first $2^r$ tree-freqs, where $r = r_{\rm top} - e$, downsampled in time by $2^\gamma$, and then drops the lower DM-half of the outputs if $\gamma > 0$.\footnote{This description suggests that each tree is an independent computation run ``from scratch''. There are a lot of tricks in the code that reuse computations between trees, i.e.\ the {\tt Dedisperser} is faster than running the constituent {\tt DedispersionTrees} independently.}
+(Warning: in the code, {\tt DedispersionTree::tree\_rank} is equal to $r$ if $\gamma=0$, but $(r-1)$ if $\gamma > 0$, since the lower DM-half is dropped.)
 For a more intuitive presentation of these trees, see Tab.\ \ref{tab:chord_sb2_et} and Figs.\ \ref{fig:early_triggers}, \ref{fig:tree_segments}.
 
 Finally, a comment on subbands.
 The subbands of \S\ref{sec:subband_search} are declared once, in the config file, and apply to trees $(\gamma,0)$ without early triggers (i.e.\ $e=0$).
-For early trees $(e > 0)$, we truncate the counts array $(C_0, \cdots, C_R) \rightarrow (C_0, \cdots, C_{R-e})$, then clamp each surviving $C_l$ to its
+Let $R_{\rm top}$ be the subband rank in the config file.
+For early trees $(e > 0)$, we truncate the counts array $(C_0, \cdots, C_{R_{\rm top}}) \rightarrow (C_0, \cdots, C_R)$, where $R = R_{\rm top} - e$ is the subband rank of the tree, then clamp each surviving $C_l$ to its
 maximum allowed value (see Eq.\ (\ref{eq:cl_max})).
 Intuitively, early trees search all subbands which ``fit'' in the tree's frequency range.
-A consequence of this rule: if early triggers are specified, then subbands must also be specified (more precisely, $C_{R-e}$ must be $>0$).
+A consequence of this rule: if early triggers are specified, then subbands must also be specified (more precisely, $C_{R_{\rm top}-e}$ must be $>0$).
+Note that $r - R = r_{\rm top} - R_{\rm top}$ is the same for all trees. So a subband has the same $k_n$ (Eq.\ \ref{eq:kn_def}) in all trees which search it.
 
 \begin{table}[ht]
 \centering
@@ -472,7 +480,7 @@ $\gamma$ & $e$ & Full-band delay range (s) & DM range (pc\,cm$^{-3}$) & trigger 
  & 3 & & & 750 & 32.8--65.5 \\
 \bottomrule
 \end{tabular}
-\caption{The ten {\tt DedispersionTree}s of the CHORD config {\tt chord\_sb2\_et.yml} (rank $r=16$; four primary trees). Each tree is identified by a $(\gamma, e)$ pair. The DM range and {\em full-band} dispersion delay range depend only on $\gamma$. The trigger frequency depends only on $e$, and the latency range is $2^{-e} \times \mbox{(delay range)}$.
+\caption{The ten {\tt DedispersionTree}s of the CHORD config {\tt chord\_sb2\_et.yml} (rank $r_{\rm top}=16$; four primary trees). Each tree is identified by a $(\gamma, e)$ pair. The DM range and {\em full-band} dispersion delay range depend only on $\gamma$. The trigger frequency depends only on $e$, and the latency range is $2^{-e} \times \mbox{(delay range)}$.
 (Generated with {\tt pirate\_frb show dedisperser -v configs/dedispersion/chord\_sb2\_et.yml}.)}
 \label{tab:chord_sb2_et}
 \end{table}
@@ -480,7 +488,7 @@ $\gamma$ & $e$ & Full-band delay range (s) & DM range (pc\,cm$^{-3}$) & trigger 
 \begin{figure}[ht]
 \centering
 \includegraphics[width=\textwidth]{figs/early_triggers.pdf}
-\caption{A visualization of early triggers, in radio frequency (right panel) or the ``tree-freq'' reparametrization used in the code (left panel). Trees with early triggers search the lower part of the tree-freq range, i.e.\ the high part of the radio frequency range. A tree with $e > 0$ triggers earlier (by a factor $2^e$) than the main tree. The plot assumes CHORD params (300--1500 MHz, $r=16$, $0\le e\le 3$).}
+\caption{A visualization of early triggers, in radio frequency (right panel) or the ``tree-freq'' reparametrization used in the code (left panel). Trees with early triggers search the lower part of the tree-freq range, i.e.\ the high part of the radio frequency range. A tree with $e > 0$ triggers earlier (by a factor $2^e$) than the main tree. The plot assumes CHORD params (300--1500 MHz, $r_{\rm top}=16$, $0\le e\le 3$).}
 \label{fig:early_triggers}
 \end{figure}
 

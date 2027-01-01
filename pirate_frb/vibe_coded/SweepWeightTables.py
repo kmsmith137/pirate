@@ -267,7 +267,7 @@ def _coherence(r, delays):
 
     A pulse needs some time to cross a channel. If this is much shorter than the peak-finding kernel p, then all of the noise of
     the channel is in the output at the same time, and s_p = 1. If it takes longer, the output has an average over independent noise, and s_p
-    is smaller. The contribution of the channel to the variance of an output is (its share in the subband) * 2^(-c_n) A_p(0) s_p v_F.
+    is smaller. The contribution of the channel to the variance of an output is (its share in the subband) * 2^(-k_n) A_p(0) s_p v_F.
 
     'r' is a DetrendedResponse, and 'delays' has the delays over the full band, in samples. Returns an array of
     shape (len(delays), nprofiles, _NFREQ_BINS), and a boolean array that says which bins have any channels."""

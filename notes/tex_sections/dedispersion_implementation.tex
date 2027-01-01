@@ -477,7 +477,7 @@ stage-2 dedispersion kernel and the peak-finding kernel.
 
 \item
 The first GPU kernel in Figure \ref{fig:gpu_kernels} is the {\tt TreeGriddingKernel} (denoted {\tt TGK})
-which takes a $(N_{\rm freq}, N_{\rm time})$ array to a $(2^r, N_{\rm time})$ array, as described in \S\ref{sec:gridding}.
+which takes a $(N_{\rm freq}, N_{\rm time})$ array to a $(2^{r_{\rm top}}, N_{\rm time})$ array, as described in \S\ref{sec:gridding}.
 
 \item
 Next, two kernels operate in parallel: the stage-1 dedispersion kernel (denoted {\tt DD1}) for the base (i.e.\ non-downsampled) tree,
@@ -513,7 +513,7 @@ Each {\tt CDD2} kernel writes its tree's coarse SNR and argmax token arrays, in 
 \draw[fl] (in) -- (tgk);
 
 % ---------- fan-out to the gamma=0 tree, and to the lagged downsampler ----------
-\draw[semithick] (tgk) -- node[sh, right] {$(2^r,\,N_{\rm time})$} (0,-2.15);
+\draw[semithick] (tgk) -- node[sh, right] {$(2^{r_{\rm top}},\,N_{\rm time})$} (0,-2.15);
 \draw[semithick] (-4.8,-2.15) -- (0.8,-2.15);
 
 \node[kern] (dd0) at (-4.8,-3.1) {DD1\\$\gamma=0$};
@@ -524,7 +524,7 @@ Each {\tt CDD2} kernel writes its tree's coarse SNR and argmax token arrays, in 
 % ---------- one stage-1 dedispersion kernel per downsampling level ----------
 \draw[semithick] (lds) -- (0.8,-4.0);
 \draw[semithick] (-1.8,-4.0) -- (3.4,-4.0);
-\node[sh, anchor=west] at (3.9,-4.0) {$(2^{r-1},\,N_{\rm time}/2^\gamma)$};
+\node[sh, anchor=west] at (3.9,-4.0) {$(2^{r_{\rm top}-1},\,N_{\rm time}/2^\gamma)$};
 
 \node[kern] (dd1) at (-1.8,-4.9) {DD1\\$\gamma=1$};
 \node       (dcd) at ( 0.8,-4.9) {$\cdots$};

@@ -31,7 +31,7 @@ Write the matrix elements of $L$ as $L_{\alpha t, F t'}$, i.e.
 {\tt out}_\alpha[t] = \sum_{F=0}^{N_{\rm freq}-1} \sum_{t'} L_{\alpha t, F t'} \, {\tt in}[F,t']
 \label{eq:bf_L_matrix}
 \end{equation}
-where $0 \le \alpha < 2^{r-R}MP$ is the flattened output index, $t$ is a downsampled output time,
+where $0 \le \alpha < D_\gamma MP$ is the flattened output index, $t$ is a downsampled output time,
 and $t'$ is an undownsampled input time. Since the input has covariance
 $\langle {\tt in}[F,t'] \, {\tt in}[F',t''] \rangle = v_F \, \delta_{FF'} \, \delta_{t't''}$,
 \begin{equation}
@@ -115,8 +115,7 @@ two stages:
 \begin{itemize}
 \item (subbanded) tree dedispersion, by at most $\Delta_{\rm dd}$ downsampled samples, where
 \begin{equation}
-\Delta_{\rm dd} \equiv \begin{cases} 2^r & \mbox{if } \gamma = 0 \\
-                                     2^{r+1} & \mbox{if } \gamma > 0 \end{cases}
+\Delta_{\rm dd} \equiv 2^r = 2^{r_{\rm top}-e}
 \label{eq:bf_ddspread}
 \end{equation}
 \item the peak-finding convolution, by at most $T_{\rm max} - 1 = 2W_{\rm max}-1$ downsampled
@@ -137,11 +136,9 @@ output is at most
 \ \le \ d_{\rm hi} 2^R + d_{\rm lo} \ \le \ (2^{r-R}-1)2^R + (2^l-1) \ < \ 2^r
 \end{equation}
 (maximized at $f=0$, and using the fact that the largest within-subband lag is
-$L_{r-R+l}(0,d) = d$), and Case 2 is the same. The two cases in Eq.\ (\ref{eq:bf_ddspread}) differ
-because for $\gamma>0$ the tree keeps only the upper DM half (\S\ref{sec:downsampled_early}), so
-the tree rank $r$ is one less than the rank of the underlying $\DD$: in the code,
-$r = {\tt tree\_rank} = r_{\rm top} - e - [\gamma>0]$, and $\Delta_{\rm dd} = 2^{r_{\rm top}-e}$
-downsampled samples in both cases.
+$L_{r-R+l}(0,d) = d$), and Case 2 is the same. This is true for $\gamma>0$ as well. Here, $d_{\rm hi}$ is the
+coarse DM before the lower DM half is dropped (\S\ref{sec:downsampled_early}), so it takes all
+values up to $2^{r-R}-1$, as for $\gamma=0$.
 
 Adding the contributions, the response occupies at most $\Delta_{\rm dd} + 2 W_{\rm max}$
 downsampled output samples starting from the one-hot, so it suffices to take

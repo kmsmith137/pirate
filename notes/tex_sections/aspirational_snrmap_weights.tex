@@ -126,10 +126,10 @@ the pulse inside a channel, what counts is the delay across the full band (all $
 samples of the tree, $\delta = 2^{e-\gamma} \Delta$. As in Appendix \ref{sec:lr_varmap}, $(\gamma,e)$ are the downsampling level and the
 early-trigger level of the tree.
 
-{\bf The coherence $s_p$.} Consider channel $F$ in the interior of subband $n$, which has $2^{c_n}$ tree-freq channels. By (\ref{eq:lr_Tfree}) and
+{\bf The coherence $s_p$.} Consider channel $F$ in the interior of subband $n$, which has $2^{k_n}$ tree-freq channels. By (\ref{eq:lr_Tfree}) and
 Proposition L3 (\S\ref{ssec:lr_free}), at the first DM of a cell,
 \begin{equation}
-A_{\alpha F} = 2^{-c_n} A_p[0] \; s_p(\delta, F) , \hspace{0.7cm}
+A_{\alpha F} = 2^{-k_n} A_p[0] \; s_p(\delta, F) , \hspace{0.7cm}
 s_p(\delta, F) = \frac{1}{A_p[0]} \sum_{ff'} w_{fF} \, w_{f'F} \, A_p\big[ L_{r_{\rm top}}(f,\delta) - L_{r_{\rm top}}(f',\delta) \big] ,
 \label{eq:aw_coherence}
 \end{equation}
@@ -202,7 +202,7 @@ limit for the maximum of the sum, and close to it, since the three terms are nea
 
 {\bf The normalization of $U$.} $U_{\beta a}$ is $Q_a(\delta, p)$ at the first DM of the cell, times one constant per $\beta$. The constant is chosen such
 that $Y^{(1)}_\beta = Y^{\rm flat}_\beta$ if $v = 1$ everywhere, where $Y^{\rm flat}_\beta$ is the exact variance, from
-{\tt compute\_detrender\_free\_varcoarse()}. This has three effects. The factor $2^{-c_n} A_p[0]$ needs no separate
+{\tt compute\_detrender\_free\_varcoarse()}. This has three effects. The factor $2^{-k_n} A_p[0]$ needs no separate
 treatment. Most of the error of (\ref{eq:aw_lowrank}) cancels. And the channels at the edge of a subband, where (\ref{eq:aw_coherence}) isn't exact, are right on
 average. The first DM of a cell is the one with the largest variance (Corollary 8, \S\ref{ssec:dyadic_theorem}).
 
@@ -252,9 +252,9 @@ second term, to see how the output responds to $y_F$. Since the noise of $\bar w
 \label{eq:aw_square}
 \end{equation}
 where $\langle\cdot\rangle$ is now an average over the position of the output time in the chunk. Expand the square. The response enters only through its overlaps
-$\langle \sum_t \tilde L_{Ft} \tilde L_{F't} \rangle = 2^{-c_n} \, \Xi_{FF'}$, which are given by Proposition L1 (\S\ref{ssec:lr_exact}):
+$\langle \sum_t \tilde L_{Ft} \tilde L_{F't} \rangle = 2^{-k_n} \, \Xi_{FF'}$, which are given by Proposition L1 (\S\ref{ssec:lr_exact}):
 \begin{align}
-{\rm Var}(u) \;=\; 2^{-c_n} \bigg\{ & \sum_F \Xi_{FF} \, \bar v_F \nn \\
+{\rm Var}(u) \;=\; 2^{-k_n} \bigg\{ & \sum_F \Xi_{FF} \, \bar v_F \nn \\
 & - \sum_{FF'} \Xi_{FF'} \Big[ 2 \, (\bar v \phi)_F^T \, G^{-1} (\bar w \phi)_{F'} \;-\; (\bar w \phi)_F^T \, G^{-1} B \, G^{-1} (\bar w \phi)_{F'} \Big] \bigg\} ,
 \label{eq:aw_expanded}
 \end{align}
@@ -273,8 +273,8 @@ are the 9 triangular functions of each segment, which are 1 at one node, 0 at al
 channel.) A combination of these functions can jump from one segment to the next. That is essential, since the response ends at the edge of the subband, and all subbands consist of whole
 segments. With the dual functions $H^* = H (H^T H)^{-1}$ (pseudo-inverse), the tables are
 \begin{align}
-S_{kk'} &= 2^{-c_n} \sum_{FF'} H^*_{Fk} \; \Xi_{FF'} \; H^*_{F'k'} & & \mbox{(for the frequency fit)} \nn \\
-K_k &= 2^{-c_n} \sum_F H^*_{Fk} \; \Xi_{FF} & & \mbox{(for the time fit)} \label{eq:aw_tables} \\
+S_{kk'} &= 2^{-k_n} \sum_{FF'} H^*_{Fk} \; \Xi_{FF'} \; H^*_{F'k'} & & \mbox{(for the frequency fit)} \nn \\
+K_k &= 2^{-k_n} \sum_F H^*_{Fk} \; \Xi_{FF} & & \mbox{(for the time fit)} \label{eq:aw_tables} \\
 K^0_k &= \mbox{as } K_k, \mbox{ with } A_p \mbox{ in place of } \tilde A_{\gamma p} & & \mbox{(no detrender)} \nn
 \end{align}
 for each output. The noise state is, with $P_k = \sum_F H_{Fk} \, \bar w_F \, \phi_F$ and $R_k = \sum_F H_{Fk} \, \bar v_F \, \phi_F$,

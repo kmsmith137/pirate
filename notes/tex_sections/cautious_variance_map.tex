@@ -123,7 +123,7 @@ of the output time in the detrender's chunk.
 $F$; \ $f$ & frequency channel, $0 \le F < N_{\rm freq}$; tree-freq channel, $0 \le f < N_{\rm
   tree}$, where $N_{\rm tree} = 2^{r_{\rm top}} = 32768$, and $f=0$ is the highest frequency \\
 $(\gamma, e)$ & tree: downsampling level $\gamma = 0, \ldots, 3$, early-trigger level $e$ \\
-$n$ & subband, $0 \le n < N = 16$. It covers $2^{c_n}$ tree-freq channels; $f \in n$ means that
+$n$ & subband, $0 \le n < N = 16$. It covers $2^{k_n}$ tree-freq channels; $f \in n$ means that
   $f$ is one of them \\
 $p$ & peak-finding kernel $h_p$, $0 \le p < P_\gamma$, with $P_\gamma = 16, 13, 10, 7$ \\
 \midrule
@@ -163,7 +163,7 @@ wt\_dm\_downsampling} $= 64$ in all primary trees. Below $r_{\rm top} = 15$, the
 
 {\bf The result.} For the trees without early trigger,
 \begin{align}
-\hat y_{\gamma d_c n p} \;=\; 2^{-c_n} \Bigg\{ \;
+\hat y_{\gamma d_c n p} \;=\; 2^{-k_n} \Bigg\{ \;
 & \underbrace{ \sum_{j \in n} \Big( C^{\rm free}_{d_c p j} - C^{\rm sub}_{\gamma n d_c p j} \Big) \,
   {\cal V}_j }_{\mbox{\footnotesize noise of the subband itself}}
 \;+\; \underbrace{ \bigg[ \sum_{j \in n} \Big( \Delta C^{\rm free}_{d_c p j} + \Delta C^{\rm
@@ -324,7 +324,7 @@ be the lag at which tree dedispersion reads the tree-freq channel $f \in n$, in 
 An additive constant in $\lambda_f$ will not matter. At output time $t_0$ (also in samples of the
 tree), the response of the output to input sample $(F,t)$ is
 \begin{equation}
-L_{Ft} \;=\; 2^{-c_n/2} \; 2^{-\gamma/2} \sum_{f \in n} w_{fF} \; h_p\big[ \, t_0 - \lambda_f -
+L_{Ft} \;=\; 2^{-k_n/2} \; 2^{-\gamma/2} \sum_{f \in n} w_{fF} \; h_p\big[ \, t_0 - \lambda_f -
   \lfloor t / 2^\gamma \rfloor \, \big] .
 \label{eq:lr_response}
 \end{equation}
@@ -340,10 +340,10 @@ A_{\alpha F} \;=\; \bigg\langle \sum_t \Big( \tilde L_{Ft} - \sum_{F'} \Pi_{FF'}
 \end{equation}
 where $\langle \cdot
 \rangle$ is the average over the output times $t_0$ in one chunk. Expand the square, and write
-$\Xi_{FF'} = 2^{c_n} \langle \sum_t \tilde L_{Ft} \tilde L_{F't} \rangle$ for the overlap of the
+$\Xi_{FF'} = 2^{k_n} \langle \sum_t \tilde L_{Ft} \tilde L_{F't} \rangle$ for the overlap of the
 responses to two channels. The result has three terms,
 \begin{equation}
-A_{\alpha F} \;=\; 2^{-c_n} \Big[ \,
+A_{\alpha F} \;=\; 2^{-k_n} \Big[ \,
 \underbrace{\Xi_{FF}}_{\textstyle T^{\rm own}_F}
 \;-\; 2 \, \underbrace{\sum_{F'} \Pi_{FF'} \, \Xi_{F'F}}_{\textstyle T^{\rm cross}_F}
 \;+\; \underbrace{\sum_{F'F''} \Pi_{FF'} \, \Xi_{F'F''} \, \Pi_{F''F}}_{\textstyle
@@ -376,7 +376,7 @@ autocorrelation of $h_p$. Then}
 
 {\em Proof.} $\sum_t \tilde L_{Ft} \tilde L_{F't} = \sum_{tt'} L_{Ft} \, (DD^T)_{tt'} \, L_{F't'}$.
 Insert (\ref{eq:lr_response}), and sum over the $2^\gamma$ input samples inside each sample of the
-tree. Up to the factor $2^{-c_n}$, the pair $(f,f')$ then contributes $\sum_{ss'} h_p[t_0 -
+tree. Up to the factor $2^{-k_n}$, the pair $(f,f')$ then contributes $\sum_{ss'} h_p[t_0 -
 \lambda_f - s] \, h_p[t_0 - \lambda_{f'} - s'] \, X_{ss'}$, where $X_{ss'}$ is the expression inside
 the average in (\ref{eq:lr_theta}) at $s - \ell = s'$. Shifting $s$ and $s'$ by one chunk does not
 change $X_{ss'}$. So the average over $t_0$ replaces it by $\Theta_\gamma(s - s')$, and the sum over
@@ -463,21 +463,21 @@ switches on a lag jump at every second boundary (odd $f$), the next bit at every
 The lag difference between two tree-freq channels is the number of active marks between them.
 
 {\bf Which lags?} In (\ref{eq:lr_Tfree}), $\lambda_f - \lambda_{f'}$ seems to depend on the subband. Subband $n$ has its own
-dedispersion, of rank $c_n$. If $a$ is its first channel, and $d_{\rm sub}$ the delay across the subband, then $\lambda_f = L_{c_n}(f-a, d_{\rm sub})$ up to a
-constant. The corresponding delay across the full band is $\delta = 2^{r_{\rm top} - c_n} \, d_{\rm sub}$. But we may use the lags of the full
+dedispersion, of rank $k_n$. If $a$ is its first channel, and $d_{\rm sub}$ the delay across the subband, then $\lambda_f = L_{k_n}(f-a, d_{\rm sub})$ up to a
+constant. The corresponding delay across the full band is $\delta = 2^{r_{\rm top} - k_n} \, d_{\rm sub}$. But we may use the lags of the full
 band for all subbands:
 
 {\bf Proposition L3.} {\em If $d_{\rm sub}$ is even, then for all $f, f'$ in subband $n$,}
 \begin{equation}
-L_{c_n}(f-a, \, d_{\rm sub}) - L_{c_n}(f'-a, \, d_{\rm sub}) \;=\; L_{r_{\rm top}}(f, \, \delta) - L_{r_{\rm top}}(f', \, \delta) .
+L_{k_n}(f-a, \, d_{\rm sub}) - L_{k_n}(f'-a, \, d_{\rm sub}) \;=\; L_{r_{\rm top}}(f, \, \delta) - L_{r_{\rm top}}(f', \, \delta) .
 \label{eq:lr_samelags}
 \end{equation}
 
 {\em Proof.} We compare the jumps at a boundary $f$ inside the subband. Let $s$ and $s'$ be the number of zeros at the end of $f$ and of
-$f-a$. By Lemma L2, the jump on the right is bit $r_{\rm top}-1-s$ of $\delta$, which is bit $c_n-1-s$ of $d_{\rm sub}$ (or 0, if this number is
-negative). The jump on the left is bit $c_n-1-s'$ of $d_{\rm sub}$. A subband starts at a multiple of $2^{c_n-1}$, so $s = s'$, except perhaps
-at its midpoint $f = a + 2^{c_n-1}$. There, $s' = c_n - 1$, and the jump on the left is bit 0 of $d_{\rm sub}$, which is 0. On the right, $s \ge
-c_n-1$, and the jump is bit 0 of $d_{\rm sub}$, or 0. $\square$
+$f-a$. By Lemma L2, the jump on the right is bit $r_{\rm top}-1-s$ of $\delta$, which is bit $k_n-1-s$ of $d_{\rm sub}$ (or 0, if this number is
+negative). The jump on the left is bit $k_n-1-s'$ of $d_{\rm sub}$. A subband starts at a multiple of $2^{k_n-1}$, so $s = s'$, except perhaps
+at its midpoint $f = a + 2^{k_n-1}$. There, $s' = k_n - 1$, and the jump on the left is bit 0 of $d_{\rm sub}$, which is 0. On the right, $s \ge
+k_n-1$, and the jump is bit 0 of $d_{\rm sub}$, or 0. $\square$
 
 At the first delay of a cell, $\delta = 64 \, d_c$, and $d_{\rm sub}$ is even, because every subband has at least $1/16$ of the tree-freq channels.
 So one table is enough for all subbands. It is also enough for all $\gamma$: a tree with $\gamma > 0$ does the same dedispersion, on
@@ -648,11 +648,11 @@ change from one channel to the next, and go into the guard.
 of a percent inside a group would raise every variance. So we accept that a single channel is
 2\% too low because of item 1, and another 2\% because of items 2 and 3. To see how the numbers 0.98
 and 0.02 do this, let $T^{\rm sub}_F$ be the true subtraction for channel $F$. If $F$ is the only
-channel with noise, then $2^{c_n} \hat y / v_F$ is the sum of $C^{\rm free} + \Delta C^{\rm free}
+channel with noise, then $2^{k_n} \hat y / v_F$ is the sum of $C^{\rm free} + \Delta C^{\rm free}
 \ge 0.98 \, T^{\rm free}_{pF}$ and $-C^{\rm sub} + \Delta C^{\rm sub} \ge -0.98 \, T^{\rm sub}_F -
 0.02 \, A_p[\ell_{ij}]$, so
 \begin{equation}
-\frac{2^{c_n} \hat y}{v_F} \;\ge\; 0.98 \, \big( T^{\rm free}_{pF} - T^{\rm sub}_F \big) \;-\; 0.02
+\frac{2^{k_n} \hat y}{v_F} \;\ge\; 0.98 \, \big( T^{\rm free}_{pF} - T^{\rm sub}_F \big) \;-\; 0.02
   \, A_p[\ell_{ij}] .
 \label{eq:lr_tolerance}
 \end{equation}
@@ -729,10 +729,10 @@ cubic (four-point) interpolation in $\ln \delta$, from two nodes on each side (o
 nodes at the ends of the range). A negative result for $\Delta C^{\rm sub}$ is set
 to 0. Within a cell, we take the {\em last} delay of the subband,
 \begin{equation}
-\delta \;=\; 64 \, (d_c + 1) \;-\; N_{\rm tree} / 2^{c_n} .
+\delta \;=\; 64 \, (d_c + 1) \;-\; N_{\rm tree} / 2^{k_n} .
 \label{eq:lr_last}
 \end{equation}
-(A subband with $2^{c_n}$ channels only has every $(N_{\rm tree}/2^{c_n})$-th full-band delay.) On
+(A subband with $2^{k_n}$ channels only has every $(N_{\rm tree}/2^{k_n})$-th full-band delay.) On
 the whole, the detrender removes less as the delay grows, so this is where we expect the subtracted
 part to be smallest. $C^{\rm free}$ is taken at the first delay, where it is largest. Combining two
 different delays in this way is on the safe side.
@@ -806,7 +806,7 @@ $F+16$, which have the same position in neighboring coarse channels, by up to 19
 
 Let $\kappa_F$ be the correlation coefficient of $F$ and $F+16$ (16 numbers, periodic in $F$). A pair of channels adds to the output
 variance twice their covariance, $\kappa_F \sqrt{v_F \, v_{F+16}}$, times the overlap of the two responses, which is
-$2^{-c_n} A_p[\ell]$ if the lags differ by $\ell$. (This neglects the lags inside a channel.) We compute the ratio $c_\beta$ of the variances
+$2^{-k_n} A_p[\ell]$ if the lags differ by $\ell$. (This neglects the lags inside a channel.) We compute the ratio $c_\beta$ of the variances
 with and without these terms, for the case without a detrender, and
 assume that the detrender removes the same fraction of both. With a third array in the noise state,
 \begin{equation}
@@ -842,7 +842,7 @@ follow this, because all channels of a group arrive within 1 second, even at the
 ${\cal V}_j(t)$ and ${\cal Q}_j(t)$ be computed at regular intervals, and kept in a ring buffer. An
 output at time $t_0$ then has the variance
 \begin{align}
-\hat y(t_0) \;=\; 2^{-c_n} \Bigg\{ & \sum_{j \in n} \big( C^{\rm free} - C^{\rm sub} \big) \, {\cal
+\hat y(t_0) \;=\; 2^{-k_n} \Bigg\{ & \sum_{j \in n} \big( C^{\rm free} - C^{\rm sub} \big) \, {\cal
   V}_j(t_0 - \tau_j) \;+\; \bigg[ \sum_{j \in n} \big( \Delta C^{\rm free} + \Delta C^{\rm sub}
   \big)^2 {\cal Q}_j(t_0 - \tau_j) \bigg]^{1/2} \nn \\
 & +\; \sum_{j \notin n} C^{\rm out} \, {\cal V}_j(t_0 - \bar\tau_n) \Bigg\} ,

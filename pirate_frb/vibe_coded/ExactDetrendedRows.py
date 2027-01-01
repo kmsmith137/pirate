@@ -43,7 +43,7 @@ class ExactDetrendedRows:
 
 
     def terms(self, gamma, n, delta):
-        """The three terms (T_own, T_cross, T_fit) of the row: A_F = 2^(-c_n) (T_own - 2 T_cross + T_fit).
+        """The three terms (T_own, T_cross, T_fit) of the row: A_F = 2^(-k_n) (T_own - 2 T_cross + T_fit).
 
         The first two are 0 outside the subband. T_fit is not: it is the noise that the frequency
         fit carries from all channels into the subband.

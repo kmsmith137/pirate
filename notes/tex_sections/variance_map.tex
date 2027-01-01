@@ -9,32 +9,37 @@ the dedisperser. Appendix \ref{sec:lr_varmap} puts a detrender in front. Appendi
 \subsection{Setup}
 \label{ssec:variance_map_setup}
 
-Fix a {\tt DedispersionTree} and use notation from \S\ref{sec:tree_dedispersion}:
+Fix a {\tt DedispersionTree} and use notation from \S\ref{sec:tree_dedispersion_top}:
 \begin{align}
-r &= \mbox{tree rank} \\
-R &= \mbox{pf\_rank} \\
+r &= r_{\rm top}-e = \mbox{rank of the tree dedispersion (where $e$ is the early trigger level)} \\
+R &= \mbox{pf\_rank of the tree} \\
 M &= \mbox{number of multiplets} \\
 P &= \mbox{number of peak-finding profiles} \\
-\gamma &= \mbox{downsampling level (i.e.\ downsampling factor is $2^\gamma$)}
+\gamma &= \mbox{downsampling level (i.e.\ downsampling factor is $2^\gamma$)} \\
+D_\gamma &= \mbox{number of coarse DMs: $2^{r-R}$ if $\gamma=0$, and $2^{r-R-1}$ if $\gamma > 0$}
 \end{align}
+(A tree with $\gamma > 0$ only keeps the upper half of the DMs. In the code, this is included in the rank: {\tt tree\_rank} is $r-1$ for these trees, and the number
+of coarse DMs is always $2^{{\tt tree\_rank}-R}$.)
+
+\noindent
 Consider the linear operator $L$ which applies tree gridding, time downsampling (if $\gamma > 0$), and tree dedispersion,
 including peak-finding convolution for each $0 \le p < P$, but {\bf not} multiplying by a weight array to normalize to
 ``sigmas'', or coarse-graining. Thus, $L$ is the unnormalized dedispersion transform with explicit indices for subbands
 and peak-finding kernel. Its input is an $(N_{\rm freq}, N_{\rm time})$ array, and its output is a
-$(2^{r-R}, M, P, N_{\rm time}/2^\gamma)$ array.
+$(D_\gamma, M, P, N_{\rm time}/2^\gamma)$ array.
 
 Assume that each element of the input $(N_{\rm freq}, N_{\rm time})$ array is an independent
 mean-zero Gaussian with known variance $v_F$ which depends on frequency channel
 $0 \le F < N_{\rm freq}$ but not time.
 Then, after dedispersion reaches steady state, the variance of the output array $y_{d_{\rm hi} m p}$
-depends on $0 \le d_{\rm hi} < 2^{r-R}$, $0 \le m < M$, $0 \le p < P$, but not time.
+depends on $0 \le d_{\rm hi} < D_\gamma$, $0 \le m < M$, $0 \le p < P$, but not time.
 (The coarse DM $d_{\rm hi}$ and the multiplet $m$ are those of \S\ref{sssec:subbanded_dedispersion}.)
-We sometimes ``flatten'' the indices $(d_{\rm hi},m,p)$ to a single index $0 \le \alpha < 2^{r-R}MP$.
+We sometimes ``flatten'' the indices $(d_{\rm hi},m,p)$ to a single index $0 \le \alpha < D_\gamma MP$.
 Since $L$ is linear, the output variance $y_\alpha$ is linear in the input variance $v_F$:
 \begin{equation}
 y_\alpha = \sum_F A_{\alpha F} v_F  \label{eq:variance_map_def}
 \end{equation}
-where this equation defines the {\bf variance map} $A$, a $(2^{r-R}MP)$-by-$N_{\rm freq}$ matrix.
+where this equation defines the {\bf variance map} $A$, a $(D_\gamma MP)$-by-$N_{\rm freq}$ matrix.
 
 {\bf Underestimating a variance is much worse than overestimating it.} In the real-time search,
 we normalize dedispersion outputs to ``sigmas'' by multiplying by $(Av)^{-1/2}$, where $v_F$ is a
@@ -48,9 +53,9 @@ overestimating a variance only reduces the event rate somewhat, which is a stati
 rather than a hard constraint.
 
 {\bf Coarse-graining.} The peak-finder's weights array is coarser than the output index $\alpha$.
-It resolves DM only to $D_{\rm wt} = {}${\tt wt\_dm\_downsampling} tree channels (a power of two, with $2^R \le D_{\rm wt} \le 2^r$), and
+It resolves DM only to $D_{\rm wt} = {}${\tt wt\_dm\_downsampling} tree channels (a power of two, with $2^R \le D_{\rm wt} \le 2^R D_\gamma$), and
 frequency only to the $N \le M$ subbands (a multiplet is a subband plus a fine-grained DM). Let
-$0\le \beta < (2^r/D_{\rm wt}) NP$ be the corresponding flattened index. Because of the previous paragraph,
+$0\le \beta < (2^R D_\gamma/D_{\rm wt}) NP$ be the corresponding flattened index. Because of the previous paragraph,
 the variance stored for weights-array element $\beta$ is the {\em maximum} over the outputs it
 covers. Applied to the map, this defines the coarse-grained map $\bar A$:
 \begin{equation}
@@ -384,11 +389,11 @@ dropping $s^2$ is silently wrong exactly where the single-leg cases fire.
 \subsection{Index conventions, and what a group holds}
 \label{ssec:avar_map_indices}
 
-So far we have suppressed subbands. Reinstating them, the output of a tree is indexed by a
+So far we have suppressed subbands. Reinstating them, the output of a tree with $\gamma=0$ is indexed by a
 multiplet $0 \le m < M$ and a coarse DM $0 \le d_{\rm hi} < 2^{r-R}$, and a multiplet is a
 (subband, fine DM $d_{\rm lo}$) pair: subband $0 \le n < N$ has a level $l_n$, occupies $2^{l_n}$ consecutive
-multiplets starting at $m_{\rm base}(n)$, and spans $2^{c_n}$ tree-freq channels with
-$c_n \equiv r - R + l_n$ (\S\ref{sec:subband_search}). So
+multiplets starting at $m_{\rm base}(n)$, and spans $2^{k_n}$ tree-freq channels with
+$k_n = r - R + l_n$ (Eq.\ \ref{eq:kn_def}). So
 \begin{equation}
 m = m_{\rm base}(n) + d_{\rm lo}, \hspace{1.2cm} 0 \le d_{\rm lo} < 2^{l_n}
 \end{equation}
@@ -396,20 +401,20 @@ and the flattened row index of \S\ref{ssec:variance_map_setup} is
 $\alpha = (d_{\rm hi} M + m) P + p$.
 
 The delay bits of \S\ref{sec:avar_dbits} refer to a subband's own dedispersion tree, which has
-depth $c_n$, not $r$. Rows coming from subbands of {\em different} levels have to be stored in a
+depth $k_n$, not $r$. Rows coming from subbands of {\em different} levels have to be stored in a
 common labelling, and the one the code uses is {\bf level $r$}: the level-$r$ delay index of the
 output element $(d_{\rm hi}, m, p)$ with $m = m_{\rm base}(n) + d_{\rm lo}$ is
 \begin{equation}
 d_{\rm full} = (d_{\rm hi} \ll R) \; | \; (d_{\rm lo} \ll (R - l_n))
   \label{eq:df_dfull}
 \end{equation}
-Lifting a tile from its own level $c_n$ to level $r$ is $r - c_n = R - l_n$ single-leg
+Lifting a tile from its own level $k_n$ to level $r$ is $r - k_n = R - l_n$ single-leg
 dedispersion steps, and by the first two cases of \S\ref{sec:avar_sparsetile} such a step leaves
 {\tt data} untouched, shifts {\tt dbits} left by one, and multiplies $s$ by $1/\sqrt2$. Hence
 \begin{equation}
-{\tt dbits}(\mbox{level } r) = {\tt dbits}(\mbox{level } c_n) \ll (R - l_n),
+{\tt dbits}(\mbox{level } r) = {\tt dbits}(\mbox{level } k_n) \ll (R - l_n),
   \hspace{1.2cm}
-{\rm var}(\mbox{level } r) = {\rm var}(\mbox{level } c_n) \cdot 2^{-(R - l_n)}
+{\rm var}(\mbox{level } r) = {\rm var}(\mbox{level } k_n) \cdot 2^{-(R - l_n)}
   \label{eq:df_levelr}
 \end{equation}
 Every row is stored with the level-$r$ normalization of the second equation, and the factor
@@ -447,14 +452,14 @@ corrupt keys silently rather than fail. Entries sharing a key are pooled into on
 whose rows are stored together (\S\ref{ssec:df_rows}).
 
 {\bf Half-aligned subbands need their own branch.} A subband is {\em aligned} (Case 1) if
-$I_{\rm lo}(n)$ is a multiple of $2^{c_n}$, so that the subband is a node of the toplevel
+$I_{\rm lo}(n)$ is a multiple of $2^{k_n}$, so that the subband is a node of the toplevel
 dedispersion tree and ordinary aligned iteration reproduces its merges. A subband can instead be
 {\em half-aligned} (Case 2, \S\ref{sssec:subbanded_dedispersion}), starting at an odd multiple of
-$2^{c_n - 1}$. Then the subband's own top merge joins the two blocks either side of its midpoint
+$2^{k_n - 1}$. Then the subband's own top merge joins the two blocks either side of its midpoint
 $I_{\rm mid}(n)$, and those are {\em not} an aligned pair of the toplevel tree: ordinary
 iteration would merge each with its absent neighbour instead. When such a subband's footprint
 {\em straddles} its own midpoint (${\rm lo} < I_{\rm mid}(n) < {\rm hi}$), the entry is put on a
-separate {\em straddled plan}, iterated only $c_n - 1$ times, and finished with an explicit merge
+separate {\em straddled plan}, iterated only $k_n - 1$ times, and finished with an explicit merge
 of the two blocks indexed off the midpoint.
 
 Two remarks. First, a straddling subband always gets a row to itself, so its {\tt sbits} has
@@ -462,7 +467,7 @@ exactly one bit set -- which the code checks. Second, the branch is rare
 but not negligible: on {\tt toy.yml} it is $1$ row in $645$, and omitting it moves the answer by
 a few times $10^{-3}$. It is also the reason the delay bits of \S\ref{sec:avar_dbits} are computed
 in {\em subband-local} coordinates $f - I_{\rm lo}(n)$: subtracting $I_{\rm lo}(n)$ (a multiple of
-$2^{c_n-1}$ in every case) preserves the block structure at every level below $c_n$, so in local
+$2^{k_n-1}$ in every case) preserves the block structure at every level below $k_n$, so in local
 coordinates a subband's dedispersion tree is the ordinary aligned tree, in Case 2 as much as in
 Case 1.
 

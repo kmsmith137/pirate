@@ -22,7 +22,8 @@ $\LDS(r',\gamma)$ & lagged downsampling kernel, $\LAG[2^{r'}-1-f'] \circ \LS \ci
 \notationtable{Tree gridding and tree dedispersion.}{
 $N_{\rm freq}$, $F$ & number of input frequency channels; channel index & \ref{sec:gridding} \\
 $N_{\rm time}$, $t$ & number of time samples (per chunk, in the real-time system: {\tt nt\_in}); time index, the arrival time at the highest tree-freq & \ref{sec:gridding}, \ref{sec:tree_dedispersion} \\
-$r$, $N_{\rm tree}$ & tree rank; number of tree-freq channels, $2^r$ & \ref{sec:gridding} \\
+$r$ & rank of a tree dedispersion. For a tree of the dedisperser, $r = r_{\rm top} - e$ & \ref{sec:tree_dedispersion}, \ref{sec:downsampled_early} \\
+$r_{\rm top}$, $N_{\rm tree}$ & {\tt toplevel\_tree\_rank}, the rank of the $\gamma=e=0$ tree; number of tree-freq channels in the full band, $2^{r_{\rm top}}$ & \ref{sec:gridding} \\
 $f$ & tree-freq index, $0 \le f < 2^r$, where $f=0$ is the {\em highest} radio frequency; or a coarse-freq index, for blocks of tree-freq channels & \ref{sec:gridding}, \ref{sec:tree_dedispersion} \\
 $d$ & delay (or DM) index: delay across the band (or coarse-freq channel), in time samples & \ref{sec:tree_dedispersion} \\
 $\nu_{\rm lo}$, $\nu_{\rm hi}$ & radio frequency range of the full band & \ref{sec:gridding} \\
@@ -33,10 +34,11 @@ $s_f$ & $c_f - F$ if edge $\nu_f$ is in frequency channel $F$: the fraction of c
 }
 
 \notationtable{Subbands.}{
-$R$ & subband rank ({\tt pf\_rank}), $0 \le R \le r$ & \ref{sssec:subband_params} \\
+$R$, $R_{\rm top}$ & subband rank ({\tt pf\_rank}) of a tree, $R = R_{\rm top} - e$; its value in the config file & \ref{sssec:subband_params}, \ref{sec:downsampled_early} \\
 $l$, $s$ & subband level ({\tt pf\_level}), $0 \le l \le R$; subband index within a level, $0 \le s < C_l$ & \ref{sssec:subband_params} \\
 $C_l$ & number of subbands at level $l$ ({\tt frequency\_subband\_counts}) & \ref{sssec:subband_params} \\
 $N$, $n$ & total number of subbands, $\sum_l C_l$; flattened subband index & \ref{sssec:subband_params} \\
+$l_n$, $k_n$ & level of subband $n$; subband $n$ has $2^{k_n}$ tree-freq channels, $k_n = r-R+l_n$ & \ref{sssec:subband_params} \\
 $M$, $m$ & number of multiplets, $\sum_l 2^l C_l$; multiplet index, i.e.\ a (subband, $d_{\rm lo}$) pair (in \S\ref{ssec:gpu_implementation}, a generic spectator axis) & \ref{sssec:subbanded_dedispersion} \\
 $d_{\rm hi}$, $d_{\rm lo}$ & coarse and fine parts of the delay across a subband & \ref{sssec:subbanded_dedispersion} \\
 $T$, $T_0$, $T_1$ & time lags which refer a subband's arrival time to the highest tree-freq in the full band & \ref{sssec:subbanded_dedispersion} \\
@@ -54,8 +56,7 @@ $K$, $\mu$ & number of extra DM bits which are max-ed over in peak-finding; thei
 
 \notationtable{Multiple trees, and output arrays.}{
 $\gamma$, $\gamma_{\rm max}$ & primary tree index (input is time-downsampled by $2^\gamma$); its largest value & \ref{sec:downsampled_early}, \ref{ssec:lagged_downsampler} \\
-$e$ & early trigger level: the tree searches the first $2^{r-e}$ tree-freqs & \ref{sec:downsampled_early} \\
-$r_{\rm top}$ & {\tt toplevel\_tree\_rank}, the rank of the $\gamma=e=0$ tree & \ref{sssec:output_params} \\
+$e$ & early trigger level: the tree searches the first $2^{r_{\rm top}-e}$ tree-freqs & \ref{sec:downsampled_early} \\
 $T_{\rm ds}$, $D_{\rm ds}$ & {\tt time\_downsampling}, {\tt dm\_downsampling}: coarse-graining factors in peak-finding, with $D_{\rm ds} = 2^{R+K}$ & \ref{sssec:output_params} \\
 $d_{\rm min}$, $d_{\rm max}$ & full-band delay range searched by a tree, in time samples before downsampling & \ref{sssec:output_shapes} \\
 {\tt ndm\_out}, {\tt nt\_out} & shape of the {\tt coarse\_snr} and {\tt argmax\_token} arrays & \ref{sssec:output_shapes} \\

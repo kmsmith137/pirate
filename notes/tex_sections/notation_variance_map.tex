@@ -11,12 +11,12 @@ Some letters have different meanings in different sections; the last table lists
 $F$, $N_{\rm freq}$ & frequency channel, $0 \le F < N_{\rm freq}$ & \ref{ssec:variance_map_setup} \\
 $f$ & tree-freq channel, where $f=0$ is the highest radio frequency & \ref{sec:avar_statement} \\
 $w_{fF}$ & tree gridding weights, with $\sum_f w_{fF} = 1$ & \ref{sec:avar_statement} \\
-$r$, $r_{\rm top}$ & rank of a tree; rank of the config's toplevel tree & \ref{ssec:variance_map_setup}, \ref{ssec:lr_overview} \\
+$r$, $r_{\rm top}$ & rank of the dedispersion that a tree performs, $r = r_{\rm top}-e$; rank of the config's toplevel tree & \ref{ssec:variance_map_setup}, \ref{ssec:lr_overview} \\
 $N_{\rm tree}$ & $2^{r_{\rm top}}$, number of tree-freq channels in the full band & \ref{ssec:lr_overview} \\
 $(\gamma, e)$ & a tree: downsampling level (or primary tree index), and early trigger level & \ref{ssec:df_rowtables}, \ref{ssec:lr_overview} \\
-$R$; $M$, $m$ & {\tt pf\_rank}; number of multiplets, multiplet index & \ref{ssec:variance_map_setup} \\
+$R$; $M$, $m$ & {\tt pf\_rank} of a tree, $R = R_{\rm top}-e$; number of multiplets, multiplet index & \ref{ssec:variance_map_setup} \\
 $N$, $n$ & number of subbands; subband index & \ref{ssec:variance_map_setup}, \ref{ssec:avar_map_indices} \\
-$l_n$, $c_n$ & level of subband $n$; subband $n$ has $2^{c_n}$ tree-freq channels ($c_n = r-R+l_n$ in the base tree) & \ref{ssec:avar_map_indices} \\
+$l_n$, $k_n$ & level of subband $n$; subband $n$ has $2^{k_n}$ tree-freq channels ($k_n = r-R+l_n$) & \ref{ssec:avar_map_indices} \\
 $m_{\rm base}(n)$ & first multiplet of subband $n$. The others are $m_{\rm base}(n) + d_{\rm lo}$, where $0 \le d_{\rm lo} < 2^{l_n}$ is the fine DM index & \ref{ssec:avar_map_indices} \\
 $P$, $P_\gamma$, $p$ & number of peak-finding kernels (in the trees with downsampling level $\gamma$); kernel index & \ref{ssec:variance_map_setup}, \ref{ssec:lr_overview} \\
 $h_p$, $\|h_p\|^2$ & peak-finding kernel; sum of its squares & \ref{sec:avar_statement} \\
@@ -124,17 +124,16 @@ $u_0$, $\chi$ & share of the variance that $S$ doesn't contain, for $\bar v=1$; 
 $L_{\alpha t, F t'}$ & matrix elements of the operator $L$ & \ref{sec:variance_map_bruteforce} \\
 $e^{(F,t_0)}$ & one-hot input array & \ref{sec:variance_map_bruteforce} \\
 $\Delta_{\rm dd}$ & maximum spread of the impulse response in tree dedispersion & \ref{ssec:bf_sizing} \\
-$\hat r$, $R_e$ & $r_{\rm top}-e$, rank of the dedispersion that the tree performs; $R-e$, its {\tt pf\_rank} & \ref{ssec:restriction_inputs} \\
-$D_\gamma$ & number of coarse DMs in the trees with downsampling level $\gamma$ & \ref{ssec:restriction_inputs}, \ref{ssec:restriction_bookkeeping} \\
+$D_\gamma$ & number of coarse DMs in the trees with downsampling level $\gamma$ & \ref{ssec:variance_map_setup}, \ref{ssec:restriction_inputs}, \ref{ssec:restriction_bookkeeping} \\
 ${\mathcal B}(\gamma,e)$, $b$ & set of frequency bands searched by the tree; one band & \ref{ssec:restriction_inputs} \\
-$K$, $a$ & a band or subband consists of the tree-freq channels $a \le f < a+2^K$ & \ref{ssec:restriction_inputs}, \ref{ssec:dyadic_setup} \\
+$a$, $k_b$ & first tree-freq channel of a band or subband; a band $b$ has $2^{k_b}$ channels & \ref{ssec:restriction_inputs}, \ref{ssec:dyadic_setup} \\
 $\sigma_\gamma$ & 0 for $\gamma=0$, and 1 for $\gamma>0$ & \ref{ssec:restriction_inputs} \\
 $\Phi_{b,p,F}(x)$ & closed form of the variance map, as a function of the delay $x$ across the band & \ref{ssec:restriction_inputs} \\
 $d_{\rm sub}$; $d_m$ & delay across the subband, $2^l d_{\rm hi} + d_{\rm lo}$; bit $m$ of $d$ & \ref{sec:dyadic_block} \\
 $d \subseteq d'$ & every bit which is set in $d$ is also set in $d'$ & \ref{sec:dyadic_block} \\
 $w_u$ & gridding weights $w_{(a+u)F}$ of a fixed channel $F$ & \ref{ssec:dyadic_setup} \\
 $c^{(m)}(d)$, $\lambda_b(f)$ & coefficients of the lag function, as a sum over bits of $f$; as a sum over bits of $d$ & \ref{ssec:dyadic_lag} \\
-$\Delta_{uv}(d)$ & lag difference $L_K(u,d) - L_K(v,d)$ & \ref{ssec:dyadic_lag} \\
+$\Delta_{uv}(d)$ & lag difference $L_{k_n}(u,d) - L_{k_n}(v,d)$ & \ref{ssec:dyadic_lag} \\
 }
 
 \par\bigskip\noindent
@@ -146,7 +145,7 @@ $\Delta_{uv}(d)$ & lag difference $L_K(u,d) - L_K(v,d)$ & \ref{ssec:dyadic_lag} 
 \toprule
 $a$ & first tree-freq channel of a subband; term in the three-term approximation of $s_p$ (Appendix \ref{sec:asp_weights}) \\
 $b$ & chunk (Appendix \ref{sec:lr_varmap}); band (Appendix \ref{sec:tree_restrictions}); bit number (Appendix \ref{sec:dyadic_block}) \\
-$D$ & number of stored delay rows $D_g$ (\S\ref{sec:variance_map}); matrix $D_{tt'}$ of the time fit (Appendix \ref{sec:lr_varmap}); detrender $D_X$ (Appendix \ref{sec:asp_weights}); number of coarse DMs $D_\gamma$ (Appendix \ref{sec:tree_restrictions}) \\
+$D$ & number of stored delay rows $D_g$ (\S\ref{sec:variance_map}); matrix $D_{tt'}$ of the time fit (Appendix \ref{sec:lr_varmap}); detrender $D_X$ (Appendix \ref{sec:asp_weights}); number of coarse DMs $D_\gamma$ \\
 $\delta$ & lag in $A_p[\delta]$ and $\rho_g[\delta]$; but a delay across the band in Appendix \ref{sec:lr_varmap} (where lags are denoted $\ell$) and Appendix \ref{sec:asp_weights} \\
 $\Delta$ & delay in input samples (Appendix \ref{sec:asp_weights}); lag difference $\Delta_{uv}$ (Appendix \ref{sec:dyadic_block}); part of a name in $\Delta C$, $\Delta T^{\rm cross}$, $\Delta_{\rm dd}$ \\
 $e$ & early trigger level; a DM index (Appendix \ref{sec:dyadic_block}) \\
@@ -154,7 +153,7 @@ $g$ & time series (\S\ref{sec:avar_convolver}); group of entries (\S\ref{ssec:df
 $i$ & delay node (Appendix \ref{sec:lr_varmap}); otherwise a bit number \\
 $j$ & group of tree-freq channels; part of a DM index (Appendix \ref{sec:dyadic_block}) \\
 $k$ & frequency spline (Appendix \ref{sec:lr_varmap}); triangular function (Appendix \ref{sec:asp_weights}); number of dedispersion steps (\S\ref{sec:avar_sparsetile}) \\
-$K$ & rank of a factorization (\S\ref{ssec:df_factorize}); table $K_k$ (Appendix \ref{sec:asp_weights}); $\log_2$ of a subband's width, the same as $c_n$ (Appendices \ref{sec:tree_restrictions}, \ref{sec:dyadic_block}) \\
+$K$ & rank of a factorization (\S\ref{ssec:df_factorize}); table $K_k$ (Appendix \ref{sec:asp_weights}) \\
 $L$ & the operator; the response $L_{Ft}$; the lag function $L_r(f,d)$ \\
 $\lambda$ & peak-finding level, in $p = 3\lambda+q$; lag $\lambda_f$ (Appendix \ref{sec:lr_varmap}); coefficients $\lambda_b(f)$ (Appendix \ref{sec:dyadic_block}) \\
 $Q$ & factor in $Q \, {\rm diag}(s) \, W^T$ (\S\ref{ssec:df_factorize}); factor $Q_a$ of the coherence (Appendix \ref{sec:asp_weights}); sum ${\cal Q}_j$ of $v_F^2$ (Appendix \ref{sec:lr_varmap}) \\

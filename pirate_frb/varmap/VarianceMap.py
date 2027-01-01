@@ -9,7 +9,8 @@ output alpha. See notes/tex_sections/variance_map.tex.
 
 Index conventions, which nothing else in this package restates
 --------------------------------------------------------------
-Per tree, with tree_rank = r, pf_rank = R, nmultiplets = M, nsubbands = N, nprofiles = P:
+Per tree, with tree_rank = r, pf_rank = R, nmultiplets = M, nsubbands = N, nprofiles = P.
+(In the notes, r is toplevel_tree_rank - early_trigger_level, which is tree_rank + 1 for a downsampled tree.)
 
   - A multiplet 0 <= m < M is a (frequency subband, fine DM) pair. Subband n sits at level l
     and owns 2^l consecutive multiplets, so M = sum_l C_l 2^l and N = sum_l C_l, where

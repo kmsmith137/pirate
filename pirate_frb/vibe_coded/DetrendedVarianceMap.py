@@ -407,7 +407,7 @@ class DetrendedVarianceMap:
 
         out = []
         for n in range(len(r.c)):
-            ndelays = nblocks >> (r.rank - r.c[n])                   # subband n only has every (2^(rank-c_n))-th full-band delay
+            ndelays = nblocks >> (r.rank - r.c[n])                   # subband n only has every (2^(rank-k_n))-th full-band delay
             C = np.array(_parallel_map(compute, [n] * ndelays, range(ndelays)))
             out.append(C.reshape(_NLOW, -1, len(acf), _NGROUPS).max(axis=1))
         return out
