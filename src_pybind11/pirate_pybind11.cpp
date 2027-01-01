@@ -778,7 +778,10 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
     // (pirate_frb/GpuDedisperser.py, option 2 in notes/docstrings.md), which also injects:
     //   - the constructor, which takes ksgpu.CudaStreamWrapper (or None) for the three streams.
     //   - launch(), which takes a cupy stream (default: the current stream), and wraps _launch().
-    py::class_<GpuDedisperser, std::shared_ptr<GpuDedisperser>>(m, "GpuDedisperser")
+    //
+    // The destructor waits for the GPU, so it releases the GIL: other threads can continue, and a
+    // python callback that is queued on a stream can run.
+    py::class_<GpuDedisperser, std::shared_ptr<GpuDedisperser>>(m, "GpuDedisperser", py::release_gil_before_calling_cpp_dtor())
           .def(py::init([](std::shared_ptr<DedispersionPlan> plan,
                           int cuda_device_id,
                           const CudaStreamWrapper &g2h_stream,

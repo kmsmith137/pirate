@@ -408,8 +408,10 @@ class _Driver:
             match = f'as in the last launch for ctx.ibatch={n % nbatches}'
         else:
             b = int(rng.integers(n))
-            ctx.beam_ids = self.beam_ids[b]
-            match = f'are the beams of ctx.ibatch={b}'
+            # All beams of the other batch, or only one.
+            k = int(rng.integers(len(ctx.beam_ids)))
+            ctx.beam_ids = self.beam_ids[b] if (rng.uniform() < 0.5) else (ctx.beam_ids[:k] + self.beam_ids[b][k:k+1] + ctx.beam_ids[k+1:])
+            match = f'has a beam of ctx.ibatch={b}'
 
         count = self.values.count
         _expect(lambda: self.launch(stream), match)

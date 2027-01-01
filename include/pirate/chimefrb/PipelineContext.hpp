@@ -133,7 +133,8 @@ struct PipelineArray
 //
 // If launch() refuses a launch, since its arguments or the members of the context are wrong, then nothing has
 // happened, and the caller can correct the mistake and launch again. But after an exception in the computation (i.e. in
-// PipelineTransform::launch_checked()), the context can't be used any more.
+// PipelineTransform::launch_checked()), the context can't be used any more. This includes the case that a transform needs 'beam_ids' or
+// 't0', and they are unknown.
 //
 // READING THE RESULTS. After launch n, ctx[...] and get_global() return the arrays of this launch. (Before the first launch,
 // they return the arrays of slot 0 and batch 0, e.g. to look at the shapes.) The caller can keep them, and read them
@@ -143,6 +144,9 @@ struct PipelineArray
 //
 // There is one restriction. If nbatches is not a multiple of S, then the next launch for the same batch can be on another
 // stream. Then it isn't safe for the caller to read persistent arrays, and ctx[...] and get_global() throw an exception for them, except during a launch.
+//
+// THE CALLER'S ARRAYS. PipelineTransform::launch() returns before the GPU has used 'intensity' and 'rfi_mask', and doesn't keep them alive. So wait
+// for the GPU before you free them.
 //
 // One thread at a time may use the context.
 

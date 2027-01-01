@@ -76,7 +76,7 @@ class CautiousSnrmapWeights(PythonTransform):
       :meth:`DetrendedVarianceMap.flag() <pirate_frb.varmap.DetrendedVarianceMap.flag>`.
     - in DM cells whose middle is below ``dm_min``.
 
-    One beam only. It doesn't wait for the GPU.
+    One beam per batch, and any number of batches. It doesn't wait for the GPU.
 
     In a yaml file (the numbers are those of CHIME)::
 
@@ -247,7 +247,7 @@ class CautiousSnrmapWeights(PythonTransform):
 
 
     def group_sums(self, ctx):
-        """The noise states of chunk ``ctx.ichunk``, for diagnostics. To be called between the launch for this chunk and the next one.
+        """The noise states that the last launch has added, for diagnostics. To be called between this launch and the next one.
 
         Returns a view of shape (nq, 256, nsteps). See :meth:`DetrendedVarianceMap.noise_state()
         <pirate_frb.varmap.DetrendedVarianceMap.noise_state>`."""

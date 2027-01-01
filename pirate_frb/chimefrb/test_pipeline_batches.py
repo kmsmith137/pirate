@@ -255,8 +255,8 @@ def _differences(a, b, exact):
 
 
 def _check_overlap(rng):
-    """A launch must not make other streams wait, or several streams would be useless. This can happen by accident, see no_stream_sync()
-    in pirate_frb/utils.py.
+    """A launch must not wait for the GPU, or make other streams wait. Otherwise, several streams would be useless. The second one can happen
+    by accident, see no_stream_sync() in pirate_frb/utils.py.
 
     For each pipeline: after a slow kernel and a launch on one stream, a kernel on another stream must finish first."""
     import cupy as cp
@@ -279,7 +279,8 @@ def _check_overlap(rng):
                 pipeline.launch(intensity, rfi_mask, ctx)
         if slow_done.done:
             # The launch has waited for the slow kernel. This happens if more kernels are queued than fit into cuda's queue (about 1000).
-            # CautiousSnrmapWeights has so many, if there are many trees and subbands.
+            # CautiousSnrmapWeights has so many, if there are many trees and subbands. The other transforms may not wait.
+            assert name == 'cautious', f'test_pipeline_batches: {name}: a launch waits for the GPU'
             continue
         with b:
             cp.zeros(10)

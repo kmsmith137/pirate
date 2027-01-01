@@ -118,7 +118,7 @@ from .ChimeTransferMatrix import ChimeTransferMatrix
 # weights and trigger mask in the dedisperser's layout.
 from .ChimeTreeAdapter import ChimeTreeAdapter
 
-# The dedisperser, as a transform: one beam through pirate's kernels, with peak-finding weights from an
+# The dedisperser, as a transform: runs pirate's GpuDedisperser, with peak-finding weights from an
 # earlier transform. It also measures the variance of its output, which the estimator reads. The functions in its
 # file (expand_pf_weights(), ...) are not re-exported: import them from pirate_frb.chimefrb.ChimeDedisperser.
 from .ChimeDedisperser import ChimeDedisperser

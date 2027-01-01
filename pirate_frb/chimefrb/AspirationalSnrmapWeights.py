@@ -129,7 +129,7 @@ class AspirationalSnrmapWeights(PythonTransform):
     **The dedispersion config** must have weights with a time resolution of 512 input samples in every tree. At low DM, the noise that the
     detrender removes changes quickly with DM, so ``wt_dm_downsampling = 16`` is recommended.
 
-    One beam only. It doesn't wait for the GPU.
+    One beam per batch, and any number of batches. It doesn't wait for the GPU.
 
     **Start-up time.** The constructor only reads the data file. Constructing the :class:`PipelineContext` takes about 10 seconds at CHIME's size, since the transform computes tables
     that depend on the dedispersion config and the detrender. They are kept for the next AspirationalSnrmapWeights, if it has the

@@ -230,7 +230,7 @@ is for chunk `n // nbatches` and batch `n % nbatches`. Up to S batches can be in
 
 `launch()` of the chain raises an exception if a batch is skipped or repeated, if the launch is on the wrong stream, or if `ctx.beam_ids` are not the
 beams of this batch. Then nothing has happened, and the driver can correct its mistake. But after an exception in the computation (in the `launch_checked()` of a
-transform), the context can't be used any more. The tests are `test_pipeline_context.py`, with toy transforms, slow kernels and random streams, and
+transform), the context can't be used any more. (This includes the case that a transform needs `ctx.beam_ids` or `ctx.t0`, and they are unknown.) The tests are `test_pipeline_context.py`, with toy transforms, slow kernels and random streams, and
 `test_pipeline_batches.py`, with the real ones.
 
 The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRunWriter` writes the run directory:

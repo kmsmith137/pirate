@@ -2026,7 +2026,7 @@ def parse_cfrb_time_pipeline(subparsers):
     _add_pipeline_args(parser)
     parser.add_argument('--ntransforms', type=int, default=None, metavar='N',
                         help="time only the first N transforms of the pipeline file (default: all). E.g. to leave out the last two"
-                             " (BonsaiSnrmapWeights, ChimeDedisperser), which need the CPU, and accept only one beam")
+                             " (BonsaiSnrmapWeights, ChimeDedisperser): the first one only accepts one beam")
     parser.add_argument('--nbeams', type=int, nargs='+', default=[1], metavar='N',
                         help='numbers of beams in one batch to time, one run each (default: 1)')
     parser.add_argument('--nbatches', type=int, default=1, metavar='N', help='batches of beams (default: 1)')
@@ -2063,6 +2063,8 @@ def cfrb_time_pipeline(args):
     nchunks = args.nchunks
 
     try:
+        if not (1 <= args.streams <= args.nbatches):
+            raise ValueError(f'expected --streams to be between 1 and {args.nbatches} (= --nbatches), got {args.streams}')
         (pipeline, config) = _read_pipeline(args)
         if args.ntransforms is not None:
             if not (1 <= args.ntransforms <= len(pipeline.transforms)):

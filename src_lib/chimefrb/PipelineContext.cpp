@@ -7,6 +7,7 @@
 #include "../../include/pirate/utils.hpp"     // check_launch_stream()
 
 #include <atomic>
+#include <algorithm>
 #include <sstream>
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/cuda_utils.hpp>
@@ -346,9 +347,9 @@ void PipelineContext::_check_beam_ids(const string &caller) const
         if ((b == ibatch) && (beam_ids != known))
             throw runtime_error(caller + ": expected ctx.beam_ids=" + tuple_str(known) + " as in the last launch for ctx.ibatch=" + to_string(b)
                                 + ", got " + tuple_str(beam_ids) + ". The persistent arrays of a batch belong to its beams");
-        if ((b != ibatch) && (beam_ids == known))
-            throw runtime_error(caller + ": ctx.beam_ids=" + tuple_str(beam_ids) + " are the beams of ctx.ibatch=" + to_string(b)
-                                + ", but this launch is for ctx.ibatch=" + to_string(ibatch) + ". Every batch must have its own beams");
+        if ((b != ibatch) && (find_first_of(beam_ids.begin(), beam_ids.end(), known.begin(), known.end()) != beam_ids.end()))
+            throw runtime_error(caller + ": ctx.beam_ids=" + tuple_str(beam_ids) + " for ctx.ibatch=" + to_string(ibatch) + " has a beam of"
+                                + " ctx.ibatch=" + to_string(b) + ", which has beam_ids=" + tuple_str(known) + ". Every batch must have its own beams");
     }
 }
 

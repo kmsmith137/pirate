@@ -278,6 +278,7 @@ def _check_errors(rng):
     for (exc, bad) in ((ValueError, (2,) + G[1:]), (RuntimeError, G[:3] + (G[3] + 32, 0))):
         t = BonsaiSnrmapWeights(make_params(*bad[3:]), **kw)
         _expect_raise(exc, PipelineContext, t, make_plan(bad[0], *G[1:4], config=config), match='dedispersion config')
+    _expect_raise(RuntimeError, PipelineContext, new(), make_plan(*G, nbatches=2, config=config), match='one batch of beams')
     for bad in ('nfreq_bins', 'nbins'):
         _expect_raise(ValueError, BonsaiSnrmapWeights, make_params(*G[3:]), **{**kw, bad: 0}, match='positive')
 

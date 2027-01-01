@@ -679,8 +679,9 @@ void register_chimefrb_bindings(pybind11::module &m)
     //   - poison_for_test: converts stream=None to the current cupy stream
     //
     // The python name of operator[] is __getitem__. The constructor keeps the GIL, since it calls the
-    // initialize_checked() of python transforms.
-    py::class_<PipelineContext>(m, "PipelineContext",
+    // initialize_checked() of python transforms. The destructor waits for the GPU, so it releases the GIL: other threads can
+    // continue, and a python callback that is queued on a stream can run.
+    py::class_<PipelineContext>(m, "PipelineContext", py::release_gil_before_calling_cpp_dtor(),
         "Owns the GPU arrays of a chain of transforms, except the intensity and the RFI mask (which are\n"
         "arguments of :meth:`PipelineTransform.launch`). Each transform declares its arrays in ``initialize_checked()``\n"
         "(see :class:`PythonTransform`). Every array has a beam axis, and two independent properties, which the transform\n"
@@ -756,7 +757,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "If ``launch()`` refuses a launch, since its arguments or the attributes of the context are wrong, then nothing has\n"
         "happened, and you can correct the mistake and launch again. But after an exception in the computation (i.e. in the\n"
-        "``launch_checked()`` of a transform), the context can't be used any more.\n"
+        "``launch_checked()`` of a transform), the context can't be used any more. This includes the case that a transform needs\n"
+        "``beam_ids`` or ``t0``, and they are unknown.\n"
         "\n"
         "**Reading the results.** ``ctx[a]`` is the array that the :class:`PipelineArray` ``a`` describes: a cupy array which\n"
         "is a view of the context's memory. After launch n, this and :meth:`get_global` return the arrays of this launch.\n"
@@ -768,6 +770,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "There is one restriction. If nbatches is not a multiple of S, then the next launch for the same batch can be on\n"
         "another stream. Then it isn't safe to read persistent arrays, and ``ctx[a]`` and :meth:`get_global` raise an\n"
         "exception for them, except during a launch.\n"
+        "\n"
+        "**Your arrays.** ``launch()`` returns before the GPU has used ``intensity`` and ``rfi_mask``, and doesn't keep them alive.\n"
+        "So wait for the GPU before you drop them, or cupy can give their memory to another array.\n"
         "\n"
         "One thread at a time may use the context.\n"
         "\n"
