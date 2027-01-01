@@ -276,6 +276,7 @@ REPLACED_CLASSES = {
     'WeightedJointDetrender': "Write 'class_name: JointDetrender', and add the key 'weights: W'.",
     'AspirationalVarianceEstimator': "Write 'class_name: IntensityVarianceEstimator', without the key 'alpha'. After it, add a transform with"
                                      " 'class_name: AspirationalDataWeights', and the key 'spectral_index', whose value is that of 'alpha'.",
+    'CautiousVarianceEstimator': "Write 'class_name: IntensityVarianceEstimator' with its keys, as in configs/chimefrb/pipeline_cautious.yml.",
 }
 
 

@@ -233,7 +233,7 @@ struct FitOutput
 // a copy. It starts as the RFI mask.
 //
 // FAILED FITS. If a joint fit fails, then the beam has no good samples in this window: its window mask is cleared. So write() gives
-// 0 or noise, sum_squares() gives 0, a later fit has nothing to do, and a kernel of the transform that reads mask() sees only masked samples.
+// 0 or noise, a later fit has nothing to do, and a kernel of the transform that reads mask() sees only masked samples.
 // At the end, finish() clears the RFI mask, for the transforms that follow, and the saved lookback, for the next chunk.
 // JointSplineFitSettings::failed_residual says what a failure is.
 //
@@ -269,10 +269,6 @@ public:
     // A later fit works on these data.
     void write(const FitOutput &out = {});
 
-    // The sum of (data - fit)^2 over the good samples, for every channel and vbin of the chunk. The data don't change.
-    //   squares   shape (nbeams, nfreq, nt_unpadded/32)
-    void sum_squares(ksgpu::Array<float> &squares);
-
     // From now on, the window's mask keeps every sample, in every beam (also after a failed fit). A joint fit would clear the mask of a
     // failed beam again.
     void use_all_samples();
@@ -291,7 +287,7 @@ public:
     // change the data doesn't change the mask either. No other method can be called after this.
     void finish();
 
-    // Randomized unit test (called via 'python -m pirate_frb test --vibe'): the output formula, sum_squares(), use_all_samples(), what
+    // Randomized unit test (called via 'python -m pirate_frb test --vibe'): the output formula, use_all_samples(), what
     // follows a failed fit, and the errors.
     static void test();
 

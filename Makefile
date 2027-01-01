@@ -364,7 +364,6 @@ LIB_SRCFILES = \
   src_lib/chimefrb/BadChannelMask.cu \
   src_lib/chimefrb/BonsaiMaskFillingKernel.cu \
   src_lib/chimefrb/BonsaiMaskFiller.cu \
-  src_lib/chimefrb/CautiousVarianceEstimator.cu \
   src_lib/chimefrb/ChimeDequantizationKernel.cu \
   src_lib/chimefrb/ClipperBase.cu \
   src_lib/chimefrb/IntensityClipper.cu \
@@ -458,7 +457,6 @@ PYFILES = \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
   pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py \
-  pirate_frb/chimefrb/ReferenceCautiousVarianceEstimator.py \
   pirate_frb/chimefrb/ReferenceIntensityClipper.py \
   pirate_frb/chimefrb/ReferenceMaskFillingJointDetrender.py \
   pirate_frb/chimefrb/ReferencePolynomialDetrender.py \
@@ -487,7 +485,6 @@ PYFILES = \
   pirate_frb/chimefrb/test_bonsai_mask_filler.py \
   pirate_frb/chimefrb/test_bonsai_mask_filling_kernel.py \
   pirate_frb/chimefrb/test_bonsai_snrmap_weights.py \
-  pirate_frb/chimefrb/test_cautious_variance_estimator.py \
   pirate_frb/chimefrb/test_chime_dequantization_kernel.py \
   pirate_frb/chimefrb/test_chime_offline_dedisperser.py \
   pirate_frb/chimefrb/test_chime_transfer_matrix.py \
@@ -702,7 +699,6 @@ HFILES = \
   include/pirate/chimefrb/BadChannelMask.hpp \
   include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp \
   include/pirate/chimefrb/BonsaiMaskFiller.hpp \
-  include/pirate/chimefrb/CautiousVarianceEstimator.hpp \
   include/pirate/chimefrb/ChimeDequantizationKernel.hpp \
   include/pirate/chimefrb/ClipperAxis.hpp \
   include/pirate/chimefrb/ClipperBase.hpp \

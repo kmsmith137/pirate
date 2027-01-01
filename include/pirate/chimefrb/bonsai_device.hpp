@@ -2,7 +2,7 @@
 #define _PIRATE_CHIMEFRB_BONSAI_DEVICE_HPP
 
 // The update of bonsai's running variance and weight, for the kernels that run it: mask_filling_kernel()
-// (BonsaiMaskFillingKernel.cu), MaskFillingJointDetrender.cu and CautiousVarianceEstimator.cu. Internal: for inclusion in
+// (BonsaiMaskFillingKernel.cu), and mf_estimator() (MaskFillingJointDetrender.cu). Internal: for inclusion in
 // .cu files only. The algorithm is described in BonsaiMaskFillingKernel.hpp.
 
 #include <cuda_runtime.h>

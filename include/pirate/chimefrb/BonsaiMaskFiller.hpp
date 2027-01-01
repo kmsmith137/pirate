@@ -89,9 +89,9 @@ struct BonsaiMaskFiller : public PipelineTransform
     //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32). Read only.
     void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
 
-    // The rules and formulas above, for transforms that also run bonsai's estimator (MaskFillingJointDetrender,
-    // CautiousVarianceEstimator): the checks on nt_unpadded and the times, and the two rates (var_weight
-    // is checked). They throw std::runtime_error, with messages prefixed by 'class_name'.
+    // The rules and formulas above, for MaskFillingJointDetrender, which also runs bonsai's estimator: the checks on
+    // nt_unpadded and the times, and the two rates (var_weight is checked). They throw std::runtime_error, with messages
+    // prefixed by 'class_name'.
     static void check_timescales(const std::string &class_name, const Params &params, double variance_timescale,
                                  double reweighting_timescale);
     static double checked_var_weight(const std::string &class_name, double dt_sample, double variance_timescale);

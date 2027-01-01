@@ -13,7 +13,6 @@ BonsaiMaskFiller
 BonsaiMaskFillingKernel
 BonsaiRunReader
 BonsaiSnrmapWeights
-CautiousVarianceEstimator
 ChimeDequantizationKernel
 ChimeOfflineDedisperser
 ChimePipelineRunner

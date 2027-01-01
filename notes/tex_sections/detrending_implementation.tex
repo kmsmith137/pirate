@@ -3,8 +3,8 @@
 \section{Detrending part 3: implementation}
 \label{sec:det}
 
-Four classes use the joint spline fit. (They have a common base class, {\tt JointFitTransform}.) This section says what each one computes, with one page or less per class. \S\ref{sec:pipeline} says why the pipelines are made in this way, and has the
-formulas for the choices that are not about fits. The following is the same for all four:
+Three classes use the joint spline fit. (They have a common base class, {\tt JointFitTransform}.) This section says what each one computes, with one page or less per class. \S\ref{sec:pipeline} says why the pipelines are made in this way, and has the
+formulas for the choices that are not about fits. The following is the same for all three:
 \begin{itemize}
 \item The input is the raw intensity $I$ and the RFI mask $M$. The output $x$ is written over $I$. In the equations, all arrays cover the fit window (\S\ref{sec:jd_window}).
 \item The splines are given by {\tt nt\_node} and {\tt nfreq\_intervals}. They must be the same for all transforms in a pipeline file, also those that compute the snrmap
@@ -46,31 +46,6 @@ know that the chunk is empty. Inside the RFI removal, it means that all later tr
  the baseline could be left in the sum over the band.
 \item It works for any weights, and knows nothing about noise variances. They can jump from one vbin to the next.
 \end{itemize}
-
-\subsection{CautiousVarianceEstimator}
-\label{sec:det_cve}
-
-{\bf Purpose.} It estimates the noise variance $V$ of every channel, for a later detrender. It doesn't change the data.
-
-{\bf What it computes.} The running average of the squared residual, over the good samples of the past. If ${\cal S}_1, \ldots, {\cal S}_n$ are the vbins so far, then
-\begin{equation}
-V_F = \gamma\; \frac{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} \big( M D_M I \big)_{Ft}^2}{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} M_{Ft}} ,
-\qquad \gamma = 1.0044 , \quad \lambda = 0.00925 .
-\label{eq:det_cve}
-\end{equation}
-So the average is over about $1/\lambda$ vbins, or 3.4 seconds. A channel that is masked keeps its last value. This is the estimator of bonsai (\cfnotes{The mask filler}),
-apart from the factor $\gamma$ (see below).
-
-{\bf Fits.} One joint fit with weights $M$. Instead of an output, there is the sum of squares in every vbin.
-
-{\bf Global arrays.} It creates $V$, which starts with the chunk. $V = 0$ means that there is no estimate yet.
-
-{\bf Persistent state.} $V$, and the denominator in (\ref{eq:det_cve}), for every channel.
-
-{\bf After a failed fit.} $V$ keeps its last value. The RFI mask doesn't change, since the data haven't changed. Later transforms have their own fits.
-
-{\bf What is special.} The factor $\gamma$ makes up for the noise that the fit removes together with the baseline. It was measured in 12 beams, for {\tt nt\_node} = 512 and 6
-frequency intervals, and must be measured again if these change. It also depends a little on the data, mainly on the number of good channels.
 
 \subsection{CautiousDetrender}
 \label{sec:det_cautious}
@@ -123,8 +98,15 @@ dedispersion output changes slowly, and can be measured from the previous chunks
 x = W D_W^{(f)} D_W^{(t)}\, \hat z , \qquad \mbox{with $\hat z$ as in (\ref{eq:det_cautious}).}
 \label{eq:det_mf}
 \end{equation}
-$V$ and $W$ are bonsai's running estimates (\cfnotes{The mask filler}). $V$ is (\ref{eq:det_cve}), without the factor $\gamma$. $W$ follows the good fraction of the
-channel, but it moves by at most $7.9\times10^{-5}$ per vbin.
+$V$ and $W$ are bonsai's running estimates (\cfnotes{The mask filler}). $V$ is the average of the squared residual of a joint fit, over the good samples of the past. If
+${\cal S}_1, \ldots, {\cal S}_n$ are the vbins so far, then
+\begin{equation}
+V_F = \frac{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} \big( M D_M I \big)_{Ft}^2}{\sum_i (1-\lambda)^{n-i} \sum_{t \in {\cal S}_i} M_{Ft}} ,
+\qquad \lambda = 0.00925 .
+\label{eq:det_mf_V}
+\end{equation}
+So the average is over about $1/\lambda$ vbins, or 3.4 seconds. A channel that is masked keeps its last value, and $V=0$ means that there is no estimate yet. $W$ follows the good
+fraction of the channel, but it moves by at most $7.9\times10^{-5}$ per vbin.
 
 {\bf Fits.} (1) A joint fit with weights $M$. Its residual takes the place of the data, and $V$ and $W$ are computed from it. (2) A joint fit with weights
 $M\hat N^{-1}$ and the noise $n''$. Bad samples get noise of variance $V$. (3) A sequential fit with weights $W$ to all samples. The output has the scale $s = W$.

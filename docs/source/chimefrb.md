@@ -83,8 +83,6 @@ A class that is a port of old code says so. The others are new. The numpy refere
   - *Subclass.* Subtracts the fit. Masked samples become 0. It can use weights, for example the global `W` of `AspirationalDataWeights`: then every good sample counts with weight `W` in the fit, and the result is multiplied by `W`.
 * - &emsp;&emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](classes/chimefrb/MaskFillingJointDetrender.md)
   - *Subclass.* The other mask filler, in place of a detrender and a `BonsaiMaskFiller`: detrends and fills the mask together (three spline fits, with `BonsaiMaskFiller`'s running variance and weight), so that the variance of the output, also after dedispersion, does not depend on the mask.
-* - &emsp;&emsp;&#8627;&nbsp;[`CautiousVarianceEstimator`](classes/chimefrb/CautiousVarianceEstimator.md)
-  - *Subclass.* Estimates the noise variance of every channel, every 32 samples, for a later transform that detrends the data: a joint spline fit to remove the baseline, then bonsai's running variance. Creates the global `V`, and changes neither the intensity nor the mask.
 * - &emsp;&emsp;&#8627;&nbsp;[`CautiousDetrender`](classes/vibe_coded/CautiousDetrender.md)
   - *Subclass.* A detrender that comes after `IntensityVarianceEstimator`: subtracts a joint spline fit from the raw data, fills the mask (and dead channels) with noise, scales every channel to a noise variance `N_out` that changes slowly in time, and detrends again with equal weights in all channels. This last step does not depend on the data or the mask, so the variance of the dedispersed output follows from `N_out`, which is a global.
 * - &emsp;&#8627;&nbsp;[`IntensityVarianceEstimator`](classes/vibe_coded/IntensityVarianceEstimator.md)

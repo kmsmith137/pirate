@@ -305,7 +305,7 @@ the data.
 
 `JointFitTransform` is the base class of all
 transforms that fit splines in time and in frequency together. One of them is `JointDetrender`, which just subtracts the
-fit. `CautiousDetrender` is described below, and `MaskFillingJointDetrender` and `CautiousVarianceEstimator` in
+fit. `CautiousDetrender` is described below, and `MaskFillingJointDetrender` in
 [notes/chimefrb.md](chimefrb.md). The docstring of the base class describes the fit, the rules for its arguments, and what a driver must know: the launches
 must be consecutive chunks, and results are not reproducible bit for bit. If a fit fails, then the chunk and its postpadding
 count as masked in this beam. A transform that changes the intensity then clears the RFI mask, too. But the saved RFI mask only

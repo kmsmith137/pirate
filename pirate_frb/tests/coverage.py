@@ -719,8 +719,6 @@ def _joint_fit_kernels(rep, rng, nwin, nlarge, tests):
             rate('V > 0 in the whole chunk', lambda r: r['v_zero'] == 0, (10, 50), 'only the RFI mask matters')
             rate('V = 0 in 1 to 50% of the chunk', lambda r: 0.01 <= r['v_zero'] <= 0.5, (25, 75), 'these vbins count as masked')
             rate('V = 0 in the whole chunk', lambda r: r['v_zero'] == 1, (2, 25), 'there is no typical V, and the output is noise')
-        if 'overflow' in extra:
-            rate('a sum of squares that overflows', lambda r: r['overflow'], (1, 20), 'the vbin counts as masked')
         recs = []
         for _ in range(nlarge):
             mod.check_kernels(rng, large=True, measure=recs)
@@ -1771,13 +1769,12 @@ def _sec_chimefrb(rep, ndraw):
         rep.rate(f'{name}: 2 to 7 DM bins', ndraw - nbins.count(1) - nbins.count(8), ndraw, (25, 65), 'the ordinary case')
         rep.rate(f'{name}: 8 DM bins', nbins.count(8), ndraw, (5, 40), 'as in the pipeline files')
 
-    # ---- The two transforms with a joint spline fit that also run bonsai's variance estimator
+    # ---- The transform with joint spline fits that also runs bonsai's variance estimator
 
-    from ..chimefrb import test_cautious_variance_estimator as cvt
     from ..chimefrb import test_mask_filling_joint_detrender as mft2
 
     (nwin, nlarge) = (max(1, ndraw // 5), max(1, ndraw // 50))
-    _joint_fit_kernels(rep, rng, nwin, nlarge, ((mft2, 'MaskFillingJointDetrender', ('two fits', 'floored')), (cvt, 'CautiousVarianceEstimator', ('overflow',))))
+    _joint_fit_kernels(rep, rng, nwin, nlarge, ((mft2, 'MaskFillingJointDetrender', ('two fits', 'floored')),))
 
     rep.section('chimefrb.test_mask_filling_joint_detrender: random_recipe(), check_invisibility()', subtitle=f'{ndraw} draws; {nlarge} Monte Carlo runs',
                 consumer='test --cfrb: test_mask_filling_joint_detrender')

@@ -21,7 +21,7 @@ own.
 
 import ksgpu
 
-from ..pirate_pybind11 import (BonsaiMaskFiller, CautiousVarianceEstimator, GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
+from ..pirate_pybind11 import (BonsaiMaskFiller, GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
                                GpuSplineDetrender, GpuStdDevClipper, MaskFillingJointDetrender)
 from ..vibe_coded import cpp_transforms      # adds the python methods of the base classes, PipelineTransform and JointFitTransform
 from ..vibe_coded.utils import register_transform
@@ -249,7 +249,7 @@ class BonsaiMaskFillerInjections:
 
 # -------------------------------------------------------------------------------------------------
 #
-# Two transforms with a joint spline fit, which also run bonsai's variance estimator. Their base class has the yaml methods, and
+# A transform with joint spline fits, which also runs bonsai's variance estimator. Its base class has the yaml methods, and
 # needs the names of the yaml keys.
 
 
@@ -257,9 +257,3 @@ class BonsaiMaskFillerInjections:
 @ksgpu.inject_methods(MaskFillingJointDetrender)
 class MaskFillingJointDetrenderInjections:
     yaml_keys = ('variance_timescale', 'reweighting_timescale', 'mask_fill_variance_floor')
-
-
-@register_transform
-@ksgpu.inject_methods(CautiousVarianceEstimator)
-class CautiousVarianceEstimatorInjections:
-    yaml_keys = ('variance_timescale', 'variance_correction')

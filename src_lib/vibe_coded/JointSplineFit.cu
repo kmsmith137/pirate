@@ -625,16 +625,6 @@ void FitWindow::write(const FitOutput &out)
 }
 
 
-void FitWindow::sum_squares(Array<float> &squares)
-{
-    const FitGeometry &g = geometry;
-    _check(_have_fit, "sum_squares() without a fit of the present data");
-    check_gpu_array(squares, {g.nbeams, g.nfreq, g.nvbin_unpadded}, "squares", _fit.class_name + ": FitWindow");
-    jd_launch_sum_squares(*_a, g.nfreq / g.nfreq_coarse, squares.data, stream);
-    mark(_prefix() + "sum_squares");
-}
-
-
 void FitWindow::use_all_samples()
 {
     const FitGeometry &g = geometry;
@@ -983,11 +973,7 @@ void FitWindow::test()
         const Array<float> only_chunk = output({});
         w._written = false;                          // (this was not part of the launch)
 
-        Array<float> squares({B, F, nu}, af_gpu);
-        CUDA_CALL(cudaMemset(squares.data, 0xff, squares.size * sizeof(float)));
-        w.sum_squares(squares);
-        xassert(_same_bits(get_data(), x0));         // sum_squares() doesn't change the data
-        const Array<float> hsq = squares.to_host(), hs = scale.to_host(), hV = V.to_host();
+        const Array<float> hs = scale.to_host(), hV = V.to_host();
 
         for (long b = 0; b < B; b++) {
             for (long f = 0; f < F; f++) {
@@ -1015,16 +1001,6 @@ void FitWindow::test()
                     if (only_chunk.at({b,f,t}) != ((t < HT) ? x0.at({b,f,t}) : residual.at({b,f,t})))
                         fail("write() without the lookback", b, f, t, only_chunk.at({b,f,t}), r);
                 }
-                for (long s = 0; s < nu; s++) {
-                    double y = 0.0, tol = 0.0;
-                    for (long t = HT + 32*s; t < HT + 32*(s+1); t++) {
-                        const double r = residual.at({b,f,t});
-                        y += r*r;
-                        tol += nround * eps * fabs(r) * (fabs(r) + dmax);
-                    }
-                    if (!(fabs(hsq.at({b,f,s}) - y) <= tol))
-                        fail("sum_squares()", b, f, s, hsq.at({b,f,s}), y);
-                }
             }
         }
 
@@ -1035,12 +1011,10 @@ void FitWindow::test()
 
     // Errors. They come before any kernel, so the launch can go on.
     const Array<float> wrong({B, F, nw+1}, af_gpu);
-    Array<float> wrong_squares({B, F, nu+1}, af_gpu);
     _expect_error([&]() { w.fit(); }, "more joint fits");
     _expect_error([&]() { w.fit_sequential(wrong); }, "'weights'");
     _expect_error([&]() { w.write({.scale = wrong}); }, "'scale'");
     _expect_error([&]() { w.write({.fill_variance = wrong}); }, "'fill_variance'");
-    _expect_error([&]() { w.sum_squares(wrong_squares); }, "shape");
     _expect_error([&]() { w.use_all_samples(); }, "between a fit and its output");
 
     // Often, the launch goes on with a sequential fit to all samples, which includes the beams in which a fit has failed. Otherwise

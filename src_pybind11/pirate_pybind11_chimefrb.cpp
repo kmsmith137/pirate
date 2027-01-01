@@ -24,7 +24,6 @@
 #include "../include/pirate/chimefrb/BadChannelMask.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
-#include "../include/pirate/chimefrb/CautiousVarianceEstimator.hpp"
 #include "../include/pirate/chimefrb/ChimeDequantizationKernel.hpp"
 #include "../include/pirate/chimefrb/ClipperAxis.hpp"
 #include "../include/pirate/chimefrb/ClipperBase.hpp"
@@ -492,61 +491,6 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_property_readonly("w_clamp", _late("w_clamp", &MaskFillingJointDetrender::w_clamp))
         .def_property_readonly("pa_state", [](const MaskFillingJointDetrender &self) { return PipelineArray<void> (self.pa_state); })
         .def_property_readonly("pa_floored_counts", [](const MaskFillingJointDetrender &self) { return PipelineArray<void> (self.pa_floored_counts); })
-        ;
-
-    py::class_<CautiousVarianceEstimator, JointFitTransform>(m, "CautiousVarianceEstimator",
-        "Estimates the noise variance V of every channel, every 32 samples, for a later transform that detrends the data.\n"
-        "It creates the global ``V``, and doesn't change the intensity or the RFI mask. It is usually an element of a pipeline\n"
-        "file, and constructed by :class:`~pirate_frb.vibe_coded.Pipeline`. :class:`~pirate_frb.vibe_coded.JointFitTransform` describes the spline fit, and the state\n"
-        "that it needs. (:class:`ChimeVarianceEstimator` is something else: it is about the variance of the dedisperser's output.)\n"
-        "\n"
-        "Per beam:\n"
-        "\n"
-        "1. A joint spline fit, with weight 1 at good samples. It removes the baseline, which is much larger than the noise.\n"
-        "2. The mean square of the residual over the good samples, for every channel and 32 samples of the chunk,\n"
-        "   times ``variance_correction``.\n"
-        "3. Bonsai's running mean of these, V (:class:`BonsaiMaskFillingKernel` has the formulas). A channel keeps its V\n"
-        "   while it is masked. V = 0 means that there is no estimate yet.\n"
-        "\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceCautiousVarianceEstimator` defines the operation.\n"
-        "\n"
-        "**The global** ``V`` has shape (nbeams, nfreq, nt_padded//32), float32. Element [b,f,s] is the value after samples 32*s to\n"
-        "32*s+31 of the intensity, and the last value of the chunk is repeated in the postpadding. Other transforms\n"
-        "also create a global ``V`` (the mask fillers, :class:`~pirate_frb.vibe_coded.IntensityVarianceEstimator`), so a chain can have only one of them.\n"
-        "\n"
-        "**variance_correction.** The fit removes a little noise together with the baseline, so the mean square of the residual is\n"
-        "smaller than the variance of the noise. This factor makes up for it. It depends on the fit: for ``nt_node`` 512 and 6\n"
-        "frequency intervals, 1.0044 is right on average for CHIME data. It also depends a little on the mask, and on how much\n"
-        "the noise differs between channels: in single beams it was between 1.0038 and 1.0058.\n"
-        "\n"
-        "**Failed fits.** V keeps its last value. The RFI mask is not changed, so a later transform must have its own way to\n"
-        "detect bad data.\n"
-        "\n"
-        "``variance_timescale`` (in seconds) is that of :class:`BonsaiMaskFiller`. V averages over a time that is much shorter:\n"
-        "for CHIME, 3.4 seconds if it is 200. This is also the transform's ``prelude_timescale``.\n"
-        "\n"
-        "The constructor argument ``params`` must have the splines. In a yaml file, every key is required::\n"
-        "\n"
-        "    class_name: CautiousVarianceEstimator\n"
-        "    variance_timescale: 200.0\n"
-        "    variance_correction: 1.0044\n"
-        "\n"
-        "Attributes (read-only):\n"
-        "\n"
-        "- those of :class:`~pirate_frb.vibe_coded.JointFitTransform`.\n"
-        "- ``variance_timescale``, ``variance_correction`` -- the constructor arguments.\n"
-        "- ``var_weight`` -- the running mean's rate per 32 samples (BonsaiMaskFiller has the formula), known after the initialization.\n"
-        "- ``pa_state`` (:class:`~pirate_frb.vibe_coded.PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running mean's state: V at the\n"
-        "  end of the chunk, and its denominator D.\n")
-
-        .def(py::init<const PipelineTransform::Params &, double, double, const JointSplineFitSettings &>(),
-            py::arg("params"), py::arg("variance_timescale"), py::arg("variance_correction"),
-            py::kw_only(), py::arg("settings") = dflt)
-
-        .def_readonly("variance_timescale", &CautiousVarianceEstimator::variance_timescale)
-        .def_readonly("variance_correction", &CautiousVarianceEstimator::variance_correction)
-        .def_property_readonly("var_weight", _late("var_weight", &CautiousVarianceEstimator::var_weight))
-        .def_property_readonly("pa_state", [](const CautiousVarianceEstimator &self) { return PipelineArray<void> (self.pa_state); })
         ;
 
     // BonsaiMaskFiller: Python injections in cpp_transforms.py (the yaml methods;

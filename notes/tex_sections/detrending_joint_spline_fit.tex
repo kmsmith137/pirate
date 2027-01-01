@@ -38,12 +38,10 @@ x_{Ft} = s_{Ft} \times \begin{cases} d_{Ft} - \mbox{fit}_{Ft} & \mbox{at good sa
 \label{eq:jd_output}
 \end{equation}
 where ``fit'' is the sum of the splines. The scale $s$ and the variance $V^{\rm fill}$ have one value per channel and vbin. If they are not given, then
-$s = 1$ and $V^{\rm fill} = 0$. For example, $s = W$ gives $x = MW D_{MW}\, d$. There are two more options:
-\begin{itemize}
-\item {\em Noise in the fit.} The splines can be fitted to $d + n''$, where $n''$ is simulated noise with a given variance. The output is
- still $d$ minus the fit, without $n''$. This is what the mask filling needs, see Eq.\ (\ref{eq:proj_z2}).
-\item {\em Sum of squares.} The data don't change. Instead, $(d_{Ft} - \mbox{fit}_{Ft})^2$ is summed over the good samples of each vbin.
-\end{itemize}
+$s = 1$ and $V^{\rm fill} = 0$. For example, $s = W$ gives $x = MW D_{MW}\, d$.
+
+{\bf Noise in the fit.} There is one more option: the splines can be fitted to $d + n''$, where $n''$ is simulated noise with a given variance. The output is
+still $d$ minus the fit, without $n''$. This is what the mask filling needs, see Eq.\ (\ref{eq:proj_z2}).
 
 {\bf The fits that we make.} A detrender makes one to three fits, one after the other. Each fit works on the output of the one before. After the mask
 has been filled, the next fit ignores it: then every sample with $W_{Ft} > 0$ is good. ``Joint'' is the fit above. ``Sequential'' means the time
@@ -56,7 +54,6 @@ class & fit & weights $X$ & noise in the fit & output \\
 \midrule
 {\tt JointDetrender}, no weights & joint & $M$ & & $s = 1$ \\
 {\tt JointDetrender}, weights $W$ & joint & $MW$ & & $s = W$ \\
-{\tt CautiousVarianceEstimator} & joint & $M$ & & sum of squares \\
 {\tt CautiousDetrender} & 1.\ joint & $M \hat N^{-1}$ & yes & $s = (N_{\rm out}/\hat N)^{1/2}$, \ $V^{\rm fill} = V$ \\
  & 2.\ sequential & 1 (all samples) & & $s = 1$ \\
 {\tt MaskFillingJointDetrender} & 1.\ joint & $M$ & & $s = 1$ \\
@@ -452,8 +449,8 @@ above 0.3 & 572 & 97 (up to 7.5 times) & 4.7 \\
 {\bf What happens after a failed fit.} There is one rule for all detrenders: {\em the beam has no good samples in this window}. The window has its own copy of the
 mask, and the code sets it to 0 for this beam. Everything else follows:
 \begin{itemize}
-\item the output (\ref{eq:jd_output}) is 0, or noise if there is a $V^{\rm fill}$. The sum of squares is 0;
-\item a variance estimator sees a masked chunk, and keeps its last value;
+\item the output (\ref{eq:jd_output}) is 0, or noise if there is a $V^{\rm fill}$;
+\item the variance estimator in {\tt MaskFillingJointDetrender} sees a masked chunk, and keeps its last value;
 \item at the end of the launch, the mask of the saved lookback is set to 0, so the next chunk gets no lookback;
 \item if the transform has changed the data, then the RFI mask of the chunk and its postpadding is set to 0, too, so that later transforms know about it.
 \end{itemize}
@@ -502,7 +499,7 @@ pass 1 & {\tt jd\_pass1} & read the data once, and compute $u$ and $v$. If there
 solve & \raggedright {\tt jd\_cg\_chan\_init}, {\tt jd\_cg\_adj*}, {\tt jd\_cg\_samp\_init} & the start of CG. A sequential fit ends here \\
  & \raggedright {\tt jd\_cg\_fwd*}, {\tt jd\_cg\_chan}, {\tt jd\_cg\_adj*}, {\tt jd\_cg\_samp\_q}, {\tt jd\_cg\_samp\_r} & one iteration: $Cp$; the solves with $G_a$; $C^T y$; then $q$ and $\alpha$; then $r$, $z$ and $\beta$ \\
  & {\tt jd\_cg\_final}, {\tt jd\_failure\_test} & the last update of $a$; the counters; clear the window's mask if the fit has failed \\
-output & {\tt jd\_output} & read the data again, and write the output in place, or compute the sum of squares \\
+output & {\tt jd\_output} & read the data again, and write the output in place \\
 finish & {\tt jd\_clear\_failed} & after a failed fit: clear the mask of the saved lookback, and the RFI mask \\
 \bottomrule
 \end{tabular}
@@ -524,7 +521,6 @@ class & channels & ms \\
 {\tt JointDetrender}, no weights & 16384 & 2.61 \\
 {\tt JointDetrender}, no weights & 1024 & 1.06 \\
 {\tt JointDetrender}, with weights & 16384 & 3.04 \\
-{\tt CautiousVarianceEstimator} & 16384 & 2.05 \\
 {\tt CautiousDetrender} & 16384 & 5.15 \\
 {\tt MaskFillingJointDetrender} & 16384 & 8.01 \\
 \bottomrule

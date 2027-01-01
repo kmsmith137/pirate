@@ -554,7 +554,7 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
                 own_pstate[b] = own['pstate']
                 # (A beam of zeros is left out: what the mask filler makes of it is a small difference of large numbers, the noise n'' minus a fit to it.)
                 own_ok[b] = all((fit.nvalid == 0) or (fit.well and not fit.nothing) for fit in own_exact.fits) and not flags.any()
-                (x, want) = (got['x'], own['x']) if ('x' in own) else (created('V'), own['V'])
+                (x, want) = (got['x'], own['x'])
                 own_size[b] = max(own_size[b], np.linalg.norm(want))
                 if own_ok[b] and (own_size[b] > 0):
                     c.require('on its own', float(np.linalg.norm(x - want) / own_size[b]), own_tolerance)

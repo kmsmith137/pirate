@@ -23,7 +23,7 @@ from ..vibe_coded.test_pipeline import (NO_SEED, NO_SPLINES, _ToyFlags, _count_t
 from ..vibe_coded.testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_params,
                                     make_plan, weight_arrays)
 from ..vibe_coded.utils import transform_from_yaml_dict
-from . import (BonsaiMaskFiller, CautiousVarianceEstimator, ChimePipelineRunner, GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
+from . import (BonsaiMaskFiller, ChimePipelineRunner, GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
                GpuSplineDetrender, GpuStdDevClipper, MaskFillingJointDetrender)
 from .testutils import TransformRunner
 
@@ -57,8 +57,7 @@ def _check_params():
     """The transforms refuse missing parameters that they need, and no others."""
     p = make_params(256, 128, nt_node=64, nfreq_intervals=2, seed=1)
     check_missing_params(p, [(lambda p: BonsaiMaskFiller(p, 200.0, 400.0), (NO_SEED,)),
-                             (lambda p: MaskFillingJointDetrender(p, 200.0, 400.0, 0.02), (NO_SEED, NO_SPLINES)),
-                             (lambda p: CautiousVarianceEstimator(p, 200.0, 1.0), (NO_SPLINES,))])
+                             (lambda p: MaskFillingJointDetrender(p, 200.0, 400.0, 0.02), (NO_SEED, NO_SPLINES))])
 
 
 def _check_late_attributes():
@@ -71,16 +70,14 @@ def _check_late_attributes():
         GpuPolynomialDetrender(params, 2, 0.01, 128),
         GpuSplineDetrender(params, 3, 3.0e-4),
         BonsaiMaskFiller(params, 200.0, 400.0),
-        MaskFillingJointDetrender(params, 200.0, 400.0, 0.02),
-        CautiousVarianceEstimator(params, 200.0, 1.0)]
+        MaskFillingJointDetrender(params, 200.0, 400.0, 0.02)]
     check_late_attributes(transforms, {
         'GpuBadChannelMask': ('nmasked', 'keep'),
         'GpuStdDevClipper': ('F_ds', 'wrms_L', 'wrms_R'),
         'GpuIntensityClipper': ('F_ds', 'wrms_L', 'wrms_R'),
         'GpuSplineDetrender': ('nfrange', 'channels_per_range', 'solve_threads'),
         'BonsaiMaskFiller': ('var_weight', 'w_clamp'),
-        'MaskFillingJointDetrender': ('var_weight', 'w_clamp'),
-        'CautiousVarianceEstimator': ('var_weight',)})
+        'MaskFillingJointDetrender': ('var_weight', 'w_clamp')})
 
 
 def _check_runner_plans():

@@ -32,7 +32,7 @@ from ..pirate_pybind11 import MsgpackFile, GpuClipperBase
 # The python side of the transforms in C++. It applies the injections as an import side effect and re-exports the classes, so it is
 # imported first: from here on, these names are the injected classes.
 from .cpp_transforms import (GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
-                             BonsaiMaskFiller, MaskFillingJointDetrender, CautiousVarianceEstimator)
+                             BonsaiMaskFiller, MaskFillingJointDetrender)
 
 # Three more classes with injections in files of their own, none of them a transform. The reader
 # (iteration, the context manager) and the kernel that turns a file into the (intensity,
@@ -54,9 +54,8 @@ from .ReferenceSplineDetrender import ReferenceSplineDetrender
 from .ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 
-# And the references for the two transforms that are not ports, but run bonsai's variance estimator after a joint spline fit.
+# And the reference for the transform that is not a port, but runs bonsai's variance estimator after a joint spline fit.
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
-from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
 
 # The driver: runs a chain on a stream of MsgpackFiles. The results are the chain's globals, and
 # one RFI mask per file. Not a transform.

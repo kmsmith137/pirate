@@ -396,17 +396,9 @@ class ReferenceFitWindow:
             self.data = per_sample(scale) * self.data
         (self.scale, self.written) = (scale, True)
 
-    def sum_squares(self):
-        """The sum of residual^2 for every channel and vbin of the chunk: shape (nfreq, nt_unpadded/32)."""
-        return self.per_vbin(self.residual**2).sum(axis=-1)
-
     def use_all_samples(self):
         """From now on, all samples of the window are good."""
         self.mask = np.ones_like(self.mask)
-
-    def per_vbin(self, x):
-        """The chunk's part of an array (nfreq, nt_window), as shape (nfreq, nt_unpadded/32, 32)."""
-        return x[:, self.nt_node:(self.nt_node + self.nt_unpadded)].reshape(len(x), -1, VBIN)
 
     def chunk(self):
         """The data of the chunk and its postpadding, without the lookback."""

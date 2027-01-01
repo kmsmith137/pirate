@@ -197,14 +197,6 @@ docstring describes the fits, and a known limit. `notes/tex_sections/detrending_
 has the theory, and the test of the numpy reference `ReferenceMaskFillingJointDetrender` checks it by computing covariances exactly.
 It is a subclass of `JointFitTransform`, so what [notes/vibe_coded.md](vibe_coded.md) says about transforms with a joint spline fit holds for it.
 
-## CautiousVarianceEstimator
-
-`CautiousVarianceEstimator` (`include/pirate/chimefrb/CautiousVarianceEstimator.hpp`) is a C++ transform that is not a port, but runs
-bonsai's variance estimator. It estimates the noise variance of every channel: a joint spline fit removes the baseline,
-and bonsai's running mean averages the squares of what is left, over 3.4 s of good samples. It leaves the
-intensity and the mask alone. If its fit fails, then it keeps its V, and doesn't touch the RFI mask.
-No pipeline file uses it. It is a subclass of `JointFitTransform`, too.
-
 ## Bonsai's normalization of the dedispersed output
 
 After dedispersion, bonsai normalizes each tree's output with a running estimate of its variance

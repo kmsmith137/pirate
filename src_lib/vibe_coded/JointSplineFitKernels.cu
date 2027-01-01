@@ -1762,32 +1762,16 @@ __global__ void __launch_bounds__(128) jd_cg_samp_r(const JdArgs a, const int k)
 // structure as pass 1; each thread reads, then writes, its own 4 samples per channel.
 //
 //   scale           (B, F, NWW): the factor s. Null: 1.
-//   fill_variance   (B, F, NWW): the variance V. Only read if MODE = jd_out_fill.
-//
-// MODE = jd_out_squares is different: only the chunk, and the data are not written. Instead
-//
-//   squares         (B, F, nt_unpadded/32): the sum of (data - fit)^2 over the valid samples of every vbin
-//                   (32 samples in time). 0 if there are none.
-//
-// The 8 neighboring lanes that share an element of 'squares' add up their samples, and the first of them writes. (So a
-// warp writes only 4 floats per channel, a small part of a cache line. The time is spent on reading the data.)
-static constexpr int jd_out_residual = 0;
-static constexpr int jd_out_fill = 1;
-static constexpr int jd_out_squares = 2;
-
-template<int RF, int MODE>
-__global__ void __launch_bounds__(128) jd_output(const JdArgs a, const float *scale, const float *fill_variance,
-                                                 const bool lookback, float *squares)
+//   fill_variance   (B, F, NWW): the variance V. Only read if FILL is true.
+template<int RF, bool FILL>
+__global__ void __launch_bounds__(128) jd_output(const JdArgs a, const float *scale, const float *fill_variance, const bool lookback)
 {
-    constexpr bool FILL = (MODE == jd_out_fill);
-    constexpr bool SQUARES = (MODE == jd_out_squares);
-
     const int f0 = blockIdx.x * F1B, ib = blockIdx.z;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int t = 512*blockIdx.y + 128*warp + 4*lane;
     const bool in_look = (t < a.ht);
-    if ((in_look && (SQUARES || !lookback)) || (t >= (SQUARES ? (a.ht + a.nt_unpadded) : a.ntw)))
-        return;           // (in jd_out_squares, the 8 lanes that work together all return, or none does)
+    if ((in_look && !lookback) || (t >= a.ntw))
+        return;
     const int I = t / a.ht, tau = t - I * a.ht;
     const int nf = min(F1B, a.nfreq - f0);
 
@@ -1799,14 +1783,11 @@ __global__ void __launch_bounds__(128) jd_output(const JdArgs a, const float *sc
     const uint *mb = a.mw + (long)ib * a.nfreq_coarse * a.nww + (t >> 5);
     const float2 *ac = a.ac + (long)ib * a.nfreq * a.nn + I;
     const float *b = a.b + ((long)ib * a.ntw + t) * 16;
-    const bool has_scale = !SQUARES && (scale != nullptr);
-    const int nsq = a.nt_unpadded / 32;
+    const bool has_scale = (scale != nullptr);
     if (has_scale)
         scale += (long)ib * a.nfreq * a.nww + (t >> 5);
     if (FILL)
         fill_variance += (long)ib * a.nfreq * a.nww + (t >> 5);
-    if (SQUARES)
-        squares += (long)ib * a.nfreq * nsq + ((t - a.ht) >> 5);
 
     float4 H[4];
     #pragma unroll
@@ -1848,18 +1829,8 @@ __global__ void __launch_bounds__(128) jd_output(const JdArgs a, const float *sc
                     if (!(nib & (1u << i))) y[i] = amp * fill_uniform(a.key, a.beam_ids[ib], f, a.s0 + t + i);
             }
         }
-        if constexpr (SQUARES) {
-            const uint lanes = 0xffu << (lane & 24);       // the 8 lanes of this thread's vbin
-            float s = y[0]*y[0] + y[1]*y[1] + y[2]*y[2] + y[3]*y[3];
-            #pragma unroll
-            for (int j = 1; j < 8; j <<= 1) s += __shfl_xor_sync(lanes, s, j);
-            if ((lane & 7) == 0)
-                squares[(long)f * nsq] = s;
-        }
-        else {
-            const float s = has_scale ? scale[(long)f * a.nww] : 1.0f;
-            *reinterpret_cast<float4 *>(d + f * dstride) = make_float4(s*y[0], s*y[1], s*y[2], s*y[3]);
-        }
+        const float s = has_scale ? scale[(long)f * a.nww] : 1.0f;
+        *reinterpret_cast<float4 *>(d + f * dstride) = make_float4(s*y[0], s*y[1], s*y[2], s*y[3]);
     }
 }
 
@@ -2058,31 +2029,19 @@ void jd_launch_solve_final(const JdArgs &a, int k, cudaStream_t stream)
 }
 
 
-template<int MODE>
-static void _launch_output(const JdArgs &a, int rf, const float *scale, const float *fill_variance, bool lookback,
-                           float *squares, cudaStream_t stream)
-{
-    const dim3 grid(cdiv(a.nfreq, F1B), cdiv(a.ntw, 512), a.nbeams);
-    if (rf == 16)
-        jd_output<16,MODE> <<< grid, 128, 0, stream >>> (a, scale, fill_variance, lookback, squares);
-    else
-        jd_output<1,MODE> <<< grid, 128, 0, stream >>> (a, scale, fill_variance, lookback, squares);
-    CUDA_PEEK("jd_output");
-}
-
-
 void jd_launch_write(const JdArgs &a, int rf, const float *scale, const float *fill_variance, bool lookback, cudaStream_t stream)
 {
-    if (fill_variance)
-        _launch_output<jd_out_fill> (a, rf, scale, fill_variance, lookback, nullptr, stream);
+    const dim3 grid(cdiv(a.nfreq, F1B), cdiv(a.ntw, 512), a.nbeams);
+    const bool fill = (fill_variance != nullptr);
+    if ((rf == 16) && fill)
+        jd_output<16,true> <<< grid, 128, 0, stream >>> (a, scale, fill_variance, lookback);
+    else if (rf == 16)
+        jd_output<16,false> <<< grid, 128, 0, stream >>> (a, scale, nullptr, lookback);
+    else if (fill)
+        jd_output<1,true> <<< grid, 128, 0, stream >>> (a, scale, fill_variance, lookback);
     else
-        _launch_output<jd_out_residual> (a, rf, scale, nullptr, lookback, nullptr, stream);
-}
-
-
-void jd_launch_sum_squares(const JdArgs &a, int rf, float *squares, cudaStream_t stream)
-{
-    _launch_output<jd_out_squares> (a, rf, nullptr, nullptr, false, squares, stream);
+        jd_output<1,false> <<< grid, 128, 0, stream >>> (a, scale, nullptr, lookback);
+    CUDA_PEEK("jd_output");
 }
 
 

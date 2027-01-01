@@ -143,9 +143,8 @@ void jd_launch_solve_final(const JdArgs &a, int k, cudaStream_t stream);
 // Column 'fit' of the counters. If the fit has failed, then the window's mask of the beam is cleared.
 void jd_launch_failure_test(const JdArgs &a, int fit, cudaStream_t stream);
 
-// The two forms of the output, described at jd_output(). 'scale' and 'fill_variance' may be null.
+// The output, described at jd_output(). 'scale' and 'fill_variance' may be null.
 void jd_launch_write(const JdArgs &a, int rf, const float *scale, const float *fill_variance, bool lookback, cudaStream_t stream);
-void jd_launch_sum_squares(const JdArgs &a, int rf, float *squares, cudaStream_t stream);
 
 // Clears a failed beam's mask in pstate, and with 'with_rfi_mask' also in rfi_mask (the chunk and its postpadding).
 void jd_launch_clear_failed(const JdArgs &a, bool with_rfi_mask, cudaStream_t stream);

@@ -177,12 +177,12 @@
 %
 % DETRENDING PART 3: what each detrender class computes.
 %
-% One page or less for each of JointDetrender, CautiousVarianceEstimator, CautiousDetrender and
-% MaskFillingJointDetrender: purpose, formula, fits, global arrays, persistent state, what happens after a
-% failed fit, and what is special. The last subsection has measurements of the mask filling.
+% One page or less for each of JointDetrender, CautiousDetrender and MaskFillingJointDetrender: purpose, formula,
+% fits, global arrays, persistent state, what happens after a failed fit, and what is special. The last subsection
+% has measurements of the mask filling.
 %
 % Code: the classes with these names, and their Reference*.py versions. JointDetrender and CautiousDetrender are in
-% the directories vibe_coded (include/pirate, src_lib, pirate_frb), the other two in the directories chimefrb.
+% the directories vibe_coded (include/pirate, src_lib, pirate_frb), MaskFillingJointDetrender in the directories chimefrb.
 % Read it if: you work on one of these classes, or on a transform that uses their global arrays (V, W, N_out).
 % Needs: the definition of D_X (part 1), and the subsection about the pipeline in question in introduction.tex.
 % -------------------------------------------------------------------------------------------------

@@ -205,7 +205,6 @@ def test(args):
     from .chimefrb import test_spline_detrender as chimefrb_spd_tests
     from .chimefrb import test_polynomial_detrender as chimefrb_pd_tests
     from .chimefrb import test_mask_filling_joint_detrender as chimefrb_mfjd_tests
-    from .chimefrb import test_cautious_variance_estimator as chimefrb_cauve_tests
     from .chimefrb import test_chime_dequantization_kernel as chimefrb_cdq_tests
     from .chimefrb import test_bonsai_mask_filling_kernel as chimefrb_mf_tests
     from .chimefrb import test_bonsai_mask_filler as chimefrb_bmf_tests
@@ -403,7 +402,6 @@ def test(args):
             chimefrb_spd_tests.test_spline_detrender(i)
             chimefrb_pd_tests.test_polynomial_detrender(i)
             chimefrb_mfjd_tests.test_mask_filling_joint_detrender(i)
-            chimefrb_cauve_tests.test_cautious_variance_estimator(i)
             chimefrb_geom_tests.test_transform_geometry(i)
             chimefrb_cp_tests.test_chime_pipeline_runner(i)
             chimefrb_cp_tests.test_reproduce_rfimask(i)
