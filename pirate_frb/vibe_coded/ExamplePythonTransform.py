@@ -39,9 +39,10 @@ class ExamplePythonTransform(PythonTransform):
     def initialize_checked(self, ctx):
         self.require_full_resolution_mask()
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         import cupy as cp
 
+        (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
         good = unpack_rfi_mask(rfi_mask)                                   # bool, like 'intensity'
         n = good.sum(axis=2, keepdims=True)                                # (nbeams, nfreq, 1)
         den = cp.where(n > 0, n, 1)                                        # no divide by zero

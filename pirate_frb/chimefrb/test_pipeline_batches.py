@@ -59,7 +59,8 @@ class _ToyWeights(PythonTransform):
             self.pa_weights.append(self.create_array(ctx, f'snrmap_weights_{i}', shape, 'float32', is_global=True, persistent=False))
             self.pa_variance.append(self.attach_global(ctx, f'unweighted_dd_variance_{i}', shape, 'float32', persistent=True))
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
+        intensity = ctx.intensity
         x = abs(intensity[:, ::16, :self.nt_unpadded:16]).mean(axis=(1, 2))
         for (pa_weights, pa_variance) in zip(self.pa_weights, self.pa_variance):
             ctx[pa_weights][...] = 1 / (1 + x[:, None, None, None, None] + ctx[pa_variance])
@@ -70,7 +71,7 @@ class _ToySlow(PythonTransform):
 
     slow = None
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         if self.slow is not None:
             self.slow.maybe()
 
@@ -218,7 +219,7 @@ class _Case:
             (k, j) = divmod(n, len(batches))
             i = batches[j]
             with run_batch(ctx, self.intensity[i][:, :, k*U:(k+1)*U+P], self.masks[i][k], ichunk=k, ibatch=j, stream=streams[n % S]) as b:
-                pipeline.launch(b.intensity, b.rfi_mask, ctx)
+                pipeline.launch(ctx)
                 ret[k, i] = {'intensity': b.intensity.copy(), **{x: ctx.get_global(x).copy() for x in names}}
         cp.cuda.Device().synchronize()
         return ret
@@ -271,7 +272,7 @@ def _check_overlap(rng):
                     cp.cuda.Device().synchronize()
                     slow.launch(300.0)
                     slow_done = streams[0].record()
-                pipeline.launch(b.intensity, b.rfi_mask, ctx)
+                pipeline.launch(ctx)
         if slow_done.done:
             # The launch has waited for the slow kernel. This happens if more kernels are queued than fit into cuda's queue (about 1000).
             # CautiousSnrmapWeights has so many, if there are many trees and subbands. The other transforms may not wait.

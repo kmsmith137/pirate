@@ -4,15 +4,15 @@
 Every transform is a subclass of `PipelineTransform` (the module docstring of
 `pirate_frb.vibe_coded.utils` states the whole interface): it processes one chunk of data after another (an intensity array of shape
 `(nbeams, nfreq, nt_padded)`, and its RFI mask at `nfreq_coarse` channels), through
-`launch(intensity, rfi_mask, ctx)`, which the base class supplies and which
-checks its arguments before running the transform's `launch_checked()`, and it reads and
+`launch(ctx)`, which the base class supplies and which
+makes some checks before running the transform's `launch_checked()`, and it reads and
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The arrays have the `nt_unpadded`
 samples of the chunk, followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
 transform normally treats them all alike. Most of our transforms
 are C++. To write one in python, subclass `PythonTransform`: a constructor that calls
 `super().__init__(params)`, a
 `initialize_checked(ctx)` if it needs to know the shape of the data, or arrays of its own, a
-`launch_checked(intensity, rfi_mask, ctx)` that does the work in
+`launch_checked(ctx)` that does the work in
 cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair:
 
 ```python
@@ -42,7 +42,8 @@ class ChannelNormalizer(PythonTransform):
         self.pa_sum_n = self.create_array(ctx, 'sum_n', shape, 'float32', is_global=False, persistent=True)
         self.pa_var = self.create_array(ctx, 'channel_var', shape, 'float32', is_global=True, persistent=False)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
+        (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
         # Without the postpadding, which comes again in the next chunk.
         T = self.nt_unpadded
         good = unpack_rfi_mask(rfi_mask, self.nfreq)[:, :, :T]
@@ -109,8 +110,8 @@ docstring has more.) Shapes are per beam.
 
 | | `persistent=False` | `persistent=True` |
 |---|---|---|
-| `is_global=False` | workspace ("scratch"), undefined at the start of a launch | keeps its contents from chunk to chunk ("pstate"), and is zero before the first one |
-| `is_global=True` | for later transforms, and for the caller | the same, but kept from chunk to chunk, so an earlier transform can use it too |
+| `is_global=False` | workspace ("scratch"), undefined at the start of a batch | keeps its contents from chunk to chunk ("pstate"), and is zero before the first one |
+| `is_global=True` | for later transforms, and for the driver (the code that runs the chain) | the same, but kept from chunk to chunk, so an earlier transform can use it too |
 
 What a transform remembers from one chunk to the next must be in persistent arrays, not in python attributes. Then the transform also works if
 there are several batches of beams: one chain processes all of them, and the context keeps their arrays apart. (If you have a reason to keep state
@@ -119,7 +120,7 @@ elsewhere, call `self.require_single_batch()` in `initialize_checked()`.)
 `attach_global()` gives a transform access to a global that another transform creates. Two special cases:
 
 - `create_array(..., is_global=True, export=True)`: a transform inside an `RfiMaskPipeline` creates the global in the outermost
-  pipeline. The caller and later transforms outside can then read it. (Otherwise the elements of an
+  pipeline. The driver and later transforms outside can then read it. (Otherwise the elements of an
   `RfiMaskPipeline` have globals of their own.)
 - `attach_global(..., persistent=True)`: for a global that was created with `persistent=True`. Its creator can be a *later* transform. Then
   the transform sees the values of the previous chunk, or zeros in the first chunk.
@@ -135,7 +136,8 @@ ctx.allocate()
 # In time order, and ichunk = 0, 1, 2, ... The arrays have nt_padded samples: a chunk and its postpadding.
 for (ichunk, (intensity, rfi_mask)) in enumerate(chunks):
     with ctx.batch(ichunk, 0):
-        chain.launch(intensity, rfi_mask, ctx)
+        (ctx.intensity[...], ctx.rfi_mask[...]) = (intensity, rfi_mask)
+        chain.launch(ctx)
         var = ctx.get_global('channel_var')
 ```
 
@@ -149,11 +151,8 @@ the samples where `keep` is False, with `keep` at the mask's resolution,
 (`cp.where(good, intensity, 0)`) rather than multiply it by zero.
 
 `ExamplePythonTransform` is a complete example in fifty lines, and the `PythonTransform`
-docstring states the contract (`launch_checked()` gets checked cupy arrays, views of the
-caller's, with the pipeline's stream current). `PythonTransform` is plain python, in
-`pirate_frb/vibe_coded/PythonTransform.py`. Its base class is C++, and checks the arguments of
-`launch()`: a failed check raises `RuntimeError` with a message starting with your class's name
-(`ChannelNormalizer.launch(): expected 'rfi_mask' of shape (1, 64, 2), got (1, 64, 1)`).
+docstring states the contract (`ctx.intensity` and `ctx.rfi_mask` are cupy arrays, to be modified in place, and the pipeline's stream is current). `PythonTransform` is plain python, in
+`pirate_frb/vibe_coded/PythonTransform.py`. Its base class is C++.
 Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 `launch_checked()` is a `NotImplementedError` at the first launch. Forgetting
 `@register_transform` is a `ValueError` when the pipeline file is read, or the pipeline is cloned.

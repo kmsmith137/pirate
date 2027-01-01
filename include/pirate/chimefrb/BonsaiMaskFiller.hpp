@@ -82,13 +82,12 @@ struct BonsaiMaskFiller : public PipelineTransform
     void initialize_checked(PipelineContext &ctx) override;
 
     // launch_checked(): asynchronously launch the kernel once per beam, and return without
-    // synchronizing. Called by PipelineTransform::launch(), which checks the arguments first.
+    // synchronizing. Called by PipelineTransform::launch(), which makes some checks first.
     //
-    //   intensity   shape (nbeams, nfreq, nt_padded). Filled in place on the first nt_unpadded
-    //               samples; the postpadding is not touched.
-    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32). Read only.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        PipelineContext &ctx, cudaStream_t stream) const override;
+    //   ctx.intensity()   shape (nbeams, nfreq, nt_padded). Filled in place on the first nt_unpadded
+    //                     samples; the postpadding is not touched.
+    //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32). Read only.
+    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // The rules and formulas above, for transforms that also run bonsai's estimator (MaskFillingJointDetrender,
     // CautiousVarianceEstimator): the checks on nt_unpadded and the times, and the two rates (var_weight

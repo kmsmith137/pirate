@@ -62,7 +62,7 @@ class PipelineTransformInjections:
 
     A transform processes one chunk of data after another: an intensity array of shape
     (nbeams, nfreq, nt_padded) and its RFI mask, in place, on the GPU, through :meth:`launch`,
-    which checks its arguments and then runs the transform's computation. Which of the
+    which makes some checks and then runs the transform's computation. Which of the
     two arrays a transform modifies is stated in its class docstring.
 
     **A transform is initialized in two stages.** The reason is that a real-time server reads its yaml files when it starts, but learns the
@@ -98,7 +98,7 @@ class PipelineTransformInjections:
     for the chunk only, and the postpadding comes again at the start of the next chunk. Most transforms treat all
     ``nt_padded`` samples alike. With ``nt_postpadding = 0`` the two lengths are the same.
 
-    All other arrays belong to a :class:`PipelineContext`, ``ctx``: workspace (scratch), state that is
+    The two arrays belong to a :class:`PipelineContext`, ``ctx``, like all others: workspace (scratch), state that is
     kept from one chunk to the next (pstate), and named arrays that one transform passes to later ones
     (globals). A transform declares the arrays that it needs in :meth:`initialize_checked`, with the methods
     :meth:`create_array` and :meth:`attach_global`. So a transform belongs to the one context that is constructed from its chain.
@@ -170,37 +170,32 @@ class PipelineTransformInjections:
     # Save reference to C++ method
     _cpp_launch = PipelineTransform.launch
 
-    def launch(self, intensity, rfi_mask, ctx):
+    def launch(self, ctx):
         """Runs the transform on the current batch of ``ctx``, on the current cupy stream (async; does not sync the stream).
 
-        The driver calls this for the chain, and a container for its elements. Checks the arguments, then runs the transform's
-        ``launch_checked()``. Which of the two arrays a transform modifies is stated in its class docstring.
+        The driver calls this for the chain, and a container for its elements. Makes some checks, then runs the transform's
+        ``launch_checked()``, which works in place on two arrays of the context. It can modify both, or one, or none: its class docstring says which.
+
+        - ``ctx.intensity`` has shape (nbeams, nfreq, nt_padded), float32, C-contiguous, and starts at a multiple of 128 bytes. It can be anything,
+          including NaN, where masked.
+        - ``ctx.rfi_mask`` has shape (nbeams, nfreq_coarse, nt_padded//32), uint32, C-contiguous
+          (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask` has the format).
 
         Parameters
         ----------
-        intensity : cupy.ndarray
-            Shape (nbeams, nfreq, nt_padded), float32, C-contiguous. Can be anything, including
-            NaN, where masked. Must start at a multiple of 16 bytes, which a view of a larger array
-            may not do.
-        rfi_mask : cupy.ndarray
-            Shape (nbeams, nfreq_coarse, nt_padded//32), uint32, C-contiguous
-            (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask` has the format).
         ctx : PipelineContext
             The context that was constructed from this transform, or from the chain that contains it. Launch inside ``with ctx.batch(...):``,
-            which makes the right stream current. The two arrays must be ready on this stream: the launch doesn't wait for other streams.
+            which makes the right stream current.
 
         Raises
         ------
         RuntimeError
             If the transform has not been initialized, or with another context; if the current CUDA device is not ``cuda_device_id``; if no batch is
-            in progress, or the current stream is not the one of the batch; or if an array has the wrong shape, is
-            not C-contiguous, is not on the GPU, is not aligned, or overlaps the other one.
-        TypeError
-            If an argument is not a cupy array, or has the wrong dtype.
+            in progress, or the current stream is not the one of the batch; or if ``ctx.intensity`` has another shape than the transform was initialized for.
         """
         import cupy as cp
 
-        self._cpp_launch(intensity, rfi_mask, ctx, cp.cuda.get_current_stream().ptr)
+        self._cpp_launch(ctx, cp.cuda.get_current_stream().ptr)
 
     @classmethod
     def check_yaml_keys(cls, d, keys):
@@ -509,7 +504,7 @@ class JointFitTransformInjections:
                 raise TypeError(f'{name}.from_yaml_dict: {k} is not a boolean parameter, got {d[k]}')
         return cls(params, **{k: d[k] for k in cls.yaml_keys})
 
-    def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None):
+    def launch_for_test(self, ctx, *, force_fail=None):
         """FOR TESTS: :meth:`launch`, which also returns intermediate results.
 
         They are a dict of new cupy arrays. The C++ header of the class lists them, at ``launch_fits()``.
@@ -518,12 +513,12 @@ class JointFitTransformInjections:
         do not count it."""
         import cupy as cp
         force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
-        return self._cpp_launch_for_test(intensity, rfi_mask, ctx, cp.cuda.get_current_stream().ptr, force_fail)
+        return self._cpp_launch_for_test(ctx, cp.cuda.get_current_stream().ptr, force_fail)
 
-    def launch_timed(self, intensity, rfi_mask, ctx):
+    def launch_timed(self, ctx):
         """FOR TIMING: :meth:`launch`, then waits for the GPU. Returns a dict, {name of the stage: milliseconds}."""
         import cupy as cp
-        return dict(self._cpp_launch_timed(intensity, rfi_mask, ctx, cp.cuda.get_current_stream().ptr))
+        return dict(self._cpp_launch_timed(ctx, cp.cuda.get_current_stream().ptr))
 
 
 @register_transform

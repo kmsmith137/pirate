@@ -71,11 +71,18 @@ PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<Dedi
     _nbatches(plan ? xdiv(plan->config.beams_per_gpu, plan->config.beams_per_batch) : 0),
     _num_slots(plan ? plan->config.num_active_batches : 0),
     _nt_unpadded(chain.nt_unpadded),
+    _nt_padded(chain.nt_padded),
     _stream_ids(_num_slots),
     _globals(1)
 {
-    if (plan)
+    if (plan) {
         _check_beam_ids(beam_ids_per_gpu, plan->config.beams_per_gpu);
+
+        // (If there is more than one frequency zone, then initialize() throws an exception.)
+        _nfreq = plan->config.zone_nfreq.at(0);
+        _nfreq_coarse = plan->config.zone_nfreq_coarse.at(0);
+        _input_nbytes = _intensity_nbytes() + align_up(_nbeams * _nfreq_coarse * (_nt_padded/32) * long(sizeof(uint)), nalign);
+    }
     if (initial_t0 < 0)
         throw runtime_error("PipelineContext: expected initial_t0 >= 0, got " + to_string(initial_t0));
 
@@ -83,8 +90,6 @@ PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<Dedi
     chain.initialize(plan, *this);
     _declaring = false;
 
-    if (_globals.size() != 1)
-        throw runtime_error("PipelineContext: a transform in this chain calls push_globals() without pop_globals()");
     _check_none_waiting("PipelineContext");
 }
 
@@ -107,20 +112,42 @@ void PipelineContext::_check_declaring(const string &what) const
 }
 
 
-void PipelineContext::push_globals()
+void PipelineContext::push_scope(const PipelineArray<float> &intensity)
 {
-    _check_declaring("PipelineContext.push_globals()");
-    _globals.push_back({});
+    const string caller = "PipelineContext.push_scope()";
+    if (!_declaring && !_in_batch)
+        throw runtime_error(caller + ": this is for the initialize_checked() and the launch_checked() of a transform that runs other transforms");
+
+    const vector<long> &shape = intensity.shape_per_beam;
+    if (intensity.context_id != _context_id)
+        throw runtime_error(caller + ": the array was not created in this PipelineContext");
+    if ((shape.size() != 2) || (shape[0] <= 0) || (shape[1] != _nt_padded))
+        throw runtime_error(caller + ": expected an intensity with shape_per_beam = (number of channels, nt_padded=" + to_string(_nt_padded) + "), got array '"
+                            + intensity.array_name + "' of " + intensity.class_name + " with shape_per_beam=" + tuple_str(shape));
+
+    _intensities.push_back(intensity);
+    if (_declaring)
+        _globals.push_back({});
 }
 
 
-void PipelineContext::pop_globals()
+void PipelineContext::pop_scope()
 {
-    _check_declaring("PipelineContext.pop_globals()");
-    if (_globals.size() < 2)
-        throw runtime_error("PipelineContext.pop_globals(): there was no push_globals()");
-    _check_none_waiting("PipelineContext.pop_globals()");
-    _globals.pop_back();
+    if (_intensities.empty())
+        throw runtime_error("PipelineContext.pop_scope(): there was no push_scope()");
+    if (_declaring) {
+        _check_none_waiting("PipelineContext.pop_scope()");
+        _globals.pop_back();
+    }
+    _intensities.pop_back();
+}
+
+
+void PipelineContext::_check_no_scope(const string &caller) const
+{
+    if (!_intensities.empty())
+        throw runtime_error(caller + ": this is for the driver, and can't be used between push_scope() and pop_scope(), i.e. by the transforms inside an"
+                            " RfiMaskPipeline. A transform gets a global from attach_global(), in its initialize_checked()");
 }
 
 
@@ -272,8 +299,17 @@ bool PipelineContext::has_global(const string &name) const
 }
 
 
+void PipelineContext::_check_array_name(const string &caller, const string &name)
+{
+    if ((name == "intensity") || (name == "rfi_mask"))
+        throw runtime_error(caller + ": '" + name + "' is not an array that a transform creates, or that can be attached: use ctx." + name);
+}
+
+
 const PipelineArray<void> &PipelineContext::_find_global(const string &caller, const string &name) const
 {
+    _check_array_name(caller, name);
+
     const map<string, PipelineArray<void>> &m = _globals.back().created;
     auto it = m.find(name);
     if (it != m.end())
@@ -308,6 +344,7 @@ void PipelineContext::allocate()
         throw runtime_error(ss.str());
     }
 
+    _input_mem = Array<char> ({_num_slots * _input_nbytes}, af_gpu);
     _scratch_mem = Array<char> ({_num_slots * _scratch_nbytes}, af_gpu);
     _persistent_mem = Array<char> ({_nbatches * _persistent_nbytes}, af_gpu | af_zero);
     _global_mem = Array<char> ({_num_slots * _global_nbytes}, af_gpu);
@@ -326,6 +363,55 @@ void PipelineContext::allocate()
 }
 
 
+long PipelineContext::_intensity_nbytes() const
+{
+    return align_up(_nbeams * _nfreq * _nt_padded * long(sizeof(float)), nalign);
+}
+
+
+// A view of 'mem', at 'offset' (in bytes).
+static Array<void> _make_view(const Array<char> &mem, long offset, Dtype dtype, const vector<long> &shape)
+{
+    // An array of size zero must have null pointers.
+    Array<void> ret;
+    _array_init_dchecked(ret, dtype, shape.size(), shape.data(), nullptr, af_gpu, /*allocate=*/false);
+    if (ret.size > 0) {
+        xassert_le(offset + ret.nbytes(), mem.size);
+        ret.data = mem.data + offset;
+        ret.base = mem.base;
+    }
+    return ret;
+}
+
+
+void PipelineContext::_check_in_batch(const string &what) const
+{
+    if (!_allocated)
+        throw runtime_error(what + " has no memory yet, call PipelineContext.allocate() first");
+    if (!_in_batch)
+        throw runtime_error(what + ": the arrays can only be used inside a batch, i.e. between begin_batch() and end_batch() of the PipelineContext"
+                            " (in python, inside 'with ctx.batch(...)')");
+}
+
+
+Array<float> PipelineContext::intensity() const
+{
+    if (!_intensities.empty())
+        return (*this)[_intensities.back()];
+
+    _check_in_batch("PipelineContext.intensity");
+    return _make_view(_input_mem, _slot() * _input_nbytes, Dtype::native<float>(), {_nbeams, _nfreq, _nt_padded}).cast<float> ("PipelineContext.intensity");
+}
+
+
+Array<uint> PipelineContext::rfi_mask() const
+{
+    _check_in_batch("PipelineContext.rfi_mask");
+    return _make_view(_input_mem, _slot() * _input_nbytes + _intensity_nbytes(), Dtype::native<uint>(), {_nbeams, _nfreq_coarse, _nt_padded/32})
+        .cast<uint> ("PipelineContext.rfi_mask");
+}
+
+
 Array<void> PipelineContext::_view(const PipelineArray<void> &a) const
 {
     if (a.context_id == 0)
@@ -335,28 +421,14 @@ Array<void> PipelineContext::_view(const PipelineArray<void> &a) const
     const string what = "PipelineContext: array '" + a.array_name + "' of " + a.class_name;
     if (a.context_id != _context_id)
         throw runtime_error(what + " was declared in another PipelineContext");
-    if (!_allocated)
-        throw runtime_error(what + " has no memory yet, call PipelineContext.allocate() first");
-    if (!_in_batch)
-        throw runtime_error(what + ": the arrays can only be used inside a batch, i.e. between begin_batch() and end_batch() of the PipelineContext"
-                            " (in python, inside 'with ctx.batch(...)')");
+    _check_in_batch(what);
 
     const Array<char> &mem = a.persistent ? _persistent_mem : (a.is_global ? _global_mem : _scratch_mem);
-    const long slot = (_nbegun - 1) % _num_slots;
-    const long offset = a.offset + (a.persistent ? (ibatch * _persistent_nbytes) : (slot * (a.is_global ? _global_nbytes : _scratch_nbytes)));
+    const long offset = a.offset + (a.persistent ? (ibatch * _persistent_nbytes) : (_slot() * (a.is_global ? _global_nbytes : _scratch_nbytes)));
 
     vector<long> shape = { _nbeams };
     shape.insert(shape.end(), a.shape_per_beam.begin(), a.shape_per_beam.end());
-
-    // An array of size zero must have null pointers.
-    Array<void> ret;
-    _array_init_dchecked(ret, a.dtype, shape.size(), shape.data(), nullptr, af_gpu, /*allocate=*/false);
-    if (ret.size > 0) {
-        xassert_le(offset + ret.nbytes(), mem.size);
-        ret.data = mem.data + offset;
-        ret.base = mem.base;
-    }
-    return ret;
+    return _make_view(mem, offset, a.dtype, shape);
 }
 
 
@@ -413,6 +485,8 @@ void PipelineContext::end_batch()
     _check_usable(caller);
     if (!_in_batch)
         throw runtime_error(caller + ": there is no batch in progress, call begin_batch() first");
+    if (!_intensities.empty())
+        throw runtime_error(caller + ": there was a push_scope() without pop_scope() in this batch");
 
     _batch_events->record(_stream, _nbegun - 1);
     _in_batch = false;
@@ -432,7 +506,7 @@ void PipelineContext::_check_launch(const string &caller, cudaStream_t stream) c
     // The same stream can have different handles: for example, NULL and CUDA_STREAM_LEGACY are both the default stream.
     unsigned long long stream_id = 0;
     CUDA_CALL(cudaStreamGetId(stream, &stream_id));
-    if (stream_id != _stream_ids.at((_nbegun - 1) % _num_slots))
+    if (stream_id != _stream_ids.at(_slot()))
         throw runtime_error(caller + ": this is not the cuda stream of the batch, i.e. the one in begin_batch() (in python: another stream than the one"
                             " of 'with ctx.batch(...)' is current)");
 }
@@ -444,7 +518,8 @@ void PipelineContext::poison_for_test()
     if (!_in_batch)
         throw runtime_error("PipelineContext.poison_for_test(): there is no batch in progress");
 
-    const long slot = (_nbegun - 1) % _num_slots;
+    const long slot = _slot();
+    CUDA_CALL(cudaMemsetAsync(_input_mem.data + slot * _input_nbytes, 0xff, _input_nbytes, _stream));
     if (_scratch_nbytes > 0)
         CUDA_CALL(cudaMemsetAsync(_scratch_mem.data + slot * _scratch_nbytes, 0xff, _scratch_nbytes, _stream));
     if (_global_nbytes > 0)

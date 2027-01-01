@@ -26,7 +26,7 @@ transform has::
 
     initialize(plan, ctx)                                  inherited from PipelineTransform
     initialize_checked(ctx)                                computes what depends on the data, and declares the arrays that it needs
-    launch(intensity, rfi_mask, ctx, stream=None)          inherited from PipelineTransform
+    launch(ctx)                                            inherited from PipelineTransform
     to_yaml_dict()                                         -> dict
     from_yaml_dict(d, params)                              classmethod -> instance
 
@@ -40,26 +40,25 @@ without the postpadding.
 A clipper's mask has the resolution of the intensity, so its initialization raises an exception unless
 ``nfreq == nfreq_coarse``.
 
-ARRAYS. The intensity and the RFI mask are arguments of ``launch()``. All other arrays belong to a
-:class:`PipelineContext`, whose docstring describes the kinds: scratch, pstate and globals. A
-transform declares its arrays in ``initialize_checked()``, which the context's constructor calls, with
+ARRAYS. All arrays belong to a :class:`PipelineContext`, ``ctx``. ``ctx.intensity`` and ``ctx.rfi_mask`` always exist. The docstring of the context describes the
+others: scratch, pstate and globals. A
+transform declares them in ``initialize_checked()``, which the context's constructor calls, with
 the methods ``create_array()`` and ``attach_global()`` of :class:`PipelineTransform`. So a transform belongs to one context, and a context to one stream of chunks, for all
 beams of a GPU. A new stream (other beams, or data after a gap) needs a new chain and a new context.
 
-THE launch() CONTRACT. ``launch()`` is PipelineTransform's; it checks everything below and
-raises RuntimeError, naming the transform, on a violation, before running the transform's
-``launch_checked()``.
+THE launch() CONTRACT. ``launch(ctx)`` is PipelineTransform's. It makes some checks, and
+raises RuntimeError, naming the transform, if one fails. Then it runs the transform's
+``launch_checked(ctx)``.
 
-- ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), C-contiguous. It
+- ``ctx.intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), C-contiguous. It
   can be anything, including NaN, at a masked sample.
-- ``rfi_mask`` is a cupy uint32 array of shape (nbeams, nfreq_coarse, nt_padded//32), C-contiguous, in
+- ``ctx.rfi_mask`` is a cupy uint32 array of shape (nbeams, nfreq_coarse, nt_padded//32), C-contiguous, in
   the format of :func:`pack_rfi_mask`: one bit per (beam, mask channel, time sample), and a set
   bit means good data. Each mask channel covers ``nfreq/nfreq_coarse`` consecutive channels of the
   intensity. Either array, or both, may be modified in place; which one is the transform's
-  business, stated in its docstring. The two arrays must not overlap.
-- ``ctx`` is the context that was constructed from the chain, and allocated. It tells the transforms
-  ``ctx.beam_ids``, one id per beam in [0, 2**32), and ``ctx.t0``, the absolute index of
-  the time sample ``intensity[..., 0]``; and ``ctx.ichunk`` and ``ctx.ibatch``, the numbers of the chunk and the batch.
+  business, stated in its docstring.
+- ``ctx.beam_ids`` has one id per beam in [0, 2**32), and ``ctx.t0`` is the absolute index of
+  the time sample ``ctx.intensity[..., 0]``. ``ctx.ichunk`` and ``ctx.ibatch`` are the numbers of the chunk and the batch.
 
 The code that launches a chain (the "driver") does this inside ``with ctx.batch(ichunk, ibatch, stream):``, which makes the stream current. The launch is
 asynchronous on this stream. :class:`PipelineContext` has the rules for the order and the streams of the batches.

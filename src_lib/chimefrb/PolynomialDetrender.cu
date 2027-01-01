@@ -458,9 +458,12 @@ static void _launch(float *intensity, uint *rfi_mask, float *records, long nrows
 }
 
 
-void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+void GpuPolynomialDetrender::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
 {
-    // The fit kernel loads and stores float2. The intensity is aligned, since PipelineTransform::launch() has checked it.
+    Array<float> intensity = ctx.intensity();
+    Array<uint> rfi_mask = ctx.rfi_mask();
+
+    // The fit kernel loads and stores float2. The intensity is aligned, see PipelineTransform::launch().
 
     const long nwindow = nt_padded / nt_window;
     const long nrows = nbeams * nfreq * nwindow;
@@ -510,18 +513,9 @@ void GpuPolynomialDetrender::time_selected()
     const int niter = 20;
 
     // Every sample is good, so the gate never fails. This is the slowest case: the fit kernel
-    // returns early on a row that fails. One mask serves every launch, since it does not change.
-    Array<uint> rfi_mask({M, nfreq_coarse, T/32}, af_gpu);
-    CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
+    // returns early on a row that fails. So the mask does not change from launch to launch.
 
     for (const TimingConfig &c: configs) {
-        Array<float> intensity({M, c.nfreq, T}, af_gpu);
-        {
-            Array<float> hi({M, c.nfreq, T}, af_uhost);
-            hi.randomize();
-            intensity.fill(hi);
-        }
-
         // Global memory traffic of an ideal implementation: read and write the intensity. The
         // mask is at least 32 times smaller.
         const double nbytes = 8.0 * double(M) * double(c.nfreq) * double(T);
@@ -541,11 +535,12 @@ void GpuPolynomialDetrender::time_selected()
             ctx.allocate();
 
             KernelTimer kt(niter, 1);
-            long ichunk = 0;
+            fill_for_timing(ctx, kt.stream);
+            long ichunk = 1;
             double dt = 0.0;
             while (kt.next()) {
                 ctx.begin_batch(ichunk++, 0, kt.stream);
-                det.launch(intensity, rfi_mask, ctx, kt.stream);
+                det.launch(ctx, kt.stream);
                 ctx.end_batch();
                 if (kt.warmed_up)
                     dt = kt.dt;

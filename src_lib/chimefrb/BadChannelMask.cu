@@ -154,12 +154,13 @@ void GpuBadChannelMask::initialize_checked(PipelineContext &ctx)
 }
 
 
-void GpuBadChannelMask::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+void GpuBadChannelMask::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
 {
     // The kernel would do nothing, but it would still cost a launch.
     if (nmasked == 0)
         return;
 
+    Array<uint> rfi_mask = ctx.rfi_mask();
     const long nrows = nbeams * nfreq_coarse;
     const long nblocks = (nrows + warps_per_block - 1) / warps_per_block;
     const dim3 nthreads(32, warps_per_block);
@@ -222,10 +223,8 @@ void GpuBadChannelMask::time_selected()
     const pair<double,double> band = { 400.0, 800.0 };     // as in make_plan_for_timing()
 
     // The kernel never reads the mask, so one array serves every launch, and its contents do not
-    // matter. The intensity is checked and never read.
-    Array<float> intensity({B, F, T}, af_gpu | af_zero);
-    Array<uint> rfi_mask({B, F, T/32}, af_gpu | af_zero);
-    const double full = 4.0 * rfi_mask.size;
+    // matter. The intensity is never read.
+    const double full = 4.0 * B * F * (T/32);
 
     for (int which = 0; which < 4; which++) {
         vector<pair<double,double>> ranges = _timing_ranges(F, which, band);
@@ -247,12 +246,13 @@ void GpuBadChannelMask::time_selected()
             ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);
-            long ichunk = 0;
+            fill_for_timing(ctx, kt.stream);
+            long ichunk = 1;
             double dt = 0.0;
 
             while (kt.next()) {
                 ctx.begin_batch(ichunk++, 0, kt.stream);
-                bcm.launch(intensity, rfi_mask, ctx, kt.stream);
+                bcm.launch(ctx, kt.stream);
                 ctx.end_batch();
                 if (kt.warmed_up)
                     dt = kt.dt;
@@ -264,6 +264,7 @@ void GpuBadChannelMask::time_selected()
         }
 
         if (probe.nmasked == F) {
+            Array<uint> rfi_mask({B, F, T/32}, af_gpu);
             KernelTimer kt(niter_timing, 1);
             double dt = 0.0;
 

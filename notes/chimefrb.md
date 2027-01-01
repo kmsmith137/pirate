@@ -346,7 +346,8 @@ to a driver (the class docstring has the details):
     followed by the files after them. So the chain runs on chunk k only when chunk k+1's first
     files have arrived, and the last chunk of a stream, which never gets its postpadding, is
     dropped (`finish()`; N whole chunks give the results of N-1). The postpadding must be a whole
-    number of files, and at most one chunk.
+    number of files. The raw files stay on the GPU until they are not needed any more, and each chunk is decoded from them when it is launched. (The chain modifies its
+    input in place, so the postpadding is decoded again for the next chunk.)
   - *Context.* The class constructs the chain's context, so a second stream of files needs a new chain and a new
     `ChimePipelineRunner`. The beam id of the files and the time of the first one are arguments of
     the constructor, and are compared with the first file (which must start at a whole sample).

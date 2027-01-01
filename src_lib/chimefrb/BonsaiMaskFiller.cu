@@ -103,8 +103,11 @@ void BonsaiMaskFiller::initialize_checked(PipelineContext &ctx)
 }
 
 
-void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+void BonsaiMaskFiller::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
 {
+    Array<float> intensity = ctx.intensity();
+    Array<uint> rfi_mask = ctx.rfi_mask();
+
     Array<float> state = ctx[pa_state];
     Array<float> V = ctx[pa_V];
     Array<float> W = ctx[pa_W];

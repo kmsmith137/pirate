@@ -85,8 +85,7 @@ struct AspirationalVarianceEstimator : public PipelineTransform
     void initialize_checked(PipelineContext &ctx) override;
 
     // See PipelineTransform::launch(). The intensity and the mask are only read.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        PipelineContext &ctx, cudaStream_t stream) const override;
+    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function, at CHIME's geometry (called via 'python -m pirate_frb time --vibe').
     static void time_selected();

@@ -219,7 +219,7 @@ class CautiousSnrmapWeights(PythonTransform):
         return cls(params, **{k: d[k] for k in keys})
 
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         import cupy as cp
 
         # The noise states of the chunk's steps.

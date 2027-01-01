@@ -16,7 +16,7 @@ class PipelineContainerBase(PythonTransform):
     them in ``self.transforms``, and its ``launch_checked()`` runs them, possibly with
     something of its own around them. :class:`Pipeline` runs them in order on the caller's
     arrays; :class:`RfiMaskPipeline` runs them on a copy of the intensity downsampled to the
-    resolution of the mask, and on the caller's mask. A container is itself a transform, so
+    resolution of the mask, and on the same mask. A container is itself a transform, so
     containers nest.
 
     A subclass supplies its ``__init__`` (which calls :meth:`check_transforms` first, then
@@ -32,7 +32,7 @@ class PipelineContainerBase(PythonTransform):
             self.pa_x = self.create_array(ctx, 'x', ...)
             self.initialize_transforms(self.dedispersion_plan, ctx)
 
-    With ``ctx.push_globals()`` before the elements and ``ctx.pop_globals()`` after them, the elements have
+    With ``ctx.push_scope(...)`` before the elements and ``ctx.pop_scope()`` after them, the elements have
     globals of their own, as in an RfiMaskPipeline. Without, they share the globals of the pipeline that
     the container is in.
 

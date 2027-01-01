@@ -125,8 +125,11 @@ GpuIntensityClipper::GpuIntensityClipper(const Params &params_, ClipperAxis axis
 { }
 
 
-void GpuIntensityClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+void GpuIntensityClipper::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
 {
+    Array<float> intensity = ctx.intensity();
+    Array<uint> rfi_mask = ctx.rfi_mask();
+
     // Steps 1-2 (downsample, transpose if FREQ, GpuWrmsKernel).
     StatisticOutputs st = _launch_statistic(intensity, rfi_mask, ctx, stream);
 
@@ -178,19 +181,11 @@ void GpuIntensityClipper::time_selected()
     const vector<long> warp_counts = { 4, 8, 16, 32 };
     const int niter_timing = 20;
 
-    // Random intensity, and a mask with every sample good. The data matters here in a way it
+    // fill_for_timing() makes a random intensity, and a mask with every sample good. The data matters here in a way it
     // does not for the other kernels: the clip kernel does more work for a cell that it masks,
     // so timing it on all-zero data -- where every row has var == 0 and is therefore entirely
-    // masked -- would measure the opposite of the regime the RFI chain runs in. randomize()
-    // gives bounded values, so a 5-sigma clip masks nothing.
-    Array<float> intensity({B, F, T}, af_gpu);
-    Array<uint> rfi_mask({B, F, T/32}, af_gpu);
-    {
-        Array<float> hi({B, F, T}, af_uhost);
-        hi.randomize();
-        intensity.fill(hi);
-        CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
-    }
+    // masked -- would measure the opposite of the regime the RFI chain runs in. The random numbers
+    // are bounded, so a 5-sigma clip masks nothing.
 
     const Params params = Params::make_for_timing(T, /*nt_postpadding=*/0);
     const shared_ptr<DedispersionPlan> plan = make_plan_for_timing(B, F, F, T);
@@ -239,15 +234,15 @@ void GpuIntensityClipper::time_selected()
             ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);
-            long ichunk = 0;
+            fill_for_timing(ctx, kt.stream);
+            long ichunk = 1;
             double dt = 0.0;
 
             while (kt.next()) {
-                // Safe to reuse 'rfi_mask' across iterations: the clipper modifies it in
-                // place, but on this data the clip fires on nothing, so it comes back
-                // unchanged.
+                // The clipper modifies the mask in place, but on this data the clip fires on nothing. So
+                // every iteration gets the same mask.
                 ctx.begin_batch(ichunk++, 0, kt.stream);
-                ic.launch(intensity, rfi_mask, ctx, kt.stream);
+                ic.launch(ctx, kt.stream);
                 ctx.end_batch();
                 if (kt.warmed_up)
                     dt = kt.dt;

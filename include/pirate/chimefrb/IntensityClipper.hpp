@@ -84,17 +84,16 @@ struct GpuIntensityClipper : public GpuClipperBase
     // two_pass; the derived geometry F_ds, T_ds, wrms_L, wrms_R; the scratch arrays; and launch().
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
-    // the stream. Called by PipelineTransform::launch(), which checks the arguments first.
+    // the stream. Called by PipelineTransform::launch(), which makes some checks first.
     //
     // All arrays are fully contiguous, and in GPU memory.
     //
-    //   intensity   shape (nbeams, nfreq, nt_padded), float32. Read only, never modified. Can
-    //               be anything, including NaN, where masked.
+    //   ctx.intensity()   shape (nbeams, nfreq, nt_padded), float32. Read only, never modified. Can
+    //                     be anything, including NaN, where masked.
     //
-    //   rfi_mask    shape (nbeams, nfreq, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). MODIFIED IN
-    //               PLACE: bits are cleared where the clip fires, and no bit is ever set.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        PipelineContext &ctx, cudaStream_t stream) const override;
+    //   ctx.rfi_mask()    shape (nbeams, nfreq, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). MODIFIED IN
+    //                     PLACE: bits are cleared where the clip fires, and no bit is ever set.
+    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb').
     // Times the four configurations the old search's production RFI chain uses, at every

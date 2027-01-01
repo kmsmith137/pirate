@@ -234,8 +234,8 @@ def _check_launches(rng, name, spec):
         for (method, t, source, ctx) in runs:
             with run_batch(ctx, x0, m0, ichunk=k) as b:
                 for s in source:
-                    s.launch(b.intensity, b.rfi_mask, ctx)
-                ret = getattr(t, method)(b.intensity, b.rfi_mask, ctx)
+                    s.launch(ctx)
+                ret = getattr(t, method)(ctx)
                 all_counts.append(read_counters(t, ctx))
             (x, m) = (b.intensity.get(), b.rfi_mask.get())
             if method == 'launch':
@@ -317,8 +317,8 @@ def time_transforms(transforms, cases):
             for i in range(niter):
                 with run_batch(ctx, noise[:, :F], good, ichunk=i) as b:
                     for s in source:
-                        s.launch(b.intensity, b.rfi_mask, ctx)
-                    times.append(t.launch_timed(b.intensity, b.rfi_mask, ctx))
+                        s.launch(ctx)
+                    times.append(t.launch_timed(ctx))
                     counts = read_counters(t, ctx)
             ms = {stage: float(np.median([dt[stage] for dt in times[nwarmup:]])) for stage in times[0]}
             iterations = ', '.join(f'{n / niter:.1f}' for n in counts['iteration_counts'][0])

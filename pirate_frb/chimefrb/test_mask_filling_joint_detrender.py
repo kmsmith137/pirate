@@ -380,7 +380,7 @@ def check_invisibility(rng, measure=None):
             with run_batch(ctx, d, pack_rfi_mask(np.broadcast_to(good, (B1, C, T))), ichunk=k) as b:
                 if k == 0:
                     ctx[t.pa_state][...] = cp.asarray(state)
-                t.launch(b.intensity, b.rfi_mask, ctx)
+                t.launch(ctx)
                 failed = read_counters(t, ctx)['failed_counts'].any(axis=1)
         return (b.intensity[:, :, :U].astype(cp.float64), failed)
 

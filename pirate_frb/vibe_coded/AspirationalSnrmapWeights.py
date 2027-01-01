@@ -315,7 +315,7 @@ class AspirationalSnrmapWeights(PythonTransform):
                                grid=grid, per_cell=NT_CELL // grid)
 
 
-    def _average_over_vbins(self, rfi_mask, ctx):
+    def _average_over_vbins(self, ctx):
         """Step A, for the chunk without its postpadding.
 
         Returns (w, v), two arrays of shape (nfreq, nt_unpadded/32): w is the average of (mask * W) over 32 samples, and v is the noise
@@ -325,7 +325,7 @@ class AspirationalSnrmapWeights(PythonTransform):
         nvbins = self.nt_unpadded // 32
         chunk = slice(self.nt_node // 32, self.nt_node // 32 + nvbins)
         (V, W) = (ctx[pa][0, :, chunk] for pa in (self.pa_V, self.pa_W))
-        good = cp.bitwise_count(rfi_mask[0, :, None, :nvbins]).astype(cp.float32) / 32
+        good = cp.bitwise_count(ctx.rfi_mask[0, :, None, :nvbins]).astype(cp.float32) / 32
         w = (W.reshape(self.nfreq_coarse, -1, nvbins) * good).reshape(self.nfreq, nvbins)
         v = w * W * V
         return (w, cp.where(v < V_MAX, v, V_MAX))
@@ -349,10 +349,10 @@ class AspirationalSnrmapWeights(PythonTransform):
         return shares
 
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         import cupy as cp
 
-        (w, v) = self._average_over_vbins(rfi_mask, ctx)             # step A
+        (w, v) = self._average_over_vbins(ctx)             # step A
 
         # Step B.
         nvbins = self.nt_unpadded // 32

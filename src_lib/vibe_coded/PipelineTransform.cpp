@@ -213,7 +213,19 @@ void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pip
     cuda_device_id = ctx.cuda_device_id;
     _context_id = ctx._context_id;
 
+    // The intensity that the transform will work on: the chain's, or that of a container, see PipelineContext::push_scope().
+    if ((nfreq != ctx._intensity_nfreq()) || (nfreq_coarse != ctx._nfreq_coarse) || (nt_padded != ctx._nt_padded)) {
+        stringstream ss;
+        ss << class_name << ": expected a dedispersion plan and parameters with nfreq=" << ctx._intensity_nfreq() << ", nfreq_coarse=" << ctx._nfreq_coarse
+           << " and nt_padded=" << ctx._nt_padded << ", as the intensity and the RFI mask of the PipelineContext, got nfreq=" << nfreq << ", nfreq_coarse="
+           << nfreq_coarse << " and nt_padded=" << nt_padded;
+        throw runtime_error(ss.str());
+    }
+
+    const size_t nscopes = ctx._intensities.size();
     initialize_checked(ctx);
+    if (ctx._intensities.size() != nscopes)
+        throw runtime_error(class_name + ".initialize_checked() calls PipelineContext.push_scope() without pop_scope(), or the other way round");
     _initialized = true;
 }
 
@@ -255,28 +267,14 @@ void PipelineTransform::require_aligned_t0(const PipelineContext &ctx) const
 // wrote the transform in python is the reader these checks are for.
 
 
-// True if the two arrays' byte ranges intersect. An empty array (data == nullptr, size 0)
-// intersects nothing.
-template<typename T, typename U>
-static bool _overlaps(const Array<T> &a, const Array<U> &b)
-{
-    const uintptr_t a0 = reinterpret_cast<uintptr_t>(a.data), a1 = a0 + sizeof(T) * a.size;
-    const uintptr_t b0 = reinterpret_cast<uintptr_t>(b.data), b1 = b0 + sizeof(U) * b.size;
-    return (a0 < b1) && (b0 < a1);
-}
-
-
-void PipelineTransform::_check_launch_args(const Array<float> &intensity, const Array<uint> &rfi_mask,
-                                           const PipelineContext &ctx, cudaStream_t stream) const
+void PipelineTransform::_check_launch_args(const PipelineContext &ctx, cudaStream_t stream) const
 {
     auto fail = [this](const string &msg) { throw runtime_error(class_name + ".launch(): " + msg); };
 
     if (!_initialized)
         fail("the transform has not been initialized. Construct a PipelineContext from it, or from the chain that contains it");
 
-    // Checked first: on the wrong device, the arrays below may well be wrong too, and the
-    // device is the cause to report. Without this check, the symptom is an illegal memory
-    // access, reported later and far from here.
+    // Without this check, the symptom is an illegal memory access, reported later and far from here.
     const int dev = _current_device();
     if (dev != cuda_device_id) {
         stringstream ss;
@@ -290,23 +288,23 @@ void PipelineTransform::_check_launch_args(const Array<float> &intensity, const 
 
     ctx._check_launch(class_name + ".launch()", stream);
 
-    // Some kernels load the intensity as float4, e.g. those in JointSplineFitKernels.cu. The alignment is checked here for all
-    // transforms, since an exception in launch_checked() would make the context unusable.
-    const string where = class_name + ".launch()";
-    check_gpu_array(intensity, {nbeams, nfreq, nt_padded}, "intensity", where, /*ncontig=*/ -1, /*nalign=*/ 16);
-    check_gpu_array(rfi_mask, {nbeams, nfreq_coarse, nt_padded/32}, "rfi_mask", where);
-    if (_overlaps(intensity, rfi_mask))
-        fail("'rfi_mask' overlaps 'intensity'");
+    const vector<long> want = {nbeams, nfreq, nt_padded};
+    const Array<float> intensity = ctx.intensity();
+    if (!intensity.shape_equals(want))
+        fail("expected ctx.intensity to have shape " + tuple_str(want) + ", got " + intensity.shape_str() + ". (If a transform runs others on another intensity,"
+             " then it must call PipelineContext.push_scope() in its initialize_checked() AND in its launch_checked())");
 }
 
 
-void PipelineTransform::launch_function(const Array<float> &intensity, const Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream,
-                                        const function<void()> &f) const
+void PipelineTransform::launch_function(PipelineContext &ctx, cudaStream_t stream, const function<void()> &f) const
 {
-    _check_launch_args(intensity, rfi_mask, ctx, stream);
+    _check_launch_args(ctx, stream);
+    const size_t nscopes = ctx._intensities.size();
 
     try {
         f();
+        if (ctx._intensities.size() != nscopes)
+            throw runtime_error(class_name + ".launch_checked() calls PipelineContext.push_scope() without pop_scope(), or the other way round");
     } catch (...) {
         ctx._broken = true;
         throw;
@@ -314,9 +312,24 @@ void PipelineTransform::launch_function(const Array<float> &intensity, const Arr
 }
 
 
-void PipelineTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+void PipelineTransform::launch(PipelineContext &ctx, cudaStream_t stream) const
 {
-    launch_function(intensity, rfi_mask, ctx, stream, [&]() { launch_checked(intensity, rfi_mask, ctx, stream); });
+    launch_function(ctx, stream, [&]() { launch_checked(ctx, stream); });
+}
+
+
+void PipelineTransform::fill_for_timing(PipelineContext &ctx, cudaStream_t stream)
+{
+    ctx.begin_batch(0, 0, stream);
+    Array<float> intensity = ctx.intensity();
+    Array<uint> rfi_mask = ctx.rfi_mask();
+
+    Array<float> h(intensity.ndim, intensity.shape, af_uhost);
+    h.randomize();
+    intensity.fill(h);
+    CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
+    ctx.end_batch();
+    CUDA_CALL(cudaDeviceSynchronize());
 }
 
 
@@ -327,6 +340,7 @@ void PipelineTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, P
 
 void PipelineTransform::_record_name(bool is_global, const string &name)
 {
+    PipelineContext::_check_array_name(class_name, name);
     set<string> &names = is_global ? _global_names : _private_names;
     if (!names.insert(name).second)
         throw runtime_error(class_name + ": " + (is_global ? "global" : "private array") + " '" + name + "' is declared twice");

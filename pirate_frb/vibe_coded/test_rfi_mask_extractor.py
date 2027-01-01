@@ -6,7 +6,7 @@ The oracle re-implements nothing: the extractor copies the RFI mask that it sees
 of toy transforms with a known effect, that mask is known. Every chain has a masking transform
 before the extractor and another one after it, so that the mask is the one AT the extractor's
 position, and not the chain's input or output. The chains are a plain Pipeline, and an
-RfiMaskPipeline, whose transforms work on the caller's mask, at the resolution of the mask. The
+RfiMaskPipeline, whose transforms work on the pipeline's mask, at the resolution of the mask. The
 expected bytes come from numpy's packbits(), not from utils.pack_rfi_mask().
 
 Half of the draws have a postpadding (nt_postpadding > 0, see PipelineTransform): the toys then act on
@@ -41,7 +41,8 @@ class ToyClipper(PythonTransform):
         super().__init__(params)
         self.cutoff = float(cutoff)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
+        (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
         (B, C, T) = (self.nbeams, self.nfreq_coarse, self.nt_padded)
         bad = (intensity > self.cutoff).reshape(B, C, self.nfreq // C, T).any(axis=2)
         rfi_mask &= pack_rfi_mask(~bad)
@@ -62,7 +63,8 @@ class ToyMaskEveryOther(PythonTransform):
     It is the transform AFTER the extractor in the tests: its effect must not be in the extracted
     mask."""
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
+        rfi_mask = ctx.rfi_mask
         rfi_mask[:, 1::2, :] = 0
 
     def to_yaml_dict(self):
@@ -106,7 +108,7 @@ def _run(pipeline, g, intensity, good, names=()):
     fills the globals with junk before the launch, so a word that the extractor doesn't write is visible."""
     ctx = make_context(pipeline, make_plan(*g))
     with run_batch(ctx, intensity, pack_rfi_mask(good), ichunk=0) as b:
-        pipeline.launch(b.intensity, b.rfi_mask, ctx)
+        pipeline.launch(ctx)
         masks = [ctx.get_global(name).get() for name in names]
     return (b.intensity.get(), unpack_rfi_mask(b.rfi_mask.get()), masks)
 
@@ -161,7 +163,7 @@ class ToyReadMask(PythonTransform):
     def initialize_checked(self, ctx):
         self.pa = self.attach_global(ctx, self.array_name, (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32')
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         self.seen = ctx[self.pa].get()
 
 
@@ -170,7 +172,7 @@ def _check_sub_pipeline(rng, verbose):
 
     There are two in the RfiMaskPipeline, before and after a clipper, and one in the Pipeline around it,
     after another masking transform. The clipper sees the mean of each mask channel's good samples,
-    and the extractors copy the caller's mask (at nfreq_coarse channels) as it is at their positions. A
+    and the extractors copy the pipeline's mask (at nfreq_coarse channels) as it is at their positions. A
     later transform of the outer Pipeline, and the caller, can read all three masks."""
 
     B = int(rng.integers(1, 3))

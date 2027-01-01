@@ -1722,16 +1722,15 @@ def _sec_chimefrb(rep, ndraw):
         (_, fpch, p, nfiles) = cpt.random_run_geometry(rng)
         p0 += (p == 0)
         pmid += (0 < p < fpch)
-        pfull += (p == fpch) and (p > 0)
+        pfull += (p >= fpch)
         partial += (nfiles % fpch != 0)
         none += ((nfiles - p) // fpch <= 0)
     rep.rate('random_run_geometry: P = 0', p0, ndraw, (35, 65), 'the chunk alone')
-    rep.rate('random_run_geometry: 0 < P < U', pmid, ndraw, (10, 40), 'the arrays of consecutive chunks overlap in part')
-    rep.rate('random_run_geometry: P = U', pfull, ndraw, (15, 45),
-             'the longest postpadding the driver allows: every file is decoded twice')
+    rep.rate('random_run_geometry: 0 < P < U', pmid, ndraw, (5, 30), 'the arrays of consecutive chunks overlap in part')
+    rep.rate('random_run_geometry: P >= U', pfull, ndraw, (15, 50), 'every file is decoded at least twice')
     rep.rate('random_run_geometry: a partial chunk at the end', partial, ndraw, (20, 55),
              'finish() drops more than the last chunk')
-    rep.rate('random_run_geometry: no chunk processed', none, ndraw, (1, 20),
+    rep.rate('random_run_geometry: no chunk processed', none, ndraw, (3, 30),
              'too few files for one chunk and its postpadding: no mask at all')
 
     (none_, outer, inner, clock, no_ext) = (0, 0, 0, 0, 0)

@@ -39,7 +39,7 @@ class ToyUsesDetrender(PythonTransform):
         super().__init__(params)
         params.require_detrender('ToyUsesDetrender')
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         pass
 
     def to_yaml_dict(self):
@@ -290,7 +290,8 @@ class RunningVariance(PythonTransform):
         self.pa_avg = self.create_array(ctx, 'avg', (self.nfreq,), 'float32', is_global=False, persistent=True)
         self.pa_V = self.create_array(ctx, 'running_variance', (self.nfreq,), 'float32', is_global=True, persistent=False)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
+        intensity = ctx.intensity
         v = cp.var(intensity[:, :, :self.nt_unpadded], axis=2)
         avg = ctx[self.pa_avg]
         avg += (v - avg) / self.tau
@@ -311,7 +312,7 @@ class DumpGlobal(PythonTransform):
     def initialize_checked(self, ctx):
         self.pa = self.attach_global(ctx, self.array_name)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         np.save(f'{self.outdir}/{self.array_name}_{ctx.t0}.npy', ctx[self.pa].get())
 '''
 

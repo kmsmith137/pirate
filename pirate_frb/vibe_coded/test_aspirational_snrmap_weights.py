@@ -118,10 +118,10 @@ class _Stream:
 
         (t, ctx) = (self.weights, self.ctx)
         with run_batch(ctx, self.intensity, mask, ichunk=ichunk) as b:
-            self.chain.launch(b.intensity, b.rfi_mask, ctx)
+            self.chain.launch(ctx)
             out = [ctx.get_global(f'snrmap_weights_{i}')[0].get() for i in range(t.ntrees)]
             # The transform doesn't keep the factors q, so they are computed again.
-            shares = t._surviving_shares(*t._average_over_vbins(b.rfi_mask, ctx))
+            shares = t._surviving_shares(*t._average_over_vbins(ctx))
             self.surviving_shares = [q.get().astype(np.float64) for q in shares]
         assert bool(cp.all(b.rfi_mask == mask))
         for (w, shape) in zip(out, t.wt_shapes):
@@ -554,12 +554,12 @@ def _test_failed_fits(rng):
         weights = []
         for (((estimator, detrender, snrmap_weights), ctx), forced) in zip(runs, (True, False)):
             with run_batch(ctx, intensity, good, ichunk=k) as b:
-                estimator.launch(b.intensity, b.rfi_mask, ctx)
+                estimator.launch(ctx)
                 if fail[k] and not forced:
                     b.rfi_mask[...] = 0
-                detrender.launch_for_test(b.intensity, b.rfi_mask, ctx, force_fail=[[int(fail[k] and forced)]])
+                detrender.launch_for_test(ctx, force_fail=[[int(fail[k] and forced)]])
                 assert bool((b.intensity == 0).all()) == bool(fail[k]), f'{geometry}: the output of chunk {k}, {fail=}'
-                snrmap_weights.launch(b.intensity, b.rfi_mask, ctx)
+                snrmap_weights.launch(ctx)
                 weights.append([ctx.get_global(f'snrmap_weights_{i}').get() for i in range(snrmap_weights.ntrees)])
         for (x, y) in zip(*weights):
             assert np.all(np.isfinite(x)) and np.all(x >= 0), f'{geometry}: weights after a failed fit, chunk {k}, {fail=}'

@@ -111,7 +111,7 @@ def _check_against_kernel(cp, rng):
         with run_batch(ctx, intensity, mask, ichunk=ichunk) as b:
             if ichunk == 0:
                 ctx[filler.pa_state][...] = cp.asarray(np.stack(states))
-            chain.launch(b.intensity, b.rfi_mask, ctx)
+            chain.launch(ctx)
             (got_state, got_V, got_W) = (x.get() for x in (ctx[filler.pa_state], ctx.get_global('V'), ctx.get_global('W')))
 
         want = np.empty((B, F, U), dtype=np.float32)
@@ -160,7 +160,7 @@ def _check_rates(rng, ndraws=20):
 @register_transform
 class _Plain(PythonTransform):
     """A leaf that does nothing."""
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         pass
     def to_yaml_dict(self):
         return {'class_name': type(self).__name__}
@@ -280,7 +280,7 @@ def _check_refusals():
     f = BonsaiMaskFiller(P5(), *ok)
     ctx = make_context(f, make_plan(*g), [2**32 - 2, 2**32 - 1], 128)
     with run_batch(ctx, np.zeros((B, F, U + P), dtype=np.float32), np.zeros((B, C, (U + P) // 32), dtype=np.uint32), ichunk=0) as b:
-        f.launch(b.intensity, b.rfi_mask, ctx)
+        f.launch(ctx)
 
     # The reader. A seed in the filler's element or in a container.
     filler = {'class_name': 'BonsaiMaskFiller', 'variance_timescale': 200.0, 'reweighting_timescale': 400.0}

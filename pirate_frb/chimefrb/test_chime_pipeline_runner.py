@@ -2,7 +2,7 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
-The chain has a random postpadding of p files (0 half of the time, up to files_per_chunk = fpch),
+The chain has a random postpadding of p files (0 half of the time, sometimes more than files_per_chunk = fpch),
 so chunk k and its postpadding are the files fpch*k ... fpch*k + fpch + p - 1, and the stream
 has a random number of files: whole chunks, or a partial chunk at the end, or too few for any
 chunk. The oracle is the same chain run WITHOUT the driver: the files of each processed chunk,
@@ -14,9 +14,9 @@ ToyStatefulTransform, which keeps state between chunks and changes the intensity
 every sample, the postpadding included), with the beam id and the chunk's absolute time taken
 from the test's own draw (the chain sometimes holds a ToyClockTransform, whose output depends on
 both), and its extracted mask sliced per file of the chunk. Half of the chains end with a mask filler (a BonsaiMaskFiller, random parameters and
-seed), which the oracle's copy runs too. What the driver adds on top of that -- the staged copies, the decode
-into a column window of the intensity and of the mask, the decode of the postpadding a second
-time into the next chunk, the chunk-by-chunk handshake, the per-file copy out, the chain's
+seed), which the oracle's copy runs too. What the driver adds on top of that -- the ring of raw files on the GPU, the decode
+into a column window of the intensity and of the mask, the decode of the postpadding's files for more than one
+chunk, the chunk-by-chunk handshake, the per-file copy out, the chain's
 context, the files dropped at the end -- must change nothing, so every comparison is
 BITWISE: the masks, and the chain's output (filled, with a filler) and the filler's globals V and W after every chunk.
 A fifth of the chains have no extractor. Then nobody takes masks, and the rest is compared.
@@ -51,7 +51,7 @@ from ..vibe_coded.utils import pack_rfi_mask
 class ToyNothing(PythonTransform):
     """Does nothing."""
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         pass
 
 
@@ -104,27 +104,24 @@ def make_file_sequence(rng, nfiles, nfreq_coarse, nupfreq, nt_coarse, ifile0, be
     return files
 
 
-def random_postpadding_files(rng, fpch):
-    """A random postpadding for a ChimePipelineRunner test, in files.
-
-    It is 0 half of the time, and otherwise uniform in 1..fpch, so that a postpadding as long as the
-    chunk (the most the driver allows) is drawn too."""
+def random_postpadding_files(rng, pmax):
+    """A random postpadding for a ChimePipelineRunner test, in files: 0 half of the time, and otherwise uniform in 1..pmax."""
     if rng.uniform() < 0.5:
         return 0
-    return int(rng.integers(1, fpch + 1))
+    return int(rng.integers(1, pmax + 1))
 
 
 def random_run_geometry(rng):
     """A random stream for check_run(), returned as (nt_coarse, fpch, p, nfiles).
 
     It has files of nt = 16*nt_coarse = 1024 or 2048 samples, fpch files per chunk (1..4), p files
-    of postpadding (random_postpadding_files()), and nfiles files in all: 1 to 3 whole chunks,
+    of postpadding (random_postpadding_files(), up to fpch+2), and nfiles files in all: 1 to 3 whole chunks,
     plus, half of the time, a partial chunk of 1 to fpch+p-1 files (which may complete a
     postpadding, or not). The chunks processed are the first (nfiles - p) // fpch, which is 0 in
     some draws."""
     nt_coarse = 64 * int(rng.integers(1, 3))
     fpch = int(rng.integers(1, 5))
-    p = random_postpadding_files(rng, fpch)
+    p = random_postpadding_files(rng, fpch + 2)
     nfiles = fpch * int(rng.integers(1, 4))
     if (rng.uniform() < 0.5) and (fpch + p > 1):
         nfiles += int(rng.integers(1, fpch + p))
@@ -272,7 +269,7 @@ class OracleChain:
         there is a mask filler."""
         ctx = self.ctx
         with run_batch(ctx, intensity, pack_rfi_mask(good), ichunk=ichunk) as b:
-            self.chain.launch(b.intensity, b.rfi_mask, ctx)
+            self.chain.launch(ctx)
             outputs = {'intensity': b.intensity.get(), 'rfi_mask': b.rfi_mask.get()}
             outputs.update({name: ctx.get_global(name).get() for name in ('V', 'W') if ctx.has_global(name)})
             if not ctx.has_global('extracted_rfi_mask'):
@@ -317,7 +314,7 @@ class Recorder:
         assert (ctx is pipe.ctx) and (self.cp.cuda.get_current_stream().ptr == pipe.stream.ptr)
         (V, W) = (ctx.get_global(name).copy() if ctx.has_global(name) else None for name in ('V', 'W'))
         self.launches.append(self.ifile)
-        self.snaps.append((ichunk, ctx.t0, ctx.beam_ids, pipe.intensity.copy(), pipe.rfi_mask.copy(), V, W))
+        self.snaps.append((ichunk, ctx.t0, ctx.beam_ids, ctx.intensity.copy(), ctx.rfi_mask.copy(), V, W))
         if self.masks is not None:
             self.masks += [pipe.get_rfimask() for _ in range(pipe.files_per_chunk)]
 
@@ -419,7 +416,7 @@ def check_run(cp, rng, verbose):
         assert pipe.cuda_device_id == cp.cuda.Device().id, tag
         assert (pipe.nfreq, pipe.nfreq_coarse, pipe.nt_unpadded, pipe.nt_postpadding, pipe.nt_per_file, pipe.files_per_chunk) == \
             (nfreq, nfreq_coarse, U, P, None, None), tag
-        assert (pipe.beam_id, pipe.initial_t0, pipe.chunk_t0) == (beam_id, ifile0 * nt, None)
+        assert (pipe.beam_id, pipe.initial_t0, pipe.nchunks_launched) == (beam_id, ifile0 * nt, 0)
         assert pipe.ctx.has_global('V') == pipe.ctx.has_global('W') == (filler is not None), tag
 
         if two_threads:
@@ -486,7 +483,6 @@ def check_errors(cp, rng):
     # Construction.
     _expect_raise(ValueError, ChimePipelineRunner, chain(), make_plan(2, nfreq, nfreq_coarse, fpch * nt), 1.0, *first, nothing)           # nbeams
     _expect_raise(RuntimeError, ChimePipelineRunner, chain(), make_plan(1, nfreq, nfreq_coarse, 2 * fpch * nt), 1.0, *first, nothing)     # another chunk length
-    _expect_raise(ValueError, new, Pipeline([RfiMaskExtractor(make_params(fpch * nt, fpch * nt + nt))]))            # P > U
     _expect_raise(ValueError, new, chain(), 0.0)                                              # prescale
     _expect_raise(TypeError, new, 'not a chain')
     _expect_raise(TypeError, new, chain(), stream='not a stream')

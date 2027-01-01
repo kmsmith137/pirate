@@ -65,16 +65,11 @@ struct PyPipelineTransform : public PipelineTransform
 
     // Called by PipelineTransform::launch() after the argument checks. Hands everything to ONE python method,
     // PythonTransform._dispatch_launch_checked() (pirate_frb/vibe_coded/PythonTransform.py),
-    // which makes the stream current and calls the subclass's launch_checked(intensity,
-    // rfi_mask, ctx). Keeping that handling in python keeps it readable from python. A python class that
+    // which makes the stream current and calls the subclass's launch_checked(ctx). Keeping that handling in python keeps it readable from
+    // python. A python class that
     // subclasses PipelineTransform directly, rather than PythonTransform, has no such method, and its first
-    // launch() is refused here.
-    //
-    // The arrays reach python as new cupy objects on the caller's memory (the ksgpu caster's
-    // DLPack export), so in-place writes in launch_checked() land in the caller's arrays. The context is
-    // the caller's python object.
-    void launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-                        cudaStream_t stream) const override
+    // launch() is refused here. The context is the caller's python object.
+    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override
     {
         py::gil_scoped_acquire gil;   // launch() is bound with the GIL released
 
@@ -85,7 +80,7 @@ struct PyPipelineTransform : public PipelineTransform
                                      " PythonTransform (pirate_frb.vibe_coded), not from"
                                      " PipelineTransform directly; see PythonTransform.py");
 
-        f(intensity, rfi_mask, py::cast(&ctx, py::return_value_policy::reference), reinterpret_cast<uintptr_t>(stream));
+        f(py::cast(&ctx, py::return_value_policy::reference), reinterpret_cast<uintptr_t>(stream));
     }
 
     // Called by PipelineTransform::initialize(). A python class that needs nothing from this stage doesn't define this
@@ -371,14 +366,18 @@ void register_vibe_coded_bindings(pybind11::module &m)
     // initialize_checked() of python transforms. The destructor waits for the GPU, so it releases the GIL: other threads can
     // continue, and a python callback that is queued on a stream can run.
     py::class_<PipelineContext>(m, "PipelineContext", py::release_gil_before_calling_cpp_dtor(),
-        "Owns the GPU arrays of a chain of transforms, except the intensity and the RFI mask (which are\n"
-        "arguments of :meth:`PipelineTransform.launch`). Each transform declares its arrays in ``initialize_checked()``\n"
+        "Owns the GPU arrays of a chain of transforms.\n"
+        "\n"
+        "Two of them always exist: the intensity and the RFI mask, ``ctx.intensity`` and ``ctx.rfi_mask``. The *driver* (the code that runs the\n"
+        "chain) fills them for each batch of beams, and every transform can modify them in place. :class:`PipelineTransform` describes them.\n"
+        "\n"
+        "All others are created by the transforms: each one declares its arrays in ``initialize_checked()``\n"
         "(see :class:`PythonTransform`). Every array has a beam axis, and two independent properties, which the transform\n"
         "that creates it chooses (:meth:`PipelineTransform.create_array`):\n"
         "\n"
         "- ``is_global``: if False, then the array is private, i.e. only the transform that creates it can use it. If\n"
         "  True, then other transforms can attach it by its name (:meth:`PipelineTransform.attach_global`), and the\n"
-        "  code that launches the chain can read it (:meth:`get_global`).\n"
+        "  driver can read it (:meth:`get_global`).\n"
         "- ``persistent``: if False, then the contents are undefined at the start of a batch. If True, then the array\n"
         "  is zero before the first chunk, and keeps its contents from one chunk to the next.\n"
         "\n"
@@ -409,28 +408,25 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "So batch number n = 0, 1, 2, ..., counted over all chunks, is batch ``n % nbatches`` of chunk ``n // nbatches``.\n"
         "\n"
         "The context keeps the batches apart. It has one copy of each persistent array for each batch, and S copies of all\n"
-        "others. Batch number n uses copy ``n % S``, its *slot*. Inside a batch, ``ctx[...]`` is the right copy, so a transform\n"
+        "others, including the intensity and the RFI mask. Batch number n uses copy ``n % S``, its *slot*. Inside a batch, ``ctx[...]`` is the right copy, so a transform\n"
         "doesn't have to know about the batches.\n"
         "\n"
-        "Usage. The code that runs a chain is the *driver*::\n"
+        "The driver::\n"
         "\n"
         "    chain = Pipeline(...)               # or any other PipelineTransform\n"
         "    ctx = PipelineContext(chain, plan, beam_ids, initial_t0)     # initializes all transforms, in order\n"
         "    ctx.allocate()\n"
         "\n"
-        "    # The driver's arrays: one copy per slot. (With one batch, or one stream for all batches, one copy is enough.)\n"
-        "    intensity = cp.empty((S, B, nfreq, nt_padded), dtype=cp.float32)\n"
-        "    rfi_mask = cp.empty((S, B, nfreq_coarse, nt_padded // 32), dtype=cp.uint32)\n"
         "    streams = [cp.cuda.Stream() for _ in range(S)]\n"
         "\n"
         "    for ichunk in range(nchunks):\n"
         "        for ibatch in range(nbatches):\n"
-        "            i = (ichunk * nbatches + ibatch) % S\n"
-        "            with ctx.batch(ichunk, ibatch, streams[i]):      # also makes the stream current\n"
-        "                ...                                          # fill intensity[i] and rfi_mask[i]\n"
-        "                chain.launch(intensity[i], rfi_mask[i], ctx)\n"
-        "                a = ctx.get_global('name')                   # this batch's results\n"
-        "                ...                                          # use them\n"
+        "            stream = streams[(ichunk * nbatches + ibatch) % S]\n"
+        "            with ctx.batch(ichunk, ibatch, stream):      # also makes the stream current\n"
+        "                ...                                      # fill ctx.intensity and ctx.rfi_mask\n"
+        "                chain.launch(ctx)\n"
+        "                a = ctx.get_global('name')               # this batch's results\n"
+        "                ...                                      # use them\n"
         "\n"
         "The :class:`~pirate_frb.DedispersionPlan` ``plan`` also says what the data look like, see :class:`PipelineTransform`.\n"
         "\n"
@@ -443,7 +439,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "  from \"no history\", make a new chain and a new context.\n"
         "\n"
         "**Using the arrays.** ``ctx[a]`` is the array that the :class:`PipelineArray` ``a`` describes: a cupy array which\n"
-        "is a view of the context's memory. This and :meth:`get_global` only work inside a batch. An array that you got there can be\n"
+        "is a view of the context's memory. This, :meth:`get_global`, ``ctx.intensity`` and ``ctx.rfi_mask`` only work inside a batch. An array that you got there can be\n"
         "used on the stream of the batch:\n"
         "\n"
         "- if it is persistent, until the end of the batch;\n"
@@ -457,12 +453,10 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "and try again. (If ``launch()`` does, then this must be in the same batch.) After any other exception inside a batch, e.g. in the\n"
         "``launch_checked()`` of a transform, the context can't be used any more, since the persistent arrays may be half updated.\n"
         "\n"
-        "**Your arrays.** ``launch()`` returns before the GPU has used ``intensity`` and ``rfi_mask``, and doesn't keep them alive.\n"
-        "So wait for the GPU before you drop them, or cupy can give their memory to another array.\n"
-        "\n"
         "One thread at a time may use the context.\n"
         "\n"
-        "For ``initialize_checked()`` of a container, i.e. a transform that runs others (:class:`PipelineContainerBase`):\n"
+        "For a container, i.e. a transform that runs others (:class:`PipelineContainerBase`): :meth:`push_scope` and :meth:`pop_scope`, and\n"
+        "in ``initialize_checked()``:\n"
         "\n"
         "- ``scratch_pos`` (int) -- where the next scratch array starts, in bytes. The elements of a container\n"
         "  run one after another, so they can use the same memory: the container saves the value before the\n"
@@ -470,15 +464,18 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
+        "- ``intensity``, ``rfi_mask`` (cupy.ndarray) -- the arrays that the current transform works on, inside a batch: shapes\n"
+        "  (nbeams, nfreq, nt_padded), float32, and (nbeams, nfreq_coarse, nt_padded//32), uint32. For the driver, these are the chain's. Inside\n"
+        "  an :class:`RfiMaskPipeline`, the intensity is another array.\n"
         "- ``ichunk``, ``ibatch`` (int), ``t0`` (int), ``beam_ids`` (list of int, length B) -- describe the current batch: the number of the chunk,\n"
         "  counted from the start of the stream, and of the batch; the absolute index (counted from FPGA count 0) of the time sample\n"
         "  ``intensity[:,:,0]``; and the ids of the beams.\n"
         "- ``initial_t0``, ``beam_ids_per_gpu`` -- the constructor's arguments.\n"
         "- ``cuda_device_id`` (int) -- the CUDA device that was current at construction. The chain runs there.\n"
         "- ``is_allocated`` (bool).\n"
-        "- ``scratch_nbytes``, ``persistent_nbytes``, ``global_nbytes`` (int) -- sizes of the memory blocks for ONE batch. The\n"
-        "  second one has all persistent arrays, and the last one the globals that aren't persistent. :meth:`allocate` allocates\n"
-        "  S, nbatches and S copies. The sizes can be used before.\n")
+        "- ``input_nbytes``, ``scratch_nbytes``, ``persistent_nbytes``, ``global_nbytes`` (int) -- sizes of the memory blocks for ONE batch: the\n"
+        "  intensity and the RFI mask; the scratch arrays; all persistent arrays; and the globals that aren't persistent. :meth:`allocate` allocates\n"
+        "  nbatches copies of the persistent arrays, and S of the others. The sizes can be used before.\n")
 
         // keep_alive<1,2>: the python object of the context keeps the chain. So the chain, which also has GPU memory, is destroyed after the
         // context's destructor has waited for the GPU.
@@ -510,11 +507,17 @@ void register_vibe_coded_bindings(pybind11::module &m)
             "The description of the global with this name, a :class:`PipelineArray` with its shape and dtype. Can be used at any time. Raises\n"
             "an exception if there is none.")
 
-        .def("push_globals", &PipelineContext::push_globals,
-            "For ``initialize_checked()`` of a container: until :meth:`pop_globals`, transforms have globals of their\n"
-            "own. They can't see those that were created before, and what they create can't be seen afterwards\n"
-            "(unless it is exported).")
-        .def("pop_globals", &PipelineContext::pop_globals, "See :meth:`push_globals`.")
+        .def("push_scope", [](PipelineContext &self, const PipelineArray<void> &intensity) { self.push_scope(intensity); }, py::arg("intensity"),
+            "For a container: until :meth:`pop_scope`, the transforms work on another intensity. This is a :class:`PipelineArray`, usually a scratch\n"
+            "array of the container, with ``shape_per_beam`` = (number of channels, nt_padded). To be called twice, with the same array:\n"
+            "\n"
+            "- In ``initialize_checked()``, before the elements are initialized. Then they also have globals of their own. They can't see those that\n"
+            "  were created before, and what they create can't be seen afterwards (unless it is exported).\n"
+            "- In ``launch_checked()``, before the elements are launched.")
+        .def("pop_scope", &PipelineContext::pop_scope, "See :meth:`push_scope`.")
+
+        .def_property_readonly("intensity", &PipelineContext::intensity)
+        .def_property_readonly("rfi_mask", &PipelineContext::rfi_mask)
 
         // For the python method batch().
         .def("_begin_batch", [](PipelineContext &self, long ichunk, long ibatch, uintptr_t stream_ptr) {
@@ -524,7 +527,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def("_end_batch", &PipelineContext::end_batch, py::call_guard<py::gil_scoped_release>())
 
         .def("poison_for_test", &PipelineContext::poison_for_test, py::call_guard<py::gil_scoped_release>(),
-            "For tests, at the beginning of a batch: fills all arrays that aren't persistent with bytes 0xff, i.e. NaN for floating-point\n"
+            "For tests, at the beginning of a batch: fills all arrays that aren't persistent, including the intensity and the RFI mask, with bytes 0xff, i.e. NaN for floating-point\n"
             "arrays, to detect a transform that reads what it hasn't written. Only fills the copies of this batch.")
 
         .def_readonly("beam_ids_per_gpu", &PipelineContext::beam_ids_per_gpu)
@@ -536,6 +539,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def_readwrite("scratch_pos", &PipelineContext::scratch_pos)
         .def_readonly("cuda_device_id", &PipelineContext::cuda_device_id)
         .def_property_readonly("is_allocated", &PipelineContext::is_allocated)
+        .def_property_readonly("input_nbytes", &PipelineContext::input_nbytes)
         .def_property_readonly("scratch_nbytes", &PipelineContext::scratch_nbytes)
         .def_property_readonly("persistent_nbytes", &PipelineContext::persistent_nbytes)
         .def_property_readonly("global_nbytes", &PipelineContext::global_nbytes)
@@ -637,14 +641,13 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def_readwrite("prelude_timescale", &PipelineTransform::prelude_timescale)
 
         .def("launch",
-            [](const PipelineTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-               uintptr_t stream_ptr) {
-                self.launch(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
+            [](const PipelineTransform &self, PipelineContext &ctx, uintptr_t stream_ptr) {
+                self.launch(ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
+            py::arg("ctx"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),   // async launch; a python subclass re-acquires
             "The raw form of launch(), where stream_ptr is an integer. Python callers use the injected\n"
-            "launch(intensity, rfi_mask, ctx, stream=None), which wraps this.")
+            "launch(ctx), which wraps this.")
 
         // Not called through these bindings for a chain's outermost transform (the PipelineContext constructor
         // is C++), but for the elements of the containers, which are python. It keeps the GIL, since it calls the
@@ -852,18 +855,18 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def_property_readonly("pa_limit_counts", [](const JointFitTransform &self) { return PipelineArray<void> (self.pa_limit_counts); })
 
         .def("launch_for_test",
-            [](const JointFitTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, uintptr_t stream_ptr,
+            [](const JointFitTransform &self, PipelineContext &ctx, uintptr_t stream_ptr,
                const Array<int> &force_fail) {
-                return self.launch_for_test(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr), force_fail);
+                return self.launch_for_test(ctx, reinterpret_cast<cudaStream_t>(stream_ptr), force_fail);
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"), py::arg("force_fail"),
+            py::arg("ctx"), py::arg("stream_ptr"), py::arg("force_fail"),
             py::call_guard<py::gil_scoped_release>())
 
         .def("launch_timed",
-            [](const JointFitTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, uintptr_t stream_ptr) {
-                return self.launch_timed(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
+            [](const JointFitTransform &self, PipelineContext &ctx, uintptr_t stream_ptr) {
+                return self.launch_timed(ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
+            py::arg("ctx"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>())
         ;
 

@@ -2118,8 +2118,6 @@ def cfrb_time_pipeline(args):
 
         intensity0 = cp.random.standard_normal(shape, dtype=cp.float32)
         rfi_mask0 = cp.full(mask_shape, 0xffffffff, dtype=cp.uint32)
-        intensity = [cp.empty(shape, dtype=cp.float32) for _ in range(S)]
-        rfi_mask = [cp.empty(mask_shape, dtype=cp.uint32) for _ in range(S)]
         ctx.allocate()
 
         def one_chunk(ichunk):
@@ -2128,9 +2126,9 @@ def cfrb_time_pipeline(args):
             for ibatch in range(nbatches):
                 i = (ichunk * nbatches + ibatch) % S
                 with ctx.batch(ichunk, ibatch, streams[i]):
-                    for (dst, src) in ((intensity[i], intensity0), (rfi_mask[i], rfi_mask0)):
+                    for (dst, src) in ((ctx.intensity, intensity0), (ctx.rfi_mask, rfi_mask0)):
                         cp.cuda.runtime.memcpyAsync(dst.data.ptr, src.data.ptr, src.nbytes, d2d, streams[i].ptr)
-                    chain.launch(intensity[i], rfi_mask[i], ctx)
+                    chain.launch(ctx)
 
         one_chunk(0)
         cp.cuda.Device().synchronize()
@@ -2145,7 +2143,7 @@ def cfrb_time_pipeline(args):
         print(f'{nbeams:7d} {nbatches:9d} {S:8d} {(free0 - free_memory())/2**30:9.1f}GB {dt:8.3f}s {dt/nchunks*1e3:10.1f}ms'
               f' {dt/nchunks/ntot*1e3:9.1f}ms {ntot*nchunks*chunk_sec/dt:21.1f}')
 
-        del intensity0, rfi_mask0, intensity, rfi_mask, ctx, chain
+        del intensity0, rfi_mask0, ctx, chain
         cp.get_default_memory_pool().free_all_blocks()
 
 

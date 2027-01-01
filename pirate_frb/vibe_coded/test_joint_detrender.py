@@ -96,7 +96,7 @@ def _launch_with_weights(x, good, W, geometry, **kwargs):
     chain = Pipeline([source, t])
     ctx = make_context(chain, geometry_plan(geometry))
     with run_batch(ctx, x.astype(np.float32), pack_rfi_mask(good), ichunk=0) as b:
-        chain.launch(b.intensity, b.rfi_mask, ctx)
+        chain.launch(ctx)
         return (b.intensity.get(), read_counters(t, ctx))
 
 
@@ -178,7 +178,7 @@ def check_in_rfi_removal(rng):
     x0 = fill_masked_samples(rng, d.astype(np.float32), np.repeat(good, F // C, axis=1))
     ctx = make_context(chain, make_plan(B, F, C, U))
     with run_batch(ctx, x0, pack_rfi_mask(good), ichunk=0) as b:
-        chain.launch(b.intensity, b.rfi_mask, ctx)
+        chain.launch(ctx)
         failed = (read_counters(t, ctx)['failed_counts'][:, 0] > 0)
     where = f'JointDetrender in an RfiMaskPipeline, {(B, F, C, U, P)}'
     assert not failed[0] and failed[1:].any(), f'{where}: failed={failed}'
@@ -215,7 +215,7 @@ def check_with_variance_estimator(rng):
         good = rng.uniform(size=(B, C, U + P)) < 0.8
         with run_batch(ctx, x, pack_rfi_mask(good), ichunk=k) as b:
             before = read_counters(t, ctx)
-            chain.launch(b.intensity, b.rfi_mask, ctx)
+            chain.launch(ctx)
             counts = read_counters(t, ctx)
             (x, V, W) = (a.get().astype(np.float64) for a in (b.intensity, ctx.get_global('V'), ctx.get_global('W')))
         flagged = counts['flag_counts'] > before['flag_counts']             # (nbeams, 1): fits that have not converged in this chunk

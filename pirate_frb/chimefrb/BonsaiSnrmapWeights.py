@@ -137,7 +137,7 @@ class BonsaiSnrmapWeights(PythonTransform):
         cls.check_yaml_keys(d, ['nfreq_bins', 'nbins'])
         return cls(params, nfreq_bins=d['nfreq_bins'], nbins=d['nbins'])
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         import cupy as cp
 
         # Chunk k-1.

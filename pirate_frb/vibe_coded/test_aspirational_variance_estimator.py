@@ -129,7 +129,7 @@ def _launch(t, ctx, intensity, rfi_mask, ichunk):
     import cupy as cp
 
     with run_batch(ctx, intensity, rfi_mask, ichunk=ichunk) as b:
-        t.launch(b.intensity, b.rfi_mask, ctx)
+        t.launch(ctx)
         ret = [cp.asnumpy(a) for a in (ctx.get_global('V'), ctx.get_global('W'), ctx[t.pa_local_median], ctx[t.pa_band_median])]
     assert (b.intensity.view(cp.uint32) == intensity.view(cp.uint32)).all() and (b.rfi_mask == rfi_mask).all(), \
         f'aspirational estimator: the input has changed, chunk {ichunk}, shape {intensity.shape}'
@@ -254,7 +254,7 @@ def _check_yaml(rng):
     assert (t.dt_sample, t.freq_range) == (CHIME_DT_SAMPLE, (lo, 2*lo))
     x = rng.normal(size=(g[0], F, g[3] + g[4])).astype(np.float32)
     with run_batch(ctx, x, np.full((g[0], g[2], (g[3] + g[4]) // 32), 0xffffffff, dtype=np.uint32), ichunk=0) as b:
-        chain.launch(b.intensity, b.rfi_mask, ctx)
+        chain.launch(ctx)
         (V, W) = (cp.asnumpy(ctx.get_global(name)).astype(np.float64) for name in ('V', 'W'))
     assert V.shape == W.shape == (g[0], F, (nt_lookback + g[3] + g[4]) // 32)
     (freqs, i) = (channel_frequencies(plan.config), V.shape[2] // 2)

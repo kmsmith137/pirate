@@ -347,7 +347,7 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
         weights = rw.weights if (toy is None) else toy.values(g)[0]               # in force for chunk g
         source.values = {f'snrmap_weights_{i}': w for (i, w) in enumerate(weights)}
         with run_batch(ctx, x, rfi_mask, ichunk=g) as b:
-            dd_chain.launch(b.intensity, b.rfi_mask, ctx)
+            dd_chain.launch(ctx)
             names = ('snrmap_weights', 'coarse_snr', 'argmax_token') + ('unweighted_dd_variance',) * has_variance
             out = {name: [ctx.get_global(f'{name}_{i}').copy() for i in range(cd.ntrees)] for name in names}
         if toy is None:

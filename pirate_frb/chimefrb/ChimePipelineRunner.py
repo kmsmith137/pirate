@@ -55,7 +55,8 @@ class ChimePipelineRunner:
 
     **Results.** The class calls ``process_chunk(ichunk, ctx)`` for every chunk, inside the chunk's ``with ctx.batch(...)``, after it has launched the chain.
     Here, ``ichunk`` = 0, 1, 2, ... counts the chunks of the stream, like ``ctx.ichunk``. The results are the chain's globals, ``ctx.get_global(name)``.
-    They are ready on the current stream, which is the class's (see "CUDA streams" below), and can only be used there and in this function, except for copies. An exception in this function
+    In addition, ``ctx.intensity`` and ``ctx.rfi_mask`` are the chunk and its postpadding, as the chain has left them, and ``ctx.t0`` is the time of the chunk.
+    The results are ready on the current stream, which is the class's (see "CUDA streams" below), and can only be used there and in this function, except for copies. An exception in this function
     comes out of :meth:`put_file`, and then the instance can't be used any more.
 
     **RFI masks.** If the chain has an RfiMaskExtractor with the default ``array_name`` (``has_rfimask``), its mask
@@ -75,15 +76,14 @@ class ChimePipelineRunner:
 
     **CUDA streams.** Everything is queued on ``stream``: the constructor's argument, or by default the cupy stream
     that is current when the class is built. It is current in ``process_chunk()``, whatever stream is current where ``put_file()`` is called. Work on
-    any other stream is not ordered with respect to the class's. The arrays ``intensity`` and ``rfi_mask`` are valid in ``process_chunk()`` too, since
-    the next ``put_file()`` call starts to assemble the next chunk in them.
+    any other stream is not ordered with respect to the class's.
 
     **Errors** latch: after an exception in :meth:`put_file` or :meth:`get_rfimask`, every later call reports the same
     error. :meth:`stop` wakes a thread that is blocked in either. Used as a context manager, the class calls ``stop()`` at the
     end.
 
-    **Memory.** On the GPU: one (1, nfreq, nt_padded) array of intensity and its RFI mask, the chain's context, and the raw
-    arrays of one file and of the postpadding's files (about 17 MB each for CHIME). In pinned host memory: one chunk's
+    **Memory.** On the GPU: the chain's context, and the raw
+    arrays of the files of one chunk and its postpadding (about 17 MB for each file of CHIME). In pinned host memory: one chunk's
     extracted RFI mask. The caller may drop a file as soon as ``put_file()`` returns. Files in pinned
     memory make the copies to the GPU faster: ``MsgpackReader(paths, allocator=SlabAllocator('af_rhost'))``.
 
@@ -97,11 +97,7 @@ class ChimePipelineRunner:
     - ``stream`` (``cupy.cuda.Stream``) -- where everything runs.
     - ``cuda_device_id`` (int) -- the GPU, which is the chain's.
     - ``has_rfimask`` (bool) -- whether the chain has an RfiMaskExtractor with the default ``array_name``.
-    - ``intensity`` -- (1, nfreq, nt_padded) float32 cupy array, and ``rfi_mask`` -- (1,
-      nfreq_coarse, nt_padded//32) uint32 cupy array: the current chunk (the last one launched) and its postpadding, as the
-      chain has left them.
     - ``beam_id`` (int), ``initial_t0`` (int) -- the constructor's arguments.
-    - ``chunk_t0`` (int) -- the absolute index of the current chunk's first sample. None until the first chunk is launched.
     - ``nt_per_file``, ``files_per_chunk``, ``files_postpadding`` -- samples per file, files per chunk and files of
       postpadding; None until the first file, which fixes them (and the parameters every later file must match).
     - ``nfiles_put``, ``nfiles_got`` (the files whose mask was taken with :meth:`get_rfimask`), ``nchunks_launched``,
@@ -118,8 +114,7 @@ class ChimePipelineRunner:
         chain : PipelineTransform
             Newly constructed: a :class:`~pirate_frb.vibe_coded.Pipeline` (or any transform), for one beam. Its
             ``nt_unpadded`` is the chunk length and its ``nt_postpadding`` the postpadding, both
-            multiples of the length of a file (checked at the first file), with ``nt_postpadding <=
-            nt_unpadded``.
+            multiples of the length of a file (checked at the first file).
         plan : DedispersionPlan
             Initializes the chain, see :class:`~pirate_frb.vibe_coded.PipelineContext`. For one beam. The channels in its config must be the
             files', ``nfreq`` and ``nfreq_coarse``.
@@ -148,7 +143,7 @@ class ChimePipelineRunner:
         Raises
         ------
         ValueError
-            If there is more than one beam, or ``nt_postpadding > nt_unpadded``, or ``prescale``
+            If there is more than one beam, or ``prescale``
             is not a positive number, or the stream is on another device.
         RuntimeError
             If the chain can't be initialized (see :meth:`PipelineTransform.initialize <pirate_frb.vibe_coded.PipelineTransform.initialize>`), e.g.
@@ -164,11 +159,6 @@ class ChimePipelineRunner:
                              f' drives one beam), got beams_per_gpu={plan.config.beams_per_gpu}')
         if not callable(process_chunk):
             raise TypeError(f'ChimePipelineRunner: expected process_chunk to be a function, got {type(process_chunk).__name__}')
-        # A longer postpadding would have three chunks or more in assembly at once, which the
-        # single padded array (see put_file()) does not support.
-        if chain.nt_postpadding > chain.nt_unpadded:
-            raise ValueError(f'ChimePipelineRunner: expected a chain with nt_postpadding <= nt_unpadded, got'
-                             f' nt_unpadded={chain.nt_unpadded}, nt_postpadding={chain.nt_postpadding}')
 
         prescale = float(prescale)
         if not (prescale > 0.0) or not np.isfinite(prescale):
@@ -198,14 +188,6 @@ class ChimePipelineRunner:
         self._dqk = None
         self._g_scales = self._g_offsets = self._g_data = None
         (self.beam_id, self.initial_t0) = (int(beam_id), int(initial_t0))
-
-        # Producer side only: whether the previous put_file() launched a chunk whose postpadding must be
-        # decoded again.
-        self._redecode = False
-
-        # Published when a chunk is launched (under the condition, so a consumer woken by the
-        # launch sees it).
-        self.chunk_t0 = None
 
         # The producer/consumer handshake. Everything below the condition is protected by it.
         # Waiters and predicates:
@@ -241,8 +223,6 @@ class ChimePipelineRunner:
                 raise ValueError(f'ChimePipelineRunner: the stream is on device {stream.device_id},'
                                  f' and cuda_device_id is {self.cuda_device_id}')
             self.stream = stream
-            self.intensity = cp.empty((1, self.nfreq, self.nt_padded), dtype=cp.float32)
-            self.rfi_mask = cp.empty((1, self.nfreq_coarse, self.nt_padded // 32), dtype=cp.uint32)
             self.ctx.allocate()
 
             # Only the producer thread uses the context.
@@ -297,13 +277,12 @@ class ChimePipelineRunner:
         # coarse geometry.
         self._dqk = ChimeDequantizationKernel(self.nfreq, nt, file.nfreq_coarse, file.nt_coarse)
 
-        # The files' raw arrays on the GPU, in p+1 slots: slot q < p holds the q-th postpadding
-        # file of the chunk in assembly, which is decoded again for the next chunk (see
-        # put_file()); slot p holds any other file, for its one decode.
+        # The files' raw arrays on the GPU. This is a ring: file i is in slot (i % nring), see put_file().
+        nring = fpch + p
         with cp.cuda.Device(self.cuda_device_id):
-            self._g_scales = cp.empty((p + 1, file.nfreq_coarse, file.nt_coarse), dtype=cp.float32)
-            self._g_offsets = cp.empty((p + 1, file.nfreq_coarse, file.nt_coarse), dtype=cp.float32)
-            self._g_data = cp.empty((p + 1, self.nfreq, nt), dtype=cp.uint8)
+            self._g_scales = cp.empty((nring, file.nfreq_coarse, file.nt_coarse), dtype=cp.float32)
+            self._g_offsets = cp.empty((nring, file.nfreq_coarse, file.nt_coarse), dtype=cp.float32)
+            self._g_data = cp.empty((nring, self.nfreq, nt), dtype=cp.uint8)
 
         self.nt_per_file = nt
         self.files_per_chunk = fpch
@@ -417,21 +396,20 @@ class ChimePipelineRunner:
     #
     # The two entry points
 
-    def _decode(self, slot, pos):
-        """Decode the raw arrays in 'slot' into file number 'pos' of the chunk and its postpadding.
-
-        Writes the intensity and the mask, on the class's stream."""
-        (t0, t1) = (pos * self.nt_per_file, (pos + 1) * self.nt_per_file)
-        self._dqk.launch(self.intensity[0, :, t0:t1], self.rfi_mask[0, :, t0//32:t1//32],
-                         self._g_scales[slot], self._g_offsets[slot], self._g_data[slot],
-                         scale=self.prescale, stream=self.stream)
+    def _decode_chunk(self, b):
+        """Decodes the raw arrays of chunk b and its postpadding into the context's intensity and RFI mask, on the current stream."""
+        (intensity, rfi_mask, nt) = (self.ctx.intensity, self.ctx.rfi_mask, self.nt_per_file)
+        nring = len(self._g_data)
+        for j in range(nring):
+            slot = (b * self.files_per_chunk + j) % nring
+            self._dqk.launch(intensity[0, :, j*nt:(j+1)*nt], rfi_mask[0, :, j*nt//32:(j+1)*nt//32],
+                             self._g_scales[slot], self._g_offsets[slot], self._g_data[slot], scale=self.prescale)
 
     def put_file(self, file):
         """Feed the next file (producer side).
 
-        Copies the file's arrays to the GPU and decodes them into the chunk in assembly or its
-        postpadding; the call that completes a chunk's postpadding (the chunk itself when there is
-        none) also launches the chain -- if the chain has an extractor, after waiting until every mask of the
+        Copies the file's arrays to the GPU. The call that completes a chunk's postpadding (the chunk itself when there is
+        none) also decodes the chunk's files, and launches the chain -- if the chain has an extractor, after waiting until every mask of the
         previous chunk was taken -- and then calls ``process_chunk()``. Returns once the file's arrays are no longer needed (the copies to the
         GPU are complete), so the caller may drop the file. Work queued on ``stream`` before
         is waited for too, since the copies are queued behind it.
@@ -465,32 +443,18 @@ class ChimePipelineRunner:
                 (fpch, p) = (self.files_per_chunk, self.files_postpadding)
                 s = self.stream
 
-                # The chunk in assembly is the oldest one not yet launched, b: the files in its padded array
-                # are fpch*b ... fpch*b + fpch + p - 1, the last p being its postpadding. This file goes
-                # to position 'pos' of the array. Since p <= fpch, the file belongs to chunk b only, or
-                # (pos >= fpch) to chunk b's postpadding and to chunk b+1.
-                b = max(0, (i - p) // fpch)
-                pos = i - fpch * b
-
-                if self._redecode:
-                    # The previous call launched chunk b-1, whose postpadding files are chunk
-                    # b's first p files. The chain modified them in place, so they are decoded
-                    # again, from their raw arrays.
-                    for q in range(p):
-                        self._decode(q, q)
-                    self._redecode = False
-
-                # A postpadding file's raw arrays stay in a slot of their own until the next
-                # chunk is assembled. Every write below is queued on 's', behind the decodes
-                # (and the chain) that read the slot before.
-                slot = (pos - fpch) if (pos >= fpch) else p
+                # The chunk that is launched next is b = (i - nring + 1) / fpch, rounded up. It needs the files fpch*b, ..., fpch*b + nring - 1,
+                # which are the last ones in the ring when the last of them is put. This file overwrites file (i - nring), which comes before file fpch*b. So
+                # all chunks that contain it have been decoded. (More precisely: this is queued on the same stream.)
+                nring = fpch + p
+                slot = i % nring
                 self._g_scales[slot].set(np.asarray(file.scales), stream=s)
                 self._g_offsets[slot].set(np.asarray(file.offsets), stream=s)
                 self._g_data[slot].set(np.asarray(file.data), stream=s)
-                self._decode(slot, pos)
                 self._h2d_event.record(s)
 
-                launched = (pos == fpch + p - 1)
+                (b, r) = divmod(i - nring + 1, fpch)
+                launched = (b >= 0) and (r == 0)
                 if launched:
                     # The chain is about to overwrite the extractor's array: wait until the
                     # consumer has taken every mask of the previous chunk.
@@ -499,14 +463,13 @@ class ChimePipelineRunner:
                             self._raise_if_unusable('put_file')
                             self._cond.wait()
                     with self.ctx.batch(b, 0, s):
-                        self.chain.launch(self.intensity, self.rfi_mask, self.ctx)
+                        self._decode_chunk(b)
+                        self.chain.launch(self.ctx)
                         self._event.record(s)       # for get_rfimask(), which waits for the whole chain
-                        self._redecode = (p > 0)
                         with self._cond:
                             # The consumer uses this array until it has taken all masks, i.e. before the next batch begins.
                             if self.has_rfimask:
                                 self._g_mask = self.ctx.get_global(RfiMaskExtractor.DEFAULT_ARRAY_NAME)
-                            self.chunk_t0 = self.ctx.t0
                             self._chunks_launched += 1
                             self._cond.notify_all()
                         process_chunk(b, self.ctx)

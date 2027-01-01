@@ -52,7 +52,7 @@ A pipeline is a chain of transforms: RFI removal, detrending and mask filling, t
 
 ## RFI removal and mask filling (GPU transforms)
 
-Each transform works in place on an intensity array of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_coarse` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The arrays' `nt_padded = nt_unpadded + nt_postpadding` samples are the chunk followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). The postpadding is not a part of the chunk: it comes again at the start of the next one. All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one chunk to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the chunk's beam ids and `t0`, the absolute index of its first time sample. After the RFI removal, the data are detrended for the last time, and the result is what is dedispersed. The [README](configs/chimefrb/README.md) says which transforms do this in our pipelines. The last two transforms of a search, the peak finder's weights and `ChimeDedisperser`, are in the next two sections. `pirate_frb cfrb json2yaml` converts the RFI removal of an old rf_pipelines json config to yaml. To write your own transform, see {ref}`writing-transform`.
+Each transform works in place on an intensity array of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_coarse` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The arrays' `nt_padded = nt_unpadded + nt_postpadding` samples are the chunk followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). The postpadding is not a part of the chunk: it comes again at the start of the next one. The two arrays belong to a `PipelineContext`, like all others: workspace, state that a transform keeps from one chunk to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the chunk's beam ids and `t0`, the absolute index of its first time sample. After the RFI removal, the data are detrended for the last time, and the result is what is dedispersed. The [README](configs/chimefrb/README.md) says which transforms do this in our pipelines. The last two transforms of a search, the peak finder's weights and `ChimeDedisperser`, are in the next two sections. `pirate_frb cfrb json2yaml` converts the RFI removal of an old rf_pipelines json config to yaml. To write your own transform, see {ref}`writing-transform`.
 
 A class that is a port of old code says so. The others are new. The numpy reference of a transform or kernel, if it has one, is the class `Reference<name>`, which shows exactly what is computed.
 
@@ -62,7 +62,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 :class: class-tables
 
 * - [`PipelineContext`](classes/vibe_coded/PipelineContext.md)
-  - Owns the GPU arrays that the transforms of a chain declare: workspace, state that is kept from chunk to chunk, and named arrays that one transform passes to later ones.
+  - Owns the GPU arrays of a chain: the intensity and the RFI mask, and what the transforms declare, i.e. workspace, state that is kept from chunk to chunk, and named arrays that one transform passes to later ones.
 * - [`PipelineTransform`](classes/vibe_coded/PipelineTransform.md)
   - Base class of every transform: the methods that declare arrays, a checked `launch()`, and reading/writing its yaml form.
 * - &emsp;&#8627;&nbsp;[`PipelineTransformParams`](classes/vibe_coded/PipelineTransformParams.md)
@@ -112,7 +112,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](classes/vibe_coded/Pipeline.md)
   - *Subclass.* Runs a list of transforms in order; the whole search is one. Constructed from a yaml file, which has the list, and the parameters that the transforms have in common.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](classes/vibe_coded/RfiMaskPipeline.md)
-  - *Subclass.* Runs a list of transforms at the resolution of the RFI mask: on a copy of the intensity downsampled to `nfreq_coarse` channels, and on the caller's mask. Port of `rf_pipelines::wi_sub_pipeline`.
+  - *Subclass.* Runs a list of transforms at the resolution of the RFI mask: on a copy of the intensity downsampled to `nfreq_coarse` channels, and on the same mask. Port of `rf_pipelines::wi_sub_pipeline`.
 * - [`joint_spline_fit()`](classes/vibe_coded/joint_spline_fit.md)
   - *Function, not a transform.* The spline fit of `JointDetrender`, with optional weights, for any array and without a pipeline. It says how well the solver has converged, and the solver's settings can be changed. For tests and studies. The page also has the masks for which the fit has numerical problems (`pirate_frb cfrb fit_cases`).
 ```

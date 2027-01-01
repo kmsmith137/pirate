@@ -134,7 +134,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
 
     def launch_wrong_chunk(x, ichunk, ibatch):
         with run_batch(ctx, x, rfi_mask, ichunk=ichunk, ibatch=ibatch) as b:
-            chain.launch(b.intensity, b.rfi_mask, ctx)
+            chain.launch(ctx)
 
     checks = []
     for n in range(nlaunches):
@@ -148,7 +148,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
                 _expect_raise(RuntimeError, launch_wrong_chunk, x, wrong, ibatch, match='expected (ichunk, ibatch) =')
 
             with run_batch(ctx, x, rfi_mask, ichunk=ichunk, ibatch=ibatch) as b:
-                chain.launch(b.intensity, b.rfi_mask, ctx)
+                chain.launch(ctx)
 
                 slow.maybe()
                 want = {'coarse_snr': [cp.empty((B, t.ndm_out, t.nt_out), dtype=cp.float32) for t in trees],
@@ -436,7 +436,7 @@ def test_unweighted_dd_variance(iteration=0, rng=None):
         source.values = {f'snrmap_weights_{i}': w[None] for (i, w) in enumerate(weights)}
         x = rng.normal(size=(1, G[1], nt)).astype(np.float32)
         with run_batch(ctx, x, np.zeros((1, 1, nt // 32), dtype=np.uint32), ichunk=k) as b:
-            chain.launch(b.intensity, b.rfi_mask, ctx)
+            chain.launch(ctx)
             snrs = [cp.asnumpy(ctx.get_global(f'coarse_snr_{i}')) for i in range(cd.ntrees)]
             variances = [cp.asnumpy(ctx.get_global(f'unweighted_dd_variance_{i}')) for i in range(cd.ntrees)]
         np.asarray(rdd.input_array)[...] = x

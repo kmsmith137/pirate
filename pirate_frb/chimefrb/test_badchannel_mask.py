@@ -198,7 +198,7 @@ def _check_kernel(cp, rng, verbose):
                                     np.repeat(good, r, axis=1))
     assert (ctx.scratch_nbytes, ctx.persistent_nbytes, ctx.global_nbytes) == (0, 0, 0)
     with run_batch(ctx, intensity, pack_rfi_mask(good), ichunk=0) as b:
-        g.launch(b.intensity, b.rfi_mask, ctx)
+        g.launch(ctx)
 
     (got_intensity, got) = (b.intensity.get(), b.rfi_mask.get())
     want = pack_rfi_mask(ReferenceBadChannelMask(c['keep']).apply(good.astype(np.float32)) != 0)
@@ -431,7 +431,7 @@ def _check_production(cp):
     # The production chain: 16384 channels of intensity and 1024 of the mask, which is masked
     # in exactly those 129 channels.
     with run_batch(ctx, np.zeros((1, 16384, 64), dtype=np.float32), np.full((1, 1024, 2), 0xffffffff, dtype=np.uint32), ichunk=0) as b:
-        g.launch(b.intensity, b.rfi_mask, ctx)
+        g.launch(ctx)
     good = np.ones((1, 1024, 64), dtype=bool)
     good[:, expected == 0] = False
     assert np.array_equal(b.rfi_mask.get(), pack_rfi_mask(good)), 'the production bad-channel mask has changed'
@@ -466,7 +466,7 @@ def _check_raises():
 
 
 def _check_arguments(cp):
-    """Geometry and launch() argument checks.
+    """The constructor's check of warps_per_block, and which channels are masked.
 
     At 8 mask channels over 400-800 MHz, (500, 510) masks channel 5 and nothing else."""
 
@@ -474,21 +474,8 @@ def _check_arguments(cp):
     _expect_raise(RuntimeError, GpuBadChannelMask, make_params(32, 0), ranges, 5)   # warps_per_block
 
     g = GpuBadChannelMask(make_params(64, 0), ranges)
-    ctx = make_context(g, make_plan(2, 16, 8, 64))
+    init_context(g, make_plan(2, 16, 8, 64))
     assert g.nmasked == 1 and np.array_equal(cp.asnumpy(g.keep), [1, 1, 1, 1, 1, 0, 1, 1])
-
-    with run_batch(ctx, np.zeros((2, 16, 64), dtype=np.float32), np.zeros((2, 8, 2), dtype=np.uint32), ichunk=0) as b:
-        (i, m, s) = (b.intensity, b.rfi_mask, dict(ctx=ctx))
-        _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 9, 2), dtype=cp.uint32), **s)     # wrong nfreq_coarse
-        _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 3), dtype=cp.uint32), **s)     # wrong nt_padded/32
-        _expect_raise(RuntimeError, g.launch, i, cp.zeros((16, 2), dtype=cp.uint32), **s)       # 2-d
-        _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 4), dtype=cp.uint32)[:, :, ::2], **s)
-        _expect_raise(RuntimeError, g.launch, cp.zeros((3, 16, 64), dtype=cp.float32), m, **s)  # wrong nbeams
-        _expect_raise(RuntimeError, g.launch, i, cp.asnumpy(m), **s)                            # host
-        _expect_raise(TypeError, g.launch, i, cp.zeros((2, 8, 64), dtype=cp.float32), **s,      # float32 weights
-                      match='expects dtype uint32')
-        _expect_raise(RuntimeError, g.launch, i, i.ravel()[:m.size].view(cp.uint32).reshape(m.shape), **s)   # overlap
-        g.launch(b.intensity, b.rfi_mask, ctx)
 
 
 # -------------------------------------------------------------------------------------------------

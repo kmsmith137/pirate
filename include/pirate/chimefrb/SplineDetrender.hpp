@@ -94,15 +94,14 @@ struct GpuSplineDetrender : public PipelineTransform
     void initialize_checked(PipelineContext &ctx) override;
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
-    // the stream. Called by PipelineTransform::launch(), which checks the arguments first.
+    // the stream. Called by PipelineTransform::launch(), which makes some checks first.
     //
-    //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. The
-    //               fitted baseline is subtracted in place at EVERY channel, masked or not.
-    //               A time sample that is masked in every channel is left untouched.
+    //   ctx.intensity()   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. The
+    //                     fitted baseline is subtracted in place at EVERY channel, masked or not.
+    //                     A time sample that is masked in every channel is left untouched.
     //
-    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). Read only.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        PipelineContext &ctx, cudaStream_t stream) const override;
+    //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). Read only.
+    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the
     // two shapes the old search's production RFI chain uses this detrender at, and

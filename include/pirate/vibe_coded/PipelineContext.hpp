@@ -59,13 +59,17 @@ struct PipelineArray
 };
 
 
-// PipelineContext: owns the GPU arrays of a chain of transforms, except the intensity and the RFI mask
-// (which are arguments of PipelineTransform::launch()). Every array has a beam axis, and two independent
+// PipelineContext: owns the GPU arrays of a chain of transforms.
+//
+// Two of them always exist: the intensity and the RFI mask, ctx.intensity() and ctx.rfi_mask(). The driver (the code that runs the chain) fills them for each
+// batch of beams, and every transform can modify them in place. PipelineTransform.hpp describes them.
+//
+// All others are created by the transforms. Every array has a beam axis, and two independent
 // properties, which the transform that creates it chooses (PipelineTransform::create_array()):
 //
 //   is_global    If false, then the array is private: only the transform that creates it can use it. If true,
-//                then other transforms can attach it by its name (PipelineTransform::attach_global()), and the code
-//                that launches the chain can read it.
+//                then other transforms can attach it by its name (PipelineTransform::attach_global()), and the
+//                driver can read it.
 //
 //   persistent   If false, then the contents are undefined at the start of a batch. If true, then the array is
 //                zero before the first chunk, and keeps its contents from one chunk to the next.
@@ -97,10 +101,10 @@ struct PipelineArray
 //
 // So batch number n = 0, 1, 2, ..., counted over all chunks, is batch (n % nbatches) of chunk (n / nbatches).
 //
-// The context keeps the batches apart. It has one copy of each persistent array for each batch, and S copies of all others. Batch number n
+// The context keeps the batches apart. It has one copy of each persistent array for each batch, and S copies of all others, including the intensity and the RFI mask. Batch number n
 // uses copy (n % S), its "slot". Inside a batch, ctx[...] is the right copy, so a transform doesn't have to know about the batches.
 //
-// How to use it. The code that runs a chain is the "driver":
+// The driver:
 //
 //   Pipeline chain(...);                  // or any other PipelineTransform
 //   PipelineContext ctx(chain, plan, beam_ids, initial_t0);     // initializes all transforms, in order: PipelineTransform::initialize(plan)
@@ -108,17 +112,19 @@ struct PipelineArray
 //
 //   for (long ichunk = 0; ichunk < nchunks; ichunk++) {
 //       for (long ibatch = 0; ibatch < nbatches; ibatch++) {
-//           long i = (ichunk * nbatches + ibatch) % S;
-//           ctx.begin_batch(ichunk, ibatch, stream[i]);
-//           chain.launch(intensity[i], rfi_mask[i], ctx, stream[i]);
+//           cudaStream_t stream = streams[(ichunk * nbatches + ibatch) % S];
+//
+//           ctx.begin_batch(ichunk, ibatch, stream);
+//           launch_dequantization_kernel(ctx.intensity(), ctx.rfi_mask(), stream);      // or another way to fill them
+//           chain.launch(ctx, stream);
+//
 //           Array<float> a = ctx.get_global<float> ("name");      // this batch's results
-//           ...                                                   // launch kernels that use them
+//           launch_postprocessing_kernel(a, stream);
 //           ctx.end_batch();
 //       }
 //   }
 //
-// With one batch, or with one stream for all batches, one copy of 'intensity' and 'rfi_mask' is enough. In python, there is
-// 'with ctx.batch(ichunk, ibatch, stream):' instead of begin_batch() and end_batch().
+// In python, there is 'with ctx.batch(ichunk, ibatch, stream):' instead of begin_batch() and end_batch().
 //
 // Rules for the batches. If one is broken, then begin_batch() throws an exception:
 //
@@ -130,7 +136,7 @@ struct PipelineArray
 //   - A transform can only be used in one context, and a context for one stream of chunks: to start again
 //     from "no history", make a new chain and a new context.
 //
-// USING THE ARRAYS. ctx[...] and get_global() only work inside a batch. An array that the driver got there can be used on the stream of the batch:
+// USING THE ARRAYS. ctx[...], get_global(), intensity() and rfi_mask() only work inside a batch. An array that the driver got there can be used on the stream of the batch:
 //
 //   - if it is persistent, until end_batch();
 //   - if it is not, also later, until begin_batch() of batch number n+S.
@@ -141,9 +147,6 @@ struct PipelineArray
 // ERRORS. If begin_batch() or PipelineTransform::launch() refuses its arguments, then nothing has happened, and the driver can correct the mistake and
 // try again. But after any other exception inside a batch, e.g. in the computation of a transform (PipelineTransform::launch_checked()), the context can't
 // be used any more, since the persistent arrays may be half updated.
-//
-// THE DRIVER'S ARRAYS. PipelineTransform::launch() returns before the GPU has used 'intensity' and 'rfi_mask', and doesn't keep them alive. So wait
-// for the GPU before you free them.
 //
 // One thread at a time may use the context.
 
@@ -181,18 +184,23 @@ struct PipelineContext
     void begin_batch(long ichunk, long ibatch, cudaStream_t stream);
     void end_batch();
 
+    // The arrays that the current transform works on, inside a batch: shapes (nbeams, nfreq, nt_padded) and (nbeams, nfreq_coarse, nt_padded/32), contiguous. For
+    // the driver, these are the chain's. For a transform inside an RfiMaskPipeline, the intensity is another array, see push_scope(). The RFI mask is always the same.
+    ksgpu::Array<float> intensity() const;
+    ksgpu::Array<uint> rfi_mask() const;
+
     // The array that 'a' describes, as a view of the context's memory: the copy for the current batch. Its shape is
     // (nbeams, *a.shape_per_beam), and it is contiguous. Throws an exception if 'a' belongs to another context, or outside of a batch.
     template<typename T>
     ksgpu::Array<T> operator[](const PipelineArray<T> &a) const
     { return _view(a).template cast<T> ("PipelineContext::operator[]"); }
 
-    // For the driver: the globals by name, inside a batch. A global that is created inside an
-    // RfiMaskPipeline (more generally, between push_globals() and pop_globals()) is not visible, unless its
+    // For the driver: the globals by name, inside a batch. (A transform attaches the globals that it needs.) A global that is created inside an
+    // RfiMaskPipeline (more generally, between push_scope() and pop_scope()) is not visible, unless its
     // creator exports it (PipelineTransform::create_array()).
     template<typename T>
     ksgpu::Array<T> get_global(const std::string &name) const
-    { return (*this)[PipelineArray<T>(find_global(name))]; }
+    { _check_no_scope("PipelineContext.get_global()"); return (*this)[PipelineArray<T>(find_global(name))]; }
 
     // Same, the description of a global, with its shape and dtype. These two can be used at any time. find_global() throws an exception if there is no such global.
     const PipelineArray<void> &find_global(const std::string &name) const { return _find_global("PipelineContext", name); }
@@ -207,26 +215,30 @@ struct PipelineContext
     long t0 = 0;                   // absolute index of time sample intensity[:,:,0], i.e. initial_t0 + ichunk * nt_unpadded
     std::vector<long> beam_ids;    // of this batch, length nbeams
 
-    // The rest is for initialize_checked() of a transform that runs other transforms, such as Pipeline and
-    // RfiMaskPipeline in python.
+    // The rest is for a transform that runs other transforms, such as Pipeline and RfiMaskPipeline in python.
     //
-    // The next scratch array starts at 'scratch_pos' (in bytes, a multiple of 128). The elements of a
+    // push_scope(): until pop_scope(), the transforms work on another intensity, which is usually a scratch array of the container. Its shape
+    // is (nbeams, number of channels, nt_padded). To be called twice, with the same array:
+    //
+    //   - In initialize_checked(), before the elements are initialized. Then they also have globals of their own. They can't see
+    //     those that were created before, and what they create can't be seen afterwards (unless it is exported).
+    //   - In launch_checked(), before the elements are launched.
+    void push_scope(const PipelineArray<float> &intensity);
+    void pop_scope();
+
+    // For initialize_checked(). The next scratch array starts at 'scratch_pos' (in bytes, a multiple of 128). The elements of a
     // container run one after another, so they can use the same memory: the container saves the value
     // before the first element is initialized, and sets it again before each of the others.
-    //
-    // Between push_globals() and pop_globals(), transforms have globals of their own. They can't see
-    // those that were created before, and what they create can't be seen afterwards (unless it is exported).
     long scratch_pos = 0;
-    void push_globals();
-    void pop_globals();
 
-    // Size of the memory blocks for ONE batch. allocate() allocates S, nbatches and S copies. The constructor has
-    // computed them, so they can be used before allocate().
+    // Size of the memory blocks for ONE batch. allocate() allocates nbatches copies of the persistent arrays, and S of the others. The constructor has
+    // computed the sizes, so they can be used before allocate().
+    long input_nbytes() const { return _input_nbytes; }              // the intensity and the RFI mask
     long scratch_nbytes() const { return _scratch_nbytes; }          // private, not persistent
     long persistent_nbytes() const { return _persistent_nbytes; }    // persistent, both private and global
     long global_nbytes() const { return _global_nbytes; }            // global, not persistent
 
-    // For tests, at the beginning of a batch: fills all arrays that aren't persistent with bytes 0xff, i.e. NaN for floating-point arrays, to detect a
+    // For tests, at the beginning of a batch: fills all arrays that aren't persistent, including the intensity and the RFI mask, with bytes 0xff, i.e. NaN for floating-point arrays, to detect a
     // transform that reads what it hasn't written. Only fills the copies of this batch. Asynchronous on its stream.
     void poison_for_test();
 
@@ -238,6 +250,9 @@ private:
     const long _nbatches;          // beams_per_gpu / beams_per_batch
     const long _num_slots;         // num_active_batches of the plan
     const long _nt_unpadded;       // of the chain
+    const long _nt_padded;
+    long _nfreq = 0;               // from the plan
+    long _nfreq_coarse = 0;
     bool _declaring = false;       // true while the constructor calls PipelineTransform::initialize()
     bool _allocated = false;
 
@@ -249,9 +264,11 @@ private:
     std::vector<unsigned long long> _stream_ids;     // see check_launch_stream() in utils.hpp
     std::unique_ptr<CudaEventRingbuf> _batch_events;        // recorded at the end of each batch
 
+    long _input_nbytes = 0;        // the intensity, then the RFI mask
     long _scratch_nbytes = 0;      // the largest end of any scratch array
     long _persistent_nbytes = 0;   // the end of the last array (same for the next one)
     long _global_nbytes = 0;
+    ksgpu::Array<char> _input_mem;         // _num_slots copies, one after the other
     ksgpu::Array<char> _scratch_mem;       // _num_slots copies, one after the other
     ksgpu::Array<char> _persistent_mem;    // _nbatches copies
     ksgpu::Array<char> _global_mem;        // _num_slots copies
@@ -263,8 +280,13 @@ private:
         std::map<std::string, PipelineArray<void>> waiting;
     };
 
-    // A stack, see push_globals(). The last element is in use, and the first is the outermost pipeline's.
+    // A stack, see push_scope(). The last element is in use, and the first is the outermost pipeline's. Only the constructor pushes, so later it has one element.
     std::vector<GlobalMaps> _globals;
+
+    // The arguments of push_scope() until pop_scope(), in the constructor and later.
+    std::vector<PipelineArray<float>> _intensities;
+    long _intensity_nfreq() const { return _intensities.empty() ? _nfreq : _intensities.back().shape_per_beam.at(0); }
+    void _check_no_scope(const std::string &caller) const;
 
     // Assigns memory to a new array.
     PipelineArray<void> _new_array(const std::string &class_name, const std::string &name, const std::vector<long> &shape_per_beam,
@@ -291,6 +313,12 @@ private:
     void _check_usable(const std::string &caller) const;
 
     ksgpu::Array<void> _view(const PipelineArray<void> &a) const;
+    void _check_in_batch(const std::string &what) const;     // 'what' is an array
+    long _slot() const { return (_nbegun - 1) % _num_slots; }
+    long _intensity_nbytes() const;      // for one batch
+
+    // Throws an exception for the names "intensity" and "rfi_mask", which are reserved.
+    static void _check_array_name(const std::string &caller, const std::string &name);
 
     void _check_declaring(const std::string &what) const;
 };

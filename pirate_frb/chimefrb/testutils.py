@@ -72,7 +72,7 @@ class TransformRunner:
 
     def __call__(self, intensity, good):
         with run_batch(self.ctx, intensity, pack_rfi_mask(good), ichunk=self.nchunks) as b:
-            self.t.launch(b.intensity, b.rfi_mask, self.ctx)
+            self.t.launch(self.ctx)
         self.nchunks += 1
         return (b.intensity.get(), unpack_rfi_mask(b.rfi_mask.get()))
 
@@ -114,7 +114,7 @@ class ToySnrmapWeights(PythonTransform):
         self.pa_masks = [self.create_array(ctx, f'trigger_mask_{i}', (self.ndm_out[i],), 'uint8', is_global=True, persistent=False)
                          for i in range(ntrees if self.trigger_mask else 0)]
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         import cupy as cp
         (weights, masks) = self.values(ctx.ichunk)
         for (pa, a) in zip(self.pa_weights + self.pa_masks, weights + masks):
@@ -153,9 +153,9 @@ class ToyCautiousWeights(ToySnrmapWeights):
         super().initialize_checked(ctx)
         self.pa_N_out = self.create_array(ctx, 'N_out', (self.nfreq, self.nt_padded // 32), 'float32', is_global=True, persistent=False)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         import cupy as cp
-        super().launch_checked(intensity, rfi_mask, ctx)
+        super().launch_checked(ctx)
         ctx[self.pa_N_out][...] = cp.asarray(self.noise(ctx.ichunk)[0])
 
     def group_sums(self, ctx):

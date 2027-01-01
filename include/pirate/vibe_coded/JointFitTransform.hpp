@@ -60,20 +60,17 @@ struct JointFitTransform : public PipelineTransform
     // the python docstring. A subclass that has more to do overrides it, and calls this one first.
     void initialize_checked(PipelineContext &ctx) override;
 
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx,
-                        cudaStream_t stream) const final;
+    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const final;
 
     // FOR TESTS: launch(), which also returns copies of intermediate results, by name. They are new arrays, filled on 'stream'. The
     // header of the subclass lists them, at launch_fits().
     //
     //   force_fail   shape as the counters, nonzero to treat a fit as failed (it is not counted). An empty array: none.
-    std::map<std::string, ksgpu::Array<float>> launch_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                                               PipelineContext &ctx, cudaStream_t stream,
+    std::map<std::string, ksgpu::Array<float>> launch_for_test(PipelineContext &ctx, cudaStream_t stream,
                                                                const ksgpu::Array<int> &force_fail) const;
 
     // FOR TIMING: launch(), then waits for the GPU. Returns (name of the stage, milliseconds) in the order of the stages.
-    std::vector<std::pair<std::string,double>> launch_timed(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                                            PipelineContext &ctx, cudaStream_t stream) const;
+    std::vector<std::pair<std::string,double>> launch_timed(PipelineContext &ctx, cudaStream_t stream) const;
 
 protected:
     // Needs the splines, Params::detrender_*. Throws if an argument breaks a rule in the python docstring.
@@ -93,7 +90,7 @@ private:
     PipelineArray<char> _pa_fit_scratch;           // FitWindowArgs::scratch
 
     // See FitWindowArgs for the last three arguments, which can be empty.
-    void _launch(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream,
+    void _launch(PipelineContext &ctx, cudaStream_t stream,
                  StageTimer *timer, std::map<std::string, ksgpu::Array<float>> *kept, const ksgpu::Array<int> &force_fail) const;
 };
 

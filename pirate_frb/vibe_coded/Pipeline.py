@@ -26,7 +26,8 @@ class Pipeline(PipelineContainerBase):
         ctx.allocate()
         for (ichunk, (intensity, rfi_mask)) in enumerate(chunks):
             with ctx.batch(ichunk, 0):
-                pipeline.launch(intensity, rfi_mask, ctx)
+                (ctx.intensity[...], ctx.rfi_mask[...]) = (intensity, rfi_mask)
+                pipeline.launch(ctx)
 
     This is for one batch of beams. :class:`PipelineContext` shows the loop for several.
 
@@ -84,11 +85,9 @@ class Pipeline(PipelineContainerBase):
     def initialize_checked(self, ctx):
         self.initialize_transforms(self.dedispersion_plan, ctx)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
-        # The pipeline's stream is current (PipelineTransform.launch() made it so), which each
-        # transform's launch() defaults to.
+    def launch_checked(self, ctx):
         for t in self.transforms:
-            t.launch(intensity, rfi_mask, ctx)
+            t.launch(ctx)
 
     def clone(self):
         """A new Pipeline with the same transforms and parameters. It is not initialized, even if this one is.

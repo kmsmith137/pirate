@@ -36,13 +36,13 @@ transforms: `Pipeline`, which is constructed from a yaml file, and `RfiMaskPipel
 python. The base class owns the geometry
 members `nbeams`, `nfreq`, `nfreq_coarse`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (see
 "The intensity and the RFI mask" and "Chunks and postpadding" below), the member `params`
-(see "Common parameters" below), and the non-virtual `launch(intensity, rfi_mask, ctx, stream)`, which checks its
-arguments and calls the virtual `launch_checked()` -- overridden in
+(see "Common parameters" below), and the non-virtual `launch(ctx, stream)`, which makes some
+checks and calls the virtual `launch_checked()` -- overridden in
 C++ by the C++ transforms, and in python by the others, and by anything a user writes (a pybind11
 trampoline in `src_pybind11/pirate_pybind11_vibe_coded.cpp` carries the call into python). The second
 virtual method is `initialize_checked()` (see "Two stages" below), which the non-virtual `initialize()` calls. The python side
 shared by every transform is injected in `pirate_frb/vibe_coded/cpp_transforms.py`:
-`launch(intensity, rfi_mask, ctx)`, on the current cupy stream; the `check_yaml_keys()` classmethod; and `__repr__`. A transform with a slow
+`launch(ctx)`, on the current cupy stream; the `check_yaml_keys()` classmethod; and `__repr__`. A transform with a slow
 running average sets the member `prelude_timescale`
 (the time that the average needs to settle, see "Searching saved data" in [notes/chimefrb.md](chimefrb.md)). A transform written in python subclasses
 `PythonTransform` (`pirate_frb/vibe_coded/PythonTransform.py`), a plain python class on
@@ -152,9 +152,11 @@ transforms treat all `nt_padded` samples alike: the clippers' statistics cover a
 
 ### The arrays of a PipelineContext
 
-All arrays of a chain, except the intensity and the RFI mask, belong to a `PipelineContext`
-(`include/pirate/vibe_coded/PipelineContext.hpp`, whose class comment has the details). A
-transform declares the arrays that it needs in `initialize_checked(ctx)`, and gets a `PipelineArray` for each.
+All arrays of a chain belong to a `PipelineContext`
+(`include/pirate/vibe_coded/PipelineContext.hpp`, whose class comment has the details). Two of them always exist: `ctx.intensity` and `ctx.rfi_mask`. The
+driver (the code that runs the chain) fills them, and every transform can modify them in place.
+
+A transform declares the other arrays that it needs in `initialize_checked(ctx)`, and gets a `PipelineArray` for each.
 (An exception is the memory of the `GpuDedisperser` inside `ChimeDedisperser`, see "The dedisperser" below.)
 At launch time, `ctx[...]` turns a `PipelineArray` into an array. In the declaration, the shape is per beam. The array has the
 beam axis, so its shape is `(nbeams, *shape_per_beam)`.
@@ -173,7 +175,7 @@ keep their input at the end of the chunk (a "lookback", which their next fit nee
 A global that isn't persistent is written by its creator in every batch, and read by later transforms, and by the
 driver. A persistent global is for feedback to an earlier transform: this one also attaches it, with
 `persistent=True`, and sees what the creator has written in the previous chunk. The elements of an `RfiMaskPipeline` work at another
-frequency resolution, so they have globals of their own. With `export=True`, such an element creates a global of the
+frequency resolution, so they have globals of their own, and another intensity (see "RfiMaskPipeline" below). With `export=True`, such an element creates a global of the
 outermost pipeline instead.
 
 **All state is in the context.** What a transform remembers from one chunk to the next is in persistent arrays, and the number of
@@ -247,7 +249,8 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 `RfiMaskPipeline` is how a chain runs at 1024 channels. A launch downsamples the intensity
 from `nfreq` to `nfreq_coarse` channels with `GpuWiDownsamplingKernel` (each sample becomes the
 mean of the good samples behind it), and runs the pipeline's transforms on that copy and on the
-caller's mask, which they modify in place. So there is nothing to upsample afterwards, and the
+same mask as outside, which they modify in place. For this, it calls `ctx.push_scope()` before and `ctx.pop_scope()` after the elements, when they are initialized, and again
+when they are launched. In between, `ctx.intensity` is the copy. `launch()` of each element checks its shape, so a container that forgets this is noticed. So there is nothing to upsample afterwards, and the
 class has none of the old `wi_sub_pipeline`'s parameters: it always downsamples to the mask's
 resolution, never in time, and has no weight cutoff. `cfrb json2yaml` refuses an old chain with a
 `wi_sub_pipeline` that does anything else, or with a clipper outside one (unless `nfreq ==

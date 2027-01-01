@@ -197,7 +197,7 @@ def _test_against_pieces(rng):
     def launch(ichunk):
         """For the launches that are refused."""
         with run_batch(ctx, intensity, rfi_mask, ichunk=ichunk) as b:
-            chain.launch(b.intensity, b.rfi_mask, ctx)
+            chain.launch(ctx)
 
     # In half of the trees, some of the (weight cell, subband) pairs are always 0. (If a DM bin has nothing else, then m = 0.)
     base = [rng.uniform(0.5, 2.0, size=shape) * (rng.uniform(size=shape[:4] + (1,)) > rng.choice([0, 0.05])) for shape in var_shapes]
@@ -234,7 +234,7 @@ def _test_against_pieces(rng):
         with run_batch(ctx, intensity, rfi_mask, ichunk=k) as b:
             if k == 0:
                 expect_raise(RuntimeError, t.finish_chunk, ctx, match='finish_chunk')
-            chain.launch(b.intensity, b.rfi_mask, ctx)
+            chain.launch(ctx)
             weights = [cp.asnumpy(ctx.get_global(f'snrmap_weights_{i}')) for i in range(ad.ntrees)]
             trigger_masks = [cp.asnumpy(ctx.get_global(f'trigger_mask_{i}'))[0] for i in range(ad.ntrees)]
             if k > 0:
@@ -315,7 +315,7 @@ def _check_errors(rng):
     # A measured variance that is NaN or negative.
     (t, chain, ctx) = new_chain()
     with run_batch(ctx, intensity, rfi_mask, ichunk=0) as b:
-        chain.launch(b.intensity, b.rfi_mask, ctx)
+        chain.launch(ctx)
         for bad in (np.nan, -1.0):
             ctx.get_global('unweighted_dd_variance_0')[...] = bad
             expect_raise(ValueError, t.finish_chunk, ctx, match="'unweighted_dd_variance_0'")
@@ -328,7 +328,7 @@ def _check_errors(rng):
 
     def launch():
         with run_batch(ctx, intensity, rfi_mask, ichunk=0) as b:
-            chain.launch(b.intensity, b.rfi_mask, ctx)
+            chain.launch(ctx)
 
     expect_raise(RuntimeError, launch, match='negative, inf or nan')
 
@@ -507,7 +507,7 @@ def _test_noise(rng):
         for c in range(nchunks):
             noise = crng.standard_normal((1, bsw.nfreq, bsw.nt_unpadded), dtype=cp.float32) * rms
             with run_batch(ctx, noise, rfi_mask, ichunk=c) as b:
-                chain.launch(b.intensity, b.rfi_mask, ctx)
+                chain.launch(ctx)
                 if c - 1 > c_conv:
                     record_estimator()                 # chunk c-1
                 if c > c_conv:

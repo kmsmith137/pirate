@@ -454,8 +454,8 @@ def _launch_chunk(rng, s, k, t, source, ctx, arrays, state):
         if (state is not None) and (k == 0):
             ctx[pa_state][...] = cp.asarray(state[2], dtype=cp.float32)
         before = read_counters(t, ctx)
-        source.launch(b.intensity, b.rfi_mask, ctx)
-        kept = t.launch_for_test(b.intensity, b.rfi_mask, ctx, force_fail=(s.fail[k] if s.fail[k].any() else None))
+        source.launch(ctx)
+        kept = t.launch_for_test(ctx, force_fail=(s.fail[k] if s.fail[k].any() else None))
         counts = {name: n - before[name] for (name, n) in read_counters(t, ctx).items()}
         all_globals = {name: cp.asnumpy(ctx.get_global(name)) for name in GLOBAL_NAMES if ctx.has_global(name)}
         state_after = None if (state is None) else cp.asnumpy(ctx[pa_state])

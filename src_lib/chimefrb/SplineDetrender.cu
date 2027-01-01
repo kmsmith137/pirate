@@ -577,8 +577,11 @@ vector<long> GpuSplineDetrender::bin_edges() const
 }
 
 
-void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+void GpuSplineDetrender::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
 {
+    Array<float> intensity = ctx.intensity();
+    Array<uint> rfi_mask = ctx.rfi_mask();
+
     Array<float> gu = ctx[pa_gu];
     Array<float> acoef = ctx[pa_acoef];
 
@@ -626,17 +629,6 @@ void GpuSplineDetrender::time_selected()
         PipelineContext ctx(det, make_plan_for_timing(M, c.nfreq, nfreq_coarse, T), make_beam_ids_for_timing(M), 0);
         ctx.allocate();
 
-        // Random intensity, and a mask with every sample good. The work does not depend on the
-        // data or on the mask.
-        Array<float> intensity({M, c.nfreq, T}, af_gpu);
-        Array<uint> rfi_mask({M, nfreq_coarse, T/32}, af_gpu);
-        {
-            Array<float> hi({M, c.nfreq, T}, af_uhost);
-            hi.randomize();
-            intensity.fill(hi);
-            CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
-        }
-
         // Global memory traffic of an ideal implementation: kernel 1 reads the intensity, and
         // kernel 3 reads and writes it (12 bytes per sample). Everything else, the mask
         // included, is much smaller.
@@ -652,11 +644,12 @@ void GpuSplineDetrender::time_selected()
              << endl;
 
         KernelTimer kt(niter, 1);
-        long ichunk = 0;
+        fill_for_timing(ctx, kt.stream);      // the work does not depend on the data or on the mask
+        long ichunk = 1;
         double dt = 0.0;
         while (kt.next()) {
             ctx.begin_batch(ichunk++, 0, kt.stream);
-            det.launch(intensity, rfi_mask, ctx, kt.stream);
+            det.launch(ctx, kt.stream);
             ctx.end_batch();
             if (kt.warmed_up)
                 dt = kt.dt;

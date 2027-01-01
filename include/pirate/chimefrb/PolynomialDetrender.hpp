@@ -91,18 +91,17 @@ struct GpuPolynomialDetrender : public PipelineTransform
     void initialize_checked(PipelineContext &ctx) override;
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
-    // the stream. Called by PipelineTransform::launch(), which checks the arguments first.
+    // the stream. Called by PipelineTransform::launch(), which makes some checks first.
     //
-    //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. One fit
-    //               per (beam, channel, window). The fitted polynomial is subtracted in place
-    //               at every sample of a row that passes the gate; a row that fails is left
-    //               untouched.
+    //   ctx.intensity()   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. One fit
+    //                     per (beam, channel, window). The fitted polynomial is subtracted in place
+    //                     at every sample of a row that passes the gate; a row that fails is left
+    //                     untouched.
     //
-    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). MODIFIED IN
-    //               PLACE: if the gate fails for a (beam, mask channel, window), its nt_window bits
-    //               are cleared. No other bit changes.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        PipelineContext &ctx, cudaStream_t stream) const override;
+    //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). MODIFIED IN
+    //                     PLACE: if the gate fails for a (beam, mask channel, window), its nt_window bits
+    //                     are cleared. No other bit changes.
+    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the
     // production configuration at the two channel counts the old chain runs it at, for

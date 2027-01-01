@@ -321,18 +321,22 @@ def run_batch(ctx, intensity, rfi_mask, *, ichunk, ibatch=0, stream=None):
 
         with run_batch(ctx, intensity, rfi_mask, ichunk=k) as b:
             ctx[t.pa_state][...] = ...                # optional: changes the state of a transform, e.g. before chunk 0
-            t.launch(b.intensity, b.rfi_mask, ctx)    # the whole chain, or elements of it one after another
+            t.launch(ctx)                             # the whole chain, or elements of it one after another
             V = ctx.get_global('V').get()             # results
 
-    'intensity' and 'rfi_mask' are numpy or cupy arrays, which are copied: the launch works on b.intensity and b.rfi_mask. Before that, the memory of
-    the context, except for persistent arrays, is filled with NaNs. The batches of a context must come in order: ichunk = 0, 1, 2, ...
+    'intensity' and 'rfi_mask' are numpy or cupy arrays. They are copied to ctx.intensity and ctx.rfi_mask, which are also b.intensity and b.rfi_mask, to be read after the
+    launch. Before that, the memory of the context, except for persistent arrays, is filled with NaNs. The batches of a context must come in order: ichunk = 0, 1, 2, ...
 
     'stream' is made current. None means the current stream."""
     import cupy as cp
 
     with ctx.batch(ichunk, ibatch, stream):
         ctx.poison_for_test()
-        yield types.SimpleNamespace(intensity=cp.array(intensity, order='C'), rfi_mask=cp.array(rfi_mask, order='C'))
+        b = types.SimpleNamespace(intensity=ctx.intensity, rfi_mask=ctx.rfi_mask)
+        for (dst, src) in ((b.intensity, intensity), (b.rfi_mask, rfi_mask)):
+            assert (dst.shape, dst.dtype) == (src.shape, src.dtype)
+            dst[...] = cp.asarray(src)
+        yield b
 
 
 class ToyGlobalSource(PythonTransform):
@@ -354,7 +358,7 @@ class ToyGlobalSource(PythonTransform):
         self.pa = {name: self.create_array(ctx, name, shape, dtype, is_global=True, persistent=self.persistent)
                    for (name, (shape, dtype)) in self.arrays.items()}
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         import cupy as cp
         for (name, pa) in self.pa.items():
             ctx[pa][...] = cp.asarray(self.values[name])
@@ -401,8 +405,9 @@ class ToyStatefulTransform(PythonTransform):
     def initialize_checked(self, ctx):
         self.pa_s = self.create_array(ctx, 's', (self.nfreq,), 'float32', is_global=False, persistent=True)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         import cupy as cp
+        (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
 
         (F, C, T, U) = (self.nfreq, self.nfreq_coarse, self.nt_padded, self.nt_unpadded)
         s = ctx[self.pa_s]
@@ -464,7 +469,8 @@ class ToyClockTransform(PythonTransform):
         b = cp.asarray(beam_ids, dtype=cp.int64) % n
         return ((s[None, :] * 37 + b[:, None] * 101) % n).astype(cp.float32) * cp.float32(1.0 / 8192)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
+        intensity = ctx.intensity
         intensity += self.clock(ctx.beam_ids, ctx.t0)[:, None, :]
 
     def to_yaml_dict(self):

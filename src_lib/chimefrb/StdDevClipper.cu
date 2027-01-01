@@ -245,8 +245,11 @@ GpuStdDevClipper::GpuStdDevClipper(const Params &params_, ClipperAxis axis_, dou
 { }
 
 
-void GpuStdDevClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+void GpuStdDevClipper::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
 {
+    Array<float> intensity = ctx.intensity();
+    Array<uint> rfi_mask = ctx.rfi_mask();
+
     // Steps 1-2 (downsample, transpose if FREQ, GpuWrmsKernel at niter = 1). Only st.var is used;
     // the mean is computed and discarded.
     StatisticOutputs st = _launch_statistic(intensity, rfi_mask, ctx, stream);
@@ -293,23 +296,6 @@ void GpuStdDevClipper::time_selected()
     const vector<long> warp_counts = { 4, 8, 16, 32 };
     const int niter_timing = 20;
 
-    // Random intensity, and a FRESH mask, with every sample good, for every timed launch. Step 3
-    // fires on this data -- about 0.3% of rows per launch, as in noise -- and the clipper
-    // modifies its mask in place. With one mask, the killed rows would pile up over the timing
-    // loop, and the last launches would not do the same work as the first.
-    Array<float> intensity({B, F, T}, af_gpu);
-    {
-        Array<float> hi({B, F, T}, af_uhost);
-        hi.randomize();
-        intensity.fill(hi);
-    }
-
-    // One mask per timed launch (plus a margin for warmup), refilled before each warps_per_block
-    // setting.
-    vector<Array<uint>> masks;
-    for (int i = 0; i < niter_timing + 4; i++)
-        masks.push_back(Array<uint> ({B, F, T/32}, af_gpu));
-
     const Params params = Params::make_for_timing(T, /*nt_postpadding=*/0);
     const shared_ptr<DedispersionPlan> plan = make_plan_for_timing(B, F, F, T);
 
@@ -337,18 +323,21 @@ void GpuStdDevClipper::time_selected()
             PipelineContext ctx(sd, plan, make_beam_ids_for_timing(B), 0);
             ctx.allocate();
 
-            for (Array<uint> &m: masks)
-                CUDA_CALL(cudaMemset(m.data, 0xff, 4 * m.size));
-
             KernelTimer kt(niter_timing, 1);
-            long ichunk = 0;
+            fill_for_timing(ctx, kt.stream);
+            long ichunk = 1;
             double dt = 0.0;
-            long icall = 0;
 
             while (kt.next()) {
-                Array<uint> &m = masks[(icall++) % long(masks.size())];
                 ctx.begin_batch(ichunk++, 0, kt.stream);
-                sd.launch(intensity, m, ctx, kt.stream);
+
+                // Every launch gets a fresh mask, with every sample good. Step 3 fires on this data -- about 0.3% of rows per
+                // launch, as in noise -- so otherwise, the killed rows would pile up, and the last launches would not do the same work as the
+                // first. This memset is included in the timing, but the mask is 32 times smaller than the intensity.
+                Array<uint> m = ctx.rfi_mask();
+                CUDA_CALL(cudaMemsetAsync(m.data, 0xff, 4 * m.size, kt.stream));
+
+                sd.launch(ctx, kt.stream);
                 ctx.end_batch();
                 if (kt.warmed_up)
                     dt = kt.dt;

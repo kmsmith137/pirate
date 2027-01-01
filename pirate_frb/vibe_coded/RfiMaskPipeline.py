@@ -1,7 +1,7 @@
 """RfiMaskPipeline: run a list of transforms at the resolution of the RFI mask.
 
 They run on a copy of the intensity downsampled to the frequency resolution of the mask, and on
-the caller's mask.
+the pipeline's mask.
 
 A python port of rf_pipelines::wi_sub_pipeline. See the class docstring, and Pipeline.py
 for the plain (undownsampled) container.
@@ -17,7 +17,7 @@ from .utils import register_transform
 class RfiMaskPipeline(PipelineContainerBase):
     """An ordered list of transforms, run at the frequency resolution of the RFI mask.
 
-    They run on a downsampled copy of the intensity and on the caller's mask.
+    They run on a downsampled copy of the intensity and on the pipeline's mask.
 
     A port of rf_pipelines::wi_sub_pipeline. The old CHIME FRB search ran most of its RFI
     chain this way: at 1024 channels instead of 16384, so that 108 clippers cost a sixteenth
@@ -27,8 +27,8 @@ class RfiMaskPipeline(PipelineContainerBase):
        :class:`GpuWiDownsamplingKernel`: each downsampled sample is the mean of the good
        samples of its ``nfreq/nfreq_coarse`` channels, or 0 if there are none. The time axis is
        not downsampled.
-    2. Run the transforms, in order, on the downsampled intensity and the CALLER's mask, which
-       has ``nfreq_coarse`` channels already. So whatever they mask is masked in the caller's mask.
+    2. Run the transforms, in order, on the downsampled intensity, which is then their ``ctx.intensity``, and the SAME mask as outside, which
+       has ``nfreq_coarse`` channels already. So whatever they mask is masked for the transforms after the RfiMaskPipeline, too.
 
     Two consequences worth knowing: ``launch()`` never modifies the full-resolution INTENSITY,
     and whatever the transforms do to the downsampled intensity is discarded.
@@ -98,17 +98,19 @@ class RfiMaskPipeline(PipelineContainerBase):
         config.zone_nfreq = config.zone_nfreq_coarse
         plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
 
-        ctx.push_globals()              # the transforms get globals of their own
+        ctx.push_scope(self.pa_i_ds)        # the transforms get another intensity, and globals of their own
         self.initialize_transforms(plan, ctx)
-        ctx.pop_globals()
+        ctx.pop_scope()
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
-        # Steps 1-2 of the class docstring. The pipeline's stream is current
-        # (PipelineTransform.launch() made it so), and every launch below defaults to it.
-        i_ds = ctx[self.pa_i_ds]
-        self._downsampler.launch_masked(i_ds, None, intensity, rfi_mask)
+    def launch_checked(self, ctx):
+        # Step 1 of the class docstring.
+        self._downsampler.launch_masked(ctx[self.pa_i_ds], None, ctx.intensity, ctx.rfi_mask)
+
+        # Step 2. Between push_scope() and pop_scope(), ctx.intensity is the downsampled array.
+        ctx.push_scope(self.pa_i_ds)
         for t in self.transforms:
-            t.launch(i_ds, rfi_mask, ctx)
+            t.launch(ctx)
+        ctx.pop_scope()
 
     def to_yaml_dict(self):
         """``{'class_name': 'RfiMaskPipeline', 'transforms': [...]}``."""

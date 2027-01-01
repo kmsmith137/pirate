@@ -64,8 +64,8 @@ class RfiMaskExtractor(PythonTransform):
         self.pa_mask = self.create_array(ctx, self.array_name, (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32',
                                          is_global=True, persistent=False, export=True)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
-        ctx[self.pa_mask][...] = rfi_mask[:, :, :self.nt_unpadded // 32]
+    def launch_checked(self, ctx):
+        ctx[self.pa_mask][...] = ctx.rfi_mask[:, :, :self.nt_unpadded // 32]
 
     def to_yaml_dict(self):
         """``{'class_name': 'RfiMaskExtractor'}``, and ``array_name`` if it is not the default."""

@@ -225,7 +225,7 @@ def _check_against_reference(cp, rng, args, nchunks, verbose):
     for k in range(nchunks):
         (intensity, good) = random_chunk(rng, B, F, T, gain)
         with run_batch(ctx, intensity, pack_rfi_mask(good), ichunk=k) as b:
-            clipper.launch(b.intensity, b.rfi_mask, ctx)
+            clipper.launch(ctx)
             average = None if (args['memory'] is None) else cp.asnumpy(ctx[clipper.pa_average])
         assert_same_bits(cp.asnumpy(b.intensity), intensity, 'GpuNestedBoxClipper modified the intensity')
         got = unpack_rfi_mask(cp.asnumpy(b.rfi_mask))

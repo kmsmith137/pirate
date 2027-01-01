@@ -46,8 +46,8 @@ namespace vibe_coded {
 // rfi_mask.hpp. It has nfreq_coarse channels, which can be fewer than nfreq. Each mask channel
 // then covers nfreq/nfreq_coarse consecutive channels of the intensity.
 //
-// All other arrays belong to a PipelineContext (PipelineContext.hpp, which describes the kinds of
-// arrays: scratch, pstate and globals).
+// These two arrays, and all others, belong to a PipelineContext (PipelineContext.hpp, which describes the kinds of
+// arrays that a transform can create: scratch, pstate and globals).
 //
 // BATCHES. One transform processes all beams of a GPU, in batches: each launch is for one chunk and one batch, and the chunk is
 // repeated for every batch. A batch can start on another cuda stream, before the GPU has finished the batch before. The
@@ -90,9 +90,10 @@ namespace vibe_coded {
 //       pa_V = create_array<float> (ctx, "V", {nfreq, nt_padded/32}, true, false);    // is_global=true, persistent=false
 //   }
 //
-//   void VarianceEstimator::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-//                                          PipelineContext &ctx, cudaStream_t stream) const
+//   void VarianceEstimator::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
 //   {
+//       Array<float> intensity = ctx.intensity();
+//       Array<uint> rfi_mask = ctx.rfi_mask();
 //       Array<float> state = ctx[pa_state];
 //       Array<float> V = ctx[pa_V];
 //       // ... launch kernels
@@ -262,32 +263,30 @@ struct PipelineTransform
     int cuda_device_id = -1;
 
     // launch(): runs the transform on the current batch of 'ctx'. The driver calls this for the chain, and a container for its elements.
-    // Checks that the transform is initialized, that the current device is cuda_device_id, and the arguments, then calls
-    // launch_checked(). Asynchronous on 'stream'. stream=NULL is allowed.
-    //
-    //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory. Must
-    //               start at a multiple of 16 bytes, which a view of a larger array may not do.
-    //
-    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32, fully contiguous, in GPU
-    //               memory. The format is in rfi_mask.hpp: a SET bit means good data. The
-    //               intensity at a masked sample can be anything, including NaN.
+    // Makes the checks below, then calls launch_checked().
+    // Asynchronous on 'stream'. stream=NULL is allowed.
     //
     //   ctx         the context that this transform was initialized with, i.e. the one that was
     //               constructed from the chain that contains it. A batch must be in progress: see PipelineContext::begin_batch().
     //
     //   stream      must be the stream of this batch.
     //
-    // The intensity and the mask must not overlap, and may both be modified in place, as the subclass sees
-    // fit. A failed check throws std::runtime_error with a message that names the transform and says what
+    // The transform works in place on two arrays of the context. It can modify both, or one, or none:
+    //
+    //   ctx.intensity()   shape (nbeams, nfreq, nt_padded), float32, fully contiguous. Starts at a multiple of 128 bytes. Can be anything at a
+    //                     masked sample, including NaN.
+    //
+    //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32), uint32, fully contiguous. The format is in rfi_mask.hpp: a SET bit means good data.
+    //
+    // A failed check throws std::runtime_error with a message that names the transform and says what
     // was expected and what was received. Then nothing has happened, and the caller can launch again. But after an exception in
-    // launch_checked(), the context can't be used any more.
-    void launch(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx,
-                cudaStream_t stream) const;
+    // launch_checked(), the context can't be used any more. The checks: the transform is initialized, with this context; the current device is
+    // cuda_device_id; the batch and the stream; and the intensity has the shape that the transform was initialized for.
+    void launch(PipelineContext &ctx, cudaStream_t stream) const;
 
     // launch_checked(): the computation. Called by launch() after the checks above. Must launch
     // asynchronously on 'stream'.
-    virtual void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                PipelineContext &ctx, cudaStream_t stream) const = 0;
+    virtual void launch_checked(PipelineContext &ctx, cudaStream_t stream) const = 0;
 
     // create_array(): declares an array of this transform in 'ctx'. To be called from initialize_checked(), like attach_global() below.
     //
@@ -340,12 +339,14 @@ struct PipelineTransform
 protected:
     // This is launch(), with f() instead of launch_checked(), for a subclass with another entry point. It makes all checks, then calls f(). If
     // f() throws an exception, then 'ctx' can't be used any more.
-    void launch_function(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream,
-                         const std::function<void()> &f) const;
+    void launch_function(PipelineContext &ctx, cudaStream_t stream, const std::function<void()> &f) const;
+
+    // For the time_selected() functions: runs a first batch without any launch, which fills the intensity with random numbers in [-1,1], and the
+    // mask with good samples. All batches of these functions use the same memory (num_active_batches=1), so this is also what the later ones get, if nothing modifies it.
+    static void fill_for_timing(PipelineContext &ctx, cudaStream_t stream);
 
 private:
-    void _check_launch_args(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,
-                            const PipelineContext &ctx, cudaStream_t stream) const;
+    void _check_launch_args(const PipelineContext &ctx, cudaStream_t stream) const;
 
     bool _initialize_called = false;
     bool _initialized = false;       // true after a successful initialize()

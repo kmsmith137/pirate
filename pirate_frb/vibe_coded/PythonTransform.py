@@ -33,7 +33,8 @@ class PythonTransform(PipelineTransform):
                 self.pa_avg = self.create_array(ctx, 'avg', (self.nfreq,), 'float32', is_global=False, persistent=True)
                 self.pa_V = self.create_array(ctx, 'V', (self.nfreq,), 'float32', is_global=True, persistent=False)
 
-            def launch_checked(self, intensity, rfi_mask, ctx):
+            def launch_checked(self, ctx):
+                (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
                 (avg, V) = (ctx[self.pa_avg], ctx[self.pa_V])       # shape (nbeams, nfreq)
                 ...   # cupy code, in place on 'intensity', 'rfi_mask', 'avg' and 'V'
 
@@ -67,7 +68,7 @@ class PythonTransform(PipelineTransform):
     **Search transforms.** A transform that computes the weights of the search sets ``self.uses_dedispersion_weights = True`` in its
     constructor. One that runs dedispersion kernels also sets ``self.uses_dedispersion_kernels = True``. See :class:`PipelineTransform`.
 
-    **Arrays.** Besides the intensity and the RFI mask, all arrays belong to a
+    **Arrays.** Besides ``ctx.intensity`` and ``ctx.rfi_mask``, a transform can create arrays in a
     :class:`PipelineContext`, which describes the kinds: scratch, pstate and globals. The transform declares them
     in ``initialize_checked()``, with the methods :meth:`~PipelineTransform.create_array` and
     :meth:`~PipelineTransform.attach_global`. Each returns a :class:`PipelineArray`, and ``ctx[...]`` turns it into a cupy
@@ -87,7 +88,7 @@ class PythonTransform(PipelineTransform):
 
     **What launch_checked() may assume, and must respect:**
 
-    - ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), and ``rfi_mask``
+    - ``ctx.intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), and ``ctx.rfi_mask``
       a cupy uint32 array of shape (nbeams, nfreq_coarse, nt_padded//32), one bit per sample, a set
       bit meaning good data. Both are C-contiguous, and to be modified IN PLACE (either, both, or
       neither). ``unpack_rfi_mask(rfi_mask, nfreq)``
@@ -97,15 +98,15 @@ class PythonTransform(PipelineTransform):
       Two footguns: a NaN intensity at a masked sample must not poison its row -- select with
       ``cp.where(good, intensity, 0)``, never multiply -- and a row with no good samples must not
       divide by zero.
-    - The arrays, ``ctx[...]`` included, are VIEWS (new python objects on the same memory), so
-      write through them -- ``rfi_mask &= ...``, ``intensity += c`` -- and never rebind them.
+    - All arrays of the context are VIEWS (new python objects on the same memory), so
+      write through them -- ``rfi_mask &= ...`` with ``rfi_mask = ctx.rfi_mask``, for example -- and never rebind them.
     - ``ctx.beam_ids`` is a list with one id per beam, and ``ctx.t0`` the absolute index of the chunk's
       first time sample. ``ctx.ichunk`` counts the chunks 0, 1, 2, ..., from the start of the stream, and ``ctx.ibatch``
       the batches of a chunk. See :class:`PipelineContext`.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
       stream, in order with everything else in the chain. Do not synchronize: other batches, on other
       streams, would have to wait.
-    - The arguments have been checked. A failed check raises ``RuntimeError`` with a message that
+    - ``launch()`` has made its checks before. A failed check raises ``RuntimeError`` with a message that
       starts with your class's name.
 
     The yaml methods are the subclass's own, so that what a file contains is visible in the
@@ -146,7 +147,7 @@ class PythonTransform(PipelineTransform):
         Parameters
         ----------
         params : PipelineTransformParams
-            ``launch()`` will be given an intensity of shape (nbeams, nfreq,
+            The transform will work on an intensity of shape (nbeams, nfreq,
             nt_padded), and an RFI mask of shape (nbeams, nfreq_coarse, nt_padded//32), where ``nt_padded =
             nt_unpadded + nt_postpadding`` is from these parameters. The docstring of :class:`PipelineTransformParams` has the rules.
 
@@ -158,22 +159,22 @@ class PythonTransform(PipelineTransform):
         # The C++ base class also takes the class name, which prefixes its messages.
         super().__init__(type(self).__name__, params)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         """The computation, defined by the subclass.
 
         Called by :meth:`launch` after the arguments have been validated, with the pipeline's stream made
         current. See the class docstring for the contract."""
         raise NotImplementedError(f'{type(self).__name__} must define launch_checked(); see PythonTransform')
 
-    def _dispatch_launch_checked(self, intensity, rfi_mask, ctx, stream_ptr):
+    def _dispatch_launch_checked(self, ctx, stream_ptr):
         # Called from C++ -- PipelineTransform::launch(), through the pybind11 trampoline in
-        # src_pybind11/pirate_pybind11_vibe_coded.cpp -- after the arguments have been checked.
+        # src_pybind11/pirate_pybind11_vibe_coded.cpp -- after its checks.
         # Making the stream current is what lets cupy code in launch_checked() run in order with
         # the rest of the chain.
         import cupy as cp
 
         with cp.cuda.ExternalStream(stream_ptr):
-            self.launch_checked(intensity, rfi_mask, ctx)
+            self.launch_checked(ctx)
 
     def to_yaml_dict(self):
         """The transform's yaml form: ``{'class_name': <python class name>, **parameters}``.

@@ -450,8 +450,11 @@ void GpuNestedBoxClipper::initialize_checked(PipelineContext &ctx)
 }
 
 
-void GpuNestedBoxClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+void GpuNestedBoxClipper::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
 {
+    Array<float> intensity = ctx.intensity();
+    Array<uint> rfi_mask = ctx.rfi_mask();
+
     const Geometry g = _geometry();
 
     Array<uint> flags = ctx[pa_flags];
@@ -512,17 +515,6 @@ void GpuNestedBoxClipper::time_selected()
     const int niter_timing = 50;
 
     for (long B: {1L, 8L}) {
-        Array<float> intensity({B, F, T}, af_gpu);
-        {
-            Array<float> hi({B, F, T}, af_uhost);
-            hi.randomize();   // uniform in [-1,1]
-            intensity.fill(hi);
-        }
-
-        // On this noise, almost nothing is flagged. So one mask can be used for all launches.
-        Array<uint> rfi_mask({B, F, T/32}, af_gpu);
-        CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
-
         // The intensity and the mask are read twice, by GpuWrmsKernel and by nested_box_cells_kernel.
         const double nbytes = 2.0 * (4.0 + 1.0/8.0) * B * F * T;
         double dt_tot = 0.0;
@@ -537,10 +529,11 @@ void GpuNestedBoxClipper::time_selected()
             ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);
-            long ichunk = 0;
+            fill_for_timing(ctx, kt.stream);      // on this noise, almost nothing is flagged, so the mask stays nearly the same
+            long ichunk = 1;
             while (kt.next()) {
                 ctx.begin_batch(ichunk++, 0, kt.stream);
-                c.launch(intensity, rfi_mask, ctx, kt.stream);
+                c.launch(ctx, kt.stream);
                 ctx.end_batch();
             }
 

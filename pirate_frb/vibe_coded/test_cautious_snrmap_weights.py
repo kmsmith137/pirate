@@ -101,7 +101,7 @@ class _Stream:
         self.source.values['N_out'] = cp.concatenate([cp.asarray(N_out, dtype=cp.float32), padding], axis=1)
         ctx = self.ctx
         with run_batch(ctx, *self.arrays, ichunk=ichunk) as b:
-            self.chain.launch(b.intensity, b.rfi_mask, ctx)
+            self.chain.launch(ctx)
             self.group_sums = self.weights.group_sums(ctx).get()
             return [ctx.get_global(f'snrmap_weights_{i}')[0].get() for i in range(self.weights.ntrees)]
 
@@ -405,7 +405,7 @@ def _test_dedisperser_times(rng, config_name):
             intensity[0, F0:F1, 512*i:512*(i+1)] = cp.asarray(rng.normal(size=(F1-F0, 512)))
         source.values['N_out'] = N_out
         with run_batch(ctx, intensity, rfi_mask, ichunk=k) as b:
-            chain.launch(b.intensity, b.rfi_mask, ctx)
+            chain.launch(ctx)
             # For the first profile: [cell, time cell of the weights, subband], and [cell, step, subband].
             variances = [ctx.get_global(f'unweighted_dd_variance_{i}')[0, cells[i], :, :, 0].get() for i in range(len(trees))]
             weights = [ctx.get_global(f'snrmap_weights_{i}')[0, cells[i], ::max(tree.nt_wt // 8, 1), :, 0].get() for (i, tree) in enumerate(trees)]

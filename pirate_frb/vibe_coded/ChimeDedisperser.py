@@ -169,7 +169,7 @@ class ChimeDedisperser(PythonTransform):
         cls.check_yaml_keys(d, ['unweighted_dd_variance'])
         return cls(params, unweighted_dd_variance=d['unweighted_dd_variance'])
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         arrays = lambda pas: [ctx[pa] for pa in pas]
-        self.dd.launch(intensity[:, :, :self.nt_unpadded], arrays(self.pa_weights), arrays(self.pa_coarse_snr), arrays(self.pa_argmax_token),
+        self.dd.launch(ctx.intensity[:, :, :self.nt_unpadded], arrays(self.pa_weights), arrays(self.pa_coarse_snr), arrays(self.pa_argmax_token),
                        arrays(self.pa_unweighted_dd_variance), ctx.ichunk, ctx.ibatch)     # an empty list if it isn't wanted

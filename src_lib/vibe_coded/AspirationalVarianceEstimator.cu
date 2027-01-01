@@ -409,9 +409,11 @@ void AspirationalVarianceEstimator::initialize_checked(PipelineContext &ctx)
 // Launch
 
 
-void AspirationalVarianceEstimator::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-                                                   cudaStream_t stream) const
+void AspirationalVarianceEstimator::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
 {
+    Array<float> intensity = ctx.intensity();
+    Array<uint> rfi_mask = ctx.rfi_mask();
+
     float *S = ctx[pa_S].data, *nu = ctx[pa_nu].data;
     float *V = ctx[pa_V].data, *W = ctx[pa_W].data;
     float *local_median = ctx[pa_local_median].data, *band_median = ctx[pa_band_median].data;
@@ -455,22 +457,12 @@ void AspirationalVarianceEstimator::time_selected()
     PipelineContext ctx(t, make_plan_for_timing(1, F, C, U), make_beam_ids_for_timing(1), 0);
     ctx.allocate();
 
-    Array<float> intensity({1,F,T}, af_gpu);
-    {
-        Array<float> h({1,F,T}, af_uhost);
-        h.randomize();   // uniform in [-1,1]
-        intensity.fill(h);
-    }
-
-    // Every sample is good, so that no kernel can skip any work.
-    Array<uint> rfi_mask({1,C,T/32}, af_gpu);
-    CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
-
     KernelTimer kt(200, 1);
-    long ichunk = 0;
+    fill_for_timing(ctx, kt.stream);      // every sample is good, so that no kernel can skip any work
+    long ichunk = 1;
     while (kt.next()) {
         ctx.begin_batch(ichunk++, 0, kt.stream);
-        t.launch(intensity, rfi_mask, ctx, kt.stream);
+        t.launch(ctx, kt.stream);
         ctx.end_batch();
     }
 

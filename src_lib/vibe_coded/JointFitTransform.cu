@@ -77,14 +77,14 @@ void JointFitTransform::initialize_checked(PipelineContext &ctx)
 }
 
 
-void JointFitTransform::_launch(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream,
+void JointFitTransform::_launch(PipelineContext &ctx, cudaStream_t stream,
                                 StageTimer *timer, map<string, Array<float>> *kept, const Array<int> &force_fail) const
 {
     FitWindowArgs args;
     if (seed)
         args.noise = FitNoise { *seed, ctx.beam_ids, ctx.t0 };
-    args.intensity = intensity;
-    args.rfi_mask = rfi_mask;
+    args.intensity = ctx.intensity();
+    args.rfi_mask = ctx.rfi_mask();
     args.stream = stream;
     args.saved_look = ctx[pa_saved_look];
     args.saved_mask = ctx[pa_saved_mask];
@@ -104,26 +104,24 @@ void JointFitTransform::_launch(Array<float> &intensity, Array<uint> &rfi_mask, 
 }
 
 
-void JointFitTransform::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+void JointFitTransform::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
 {
-    _launch(intensity, rfi_mask, ctx, stream, nullptr, nullptr, {});
+    _launch(ctx, stream, nullptr, nullptr, {});
 }
 
 
-map<string, Array<float>> JointFitTransform::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-                                                             cudaStream_t stream, const Array<int> &force_fail) const
+map<string, Array<float>> JointFitTransform::launch_for_test(PipelineContext &ctx, cudaStream_t stream, const Array<int> &force_fail) const
 {
     map<string, Array<float>> kept;
-    launch_function(intensity, rfi_mask, ctx, stream, [&]() { _launch(intensity, rfi_mask, ctx, stream, nullptr, &kept, force_fail); });
+    launch_function(ctx, stream, [&]() { _launch(ctx, stream, nullptr, &kept, force_fail); });
     return kept;
 }
 
 
-vector<pair<string,double>> JointFitTransform::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-                                                            cudaStream_t stream) const
+vector<pair<string,double>> JointFitTransform::launch_timed(PipelineContext &ctx, cudaStream_t stream) const
 {
     StageTimer timer(stream);
-    launch_function(intensity, rfi_mask, ctx, stream, [&]() { _launch(intensity, rfi_mask, ctx, stream, &timer, nullptr, {}); });
+    launch_function(ctx, stream, [&]() { _launch(ctx, stream, &timer, nullptr, {}); });
     return timer.finish();
 }
 

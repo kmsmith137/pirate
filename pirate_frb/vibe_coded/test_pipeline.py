@@ -66,7 +66,8 @@ class _ToyAdd(PythonTransform):
     def initialize_checked(self, ctx):
         self.pa_junk = self.create_array(ctx, 'junk', (1024,), 'float32', is_global=False, persistent=False)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
+        intensity = ctx.intensity
         ctx[self.pa_junk][...] = np.nan
         intensity += self.c
 
@@ -87,7 +88,8 @@ class _ToyScale(PythonTransform):
         super().__init__(params)
         self.m = float(m)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
+        intensity = ctx.intensity
         intensity *= self.m
 
     def to_yaml_dict(self):
@@ -107,7 +109,8 @@ class _ToyZeroChannels(PythonTransform):
         super().__init__(params)
         self.step = int(step)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
+        rfi_mask = ctx.rfi_mask
         rfi_mask[:, ::self.step, :] = 0
 
     def to_yaml_dict(self):
@@ -130,7 +133,8 @@ class _ToyThreshold(PythonTransform):
     def initialize_checked(self, ctx):
         self.require_full_resolution_mask()
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
+        (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
         rfi_mask &= pack_rfi_mask(~(intensity > self.cutoff))
 
     def to_yaml_dict(self):
@@ -156,9 +160,9 @@ class _ToyContainer(PipelineContainerBase):
     def initialize_checked(self, ctx):
         self.initialize_transforms(self.dedispersion_plan, ctx)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         for t in self.transforms:
-            t.launch(intensity, rfi_mask, ctx)
+            t.launch(ctx)
 
     def to_yaml_dict(self):
         return {'class_name': '_ToyContainer', 'transforms': self.transforms_yaml_list()}
@@ -183,7 +187,7 @@ class _DuckTransform:
     def initialize(self, plan, ctx):
         pass
 
-    def launch(self, intensity, rfi_mask, ctx):
+    def launch(self, ctx):
         pass
 
     def to_yaml_dict(self):
@@ -205,9 +209,11 @@ class _ToySpy(PythonTransform):
     def initialize_checked(self, ctx):
         self.pa_count = self.create_array(ctx, 'count', (5,), 'int64', is_global=False, persistent=True)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         import cupy as cp
-        self.seen = dict(stream_ptr=cp.cuda.get_current_stream().ptr, mask_dtype=rfi_mask.dtype, ctx=ctx,
+        (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
+        self.seen = dict(stream_ptr=cp.cuda.get_current_stream().ptr, ctx=ctx,
+                         intensity=(intensity.shape, intensity.dtype), rfi_mask=(rfi_mask.shape, rfi_mask.dtype),
                          ptrs=(intensity.data.ptr, rfi_mask.data.ptr), beam_ids=ctx.beam_ids, t0=ctx.t0)
         ctx[self.pa_count][...] += 1
 
@@ -230,7 +236,7 @@ class _ToyGlobal(PythonTransform):
         else:
             self.pa_x = self.create_array(ctx, 'x', (3,), 'float32', is_global=True, **self.kwargs)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         if self.value is None:
             self.seen = ctx[self.pa_x][0].get().tolist()
         else:
@@ -243,7 +249,7 @@ def predict(pipeline, intensity, good):
 
     'good' is a bool mask at nfreq_coarse channels. The effect is what the toys do, in order, with an
     RfiMaskPipeline written out -- its transforms see the mean of the good samples of each mask channel
-    (0 where there are none), at full time resolution, and act on the caller's mask, and its changes to
+    (0 where there are none), at full time resolution, and act on the pipeline's mask, and its changes to
     that intensity are discarded. Exact on integer data, as long as no threshold is near a mean of
     integers (random_pipeline() keeps them away). Returns (intensity, good), float32 and bool."""
 
@@ -343,7 +349,7 @@ def random_data(rng, p):
 def _launch(t, ctx, intensity, rfi_mask, ichunk=0):
     """One batch: launches t on copies of the two arrays (numpy or cupy). Returns the two cupy arrays after the launch."""
     with run_batch(ctx, intensity, rfi_mask, ichunk=ichunk) as b:
-        t.launch(b.intensity, b.rfi_mask, ctx)
+        t.launch(ctx)
     return (b.intensity, b.rfi_mask)
 
 
@@ -417,7 +423,7 @@ def _check_base_class(cp):
     """PythonTransform's contract for a python transform.
 
     A launch goes through the C++ base class and back: launch_checked() runs on the launch stream, sees
-    the caller's arrays (not copies) and context; a failed check names the subclass; a missing
+    the arrays of the context (not copies), and the driver's context object; a failed check names the subclass; a missing
     launch_checked() is a NotImplementedError; a python class that skips PythonTransform is
     refused at its first launch; the C++ constructor takes every argument by keyword;
     check_yaml_keys() checks by class name; and every transform, C++ or python, is a
@@ -436,40 +442,27 @@ def _check_base_class(cp):
     stream = cp.cuda.Stream()
     for n in (1, 2):
         with run_batch(ctx, intensity, rfi_mask, ichunk=n-1, stream=stream) as b:
-            spy.launch(b.intensity, b.rfi_mask, ctx)
+            spy.launch(ctx)
             assert spy.seen is not None, 'a python launch_checked() was not called'
             assert spy.seen['stream_ptr'] == stream.ptr, 'launch_checked() did not run with the launch stream current'
-            assert spy.seen['mask_dtype'] == cp.uint32
+            assert (spy.seen['intensity'], spy.seen['rfi_mask']) == (((B, F, T), cp.float32), ((B, C, T // 32), cp.uint32)), spy.seen
             assert spy.seen['ptrs'] == (b.intensity.data.ptr, b.rfi_mask.data.ptr), \
-                'launch_checked() did not receive views of the caller\'s arrays'
-            assert spy.seen['ctx'] is ctx, 'launch_checked() did not receive the caller\'s context'
+                'ctx.intensity and ctx.rfi_mask are not the same arrays in launch_checked() as outside'
+            assert spy.seen['ctx'] is ctx, 'launch_checked() did not get the driver\'s context object'
             assert (ctx[spy.pa_count] == n).all(), f'pstate after {n} launch(es): {ctx[spy.pa_count]}'
 
-    # Failed checks are RuntimeErrors from C++, worded for a python reader, naming the class. After them, the right launch works.
-    with run_batch(ctx, intensity, rfi_mask, ichunk=2, stream=stream) as b:
-        try:
-            spy.launch(b.intensity, cp.ones((B, C, T // 64), dtype=cp.uint32), ctx)
-        except RuntimeError as e:
-            msg = str(e)
-            assert msg.startswith('_ToySpy.launch():') and "'rfi_mask'" in msg and '(2, 16, 4)' in msg, msg
-        else:
-            raise AssertionError('a wrong-shaped mask was accepted')
-        expect_raise(RuntimeError, spy.launch, b.intensity,
-                      b.intensity.ravel()[:rfi_mask.size].view(cp.uint32).reshape(rfi_mask.shape), ctx,
-                      match="'rfi_mask' overlaps 'intensity'")
-        expect_raise(RuntimeError, spy.launch, b.intensity, rfi_mask, ctx)                             # host array
-        expect_raise(TypeError, spy.launch, b.intensity, cp.ones((B, C, T // 32), dtype=cp.float32), ctx,
-                      match='expects dtype uint32')                                                     # weights
-        expect_raise(TypeError, spy.launch, b.intensity, b.rfi_mask, match='ctx')
-        expect_raise(TypeError, spy.launch, b.intensity, b.rfi_mask, None)
+    # Failed checks are RuntimeErrors from C++, naming the class. After them, the right launch works.
+    with run_batch(ctx, intensity, rfi_mask, ichunk=2, stream=stream):
+        expect_raise(TypeError, spy.launch, match='ctx')
+        expect_raise(TypeError, spy.launch, None)
 
         # A transform that is not initialized, or that was initialized with another context.
         other = _ToySpy(make_params(U, P))
-        expect_raise(RuntimeError, other.launch, b.intensity, b.rfi_mask, ctx, match='_ToySpy.launch(): the transform has not been initialized')
+        expect_raise(RuntimeError, other.launch, ctx, match='_ToySpy.launch(): the transform has not been initialized')
         other_ctx = init_context(other, plan)
-        expect_raise(RuntimeError, other.launch, b.intensity, b.rfi_mask, ctx, match='another PipelineContext')
+        expect_raise(RuntimeError, other.launch, ctx, match='another PipelineContext')
 
-        spy.launch(b.intensity, b.rfi_mask, ctx)
+        spy.launch(ctx)
         assert (ctx[spy.pa_count] == 3).all(), f'pstate after refused launches: {ctx[spy.pa_count]}'
 
     expect_raise(RuntimeError, _launch, other, other_ctx, intensity, rfi_mask, match='allocate()')
@@ -492,7 +485,7 @@ def _check_base_class(cp):
         def __init__(self):
             super().__init__(class_name='_Direct', params=make_params(U, P))
 
-        def launch_checked(self, intensity, rfi_mask, ctx):
+        def launch_checked(self, ctx):
             raise AssertionError('a launch_checked() defined outside PythonTransform was called')
 
     for t in (PipelineTransform('Bare', make_params(U, P)), _Direct()):
@@ -539,7 +532,7 @@ def _check_launch_arguments(cp, rng):
     ctx = make_context(chain, make_plan(B, F, C, U), beam_ids, initial_t0)
     for k in range(nchunks):
         with run_batch(ctx, intensity, rfi_mask, ichunk=k, stream=stream) as b:
-            chain.launch(b.intensity, b.rfi_mask, ctx)
+            chain.launch(ctx)
             for t in all_spies:
                 got = (t.seen['beam_ids'], t.seen['t0'], t.seen['stream_ptr'])
                 want = (beam_ids, initial_t0 + k*U, stream.ptr)
@@ -565,7 +558,7 @@ def _check_globals():
                       Pipeline([r2]), r3])
     ctx = make_context(chain, plan)
     with run_batch(ctx, *zeros, ichunk=0) as b:
-        chain.launch(b.intensity, b.rfi_mask, ctx)
+        chain.launch(ctx)
         assert ctx.get_global('x').get().tolist() == [[1]*3]
     assert (r1.seen, r2.seen, r3.seen) == ([2]*3, [1]*3, [1]*3), (r1.seen, r2.seen, r3.seen)
 
@@ -582,7 +575,7 @@ def _check_globals():
     chain = Pipeline([Pipeline([RfiMaskPipeline(inner)]), r2])
     ctx = make_context(chain, plan)
     with run_batch(ctx, *zeros, ichunk=0) as b:
-        chain.launch(b.intensity, b.rfi_mask, ctx)
+        chain.launch(ctx)
         assert ctx.get_global('x').get().tolist() == [[2]*3]
     assert (r1.seen, r2.seen) == ([1]*3, [2]*3), (r1.seen, r2.seen)
     expect_raise(RuntimeError, init_context, RfiMaskPipeline([_ToyGlobal(params, value=1, export=True), _ToyGlobal(params)]), plan,
@@ -684,17 +677,14 @@ def _check_devices(cp):
         _launch(p, ctx, *arrays, ichunk=0)      # its own device: fine
     assert (t.cuda_device_id, p.cuda_device_id) == (other, other)
 
-    # Launched with 'here' current, on arrays that live there too (the conversion of a cupy
-    # array to a C++ one already refuses an array from another device). What fails is the
-    # transform's own memory, which is on 'other': without the check, an illegal memory access.
+    # Launched with 'here' current: without the check, an illegal memory access.
     with cp.cuda.Device(other), run_batch(ctx, *arrays, ichunk=1) as b:
         with cp.cuda.Device(here):
-            arrays_here = [cp.asarray(a) for a in arrays]
             for x in (t, p):
-                expect_raise(RuntimeError, x.launch, *arrays_here, ctx,
+                expect_raise(RuntimeError, x.launch, ctx,
                               match=f'the current CUDA device is {here}, but the transform was initialized on device {other}')
 
-        p.launch(b.intensity, b.rfi_mask, ctx)      # the refused launches have changed nothing
+        p.launch(ctx)      # the refused launches have changed nothing
         assert (ctx[t.pa_count] == 2).all()
 
 
@@ -836,7 +826,7 @@ class _ToyFlags(PythonTransform):
         super().__init__(params)
         (self.uses_dedispersion_weights, self.uses_dedispersion_kernels) = (weights, kernels)
 
-    def launch_checked(self, intensity, rfi_mask, ctx):
+    def launch_checked(self, ctx):
         pass
 
 
