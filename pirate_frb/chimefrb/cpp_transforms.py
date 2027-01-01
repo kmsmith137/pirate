@@ -23,6 +23,7 @@ own.
 
 import ksgpu
 
+from ..utils import no_stream_sync
 from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, GpuBadChannelMask,
                                GpuIntensityClipper, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                                PipelineTransform, PipelineTransformParams, GpuWiDownsamplingKernel, GpuWrmsKernel, JointDetrender,
@@ -200,7 +201,10 @@ class PipelineTransformInjections:
 
         if stream is None:
             stream = cp.cuda.get_current_stream()
-        self._cpp_launch(intensity, rfi_mask, ctx, stream.ptr)
+
+        # no_stream_sync(): the arrays are ready on 'stream', so no stream has to wait. Without it, all streams would wait for the current stream, and
+        # then batches on different streams could hardly overlap.
+        self._cpp_launch(no_stream_sync(intensity), no_stream_sync(rfi_mask), ctx, stream.ptr)
 
     @classmethod
     def check_yaml_keys(cls, d, keys):
@@ -343,7 +347,8 @@ class GpuWiDownsamplingKernelInjections:
             # Must BE an array: the ksgpu type caster has no conversion for None.
             out_w = cp.empty((0, 0, 0), dtype=cp.float32)
 
-        self._cpp_launch_masked(out_i, out_w, in_i, rfi_mask, stream.ptr)
+        # no_stream_sync(): as in PipelineTransform.launch(). (An RfiMaskPipeline calls this kernel.)
+        self._cpp_launch_masked(*[no_stream_sync(a) for a in (out_i, out_w, in_i, rfi_mask)], stream.ptr)
 
 
 @ksgpu.inject_methods(GpuWrmsKernel)
