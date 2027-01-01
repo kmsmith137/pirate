@@ -1,4 +1,4 @@
-"""ChimeDedisperser: a chimefrb transform that dedisperses one beam of CHIME data, by means of pirate's GpuDedisperser.
+"""ChimeDedisperser: a chimefrb transform that dedisperses CHIME data, by means of pirate's GpuDedisperser.
 
 Also strided_pf_weights() and expand_pf_weights(), which put peak-finding weights into the GPU layout of the
 dedispersion kernels. The test is test_chime_dedisperser.py.
@@ -9,7 +9,6 @@ import numpy as np
 from ..GpuDedisperser import GpuDedisperser
 from ..core import BumpAllocator
 from .PythonTransform import PythonTransform
-from .utils import get_search_config
 
 
 def strided_pf_weights(layout, mem, nbeams, ndm_wt, nt_wt):
@@ -91,7 +90,7 @@ def expand_pf_weights(layout, wt, out):
 
 
 class ChimeDedisperser(PythonTransform):
-    """Dedisperses one beam of CHIME data, with peak-finding weights from an earlier transform.
+    """Dedisperses CHIME data, with peak-finding weights from an earlier transform.
 
     It is the last transform of a chain, and a thin wrapper around :class:`~pirate_frb.GpuDedisperser`, which does all
     the computation. It reads the chunk, but not its postpadding, and changes neither the intensity nor the RFI mask. It doesn't look at the
@@ -102,19 +101,19 @@ class ChimeDedisperser(PythonTransform):
     **Globals** (see :class:`PipelineContext`), where ``i`` is the tree. The shapes are attributes of
     the tree, ``plan.trees[i]``, with ``N`` frequency subbands and ``P`` peak-finding profiles:
 
-    - Reads ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the chunk's
+    - Reads ``snrmap_weights_{i}``, shape (nbeams, ndm_wt, nt_wt, N, P), float32: the chunk's
       peak-finding weights. They must be finite and nonnegative, which is not checked.
-    - Creates ``coarse_snr_{i}``, shape (1, ndm_out, nt_out), float32: the SNR map, i.e. the weighted
+    - Creates ``coarse_snr_{i}``, shape (nbeams, ndm_out, nt_out), float32: the SNR map, i.e. the weighted
       peak-finder output, maximized over each coarse cell's trials.
-    - Creates ``argmax_token_{i}``, shape (1, ndm_out, nt_out), uint32: which trial that was; see
+    - Creates ``argmax_token_{i}``, shape (nbeams, ndm_out, nt_out), uint32: which trial that was; see
       ``plan.decode_argmax()``.
-    - Creates ``unweighted_dd_variance_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32, persistent, if the constructor's
+    - Creates ``unweighted_dd_variance_{i}``, shape (nbeams, ndm_wt, nt_wt, N, P), float32, persistent, if the constructor's
       ``unweighted_dd_variance`` is True: the measured variance of the peak finder's output BEFORE weights are
       applied, with one element for each weight. See below.
 
     **unweighted_dd_variance_{i}.** The peak finder convolves the dedispersed data with each profile, multiplies the
     result x by a weight, and takes the maximum. Each element of this global is the mean of x^2 over everything that
-    is multiplied by the same weight. :class:`BonsaiSnrmapWeights` reads it in the next launch, and computes the next weights from
+    is multiplied by the same weight. :class:`BonsaiSnrmapWeights` reads it in the next chunk, and computes the next weights from
     it. :class:`ChimeRunWriter` uses it to check the weights: for noise, weight^2 times variance should be 1.
 
     - The mean is over ALL time samples, but the peak finder evaluates a wide profile only at every 2nd, 4th or 8th
@@ -124,15 +123,17 @@ class ChimeDedisperser(PythonTransform):
       exception.
     - At CHIME's size, it makes the dedisperser 2 to 3 times slower, and costs 1 to 3 GB of GPU memory. (A table with the numbers for our
       dedispersion files is in notes/chimefrb.md.)
+    - It is persistent, so there is one copy for each batch of beams. With many beams, this is a lot of memory (up to 36 MB per beam at CHIME's
+      size). Then it's best to leave it out, if no transform reads it.
 
-    **Launches.** ``ctx.ichunk`` must count the chunks 0, 1, 2, ..., from the start of the stream, since the dedisperser carries
-    state from chunk to chunk. All launches must be on the same CUDA stream.
+    **The dedispersion config** must be float32, the dtype of the intensity.
 
-    **The dedispersion config** must be float32, the dtype of the intensity, and have one beam.
-
-    **Memory.** 5 to 8 GB on the GPU at CHIME's size, nearly all of it in the ``GpuDedisperser``. This memory is not a part of the context: it is
+    **Memory.** 5 to 8 GB on the GPU for one beam at CHIME's size, nearly all of it in the ``GpuDedisperser``. This memory is not a part of the context: it is
     allocated by the initialization, i.e. when the context is constructed, and freed with this transform. If ``max_gpu_clag`` in the
     config is small, then a part of the ring buffer is in host memory.
+
+    **Batches of beams.** The ``GpuDedisperser`` keeps the batches apart, and orders all accesses to its own memory. Its rules for the order and the streams
+    of the launches are those of :class:`PipelineContext`.
 
     In a yaml file::
 
@@ -141,7 +142,6 @@ class ChimeDedisperser(PythonTransform):
     Attributes (read-only):
 
     - ``unweighted_dd_variance`` (bool) -- the constructor's argument.
-    - ``nchunks`` (int) -- chunks dedispersed so far.
 
     The rest is only defined after the initialization:
 
@@ -165,7 +165,7 @@ class ChimeDedisperser(PythonTransform):
         Raises
         ------
         ValueError
-            If ``unweighted_dd_variance`` is not a bool. By the initialization: if there is more than one beam, or the config is not float32.
+            If ``unweighted_dd_variance`` is not a bool. By the initialization: if the config is not float32.
         RuntimeError
             By the initialization: if the plan has no kernels, if the weights have too few time samples per cell for
             ``unweighted_dd_variance``, or if a kernel is not compiled (the kernel registry's message).
@@ -178,18 +178,15 @@ class ChimeDedisperser(PythonTransform):
             raise ValueError(f'ChimeDedisperser: unweighted_dd_variance must be true or false, got {unweighted_dd_variance!r}')
 
         self.unweighted_dd_variance = bool(unweighted_dd_variance)
-        self.nchunks = 0
 
     def initialize_checked(self, ctx):
-        self.require_single_batch()
-        config = get_search_config(self)        # raises an exception if there is more than one beam
-        if np.dtype(config.dtype) != np.float32:
-            raise ValueError(f'ChimeDedisperser: expected a dedispersion config with dtype float32, which is the dtype of the intensity,'
-                             f' got {np.dtype(config.dtype)}')
+        dtype = np.dtype(self.dedispersion_plan.dtype)
+        if dtype != np.float32:
+            raise ValueError(f'ChimeDedisperser: expected a dedispersion config with dtype float32, which is the dtype of the intensity, got {dtype}')
 
         self.trees = self.dedispersion_plan.trees     # builds a new list on each access
         self.ntrees = len(self.trees)
-        self.wt_shapes = [(1, int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in self.trees]
+        self.wt_shapes = [(self.nbeams, int(t.ndm_wt), int(t.nt_wt), int(t.frequency_subbands.N), int(t.nprofiles)) for t in self.trees]
         self.dd = GpuDedisperser(self.dedispersion_plan, self.cuda_device_id, unweighted_dd_variance=self.unweighted_dd_variance)
 
         (self.pa_weights, self.pa_kernel_weights) = ([], [])
@@ -201,12 +198,12 @@ class ChimeDedisperser(PythonTransform):
             self.pa_coarse_snr.append(self.create_array(ctx, f'coarse_snr_{i}', out_shape, 'float32', is_global=True, persistent=False))
             self.pa_argmax_token.append(self.create_array(ctx, f'argmax_token_{i}', out_shape, 'uint32', is_global=True, persistent=False))
 
-            # The weights in the GPU layout, for strided_pf_weights().
-            nelts = int(layout.get_strides(*self.wt_shapes[i][:3])[0])      # one beam
+            # The weights in the GPU layout, for strided_pf_weights(). The first stride is the number of elements for one beam.
+            nelts = int(layout.get_strides(*self.wt_shapes[i][:3])[0])
             self.pa_kernel_weights.append(self.create_array(ctx, f'kernel_weights_{i}', (nelts,), 'float32', is_global=False, persistent=False))
 
             if self.unweighted_dd_variance:
-                # Persistent, since BonsaiSnrmapWeights, an earlier transform, reads it in the next launch.
+                # Persistent, since BonsaiSnrmapWeights, an earlier transform, reads it in the next chunk.
                 self.pa_unweighted_dd_variance.append(self.create_array(ctx, f'unweighted_dd_variance_{i}', wt_shape, 'float32',
                                                                         is_global=True, persistent=True))
 
@@ -223,18 +220,11 @@ class ChimeDedisperser(PythonTransform):
         return cls(params, unweighted_dd_variance=d['unweighted_dd_variance'])
 
     def launch_checked(self, intensity, rfi_mask, ctx):
-        # GpuDedisperser.launch() checks this too. But after an exception there, the dedisperser can't be used any more.
-        if ctx.ichunk != self.nchunks:
-            raise RuntimeError(f'ChimeDedisperser: expected ctx.ichunk={self.nchunks}, got {ctx.ichunk}: either the code that'
-                               f' launches the chain does not set ctx.ichunk, or it has skipped a chunk')
-
         weights = []
         for (i, layout) in enumerate(self.dd.pf_weight_layouts):
-            weights.append(strided_pf_weights(layout, ctx[self.pa_kernel_weights[i]][0], *self.wt_shapes[i][:3]))
+            weights.append(strided_pf_weights(layout, ctx[self.pa_kernel_weights[i]].reshape(-1), *self.wt_shapes[i][:3]))
             expand_pf_weights(layout, ctx[self.pa_weights[i]], out=weights[i])
 
         arrays = lambda pas: [ctx[pa] for pa in pas]
         self.dd.launch(intensity[:, :, :self.nt_unpadded], weights, arrays(self.pa_coarse_snr), arrays(self.pa_argmax_token),
-                       ctx.ichunk, 0, unweighted_dd_variance=arrays(self.pa_unweighted_dd_variance))     # an empty list if it isn't wanted
-
-        self.nchunks += 1
+                       ctx.ichunk, ctx.ibatch, unweighted_dd_variance=arrays(self.pa_unweighted_dd_variance))     # an empty list if it isn't wanted

@@ -51,6 +51,7 @@ from .chimefrb import test_chime_dedisperser_kernels as chimefrb_cdk_tests
 from .chimefrb import test_chime_variance_estimator as chimefrb_cve_tests
 from .chimefrb import test_chime_transfer_matrix as chimefrb_ctm_tests
 from .chimefrb import test_chime_dedisperser as chimefrb_cdd_tests
+from .chimefrb import test_pipeline_batches as chimefrb_pb_tests
 from .chimefrb import test_chime_tree_adapter as chimefrb_cta_tests
 from .chimefrb import test_chime_offline_dedisperser as chimefrb_cod_tests
 from .chimefrb import test_bonsai_snrmap_weights as chimefrb_bsw_tests
@@ -390,6 +391,7 @@ def test(args):
             chimefrb_cve_tests.test_chime_variance_estimator(i)
             chimefrb_ctm_tests.test_chime_transfer_matrix(i)
             chimefrb_cdd_tests.test_chime_dedisperser_random(i)
+            chimefrb_pb_tests.test_pipeline_batches(i)
             chimefrb_cdd_tests.test_unweighted_dd_variance(i)
             chimefrb_cdd_tests.test_normalized_mean_square(i)
             chimefrb_cta_tests.test_chime_tree_adapter(i)
@@ -2026,7 +2028,10 @@ def parse_cfrb_time_pipeline(subparsers):
                         help="time only the first N transforms of the pipeline file (default: all). E.g. to leave out the last two"
                              " (BonsaiSnrmapWeights, ChimeDedisperser), which need the CPU, and accept only one beam")
     parser.add_argument('--nbeams', type=int, nargs='+', default=[1], metavar='N',
-                        help='beam counts to time, one run each (default: 1)')
+                        help='numbers of beams in one batch to time, one run each (default: 1)')
+    parser.add_argument('--nbatches', type=int, default=1, metavar='N', help='batches of beams (default: 1)')
+    parser.add_argument('--streams', type=int, default=1, metavar='S',
+                        help='how many batches can be in progress on the GPU at the same time, each on a CUDA stream of its own (default: 1)')
     parser.add_argument('--nchunks', type=int, default=32, help='chunks per timed run (default 32)')
     parser.add_argument('-g', '--gpu', type=int, default=0, help='GPU to use (default 0)')
 
@@ -2034,19 +2039,22 @@ def parse_cfrb_time_pipeline(subparsers):
 def cfrb_time_pipeline(args):
     """Time one chain at each beam count, and report the beams a GPU could keep up with.
 
-    Every chunk copies a pristine (intensity, rfi_mask) pair over the working arrays before
+    The numbers of beams and batches are those of the arguments, not those of the dedispersion config. One chain processes all
+    batches, as described in PipelineContext: a chunk is one launch for each batch.
+
+    Every launch copies a pristine (intensity, rfi_mask) pair over the working arrays before
     launching: random intensity, and a mask in which every sample is good. Without the copy,
-    each chunk would start from the previous chunk's output -- and since the transforms only
-    ever MASK samples, the chain would get cheaper, and less realistic, chunk by chunk. The
+    each launch would start from an earlier launch's output -- and since the transforms only
+    ever MASK samples, the chain would get cheaper, and less realistic, launch by launch. The
     copy is inside the timed loop because a real pipeline also pays to get its data into place.
 
     "Real-time beams per GPU" is the headline number: one chunk holds nt_unpadded*dt_sample
-    seconds of one beam's data, so a run that processes nbeams*nchunks chunk-beams in 'dt'
-    seconds keeps up with nbeams*nchunks*nt_unpadded*dt_sample/dt beams of a live stream. Note
+    seconds of one beam's data, so a run that processes nchunks chunks of ntot = nbeams*nbatches beams in 'dt'
+    seconds keeps up with ntot*nchunks*nt_unpadded*dt_sample/dt beams of a live stream. Note
     nt_unpadded, not nt_padded: with postpadding, each launch processes nt_padded samples, but
     the stream advances by nt_unpadded per launch.
 
-    The "scratch" column is the chain's workspace (PipelineContext.scratch_nbytes).
+    The "GPU memory" column is everything that the process has allocated on the GPU for this run.
     """
     import cupy as cp
     from .chimefrb import Pipeline, PipelineContext
@@ -2071,22 +2079,25 @@ def cfrb_time_pipeline(args):
           + f': nt_unpadded={nt_unpadded}, nt_postpadding={nt_postpadding}, {nchunks} chunks per run')
     print(f'One chunk is {chunk_sec:.3f} s of one beam\'s data.'
           f' Each run is preceded by one untimed chunk (kernel load + autotune).\n')
-    print(f'{"nbeams":>7} {"scratch":>10} {"total":>9} {"per chunk":>11} {"real-time beams/GPU":>21}')
+    print(f'{"nbeams":>7} {"nbatches":>9} {"streams":>8} {"GPU memory":>11} {"total":>9} {"per chunk":>11} {"per beam":>10} {"real-time beams/GPU":>21}')
 
     d2d = cp.cuda.runtime.memcpyDeviceToDevice
-
-    # As in ChimeOfflineDedisperser. On the default stream, kernels can't overlap with the dedisperser's copies between GPU and host (if the
-    # dedispersion file puts a part of the ring buffer on the host).
-    stream = cp.cuda.Stream(non_blocking=True)
-    stream.use()
+    (nbatches, S) = (args.nbatches, args.streams)
+    free_memory = lambda: cp.cuda.runtime.memGetInfo()[0]
 
     for nbeams in args.nbeams:
+        free0 = free_memory()
         try:
             chain = pipeline.clone()
-            (config.beams_per_gpu, config.beams_per_batch, config.num_active_batches) = (nbeams, nbeams, 1)
+            (config.beams_per_gpu, config.beams_per_batch, config.num_active_batches) = (nbeams * nbatches, nbeams, S)
             ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True))
         except (ValueError, RuntimeError) as e:
-            sys.exit(f'pirate_frb cfrb time_pipeline: {e}' + (' (--ntransforms N leaves out the last transforms)' if (nbeams > 1) else ''))
+            hint = ' (--ntransforms N leaves out the last transforms)' if (nbeams * nbatches > 1) else ''
+            sys.exit(f'pirate_frb cfrb time_pipeline: {e}{hint}')
+
+        # As in ChimeOfflineDedisperser, not the default stream: there, kernels can't overlap with the dedisperser's copies between GPU and host (if
+        # the dedispersion file puts a part of the ring buffer on the host).
+        streams = [cp.cuda.Stream(non_blocking=True) for _ in range(S)]
 
         (nfreq, nfreq_coarse) = (chain.nfreq, chain.nfreq_coarse)
         shape = (nbeams, nfreq, nt_padded)
@@ -2094,37 +2105,34 @@ def cfrb_time_pipeline(args):
 
         intensity0 = cp.random.standard_normal(shape, dtype=cp.float32)
         rfi_mask0 = cp.full(mask_shape, 0xffffffff, dtype=cp.uint32)
-        intensity = cp.empty(shape, dtype=cp.float32)
-        rfi_mask = cp.empty(mask_shape, dtype=cp.uint32)
-        # The transforms keep their state from launch to launch, as in a stream of chunks. The chunks here
-        # are unrelated, so the history means nothing, but costs the same. Likewise t0 advances by
-        # nt_unpadded per chunk, and ichunk by 1.
+        intensity = [cp.empty(shape, dtype=cp.float32) for _ in range(S)]
+        rfi_mask = [cp.empty(mask_shape, dtype=cp.uint32) for _ in range(S)]
         ctx.allocate()
-        ctx.beam_ids = list(range(nbeams))
-        ctx.t0 = 0
-        ctx.ichunk = 0
 
-        def one_chunk():
-            cp.cuda.runtime.memcpyAsync(intensity.data.ptr, intensity0.data.ptr,
-                                        intensity0.nbytes, d2d, stream.ptr)
-            cp.cuda.runtime.memcpyAsync(rfi_mask.data.ptr, rfi_mask0.data.ptr,
-                                        rfi_mask0.nbytes, d2d, stream.ptr)
-            chain.launch(intensity, rfi_mask, ctx, stream=stream)
-            ctx.t0 += nt_unpadded
-            ctx.ichunk += 1
+        def one_chunk(ichunk):
+            # The transforms keep their state from chunk to chunk, as in a stream of data. The chunks here
+            # are unrelated, so the history means nothing, but costs the same.
+            for ibatch in range(nbatches):
+                i = (ichunk * nbatches + ibatch) % S
+                with streams[i]:
+                    for (dst, src) in ((intensity[i], intensity0), (rfi_mask[i], rfi_mask0)):
+                        cp.cuda.runtime.memcpyAsync(dst.data.ptr, src.data.ptr, src.nbytes, d2d, streams[i].ptr)
+                    (ctx.ichunk, ctx.ibatch, ctx.t0) = (ichunk, ibatch, ichunk * nt_unpadded)
+                    ctx.beam_ids = list(range(ibatch * nbeams, (ibatch + 1) * nbeams))
+                    chain.launch(intensity[i], rfi_mask[i], ctx)
 
-        one_chunk()
-        stream.synchronize()
+        one_chunk(0)
+        cp.cuda.Device().synchronize()
 
         t0 = time.time()
-        for _ in range(nchunks):
-            one_chunk()
-        stream.synchronize()
+        for ichunk in range(1, nchunks + 1):
+            one_chunk(ichunk)
+        cp.cuda.Device().synchronize()
         dt = time.time() - t0
 
-        rt_beams = nbeams * nchunks * chunk_sec / dt
-        print(f'{nbeams:7d} {ctx.scratch_nbytes/2**20:9.1f}M {dt:8.3f}s'
-              f' {dt/nchunks*1e3:10.1f}ms {rt_beams:21.1f}')
+        ntot = nbeams * nbatches
+        print(f'{nbeams:7d} {nbatches:9d} {S:8d} {(free0 - free_memory())/2**30:9.1f}GB {dt:8.3f}s {dt/nchunks*1e3:10.1f}ms'
+              f' {dt/nchunks/ntot*1e3:9.1f}ms {ntot*nchunks*chunk_sec/dt:21.1f}')
 
         del intensity0, rfi_mask0, intensity, rfi_mask, ctx, chain
         cp.get_default_memory_pool().free_all_blocks()

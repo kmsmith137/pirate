@@ -230,7 +230,8 @@ is for chunk `n // nbatches` and batch `n % nbatches`. Up to S batches can be in
 
 `launch()` of the chain raises an exception if a batch is skipped or repeated, if the launch is on the wrong stream, or if `ctx.beam_ids` are not the
 beams of this batch. Then nothing has happened, and the driver can correct its mistake. But after an exception in the computation (in the `launch_checked()` of a
-transform), the context can't be used any more. The test is `test_pipeline_context.py`, with toy transforms, slow kernels and random streams.
+transform), the context can't be used any more. The tests are `test_pipeline_context.py`, with toy transforms, slow kernels and random streams, and
+`test_pipeline_batches.py`, with the real ones.
 
 The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRunWriter` writes the run directory:
 
@@ -441,7 +442,7 @@ index d is not a sweep of d tree samples, and their lowest DMs are not special; 
 `nclip` and the estimator's `dm_offset` handle that, and `ChimeTreeAdapter` (below) sets both.
 
 The dedisperser is `ChimeDedisperser` (`pirate_frb/chimefrb/ChimeDedisperser.py`,
-python, one beam), the last transform of a chain. It is a thin wrapper around `GpuDedisperser`, the dedisperser of the real-time
+python), the last transform of a chain. It is a thin wrapper around `GpuDedisperser`, the dedisperser of the real-time
 server. What the wrapper does:
 
   - It makes and allocates the `GpuDedisperser` when the context is constructed. This memory (5 to 8 GB at CHIME's size) belongs to the
@@ -453,10 +454,11 @@ server. What the wrapper does:
     (`expand_pf_weights()`; `GpuPfWeightLayout.to_gpu()`, a synchronous host loop, is only the test's reference).
   - The outputs are the globals `coarse_snr_{i}` and `argmax_token_{i}`, and optionally the variance of the output (below).
 
-The config must be float32, like the pipeline's intensity, and have one beam. A part of the ring buffer can be on the host (a small `max_gpu_clag`), but one
-beam doesn't need this, so the files `configs/chimefrb/dedisperser_*.yml` keep all of it on the GPU. All launches of a chain must be
-on the same cuda stream (`GpuDedisperser` checks this). The test, in `test --cfrb` and by hand at CHIME size, runs the wrapper in a chain, with
-postpadding, and with weights that change from chunk to chunk, and compares it with a `GpuDedisperser` that is called directly. The outputs agree bit for
+The config must be float32, like the pipeline's intensity. A part of the ring buffer can be on the host (a small `max_gpu_clag`), but one
+beam doesn't need this, so the files `configs/chimefrb/dedisperser_*.yml` keep all of it on the GPU. With several batches of beams, the `GpuDedisperser` has one
+ring buffer for all of them, and orders the access to its own memory. Its rules for the order and the streams of the launches are the same as the chain's, and it gets the same
+launches. So the wrapper only has to pass on the numbers of the chunk and the batch. The test, in `test --cfrb` and by hand at CHIME size, runs the wrapper in a chain, with
+postpadding, several batches and streams, and weights that change from launch to launch, and compares it with a `GpuDedisperser` that is called directly. The outputs agree bit for
 bit. `GpuDedisperser` has its own test against `ReferenceDedisperser` (`test --dd`).
 
 **The variance of the output.** With `unweighted_dd_variance: true`, `ChimeDedisperser` also creates the globals

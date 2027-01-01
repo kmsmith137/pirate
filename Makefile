@@ -528,6 +528,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_msgpack_reader.py \
   pirate_frb/chimefrb/test_nested_box_clipper.py \
   pirate_frb/chimefrb/test_pipeline.py \
+  pirate_frb/chimefrb/test_pipeline_batches.py \
   pirate_frb/chimefrb/test_pipeline_context.py \
   pirate_frb/chimefrb/test_rfi_mask.py \
   pirate_frb/chimefrb/test_rfi_mask_extractor.py \
