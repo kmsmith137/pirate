@@ -243,6 +243,40 @@ extern std::string hex_str(uint x);
 
 // -------------------------------------------------------------------------------------------------
 //
+// Checking array arguments
+
+
+// check_gpu_array(): checks an array argument of a function that launches a GPU kernel.
+// Throws an exception unless the array
+//
+//   - has the given dtype and shape
+//   - is contiguous in its last 'ncontig' axes, see Array::get_ncontig() (default -1: all axes)
+//   - is in GPU memory, on the current cuda device
+//   - starts at a multiple of 'nalign' bytes, and of the size of one element. (A view can start at
+//     an odd array index, but many kernels load or store several elements at once.)
+//
+// The strings are for the error message: 'name' is the argument's name, and 'where' says who is
+// complaining, e.g. "GpuDedisperser::launch(), tree 3".
+
+extern void check_gpu_array(const ksgpu::Array<void> &arr, ksgpu::Dtype dtype, const std::vector<long> &shape,
+                            const std::string &name, const std::string &where,
+                            int ncontig = -1, long nalign = 4);
+
+// For an array whose dtype is known at compile time.
+template<typename T>
+inline void check_gpu_array(const ksgpu::Array<T> &arr, const std::vector<long> &shape,
+                            const std::string &name, const std::string &where,
+                            int ncontig = -1, long nalign = 4)
+{
+    check_gpu_array(arr, ksgpu::Dtype::native<T>(), shape, name, where, ncontig, nalign);
+}
+
+// Randomized unit test, called from 'python -m pirate_frb test --util'.
+extern void test_check_gpu_array();
+
+
+// -------------------------------------------------------------------------------------------------
+//
 // Shape draws shared by the kernel test_random()s.
 
 

@@ -25,6 +25,8 @@
 #include <ksgpu/cuda_utils.hpp>   // CUDA_CALL
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/rand_utils.hpp>  // rand_int()
+#include <ksgpu/string_utils.hpp> // tuple_str()
+#include <ksgpu/test_utils.hpp>   // make_random_shape(), make_random_strides()
 
 using namespace std;
 using namespace ksgpu;
@@ -615,6 +617,193 @@ void test_utils()
     AtomicPrint() << "test_utils: " << vals.size() << " values swept through the inlines.hpp"
                   << " integer helpers, " << nrev << " bit_reverse_slow() calls exhausted"
                   << " (nbits <= 14)";
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// check_gpu_array()
+
+
+void check_gpu_array(const Array<void> &arr, Dtype dtype, const vector<long> &shape,
+                     const string &name, const string &where, int ncontig, long nalign)
+{
+    const int ndim = shape.size();
+
+    if (ncontig < 0)
+        ncontig = ndim;
+
+    xassert_le(ncontig, ndim);
+    xassert(is_power_of_two(nalign));
+
+    // Sizes of array elements are powers of two, so the larger alignment implies the smaller one.
+    nalign = max(nalign, long(dtype.nbits) / 8);
+
+    string err;
+
+    if (!arr.shape_equals(shape))
+        err = "has the wrong shape";
+    else if (arr.dtype != dtype)
+        err = "has the wrong dtype";
+    else if (!arr.on_gpu())
+        err = "is not on the GPU";
+    else if (arr.get_ncontig() < ncontig)
+        err = (ncontig == ndim) ? "is not contiguous" : ("is not contiguous in its last " + to_string(ncontig) + " axes");
+    else if (uintptr_t(arr.data) % nalign)
+        err = "is not aligned to " + to_string(nalign) + " bytes (this can happen if a view doesn't start at the beginning of an array)";
+    else if (arr.size > 0) {
+        // A kernel that uses an array on another GPU would crash, in a way that makes all later cuda
+        // calls in this process fail. Managed memory (af_unified) can be used on any GPU.
+        int current_device = -1;
+        cudaPointerAttributes attr;
+        CUDA_CALL(cudaGetDevice(&current_device));
+        CUDA_CALL(cudaPointerGetAttributes(&attr, arr.data));
+
+        if ((attr.type == cudaMemoryTypeDevice) && (attr.device != current_device))
+            err = "is on cuda device " + to_string(attr.device) + ", but the current cuda device is " + to_string(current_device);
+    }
+
+    if (err.empty())
+        return;
+
+    auto str = [](int n, const long *v) { return tuple_str(n, v, " ", '(', ')'); };
+
+    stringstream ss;
+    ss << where << ": array '" << name << "' " << err << ". Expected dtype=" << dtype << ", shape=" << str(ndim, shape.data())
+       << ". Got dtype=" << arr.dtype << ", shape=" << str(arr.ndim, arr.shape) << ", strides=" << str(arr.ndim, arr.strides);
+    throw runtime_error(ss.str());
+}
+
+
+// Each call draws one array, which satisfies the requirements of check_gpu_array() or violates
+// exactly one of them, and checks that the error message names the right problem.
+void test_check_gpu_array()
+{
+    const vector<Dtype> dtypes = {
+        Dtype::native<float>(), Dtype(df_float,16), Dtype::native<uint>(), Dtype::native<double>(),
+        Dtype(df_int,4), Dtype(df_uint,8), Dtype(df_complex | df_float, 64)
+    };
+
+    const int ndim = rand_int(1, 5);
+    const int ncontig = rand_int(0, ndim+1);
+    const Dtype dtype = rand_element(dtypes);
+    const long elt_nbytes = max(long(dtype.nbits) / 8, 1L);
+    const long nalign = pow2(rand_int(0, 8));
+    const long valid_nalign = max(nalign, elt_nbytes);   // a valid array starts at a multiple of this
+
+    // Axes of length one are common. Their strides are arbitrary.
+    vector<long> shape = ksgpu::make_random_shape(ndim, 8);
+
+    int cuda_device = -1, num_devices = 0;
+    CUDA_CALL(cudaGetDevice(&cuda_device));
+    CUDA_CALL(cudaGetDeviceCount(&num_devices));
+
+    // The memory is large enough for the random strides, and for an offset of 'valid_nalign' bytes.
+    vector<long> strides = ksgpu::make_random_strides(shape, ncontig);
+    long extent = 1;
+    for (int d = 0; d < ndim; d++)
+        extent += (shape[d] - 1) * strides[d];
+
+    Array<char> buf({extent * elt_nbytes + valid_nalign}, rand_bool(0.1) ? af_unified : af_gpu);
+    xassert(is_aligned(buf.data, 128));
+
+    // Sometimes, the array is empty.
+    if (rand_bool(0.05))
+        shape[rand_int(0,ndim)] = 0;
+
+    // Makes a view of 'buf', starting at 'offset' (in bytes).
+    auto make_array = [&](Dtype dt, const vector<long> &sh, const vector<long> &st, long offset) {
+        Array<void> ret;
+        ret.dtype = dt;
+        ret.ndim = sh.size();
+        ret.size = 1;
+        for (int d = 0; d < ret.ndim; d++) {
+            ret.shape[d] = sh[d];
+            ret.strides[d] = st[d];
+            ret.size *= sh[d];
+        }
+        ret.data = ret.size ? (buf.data + offset) : nullptr;
+        ret.base = ret.size ? buf.base : nullptr;
+        ret.aflags = buf.aflags;
+        ret.check_invariants("test_check_gpu_array()");
+        return ret;
+    };
+
+    const Array<void> good = make_array(dtype, shape, strides, rand_int(0,2) * valid_nalign);
+
+    auto check = [&](const Array<void> &arr) {
+        check_gpu_array(arr, dtype, shape, "myarr", "myfunc(), tree 3", ncontig, nalign);
+    };
+
+    check(good);
+
+    if (good.get_ncontig() == ndim)
+        check_gpu_array(good, dtype, shape, "myarr", "myfunc()", -1, nalign);
+
+    // Checks that 'arr' is refused, with a message which contains 'msg'.
+    auto check_refused = [&](const Array<void> &arr, const string &msg) {
+        string what;
+        try {
+            check(arr);
+        } catch (const std::exception &e) {
+            what = e.what();
+        }
+        if (what.find("myfunc(), tree 3: array 'myarr' " + msg) != 0)
+            throw runtime_error("test_check_gpu_array: expected message '" + msg + "', got '" + what + "'");
+    };
+
+    // One mistake of each kind, if it is possible for this array.
+
+    vector<long> bad_shape = shape;
+    bad_shape[rand_int(0,ndim)]++;
+    check_refused(Array<void>(dtype, bad_shape, af_gpu), "has the wrong shape");
+
+    bad_shape = shape;
+    bad_shape.insert(bad_shape.begin() + rand_int(0,ndim+1), 1);     // same size, different number of axes
+    check_refused(Array<void>(dtype, bad_shape, af_gpu), "has the wrong shape");
+
+    Dtype bad_dtype = rand_element(dtypes);
+    if (bad_dtype != dtype)
+        check_refused(Array<void>(bad_dtype, shape, af_gpu), "has the wrong dtype");
+
+    if (good.size == 0)
+        return;
+
+    check_refused(Array<void>(dtype, shape, rand_bool() ? af_uhost : af_rhost), "is not on the GPU");
+
+    // Leave a gap after one of the last 'ncontig' axes, i.e. double the strides of this axis and the ones before
+    // it. (Strides of axes with length one don't matter, so this isn't always a mistake.)
+    if (ncontig > 0) {
+        const int d0 = ndim - ncontig;
+        const int d1 = rand_int(d0, ndim);
+        vector<long> bad_strides = ksgpu::make_contiguous_strides(ndim, &shape[0]);
+        bool is_bad = false;
+
+        for (int d = 0; d <= d1; d++) {
+            bad_strides[d] *= 2;
+            is_bad = is_bad || ((d >= d0) && (shape[d] > 1));
+        }
+
+        Array<void> arr(dtype, shape, bad_strides, af_gpu);
+
+        if (!is_bad)
+            check(arr);
+        else
+            check_refused(arr, (ncontig == ndim) ? "is not contiguous. " : "is not contiguous in its last");
+    }
+
+    // Start at an address which is a multiple of 'bad_nalign', but not of 'valid_nalign'.
+    if (valid_nalign > 1) {
+        long bad_nalign = valid_nalign / pow2(rand_int(1, integer_log2(valid_nalign) + 1));
+        check_refused(make_array(dtype, shape, strides, bad_nalign), "is not aligned to " + to_string(valid_nalign) + " bytes");
+    }
+
+    // Array on another GPU than the current one.
+    if (num_devices > 1) {
+        Array<void> arr(dtype, shape, af_gpu);
+        CudaSetDevice raii((cuda_device + 1) % num_devices);
+        check_refused(arr, "is on cuda device " + to_string(cuda_device));
+    }
 }
 
 

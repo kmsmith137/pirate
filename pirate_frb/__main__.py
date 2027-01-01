@@ -155,7 +155,7 @@ def parse_test(subparsers):
     parser.add_argument('--chord', action='store_true', help='Runs the CHORD incoherent-beam file reader tests (ChordIncoherentFile: round trip, header validation, find_segments). Skipped, with a message, if the optional packages h5py and hdf5plugin are missing.')
     parser.add_argument('--sb', action='store_true', help='Runs frequency-subband tests (C++/python parity of the two FrequencySubbands implementations, and the per-tree subband-set property)')
     parser.add_argument('--aout', action='store_true', help='Runs the serialized-output test (atomic_print/AtomicPrint, C++ and python threads)')
-    parser.add_argument('--util', action='store_true', help='Runs test_utils() (integer/bit helpers in inlines.hpp, plus bit_reverse_slow())')
+    parser.add_argument('--util', action='store_true', help='Runs test_utils() (integer/bit helpers in inlines.hpp, plus bit_reverse_slow()), and the test of check_gpu_array(), which checks the array arguments of GPU kernels')
 
 
 def rrange(registry_class):
@@ -490,6 +490,8 @@ def test(args):
             # is enough (see notes/unit_tests.md, "exhaust the parameter space").
             if i == 0:
                 utils.test_utils()
+            for _ in range(5):
+                utils.test_check_gpu_array()
 
         if run_all_tests or args.net:
             # Every one of its seven tests draws nfreq, time_samples_per_chunk, the beam

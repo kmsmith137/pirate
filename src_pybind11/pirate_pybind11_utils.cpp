@@ -57,8 +57,9 @@ void register_utils_bindings(pybind11::module &m)
           py::arg("fd"), py::arg("nthreads"), py::arg("nlines"), py::arg("line_pad") = 200,
           py::call_guard<py::gil_scoped_release>());
 
-    // Integer/bit-helper test (see 'python -m pirate_frb test --util').
+    // Integer/bit-helper test, and test of check_gpu_array() (see 'python -m pirate_frb test --util').
     m.def("test_utils", &test_utils, py::call_guard<py::gil_scoped_release>());
+    m.def("test_check_gpu_array", &test_check_gpu_array, py::call_guard<py::gil_scoped_release>());
 
     // avx2_simulate_4bit_noise() test + timing (see 'python -m pirate_frb test/time --sim').
     m.def("test_avx2_simulate_4bit_noise", &test_avx2_simulate_4bit_noise, py::call_guard<py::gil_scoped_release>());
