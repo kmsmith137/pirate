@@ -1053,7 +1053,7 @@ def time_cupy_dedisperser(dedisperser, stream_pool, gpu_allocator, cpu_allocator
         # (The dequantization kernel expects uint8 data which it interprets as int4.)
         dequantization_kernel.launch(dd_input, scoff_gpu, raw_gpu, compute_stream)
         dq_events[istream].record(compute_stream)
-        dedisperser.launch(dd_input, weights, snrmap.coarse_snr, snrmap.argmax_token,
+        dedisperser.launch(dd_input, weights, snrmap.coarse_snr, snrmap.argmax_token, None,
                            ichunk, ibatch, stream=compute_stream)
 
         # Calculate and print timing after warmup

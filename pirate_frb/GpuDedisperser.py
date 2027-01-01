@@ -51,7 +51,7 @@ class GpuDedisperserInjections:
             for n in range(nlaunches):
                 (ichunk, ibatch) = divmod(n, dd.nbatches)
                 x[...] = data[n]                             # or any other GPU work on the current stream
-                dd.launch(x, weights, snrmap.coarse_snr, snrmap.argmax_token, ichunk, ibatch)
+                dd.launch(x, weights, snrmap.coarse_snr, snrmap.argmax_token, None, ichunk, ibatch)
                 snr_max[n] = snrmap.coarse_snr[0].max()      # the next launch overwrites snrmap
             print(snr_max.get())                             # waits for the GPU
 
@@ -76,7 +76,7 @@ class GpuDedisperserInjections:
             i = n % S
             with streams[i]:
                 fill(x[i])
-                dd.launch(x[i], weights, snrmaps[i].coarse_snr, snrmaps[i].argmax_token, *divmod(n, dd.nbatches))
+                dd.launch(x[i], weights, snrmaps[i].coarse_snr, snrmaps[i].argmax_token, None, *divmod(n, dd.nbatches))
                 use(snrmaps[i])
 
     With e.g. 3 SNR maps and 2 streams, a launch can overwrite an SNR map that is still being read on the other
@@ -159,7 +159,7 @@ class GpuDedisperserInjections:
         streams = {name: _raw_stream(name, s) for (name, s) in streams.items() if (s is not None)}
         self._cpp_init(plan, cuda_device_id, unweighted_dd_variance=unweighted_dd_variance, **streams)
 
-    def launch(self, input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream=None, unweighted_dd_variance=None):
+    def launch(self, input, weights, coarse_snr, argmax_token, unweighted_dd_variance, ichunk, ibatch, stream=None):
         """Dedisperse one batch of beams, for one time chunk. Asynchronous on ``stream``.
 
         Call :meth:`allocate` first. The class docstring has the rules for the order of the launches, for the
@@ -183,6 +183,10 @@ class GpuDedisperserInjections:
             Overwritten. See :class:`~pirate_frb.core.FrbSnrMap`, which can allocate the outputs.
         argmax_token : list of cupy.ndarray
             Output, one array per tree, the same shapes, dtype uint32. Overwritten.
+        unweighted_dd_variance : list of cupy.ndarray, or None
+            Output, or None if the constructor argument ``unweighted_dd_variance`` was False. One array per tree, the same shapes and
+            dtype as ``weights``. Overwritten. There is one element for each peak-finding weight: the mean of x^2 over all
+            trials that are multiplied by this weight, where x is the trial's value before the weight is applied.
         ichunk : int
             Time chunk, 0 in the first launch.
         ibatch : int
@@ -196,4 +200,4 @@ class GpuDedisperserInjections:
             stream = cp.cuda.get_current_stream()
 
         unweighted_dd_variance = [] if (unweighted_dd_variance is None) else unweighted_dd_variance
-        self._launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream.ptr, unweighted_dd_variance)
+        self._launch(input, weights, coarse_snr, argmax_token, unweighted_dd_variance, ichunk, ibatch, stream.ptr)

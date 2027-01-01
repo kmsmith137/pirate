@@ -151,7 +151,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
             want = {'coarse_snr': [cp.empty((B, t.ndm_out, t.nt_out), dtype=cp.float32) for t in trees],
                     'argmax_token': [cp.empty((B, t.ndm_out, t.nt_out), dtype=cp.uint32) for t in trees]}
             variance = [cp.empty(shape, dtype=cp.float32) for shape in cd.wt_shapes] if gdd_has_variance else None
-            gdd.launch(x[:, :, :nt_in], wt_sets[k], want['coarse_snr'], want['argmax_token'], ichunk, ibatch, unweighted_dd_variance=variance)
+            gdd.launch(x[:, :, :nt_in], wt_sets[k], want['coarse_snr'], want['argmax_token'], variance, ichunk, ibatch)
 
             if cd_has_variance and (nbatches % S == 0):           # otherwise, the context doesn't allow to read this array
                 want['unweighted_dd_variance'] = variance

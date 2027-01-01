@@ -1400,7 +1400,7 @@ void FrbServer::_processing_thread_main()
 
         // Dedisperse the batch, then pass the output to the grouper.
         FrbSnrMap snrmap = snrmap_ring.get_batch(seq_id, nbatches, B, initial_time_chunk);
-        dedisperser_p->launch(input, weights, snrmap.coarse_snr, snrmap.argmax_token, ichunk, ibatch, compute_stream);
+        dedisperser_p->launch(input, weights, snrmap.coarse_snr, snrmap.argmax_token, {}, ichunk, ibatch, compute_stream);
 
         if (grouper_p)
             grouper_p->process_batch(snrmap, grouper_scratch.at(istream), compute_stream);

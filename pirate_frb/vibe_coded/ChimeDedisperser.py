@@ -172,4 +172,4 @@ class ChimeDedisperser(PythonTransform):
     def launch_checked(self, intensity, rfi_mask, ctx):
         arrays = lambda pas: [ctx[pa] for pa in pas]
         self.dd.launch(intensity[:, :, :self.nt_unpadded], arrays(self.pa_weights), arrays(self.pa_coarse_snr), arrays(self.pa_argmax_token),
-                       ctx.ichunk, ctx.ibatch, unweighted_dd_variance=arrays(self.pa_unweighted_dd_variance))     # an empty list if it isn't wanted
+                       arrays(self.pa_unweighted_dd_variance), ctx.ichunk, ctx.ibatch)     # an empty list if it isn't wanted

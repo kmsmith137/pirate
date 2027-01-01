@@ -274,7 +274,7 @@ class OfflineDedisperser:
             data_gpu = cp.asarray(np.asarray(frame.data))[None]             # (1, nfreq, nt_in/2) uint8
             scoff_gpu = cp.asarray(np.asarray(frame.scales_offsets))[None]  # (1, nfreq, mpc, 2) float16
             self.dqk.launch(self._input, scoff_gpu, data_gpu, stream=stream)
-            self.dd.launch(self._input, self._weights, snrmap.coarse_snr, snrmap.argmax_token,
+            self.dd.launch(self._input, self._weights, snrmap.coarse_snr, snrmap.argmax_token, None,
                            ichunk, 0, stream=stream)
             self._seq_id += 1
 

@@ -62,7 +62,7 @@ struct MegaRingbuf;                   // defined in MegaRingbuf.hpp
 //   for (long n = 0; n < nchunks * nbatches; n++) {
 //       long i = n % S;
 //       fill_input(input[i], stream[i]);    // queues GPU work on stream[i]
-//       dedisperser->launch(input[i], weights, coarse_snr[i], argmax_token[i],
+//       dedisperser->launch(input[i], weights, coarse_snr[i], argmax_token[i], {},
 //                           n / nbatches, n % nbatches, stream[i]);
 //       use_outputs(coarse_snr[i], argmax_token[i], stream[i]);
 //   }
@@ -198,12 +198,12 @@ struct GpuDedisperser
     //
     //   argmax_token   same lengths and shapes as 'coarse_snr'.
     //
-    //   unweighted_dd_variance   optional output. Must be specified if Params::unweighted_dd_variance
-    //                  is set, and not otherwise. Same lengths, shapes and dtype as 'weights'.
-    //                  There is one element for each peak-finding weight: the mean of x^2
-    //                  over all trials that are multiplied by this weight, where x is the trial's value
-    //                  before the weight is applied. The mean is over all time samples, although the
-    //                  peak-finder skips some of them if the profile is wide.
+    //   unweighted_dd_variance   optional output: an empty vector, unless Params::unweighted_dd_variance
+    //                  is set. Same lengths, shapes and dtype as 'weights'. There is one element
+    //                  for each peak-finding weight: the mean of x^2 over all trials that are multiplied
+    //                  by this weight, where x is the trial's value before the weight is applied. The mean
+    //                  is over all time samples, although the peak-finder skips some of them if the
+    //                  profile is wide.
     //
     // The arrays 'input' and 'coarse_snr' have the dedisperser's dtype. All arrays are on the GPU.
     //
@@ -222,8 +222,8 @@ struct GpuDedisperser
                 const std::vector<ksgpu::Array<float>> &weights,
                 const std::vector<ksgpu::Array<void>> &coarse_snr,
                 const std::vector<ksgpu::Array<uint>> &argmax_token,
-                long ichunk, long ibatch, cudaStream_t stream,
-                const std::vector<ksgpu::Array<float>> &unweighted_dd_variance = {});
+                const std::vector<ksgpu::Array<float>> &unweighted_dd_variance,
+                long ichunk, long ibatch, cudaStream_t stream);
 
     // GPU memory needed for the arrays which the caller passes to launch(), in bytes, for one beam
     // batch. They are not included in 'resource_tracker'. Each array is rounded up to a multiple of

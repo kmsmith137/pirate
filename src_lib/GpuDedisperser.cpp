@@ -874,7 +874,7 @@ void GpuDedisperser::_check_arrays(const Array<void> &input, const vector<Array<
 // waits for the GPU.
 void GpuDedisperser::launch(const Array<void> &input, const vector<Array<float>> &weights,
                             const vector<Array<void>> &coarse_snr, const vector<Array<uint>> &argmax_token,
-                            long ichunk, long ibatch, cudaStream_t stream, const vector<Array<float>> &unweighted_dd_variance)
+                            const vector<Array<float>> &unweighted_dd_variance, long ichunk, long ibatch, cudaStream_t stream)
 {
     try {
         CudaSetDevice set_device(params.cuda_device_id);
@@ -1286,7 +1286,7 @@ struct LaunchArgs
 
     void launch(GpuDedisperser &gdd) const
     {
-        gdd.launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream, unweighted_dd_variance);
+        gdd.launch(input, weights, coarse_snr, argmax_token, unweighted_dd_variance, ichunk, ibatch, stream);
     }
 };
 
@@ -2209,8 +2209,8 @@ void GpuDedisperser::_time(const CudaStreamPool &stream_pool, BumpAllocator &gpu
         evrb_raw.wait(compute_stream, seq_id);
         dequantization_kernel.launch(dd_in, scoff_gpu, raw_gpu, compute_stream);
         evrb_dq.record(compute_stream, seq_id);
-        launch(dd_in, weights, snrmap.coarse_snr, snrmap.argmax_token, seq_id / nbatches, seq_id % nbatches, compute_stream,
-               multi_variance.at(kt.istream));
+        launch(dd_in, weights, snrmap.coarse_snr, snrmap.argmax_token, multi_variance.at(kt.istream),
+               seq_id / nbatches, seq_id % nbatches, compute_stream);
 
         if (kt.warmed_up) {
             cout << "  iteration " << kt.curr_iteration

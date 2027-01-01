@@ -853,13 +853,13 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                   const std::vector<Array<float>> &weights,
                   const std::vector<Array<void>> &coarse_snr,
                   const std::vector<Array<uint>> &argmax_token,
-                  long ichunk, long ibatch, uintptr_t stream_ptr,
-                  const std::vector<Array<float>> &unweighted_dd_variance) {
+                  const std::vector<Array<float>> &unweighted_dd_variance,
+                  long ichunk, long ibatch, uintptr_t stream_ptr) {
                    cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                   self.launch(input, weights, coarse_snr, argmax_token, ichunk, ibatch, stream, unweighted_dd_variance);
+                   self.launch(input, weights, coarse_snr, argmax_token, unweighted_dd_variance, ichunk, ibatch, stream);
                },
                py::arg("input"), py::arg("weights"), py::arg("coarse_snr"), py::arg("argmax_token"),
-               py::arg("ichunk"), py::arg("ibatch"), py::arg("stream_ptr"), py::arg("unweighted_dd_variance"),
+               py::arg("unweighted_dd_variance"), py::arg("ichunk"), py::arg("ibatch"), py::arg("stream_ptr"),
                py::call_guard<py::gil_scoped_release>())
           .def_static("test_random", &GpuDedisperser::test_random,
                py::call_guard<py::gil_scoped_release>())

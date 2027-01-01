@@ -774,7 +774,7 @@ struct ChimeWorker : public Hwtest::Worker
             cudaStream_t compute_stream = cuda_stream_pool->compute_streams.at(istream);
             FrbSnrMap output = dd_output.slice(istream * beams_per_batch, (istream+1) * beams_per_batch);
 
-            gpu_dedisperser->launch(dd_input.slice(0,istream), dd_weights, output.coarse_snr, output.argmax_token,
+            gpu_dedisperser->launch(dd_input.slice(0,istream), dd_weights, output.coarse_snr, output.argmax_token, {},
                                     sid / nbatches, sid % nbatches, compute_stream);
         }
 
