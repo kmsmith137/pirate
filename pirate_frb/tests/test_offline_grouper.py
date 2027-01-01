@@ -49,8 +49,8 @@ from .. import DedispersionConfig, DedispersionPlan, FrbEventList, GrouperConfig
 from ..kernels import GpuBowtieGrouper, ReferenceBowtieGrouper
 from ..SnrMapFile import SnrMapFile, SnrMapWriter
 from ..run_offline_grouper import open_inputs, run_segment, run_offline_grouper
-from .grouper_utils import (expected_chunk_line, expected_event_lines, grouper_file_text, make_xmd, random_timing,
-                            random_token_arrays)
+from .grouper_utils import (expected_chunk_line, expected_event_lines, expected_event_lists, grouper_file_text, make_xmd,
+                            random_timing, random_token_arrays)
 from .utils import CaptureFd
 
 
@@ -473,32 +473,13 @@ def _random_snr(plan, rng, nchunks, tau, mode):
 
 
 def _oracle(case, sp):
-    """The expected lists of one segment, from ReferenceBowtieGrouper.
-
-    Keeps each call's first K events. Returns (lists, the number of events beyond the first K)."""
-
-    plan = case.plan
-    K = plan.config.grouper.params['max_events_per_beam']
-    ref = ReferenceBowtieGrouper(plan)
-
-    xmd = _oracle_xmd(case, sp)
+    """The expected lists of one segment, from ReferenceBowtieGrouper (see expected_event_lists())."""
 
     # (chunk, row, column) -> (beam, row, global column), with one beam
     stream = lambda a: a.transpose(1, 0, 2).reshape(1, a.shape[1], -1)
+    ref = ReferenceBowtieGrouper(case.plan)
     (events, coarse_snr_max) = ref.process_stream([stream(a) for a in sp.snr], [stream(a) for a in sp.tok])
-
-    lists = []
-    ndropped = 0
-    for k in range(sp.nchunks + ref.flush_nchunks):
-        e = events[events['ichunk'] == k]
-        ndropped += max(len(e) - K, 0)
-        e = e[:K]
-        ev = FrbEventList.from_dedisperser_output(plan, xmd, sp.ichunk_first, e['itree'].copy(), e['ibeam'].copy(), e['idm'].copy(),
-                                                  e['it'].copy(), e['argmax_token'].copy(), e['snr'].astype(np.float64))
-        ev.set_coverage(sp.ichunk_first + k, 0, 1, coarse_snr_max[k].astype(np.float64))
-        lists.append(ev)
-
-    return (lists, ndropped)
+    return expected_event_lists(case.plan, _oracle_xmd(case, sp), sp.ichunk_first, events, coarse_snr_max)
 
 
 def _toy_oracle(case, sp):

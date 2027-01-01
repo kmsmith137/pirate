@@ -36,9 +36,10 @@ from ..vibe_coded import (AspirationalSnrmapWeights, AspirationalVarianceEstimat
                           GpuNestedBoxClipper, JointDetrender, Pipeline, PythonTransform, RfiMaskExtractor, RfiMaskPipeline)
 from ..GpuDedisperser import GpuDedisperser
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, PrimaryTree
+from ..tests.utils import SlowKernels, free_stream_memory, random_streams
 from ..utils import atomic_print
-from ..vibe_coded.testutils import (SlowKernels, default_rng as _default_rng, free_stream_memory, make_context, make_params, make_plan,
-                                    merge_zones, pack_rfi_mask, random_batches, random_good_samples, random_streams)
+from ..vibe_coded.testutils import (default_rng as _default_rng, make_context, make_params, make_plan, merge_zones, pack_rfi_mask,
+                                    random_batches, random_good_samples)
 
 
 class _ToyWeights(PythonTransform):

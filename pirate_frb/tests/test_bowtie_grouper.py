@@ -1,12 +1,16 @@
 """Randomized test of GpuBowtieGrouper against ReferenceBowtieGrouper, run by 'test --gbg'.
 
-Each iteration draws a config, a bowtie grouper, and a stream of a few chunks (_RandomStream). The
-GPU grouper processes the stream chunk by chunk with its low-level call (_process_batch_raw()), then
-flush_nchunks chunks of zeros. Every call's packed outputs (the events, their number before
-truncation, and coarse_snr_max) must be exactly the reference's.
+Each iteration draws a config, a bowtie grouper, and a stream of a few chunks (_RandomStream). Two
+GPU groupers process it, and both must agree exactly with the reference:
 
-The conversion to FrbEventLists, the event thread and flush() are tested elsewhere: test --dd and
-test --snrmap.
+  - _test_raw_calls() uses the low-level call _process_batch_raw(), for the chunks of the stream and
+    then for flush_nchunks chunks of zeros. It compares every call's packed outputs (the events,
+    their number before truncation, and coarse_snr_max).
+
+  - _test_pipeline_calls() uses process_batch(), flush() and get_events(), as FrbServer does, with
+    several batches in progress on several CUDA streams. It compares the event lists, and the number
+    of dropped events. This tests what happens around the kernels: the synchronization between
+    calls, the host event ring, the event thread, and the conversion to FrbEventLists.
 """
 
 import random
@@ -17,6 +21,8 @@ from .. import DedispersionConfig, DedispersionPlan
 from ..core import BumpAllocator, FrbSnrMap
 from ..kernels import GpuBowtieGrouper, ReferenceBowtieGrouper
 from ..utils import atomic_print
+from .grouper_utils import expected_event_lists, make_xmd, random_timing, random_valid_tokens
+from .utils import SlowKernels, free_stream_memory, random_streams
 
 
 # Bound on _RandomStream.cost(). It is pessimistic, since most candidates are beaten by an early
@@ -36,9 +42,9 @@ def random_bowtie_test_config():
 class _RandomStream:
     """A random plan with a bowtie grouper, and its input data.
 
-    Members: 'plan' (a minimal plan), 'ref' (its ReferenceBowtieGrouper), 'nchunks', 'mode' (which
-    kind of data), and per tree 'snr' (in the plan's dtype) and 'tok' (uint32), of shape (beams_per_gpu,
-    ndm_out, nchunks * nt_out)."""
+    Members: 'plan' (a minimal plan), 'ref' (its ReferenceBowtieGrouper), 'xmd' (X-engine metadata
+    that matches the plan), 'nchunks', 'mode' (which kind of data), and per tree 'snr' (in the plan's
+    dtype) and 'tok' (uint32), of shape (beams_per_gpu, ndm_out, nchunks * nt_out)."""
 
     def __init__(self, rng):
         while True:
@@ -48,6 +54,7 @@ class _RandomStream:
             config.beams_per_batch = int(rng.integers(1, 3))
             config.beams_per_gpu = config.beams_per_batch * int(rng.integers(1, 4 // config.beams_per_batch + 1))
             config.num_active_batches = 1
+            timing = random_timing(rng, config)
 
             # Grouper params, drawn last, since their limits depend on the tree geometry.
             config.grouper = GpuBowtieGrouper.make_random_config(DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False))
@@ -64,6 +71,8 @@ class _RandomStream:
             if self.cost() <= _COST_BUDGET:
                 break
 
+        beam_ids = rng.choice(1 << 16, size=config.beams_per_gpu, replace=False)
+        self.xmd = make_xmd(config, beam_ids, timing)
         self._draw_data(rng)
 
     def cost(self):
@@ -77,7 +86,7 @@ class _RandomStream:
         A mixture of the cases that matter for the grouper: exact ties (discrete S/N levels,
         plateaus, all-equal maps), blobs placed on seam rows and chunk edges, isolated pairs on the
         edges of each other's footprint, and non-finite or negative S/N. The argmax tokens are
-        random (the grouper doesn't look at them)."""
+        random, but valid, since they are decoded when the events are converted to FrbEventLists."""
 
         (ref, dtype, nbeams) = (self.ref, self.plan.dtype, self.plan.beams_per_gpu)
         tau = float(ref.snr_threshold)
@@ -95,7 +104,7 @@ class _RandomStream:
 
         (self.snr, self.tok) = ([], [])
 
-        for t in ref.trees:
+        for (itree, t) in enumerate(ref.trees):
             shape = (nbeams, t.ndm, self.nchunks * t.nt)
 
             if self.mode == 'allequal':
@@ -114,7 +123,7 @@ class _RandomStream:
             special = np.array([np.nan, np.inf, -np.inf, -20*tau])
             x = np.where(rng.uniform(size=shape) < p_special, rng.choice(special, size=shape), x)
             self.snr.append(x.astype(dtype))
-            self.tok.append(rng.integers(0, 1 << 32, size=shape, dtype=np.uint32))
+            self.tok.append(random_valid_tokens(rng, self.plan, itree, shape))
 
         if self.mode == 'mixed':
             for _ in range(nbeams * int(rng.integers(0, 61))):
@@ -258,18 +267,57 @@ def _events_str(words):
                    f' it - ichunk*nt={dit[i]}\n' for i in range(len(words)) if words[i,0])
 
 
+class _GpuStream:
+    """The data of a _RandomStream on the GPU.
+
+    The axes of each array are (chunk, beam, DM, time) or (beam, chunk, DM, time) at random, so the stride
+    between the beams of a batch varies."""
+
+    def __init__(self, rng, stream):
+        import cupy as cp
+
+        self.bpb = stream.plan.beams_per_batch
+        (self.snr_chunk_major, self.tok_chunk_major) = (bool(rng.integers(2)), bool(rng.integers(2)))
+
+        def to_gpu(x, t, chunk_major):
+            x = x.reshape((x.shape[0], t.ndm, stream.nchunks, t.nt)).transpose((2,0,1,3) if chunk_major else (0,2,1,3))
+            return cp.asarray(np.ascontiguousarray(x))
+
+        self.snr = [to_gpu(x, t, self.snr_chunk_major) for (x, t) in zip(stream.snr, stream.ref.trees)]
+        self.tok = [to_gpu(x, t, self.tok_chunk_major) for (x, t) in zip(stream.tok, stream.ref.trees)]
+        cp.cuda.get_current_stream().synchronize()
+
+    def get_batch(self, ichunk, ibatch):
+        """Views of one chunk of one batch: (coarse_snr, argmax_token), with one array per tree."""
+        b = slice(ibatch * self.bpb, (ibatch + 1) * self.bpb)
+        get = lambda x, chunk_major: x[ichunk, b] if chunk_major else x[b, ichunk]
+        return ([get(x, self.snr_chunk_major) for x in self.snr], [get(x, self.tok_chunk_major) for x in self.tok])
+
+
 def test_bowtie_grouper():
     """One random stream (see the module docstring)."""
-
-    import cupy as cp
 
     rng = np.random.default_rng(np.random.randint(1 << 31))
     stream = _RandomStream(rng)
     stream.print()
 
+    (ref_events, ref_coarse_snr_max) = stream.ref.process_stream(stream.snr, stream.tok)
+    gpu_stream = _GpuStream(rng, stream)
+
+    _test_raw_calls(rng, stream, gpu_stream, ref_events, ref_coarse_snr_max)
+    _test_pipeline_calls(rng, stream, gpu_stream, ref_events, ref_coarse_snr_max)
+
+    del gpu_stream
+    free_stream_memory()
+
+
+def _test_raw_calls(rng, stream, gpu_stream, ref_events, ref_coarse_snr_max):
+    """Checks _process_batch_raw() (see the module docstring)."""
+
+    import cupy as cp
+
     (plan, ref, nchunks) = (stream.plan, stream.ref, stream.nchunks)
     bpb = plan.beams_per_batch
-    (ref_events, ref_coarse_snr_max) = ref.process_stream(stream.snr, stream.tok)
 
     # No metadata: the low-level calls don't convert events to physical units.
     gpu = GpuBowtieGrouper(plan, cp.cuda.runtime.getDevice())
@@ -277,19 +325,6 @@ def test_bowtie_grouper():
     assert gpu.flush_nchunks == ref.flush_nchunks
     ring_checked = gpu._check_ring_depths()
 
-    # The whole stream on the GPU, with one chunk of one batch as a slice. The axes are (chunk, beam,
-    # DM, time) or (beam, chunk, DM, time), so the stride between beams varies.
-    def to_gpu(x, t, chunk_major):
-        x = x.reshape((x.shape[0], t.ndm, nchunks, t.nt)).transpose((2,0,1,3) if chunk_major else (0,2,1,3))
-        return cp.asarray(np.ascontiguousarray(x))
-
-    def gpu_slice(x, ichunk, ibatch, chunk_major):
-        b = slice(ibatch * bpb, (ibatch + 1) * bpb)
-        return x[ichunk, b] if chunk_major else x[b, ichunk]
-
-    (snr_cm, tok_cm) = (bool(rng.integers(2)), bool(rng.integers(2)))
-    snr = [to_gpu(x, t, snr_cm) for (x, t) in zip(stream.snr, ref.trees)]
-    tok = [to_gpu(x, t, tok_cm) for (x, t) in zip(stream.tok, ref.trees)]
     zero_snr = [cp.zeros((bpb, t.ndm, t.nt), dtype=plan.dtype) for t in ref.trees]
     zero_tok = [cp.zeros((bpb, t.ndm, t.nt), dtype=cp.uint32) for t in ref.trees]
 
@@ -306,8 +341,7 @@ def test_bowtie_grouper():
     for ichunk in range(nchunks + ref.flush_nchunks):
         for ibatch in range(gpu.nbatches):
             if ichunk < nchunks:
-                batch_snr = [gpu_slice(x, ichunk, ibatch, snr_cm) for x in snr]
-                batch_tok = [gpu_slice(x, ichunk, ibatch, tok_cm) for x in tok]
+                (batch_snr, batch_tok) = gpu_stream.get_batch(ichunk, ibatch)
             else:
                 (batch_snr, batch_tok) = (zero_snr, zero_tok)
             batch = FrbSnrMap.from_arrays(batch_snr, batch_tok, ichunk, ichunk, ibatch * bpb)
@@ -332,5 +366,75 @@ def test_bowtie_grouper():
     for x in scratch:
         assert not x[:4*bpb].any(), 'test_bowtie_grouper(): the counters in the zeroed scratch are not zero after the calls'
 
-    atomic_print(f"    outputs in {'pinned host memory' if host_outputs else 'GPU memory'}, {nstreams} CUDA stream(s):"
+    atomic_print(f"    raw calls: outputs in {'pinned host memory' if host_outputs else 'GPU memory'}, {nstreams} CUDA stream(s):"
                  f" {len(ref_events)} events, GPU == reference{', ring depths == closed form' if ring_checked else ''}")
+
+
+def _test_pipeline_calls(rng, stream, gpu_stream, ref_events, ref_coarse_snr_max):
+    """Checks process_batch(), flush() and get_events() (see the module docstring).
+
+    The synchronization between calls is the hard part, so nothing here waits for the GPU until all
+    batches are queued, except for process_batch() itself. Slow kernels delay some of the streams."""
+
+    import cupy as cp
+
+    (plan, nchunks) = (stream.plan, stream.nchunks)
+    bpb = plan.beams_per_batch
+    nbatches = plan.beams_per_gpu // bpb
+    initial_chunk = int(rng.choice([0, rng.integers(1, 11), rng.integers(1, 10**9)]))
+
+    # With a small number of event slots, process_batch() has to wait for the event thread. (0 is the
+    # default, which is four chunks of calls.)
+    nevent_slots = int(rng.choice([1, 2, nbatches, 0]))
+    grouper = GpuBowtieGrouper(plan, cp.cuda.runtime.getDevice(), initial_chunk, stream.xmd, nevent_slots=nevent_slots)
+
+    # The kernels write the event ring in pinned host memory. There are two kinds of it: from cudaHostAlloc()
+    # (if the allocator is a dummy), and from cudaHostRegister() (if not, as in FrbServer).
+    real_host_allocator = bool(rng.integers(2))
+    host_nbytes = grouper.resource_tracker.get_hmem_footprint() if real_host_allocator else -1
+    gpu_allocator = BumpAllocator('af_gpu | af_zero', -1)
+    grouper.allocate(gpu_allocator, BumpAllocator('af_rhost', host_nbytes))
+
+    # Call n is on streams[n % S]. If nbatches is not a multiple of S, then consecutive chunks of a batch
+    # are usually on different streams.
+    S = int(rng.integers(1, 5))
+    (streams, stream_names) = random_streams(rng, S)
+    zeroed_scratch = [cp.zeros(grouper.zeroed_scratch_nelts, dtype=cp.uint64) for _ in range(S)]
+    slow = SlowKernels(rng, nchunks * nbatches, 0.1)
+
+    # The batches go through a ring buffer, as the dedisperser's output does in FrbServer. Since the number of
+    # slots is a multiple of S, a slot is always reused on the same stream.
+    nslots = S * int(rng.integers(1, 4))
+    ring = FrbSnrMap.make_unallocated(plan, nslots * bpb)
+    ring.allocate(gpu_allocator)
+    cp.cuda.runtime.deviceSynchronize()    # for all of the arrays above
+
+    for n in range(nchunks * nbatches):
+        batch = ring.get_batch(n, nbatches, bpb, initial_chunk)
+        (src_snr, src_tok) = gpu_stream.get_batch(n // nbatches, n % nbatches)
+        with streams[n % S]:
+            slow.maybe()
+            for (dst, src) in zip(batch.coarse_snr + batch.argmax_token, src_snr + src_tok):
+                dst[...] = src
+        grouper.process_batch(batch, zeroed_scratch[n % S], stream=streams[n % S])
+
+    # flush() must zero its first argument, so we pass a slot with real data. It is the slot of the next batch, and
+    # flush() is on the stream of the next batch.
+    n = nchunks * nbatches
+    grouper.flush(ring.get_batch(n, nbatches, bpb, initial_chunk), zeroed_scratch[n % S], stream=streams[n % S])
+
+    (want, ndropped) = expected_event_lists(plan, stream.xmd, initial_chunk, ref_events, ref_coarse_snr_max)
+    what = (f'pipeline calls: nbatches={nbatches}, streams: {stream_names}, {nslots} slots, nevent_slots={nevent_slots},'
+            f" {'real' if real_host_allocator else 'dummy'} host allocator, initial_chunk={initial_chunk}")
+
+    for (i, w) in enumerate(want):
+        got = grouper.get_events()
+        if got != w:
+            raise AssertionError(f'test_bowtie_grouper(): GPU and reference disagree in call (ichunk,ibatch)={divmod(i, nbatches)}\n'
+                                 f'    {what}\n  GPU:\n{got}\n  reference:\n{w}')
+
+    assert grouper.get_events() is None, 'test_bowtie_grouper(): get_events() returned a list after the end of the stream'
+    got = grouper.get_num_events_dropped()
+    assert got == ndropped, f'test_bowtie_grouper(): get_num_events_dropped() returned {got}, expected {ndropped} ({what})'
+
+    atomic_print(f'    {what}: {sum(w.size for w in want)} events (+{ndropped} dropped), GPU == reference')

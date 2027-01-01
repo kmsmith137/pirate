@@ -40,10 +40,11 @@ from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, ReferenceDed
 from ..GpuDedisperser import GpuDedisperser
 from ..core import BumpAllocator
 from ..kernels import GpuPeakFindingKernel
+from ..tests.utils import SlowKernels, free_stream_memory, random_streams
 from ..utils import atomic_print
 from .ChimeDedisperser import ChimeDedisperser, expand_pf_weights, normalized_mean_square, strided_pf_weights
-from .testutils import (SlowKernels, ToyGlobalSource, default_rng as _default_rng, draw_within_budget, free_stream_memory, make_context, make_params, make_plan, merge_zones,
-                        random_nt_postpadding, random_streams, weight_arrays)
+from .testutils import (ToyGlobalSource, default_rng as _default_rng, draw_within_budget, make_context, make_params, make_plan, merge_zones,
+                        random_nt_postpadding, weight_arrays)
 
 
 # Tolerance of unweighted_dd_variance_{i}, relative, against a float64 computation from the sb_out of ReferenceDedisperser, which is float32, and
@@ -70,7 +71,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
 
     - The pipeline is a toy transform, which creates the weights, and the ChimeDedisperser. It has a random postpadding, whose samples are
       NaN. Before every launch, all arrays of the context that the launch uses, except persistent ones, are filled with NaNs.
-    - Both dedispersers get the same launches, on the same random streams (testutils.random_streams()). There are slow kernels at random
+    - Both dedispersers get the same launches, on the same random streams (tests/utils.py: random_streams()). There are slow kernels at random
       places, and the test doesn't wait for the GPU before the end. So if the wrapper used the arrays of another launch, then the results would be wrong.
     - There are a few random sets of weights, and every launch uses a random one. So a weight change must take effect in exactly this launch.
       The direct call gets its weights from GpuDedisperser.fill_weights().

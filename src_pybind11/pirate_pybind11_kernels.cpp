@@ -1125,7 +1125,7 @@ void register_kernel_bindings(pybind11::module &m)
         "are a GrouperConfig of type 'bowtie' (``snr_threshold``, ``dm_reach``, ``waist_bins`` and\n"
         "``max_events_per_beam``). See GpuGrouperBase for the interface and a usage example.\n\n"
         "Constructor: ``GpuBowtieGrouper(plan, cuda_device_id, initial_chunk=0, xmd=None,\n"
-        "sifter_client=None, grouper_config=None)``.\n\n"
+        "sifter_client=None, grouper_config=None, nevent_slots=0)``.\n\n"
         "- ``plan`` (DedispersionPlan) -- supplies the tree shapes and the beam layout, and the\n"
         "  grouper params if ``grouper_config`` is None. A minimal plan is enough.\n"
         "- ``initial_chunk`` (int) -- the absolute chunk index of the first chunk, i.e. each\n"
@@ -1137,7 +1137,9 @@ void register_kernel_bindings(pybind11::module &m)
         "- ``sifter_client`` (FrbSifterClient or None) -- if given, the grouper's event thread\n"
         "  hands each list to ``sifter_client.send_events()``, and ``get_events()`` raises.\n"
         "- ``grouper_config`` (GrouperConfig or None) -- the grouper params, which must pass\n"
-        "  ``validate_config()`` with the plan. If None, the plan's (``plan.config.grouper``).\n\n"
+        "  ``validate_config()`` with the plan. If None, the plan's (``plan.config.grouper``).\n"
+        "- ``nevent_slots`` (int) -- how many calls the event thread can be behind before\n"
+        "  ``process_batch()`` blocks. 0 means the default, four chunks of calls.\n\n"
         "``allocate()`` needs flags ``af_gpu | af_zero`` (GPU) and ``af_rhost`` (host: pinned\n"
         "memory, which the kernels write directly), and starts the event thread.\n"
         "``process_batch()`` queues two kernels on the stream and returns; it blocks only if the\n"
@@ -1150,7 +1152,7 @@ void register_kernel_bindings(pybind11::module &m)
         "decided. ``flush_nchunks`` is the largest lag of a cell behind its chunk, in chunks.")
           .def(py::init([](std::shared_ptr<DedispersionPlan> plan, int cuda_device_id, long initial_chunk,
                            std::shared_ptr<XEngineMetadata> xmd, std::shared_ptr<FrbSifterClient> sifter_client,
-                           std::optional<GrouperConfig> grouper_config) {
+                           std::optional<GrouperConfig> grouper_config, long nevent_slots) {
                    GpuGrouperBase::Params params;
                    params.plan = plan;
                    params.cuda_device_id = cuda_device_id;
@@ -1159,12 +1161,12 @@ void register_kernel_bindings(pybind11::module &m)
                    params.sifter_client = sifter_client;
                    if (grouper_config)
                        params.grouper = *grouper_config;
-                   return GpuBowtieGrouper::create(params);
+                   return GpuBowtieGrouper::create(params, nevent_slots);
                }),
                py::arg("plan"), py::arg("cuda_device_id"), py::arg("initial_chunk") = 0,
                py::arg("xmd") = std::shared_ptr<XEngineMetadata>(),
                py::arg("sifter_client") = std::shared_ptr<FrbSifterClient>(),
-               py::arg("grouper_config") = py::none(),
+               py::arg("grouper_config") = py::none(), py::arg("nevent_slots") = 0,
                py::call_guard<py::gil_scoped_release>())   // CUDA calls (kernel attributes, events)
           .def("get_num_events_dropped", &GpuBowtieGrouper::get_num_events_dropped,
                "The number of events dropped so far by the ``max_events_per_beam`` cap: in each\n"

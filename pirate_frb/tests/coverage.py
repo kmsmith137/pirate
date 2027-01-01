@@ -1049,7 +1049,8 @@ def _sec_vibe_coded(rep, ndraw):
 
     # ---- Several batches of beams in one PipelineContext
 
-    from ..vibe_coded.testutils import random_batches, random_streams
+    from ..vibe_coded.testutils import random_batches
+    from .utils import random_streams
 
     rep.section('vibe_coded.testutils: batches of beams', subtitle=f'{ndraw} draws of random_batches() + random_streams()',
                 consumer='test --vibe: test_pipeline_context and other tests with several batches')

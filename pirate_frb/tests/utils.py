@@ -1,7 +1,8 @@
 """Shared test helpers, for the loopback tests and for general use.
 
 The loopback tests are test --net, test --serv and test --sifter. The generic helpers are CaptureFd,
-expect_raises(), random_events() and check_message_events(). Grouper helpers are in
+expect_raises(), random_events() and check_message_events(). For tests that use several CUDA streams,
+there are random_streams(), free_stream_memory() and SlowKernels. Grouper helpers are in
 grouper_utils.py."""
 
 import os
@@ -231,3 +232,61 @@ def check_message_events(msg, expected):
     for attr, field in SIFTER_EVENT_FIELDS:
         got = np.array([getattr(e, field) for e in msg.events])
         assert np.array_equal(got.reshape(-1), getattr(expected, attr)), attr
+
+
+####################################################################################################
+#
+# For tests of the synchronization between CUDA streams
+
+
+def random_streams(rng, num_active_batches):
+    """Random CUDA streams for a driver. Returns (streams, description), where launch n should be on ``streams[n % num_active_batches]``.
+
+    Usually, these are different streams. Sometimes it is one stream for everything, or a random choice for each element of the list.
+    Some streams are non-blocking, i.e. they don't wait for the default stream. And sometimes, one is the default stream. This must
+    work, but the test is less sensitive then, since the other streams wait for it."""
+    import cupy as cp
+
+    non_blocking = [bool(rng.uniform() < 0.3) for _ in range(num_active_batches)]
+    streams = [cp.cuda.Stream(non_blocking=x) for x in non_blocking]
+    names = [f'{i}' + ('n' if x else '') for (i, x) in enumerate(non_blocking)]
+    if rng.uniform() < 0.1:
+        i = int(rng.integers(num_active_batches))
+        (streams[i], names[i]) = (cp.cuda.Stream(null=True), 'default')
+
+    mode = str(rng.choice(['rotation', 'one stream', 'random'], p=[0.6, 0.15, 0.25]))
+    k = {'rotation': np.arange(num_active_batches), 'one stream': np.zeros(num_active_batches, dtype=int),
+         'random': rng.integers(0, num_active_batches, size=num_active_batches)}[mode]
+    return ([streams[i] for i in k], ' '.join(names[i] for i in k))
+
+
+def free_stream_memory():
+    """To be called at the end of a test that has used :func:`random_streams`.
+
+    cupy's memory pool is separate for each stream, and keeps the memory of a stream that doesn't exist any more. In a long test run,
+    this would use up the GPU memory."""
+    import cupy as cp
+    cp.get_default_memory_pool().free_all_blocks()
+
+
+class SlowKernels:
+    """For tests of the synchronization between streams: kernels that do nothing, but take a few milliseconds.
+
+    :meth:`maybe` queues one on the current stream, with a random probability, so that everything that is queued on this stream
+    afterwards is late. Then a kernel on another stream that should have waited for it, but doesn't, gives a wrong result. For
+    ``ncalls`` calls, the total time is ``seconds``, on average."""
+
+    def __init__(self, rng, ncalls, seconds):
+        import cupy as cp
+        self.rng = rng
+        self.ms = float(np.exp(rng.uniform(np.log(2.0), np.log(20.0))))
+        self.prob = min(0.5, 1.0e3 * seconds / (self.ms * max(ncalls, 1)))
+        self.arr = cp.zeros(32, dtype=cp.uint32)
+
+    def maybe(self):
+        if self.rng.uniform() < self.prob:
+            self.launch(self.ms)
+
+    def launch(self, ms):
+        from ksgpu.tests import launch_busy_wait_kernel
+        launch_busy_wait_kernel(self.arr, 1.0e-3 * ms)

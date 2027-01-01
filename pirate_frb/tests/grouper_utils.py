@@ -1,14 +1,14 @@
 """Shared helpers for the grouper tests.
 
-They cover argmax tokens, timing and X-engine metadata, grouper-only yaml files, and the chunk
-and event lines that a grouper prints. (Generic test helpers are in utils.py.)"""
+They cover argmax tokens, timing and X-engine metadata, the event lists that the bowtie grouper must
+return, grouper-only yaml files, and the chunk and event lines that a grouper prints. (Generic test helpers are in utils.py.)"""
 
 import datetime
 import random
 
 import numpy as np
 
-from ..pirate_pybind11 import XEngineMetadata
+from ..pirate_pybind11 import FrbEventList, XEngineMetadata
 
 
 ####################################################################################################
@@ -118,6 +118,38 @@ def make_xmd(config, beam_ids, timing=None):
         # XEngineMetadata needs unix_ns_at_seq_0 > 0 (a snrmap file's timing may have 0).
         setattr(xmd, k, max(int(v), 1) if (k == 'unix_ns_at_seq_0') else int(v))
     return xmd
+
+
+####################################################################################################
+#
+# Event lists
+
+
+def expected_event_lists(plan, xmd, initial_chunk, events, coarse_snr_max):
+    """The event lists that GpuBowtieGrouper must return for a whole stream, according to the numpy reference.
+
+    'events' and 'coarse_snr_max' are the outputs of ReferenceBowtieGrouper.process_stream(), for
+    all beams of the plan. The metadata 'xmd' and 'initial_chunk' are those of the GpuBowtieGrouper.
+
+    Returns (lists, ndropped). There is one FrbEventList for each call to process_batch(), including
+    those made by flush(), in call order. As on the GPU, a call only has the first
+    max_events_per_beam events of each beam, and 'ndropped' is the total number of other events."""
+
+    K = plan.config.grouper.params['max_events_per_beam']
+    bpb = plan.beams_per_batch
+    (lists, ndropped) = ([], 0)
+
+    for ichunk in range(coarse_snr_max.shape[0]):
+        for b0 in range(0, plan.beams_per_gpu, bpb):
+            per_beam = [events[(events['ichunk'] == ichunk) & (events['ibeam'] == b)] for b in range(b0, b0 + bpb)]
+            ndropped += sum(max(len(e) - K, 0) for e in per_beam)
+            e = np.concatenate([e[:K] for e in per_beam])
+            ev = FrbEventList.from_dedisperser_output(plan, xmd, initial_chunk, e['itree'].copy(), e['ibeam'].copy(), e['idm'].copy(),
+                                                      e['it'].copy(), e['argmax_token'].copy(), e['snr'].astype(np.float64))
+            ev.set_coverage(initial_chunk + ichunk, b0, b0 + bpb, coarse_snr_max[ichunk, b0:(b0+bpb)].astype(np.float64))
+            lists.append(ev)
+
+    return (lists, ndropped)
 
 
 ####################################################################################################

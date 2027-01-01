@@ -15,6 +15,7 @@ list with get_events() right away. It checks:
     create_events() is checked too, with its inputs as cupy arrays, numpy arrays or a mix); then
     None at the end of the stream;
   - that flush_nchunks can't be assigned a negative value, or after the first call;
+  - that process_batch() raises after flush();
   - the chunk lines that GpuGrouperBase prints with print_chunks (set before or after allocate(),
     in about two thirds of the fault-free iterations), against grouper_utils.py's
     expected_chunk_line(), with or without the event lines of print_events (against
@@ -49,7 +50,7 @@ from ..core import BumpAllocator
 from ..kernels import PythonGrouper
 from ..rpc import FrbSifterClient
 from .grouper_utils import expected_chunk_line, expected_event_lines, make_xmd, random_timing, random_token_arrays
-from .utils import CaptureFd, SifterServer, check_message_events
+from .utils import CaptureFd, SifterServer, check_message_events, expect_raises
 
 
 # Fault kinds, and the exception (type, message fragment) that each must raise.
@@ -369,12 +370,21 @@ class _Case:
         self._check_steady_state(g)
         self._check_chunk_lines(cap.text)
 
+        # A batch of zeros, for calls that must raise.
+        def zero_batch(ichunk):
+            shapes = [(bpb, t.ndm_out, t.nt_out) for t in plan.trees]
+            return FrbSnrMap.from_arrays([cp.zeros(s, dtype=dtype) for s in shapes], [cp.zeros(s, dtype=cp.uint32) for s in shapes],
+                                         ichunk, ichunk + self.initial_chunk, 0)
+
         if self.fault is None:
             assert error is None
             # After the first call (here, after the whole stream), flush_nchunks and print_chunks are fixed.
             _expect_assignment_refused(g, self.flush_nchunks, 'before the first')
             _expect_assignment_refused(g, self.print_mode == 'off', 'before the first', attr='print_chunks')
             _expect_assignment_refused(g, not self.print_events, 'before the first', attr='print_events')
+            # After flush(), process_batch() raises, even for the next chunk. This must come last, since it stops the grouper.
+            expect_raises(RuntimeError, call, g.process_batch, zero_batch(self.nchunks + self.flush_nchunks), zeroed_scratch,
+                          words='process_batch() called after flush()')
             return nhanded
 
         # The fault: the right exception, from the faulty call.
@@ -392,9 +402,7 @@ class _Case:
         # (With a sifter client, get_events() is refused for that reason instead.)
         first = str(error).splitlines()[0]
         later = [lambda: g.get_events()] if (client is None) else []
-        later += [lambda: call(g.process_batch, FrbSnrMap.from_arrays([cp.zeros((bpb, t.ndm_out, t.nt_out), dtype=dtype) for t in plan.trees],
-                                                                    [cp.zeros((bpb, t.ndm_out, t.nt_out), dtype=cp.uint32) for t in plan.trees],
-                                                                    0, self.initial_chunk, 0), zeroed_scratch)]
+        later += [lambda: call(g.process_batch, zero_batch(0), zeroed_scratch)]
         for f in later:
             try:
                 f()

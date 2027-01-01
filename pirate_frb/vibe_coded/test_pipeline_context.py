@@ -44,7 +44,8 @@ import numpy as np
 
 from . import PythonTransform, PipelineContext
 from ..utils import atomic_print
-from .testutils import SlowKernels, default_rng as _default_rng, free_stream_memory, make_params, make_plan, random_batches, random_streams
+from ..tests.utils import SlowKernels, free_stream_memory, random_streams
+from .testutils import default_rng as _default_rng, make_params, make_plan, random_batches
 
 
 # The geometry of every toy, without the number of beams. It doesn't matter, since the arrays have random shapes.
@@ -348,7 +349,7 @@ def _is_scratch(pa):
 
 
 class _Driver:
-    """Launches a tree of toys, for random numbers of batches and random streams (testutils.py)."""
+    """Launches a tree of toys, for random numbers of batches and random streams (tests/utils.py)."""
 
     def __init__(self, cp, rng, root, nbeams, nbatches, num_active_batches):
         (self.cp, self.rng, self.root) = (cp, rng, root)
