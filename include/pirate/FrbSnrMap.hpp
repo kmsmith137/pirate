@@ -9,7 +9,8 @@ namespace pirate {
 }  // editor auto-indent
 #endif
 
-struct BumpAllocator;   // defined in BumpAllocator.hpp
+struct BumpAllocator;      // defined in BumpAllocator.hpp
+struct DedispersionPlan;   // defined in DedispersionPlan.hpp
 
 
 // -------------------------------------------------------------------------------------------------
@@ -24,10 +25,10 @@ struct BumpAllocator;   // defined in BumpAllocator.hpp
 //    grouper), containing the SNR maps of many beam batches. (A grouper in another process
 //    sees the same memory as FrbGrouperServer::snrmap_ringbuf.)
 //
-//  - One batch of beams: a slice of the ring buffer, which GpuDedisperser passes to its
-//    grouper (GpuGrouperBase::process_batch()) and returns from acquire_output(). In a grouper
-//    process, FrbGrouperServer::acquire_output() returns one. Or built from the caller's arrays by
-//    from_arrays().
+//  - One batch of beams: a slice of the ring buffer (see get_batch()), which GpuDedisperser
+//    passes to its grouper (GpuGrouperBase::process_batch()) and returns from acquire_output().
+//    In a grouper process, FrbGrouperServer::acquire_output() returns one. Or built from the
+//    caller's arrays by from_arrays().
 
 struct FrbSnrMap
 {
@@ -52,11 +53,28 @@ struct FrbSnrMap
     std::vector<ksgpu::Array<void>> coarse_snr;     // config.dtype
     std::vector<ksgpu::Array<uint>> argmax_token;   // uint dtype
 
-    // Caller must initialize {dtype, nbeams, ndm_out, nt_out} before calling.
+    // Returns an FrbSnrMap for 'nbeams' beams, with the dtype and the array shapes of the plan's
+    // dedispersion output, but without arrays. To allocate them, call allocate().
+    static FrbSnrMap make_unallocated(const DedispersionPlan &plan, long nbeams);
+
+    // Allocates the arrays. Caller must initialize {dtype, nbeams, ndm_out, nt_out} before
+    // calling, e.g. with make_unallocated().
     void allocate(BumpAllocator &gpu_allocator);
 
     // Slice along beam axis and return a "view".
     FrbSnrMap slice(long start_beam_index, long end_beam_index) const;
+
+    // For a ring buffer with (nbeams / beams_per_batch) slots, where each slot holds one batch
+    // of beams: returns a "view" of the slot that batch n uses, with ichunk_zero_based,
+    // ichunk_fpga_based and ibeam set for batch n.
+    //
+    //   n               = (ichunk_zero_based * nbatches + ibatch) >= 0. Counts all batches.
+    //   nbatches        number of batches per time chunk.
+    //   initial_chunk   = (ichunk_fpga_based - ichunk_zero_based) >= 0.
+    //
+    // Throws if beams_per_batch doesn't divide nbeams, or if the arrays aren't allocated.
+    // (Must return by value: see the comment at GpuDedisperser::acquire_output().)
+    FrbSnrMap get_batch(long n, long nbatches, long beams_per_batch, long initial_chunk) const;
 
     // Builds an FrbSnrMap that references the caller's arrays (no copy). For each tree,
     // coarse_snr[itree] and argmax_token[itree] are GPU arrays of the same shape

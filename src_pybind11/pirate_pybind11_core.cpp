@@ -2149,12 +2149,12 @@ void register_core_bindings(pybind11::module &m)
     ;
 
     // FrbSnrMap (FrbSnrMap.hpp). Returned by GpuDedisperser.acquire_output() (in
-    // pirate_pybind11.cpp) and from_arrays(), and passed to a PythonGrouper's hook (by copy, see
-    // the trampoline in pirate_pybind11_kernels.cpp). Registered before GpuDedisperser, so that
-    // its signatures name the python type. No class docstring
-    // here: FrbSnrMap's docstring lives in the Python injector (pirate_frb/core/FrbSnrMap.py),
-    // which is also where coarse_snr/argmax_token get their cached_property accessors (option 2
-    // in notes/docstrings.md).
+    // pirate_pybind11.cpp), and passed to a PythonGrouper's hook (by copy, see the trampoline
+    // in pirate_pybind11_kernels.cpp). Python code can also make one, with from_arrays() or
+    // make_unallocated(). Registered before GpuDedisperser, so that its signatures name the
+    // python type. No class docstring here: FrbSnrMap's docstring lives in the Python injector
+    // (pirate_frb/core/FrbSnrMap.py, option 2 in notes/docstrings.md). The injector also
+    // defines the cached_property accessors coarse_snr/argmax_token, and wraps allocate().
     py::class_<FrbSnrMap>(m, "FrbSnrMap", py::dynamic_attr())
         // Member docstrings omitted on purpose -- documented in the class docstring
         // (which lives in the injector; see notes/docstrings.md).
@@ -2169,13 +2169,53 @@ void register_core_bindings(pybind11::module &m)
         // py::dynamic_attr() (above) gives each instance the __dict__ that
         // cached_property caches into.
         //
-        // CACHING CONTRACT: correct only because acquire_output() and from_arrays() return
-        // a fresh FrbSnrMap BY VALUE, and the PythonGrouper trampoline passes a copy, so pybind
-        // mints a new Python object (empty __dict__) per batch. Returning a reference to a
-        // persistent FrbSnrMap would make the cache serve a prior batch's recycled arrays --
-        // see acquire_output() in Dedisperser.hpp.
+        // CACHING CONTRACT: correct only because acquire_output(), get_batch() and the static
+        // functions below return a fresh FrbSnrMap BY VALUE, and the PythonGrouper trampoline
+        // passes a copy, so pybind mints a new Python object (empty __dict__) per batch.
+        // Returning a reference to a persistent FrbSnrMap would make the cache serve a prior
+        // batch's recycled arrays -- see acquire_output() in Dedisperser.hpp.
         .def_readonly("_coarse_snr", &FrbSnrMap::coarse_snr)
         .def_readonly("_argmax_token", &FrbSnrMap::argmax_token)
+        .def_static("make_unallocated", &FrbSnrMap::make_unallocated,
+            py::arg("plan"), py::arg("nbeams"),
+            "Make an FrbSnrMap with the shapes of a plan's output, but without arrays.\n\n"
+            "To allocate the arrays, call :meth:`allocate`.\n\n"
+            "Parameters\n"
+            "----------\n"
+            "plan : DedispersionPlan\n"
+            "    Determines the dtype, and the shape ``(nbeams, ndm_out, nt_out)`` of each tree's\n"
+            "    arrays.\n"
+            "nbeams : int\n"
+            "    Number of beams: ``plan.beams_per_batch`` for one batch, or a multiple of it for a\n"
+            "    ring buffer of batches (see :meth:`get_batch`).\n\n"
+            "Returns\n"
+            "-------\n"
+            "FrbSnrMap\n"
+            "    Its chunk and beam indices are zero.")
+        // The Python injector wraps this method, so its docstring is there.
+        .def("allocate", &FrbSnrMap::allocate,
+            py::arg("gpu_allocator"),
+            py::call_guard<py::gil_scoped_release>())   // can wait for the allocator's initialization
+        .def("get_batch", &FrbSnrMap::get_batch,
+            py::arg("n"), py::arg("nbatches"), py::arg("beams_per_batch"), py::arg("initial_chunk"),
+            "For a ring buffer of batches: return the slot that batch ``n`` uses.\n\n"
+            "The ring buffer is an FrbSnrMap for ``nslots * beams_per_batch`` beams, and batch ``n``\n"
+            "uses slot ``n % nslots``. The arrays of the returned FrbSnrMap are views (no copy).\n"
+            "Its chunk and beam indices are those of batch ``n``.\n\n"
+            "Parameters\n"
+            "----------\n"
+            "n : int\n"
+            "    Counts all batches: ``ichunk * nbatches + ibatch``, where ``ichunk`` is zero-based.\n"
+            "nbatches : int\n"
+            "    Number of batches per time chunk.\n"
+            "beams_per_batch : int\n"
+            "    Number of beams per batch.\n"
+            "initial_chunk : int\n"
+            "    The absolute index of the first chunk (``ichunk_fpga_based - ichunk_zero_based``).\n\n"
+            "Returns\n"
+            "-------\n"
+            "FrbSnrMap\n"
+            "    One batch of beams.")
         .def_static("from_arrays", &FrbSnrMap::from_arrays,
             py::arg("coarse_snr"), py::arg("argmax_token"), py::arg("ichunk_zero_based"),
             py::arg("ichunk_fpga_based"), py::arg("ibeam"),

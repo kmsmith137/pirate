@@ -55,6 +55,15 @@ struct GpuDedisperser
         std::shared_ptr<DedispersionPlan> plan;
         std::shared_ptr<CudaStreamPool> stream_pool;
 
+        // The streams for the copies between the ring buffers on the GPU and on the host. If one is
+        // empty, the constructor sets it to a stream of 'stream_pool': g2h_stream,
+        // low_priority_h2g_stream or high_priority_h2g_stream, respectively. Any streams on
+        // cuda_device_id give correct results, also one stream for everything, but a bad choice
+        // is slow: see CudaStreamPool.hpp.
+        ksgpu::CudaStreamWrapper g2h_stream;
+        ksgpu::CudaStreamWrapper dd_h2g_stream;   // for speed, nobody else should use this stream
+        ksgpu::CudaStreamWrapper et_h2g_stream;   // early triggers. Can be shared, e.g. with the raw-data uploads
+
         // Set sizes (in beam batches) of snrmap_ringbuf and the peak-finding weights buffers.
         // If uninitialized, default is plan->num_active_batches.
         long nbatches_out = 0;
@@ -78,11 +87,10 @@ struct GpuDedisperser
         // grouper from the same allocators, after snrmap_ringbuf and the other buffers.
         std::shared_ptr<GpuGrouperBase> grouper;
 
-        // CUDA device id. The GpuDedisperser's worker thread will call
-        // cudaSetDevice(cuda_device_id) on entry, so all kernel launches
-        // and async copies driven by the worker thread hit the right
-        // device. ~GpuDedisperser also temporarily switches to this device
-        // for its cleanup work. Required (constructor asserts >= 0).
+        // CUDA device id. Required (the constructor throws if there is no such device).
+        // The constructor, allocate() and the destructor temporarily switch to this device,
+        // and the worker thread always uses it. In calls to all other methods that use the GPU,
+        // it must be the caller's current device.
         int cuda_device_id = -1;
 
         // If true, each consumer must interleave its acquire_output() /
@@ -139,6 +147,8 @@ struct GpuDedisperser
 
     // --------------------------  High-level API ---------------------------
 
+    // Both allocators must have af_zero. When allocate() returns, the GPU has finished zeroing
+    // the arrays (for this, it waits for all GPU work on cuda_device_id).
     void allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator);
 
     // All four progress-cursor methods take a 'seq_id' argument: the global
@@ -269,7 +279,7 @@ public:
     // t.ndm_out, t.nt_out) with t = plan->trees.at(itree); the leading axis
     // flattens (nbatches_out, beams_per_batch), so per-batch slot 'iout'
     // occupies beam range [iout*beams_per_batch, (iout+1)*beams_per_batch),
-    // extracted via snrmap_ringbuf.slice().
+    // extracted via snrmap_ringbuf.get_batch().
     FrbSnrMap snrmap_ringbuf;
 
     // Only if Params::grouper is set and needs zeroed scratch
@@ -332,10 +342,6 @@ public:
     void _launch_g2h(long ichunk, long ibatch, cudaStream_t stream);
     void _launch_h2g(long ichunk, long ibatch, cudaStream_t stream);
     void _launch_cdd2(long ichunk, long ibatch, cudaStream_t stream);
-
-    // Returns batch seq_id's slot of snrmap_ringbuf, with ichunk_zero_based, ichunk_fpga_based
-    // and ibeam set for seq_id (not for the slot).
-    FrbSnrMap _output_batch(long seq_id) const;
 
     // These helpers will run from the et_h2h thread, not the main thread.
     void _do_et_h2h(long ichunk, long ibatch);     // CPU kernel, not GPU kernel

@@ -102,7 +102,6 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
     xassert(params.plan->params.mega_ringbuf);
     xassert(params.plan->params.gpu_kernels);
     xassert(params.stream_pool);
-    xassert(params.cuda_device_id >= 0);
     xassert_eq(params.plan->num_active_batches, params.stream_pool->num_compute_streams);
 
     if (params.num_consumers < 0) {
@@ -111,6 +110,20 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
            << " must be >= 0 (0 is allowed; the default of -1 is a 'you forgot to set it' sentinel)";
         throw runtime_error(ss.str());
     }
+
+    int num_devices = 0;
+    CUDA_CALL(cudaGetDeviceCount(&num_devices));
+
+    if ((params.cuda_device_id < 0) || (params.cuda_device_id >= num_devices)) {
+        stringstream ss;
+        ss << "GpuDedisperser constructor: params.cuda_device_id=" << params.cuda_device_id
+           << " must be >= 0 and < " << num_devices << " (the number of cuda devices)";
+        throw runtime_error(ss.str());
+    }
+
+    // The cuda events that are created and recorded below must be on the dedisperser's device. The
+    // caller's current device is restored at the end of the constructor (also if it throws).
+    CudaSetDevice set_device(params.cuda_device_id);
 
     // Size per-consumer state vectors to params.num_consumers. evrb_release_output
     // is filled below alongside the other CudaEventRingbufs.
@@ -129,6 +142,15 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
 
     this->plan = params.plan;
     this->stream_pool = params.stream_pool;
+
+    // Everywhere else, the dedisperser's copies use the three streams in 'params'.
+    if (!params.g2h_stream)
+        params.g2h_stream = stream_pool->g2h_stream;
+    if (!params.dd_h2g_stream)
+        params.dd_h2g_stream = stream_pool->low_priority_h2g_stream;
+    if (!params.et_h2g_stream)
+        params.et_h2g_stream = stream_pool->high_priority_h2g_stream;
+
     this->mega_ringbuf = plan->mega_ringbuf;
     this->config = plan->config;
 
@@ -210,11 +232,9 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
         this->Dcores.push_back(cdd2_kernel->Dcore);
     }
 
-    // Set up the snrmap_ringbuf shape metadata (snrmap_ringbuf.allocate() uses
-    // it later). Axis 0 has length (nbatches_out * beams_per_batch); see the
+    // Axis 0 of the snrmap_ringbuf arrays has length (nbatches_out * beams_per_batch); see the
     // doc-comment on struct FrbSnrMap.
-    snrmap_ringbuf.dtype = dtype;
-    snrmap_ringbuf.nbeams = params.nbatches_out * beams_per_batch;
+    this->snrmap_ringbuf = FrbSnrMap::make_unallocated(*plan, params.nbatches_out * beams_per_batch);
 
     // Peak-finding weight/output arrays.
     for (long itree = 0; itree < ntrees; itree++) {
@@ -228,9 +248,6 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
 
         long wt_nbytes = params.nbatches_wt * wt_shape[0] * wt_strides[0] * bytes_per_elt;
         resource_tracker.add_gmem_footprint("wt_arrays", wt_nbytes, true);
-
-        snrmap_ringbuf.ndm_out.push_back(tree.ndm_out);
-        snrmap_ringbuf.nt_out.push_back(tree.nt_out);
 
         long out_nelts = snrmap_ringbuf.nbeams * tree.ndm_out * tree.nt_out;
         resource_tracker.add_gmem_footprint("coarse_snr", out_nelts * bytes_per_elt, true);
@@ -375,9 +392,8 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
     // of h2g data have already been copied, by calling evrb_h2g.record(). Note
     // that this data is all-zeroes anyway, by the previous assert.
     for (long seq_id = 0; seq_id < nstreams; seq_id++) {
-        cudaStream_t s = stream_pool->low_priority_h2g_stream;
         // blocking=false: all h2g consumers are on thread D (same thread).
-        evrb_h2g->record(s, seq_id, /*blocking=*/false);
+        evrb_h2g->record(params.dd_h2g_stream, seq_id, /*blocking=*/false);
     }
 
     // Note that we don't implement any sort of prefetching for the et_h2g
@@ -419,6 +435,10 @@ void GpuDedisperser::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &host
             throw runtime_error("double call to GpuDedisperser::allocate()");
         this->allocate_called = true;
     }
+
+    // For cudaDeviceSynchronize() below, and for allocators in dummy mode, which allocate on the
+    // current device.
+    CudaSetDevice set_device(params.cuda_device_id);
 
     if (!(gpu_allocator.aflags & af_gpu))
         throw runtime_error("GpuDedisperser::allocate(): gpu_allocator.aflags must contain af_gpu");
@@ -497,6 +517,12 @@ void GpuDedisperser::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &host
     else
         xassert_eq(host_nbytes_allocated, resource_tracker.get_hmem_footprint());
 
+    // Wait until the arrays are zeroed. BumpAllocator zeroes GPU memory with cudaMemset(), which
+    // runs on the default stream, and returns before the GPU has finished. Ordinary streams wait for
+    // the default stream, but streams created with cudaStreamNonBlocking don't. So without this wait,
+    // the first kernels on such a stream could run before the memory is zeroed.
+    CUDA_CALL(cudaDeviceSynchronize());
+
     // Last step before the worker is spawned, since GpuExternalGrouper::init_ring() spawns its
     // own threads. If anything here throws, allocate()'s wrapper calls stop(), which cascades
     // into the grouper.
@@ -526,15 +552,10 @@ void GpuDedisperser::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &host
 
 GpuDedisperser::~GpuDedisperser()
 {
-    // Save the calling thread's current CUDA device so we can restore it
-    // on exit. We switch to params.cuda_device_id for the CudaEventRingbuf::stop
-    // and cudaStreamSynchronize calls below, since those interact with events
-    // and streams that were created on that device. cudaGetDevice and
-    // cudaSetDevice are called without CUDA_CALL so we never raise from
-    // inside a destructor.
-    int saved_device = -1;
-    bool saved = (cudaGetDevice(&saved_device) == cudaSuccess);
-    cudaSetDevice(params.cuda_device_id);
+    // For cudaDeviceSynchronize() below. The caller's current device is restored at the end of this
+    // function, i.e. before the members are destroyed. (Each array switches to its own device when
+    // it is freed.)
+    CudaSetDevice set_device(params.cuda_device_id);
 
     // Stop the worker thread. GpuDedisperser::stop() cascades stop() to all the
     // internal CudaEventRingbufs, which unblocks any blocking wait/synchronize in
@@ -546,29 +567,17 @@ GpuDedisperser::~GpuDedisperser()
     if (worker.joinable())
         worker.join();
 
-    // Synchronize all streams in stream_pool after joining the worker thread.
-    // This ensures that before GPU arrays are freed (in subsequent destructors),
-    // all kernels that perform IO on those arrays have completed. Without this
-    // synchronization, we would have a race condition where array memory could
-    // be freed while GPU kernels are still accessing it.
+    // After joining the worker thread, wait for the GPU. This ensures that before
+    // GPU arrays are freed (in subsequent destructors), all kernels and copies that
+    // perform IO on those arrays have completed. Waiting for the whole device also
+    // waits for unrelated work, but it is simple, and covers every stream that our
+    // kernels and copies may be on. (No CUDA_CALL, since a destructor must not throw.)
     //
-    // Accepted risk: cudaStreamSynchronize (like cudaEventSynchronize --
+    // Accepted risk: cudaDeviceSynchronize (like cudaEventSynchronize --
     // see the blocking_sync note in CudaEventRingbuf.hpp) cannot be
     // interrupted by stop(); if the GPU itself hangs, this destructor
     // hangs rather than exiting with the error text.
-    if (stream_pool) {
-        cudaStreamSynchronize(stream_pool->g2h_stream);
-        cudaStreamSynchronize(stream_pool->low_priority_h2g_stream);
-        cudaStreamSynchronize(stream_pool->high_priority_h2g_stream);
-        for (auto &s : stream_pool->compute_streams)
-            cudaStreamSynchronize(s);
-    }
-
-    // Restore the caller-thread's prior CUDA device. (Member destructors that
-    // run after this point will see the restored device; if any of them
-    // invoke CUDA APIs they'll do so on the caller's context.)
-    if (saved)
-        cudaSetDevice(saved_device);
+    cudaDeviceSynchronize();
 }
 
 
@@ -588,8 +597,8 @@ void GpuDedisperser::stop(std::exception_ptr e) const
     // message on a clean stop. This cascade is also what lets ~GpuDedisperser
     // unblock and join the worker thread by calling stop() alone. NOTE:
     // stopping an evrb does NOT cancel in-flight GPU work or destroy the cuda
-    // events -- ~GpuDedisperser still synchronizes all streams before any GPU
-    // array is freed.
+    // events -- ~GpuDedisperser still waits for the GPU before any GPU array is
+    // freed.
     if (evrb_tree_gridding) evrb_tree_gridding->stop(e);
     if (evrb_g2g)           evrb_g2g->stop(e);
     if (evrb_g2h)           evrb_g2h->stop(e);
@@ -769,31 +778,11 @@ void GpuDedisperser::_launch_h2g(long ichunk, long ibatch, cudaStream_t stream)
 }
 
 
-FrbSnrMap GpuDedisperser::_output_batch(long seq_id) const
-{
-    xassert(seq_id >= 0);
-
-    // Slot 'iout' is the beam range [iout*beams_per_batch, (iout+1)*beams_per_batch) of
-    // snrmap_ringbuf, whose axis 0 has length nbatches_out*beams_per_batch. slice() is
-    // pointer arithmetic plus a metadata copy, with no allocation.
-    long iout = seq_id % params.nbatches_out;
-    FrbSnrMap ret = snrmap_ringbuf.slice(iout * beams_per_batch, (iout+1) * beams_per_batch);
-
-    // The chunk/beam identity fields override the values that slice() derived from the ring
-    // slot, which is NOT the true chunk/beam index: seq_id = ichunk*nbatches + ibatch, so the
-    // true chunk index is seq_id/nbatches and the first beam is (seq_id % nbatches) * beams_per_batch.
-    ret.ichunk_zero_based = seq_id / nbatches;
-    ret.ichunk_fpga_based = ret.ichunk_zero_based + params.initial_chunk;
-    ret.ibeam = (seq_id % nbatches) * beams_per_batch;
-    return ret;
-}
-
-
 void GpuDedisperser::_launch_cdd2(long ichunk, long ibatch, cudaStream_t stream)
 {
     long seq_id = ichunk * nbatches + ibatch;
     long iwt = seq_id % params.nbatches_wt;
-    FrbSnrMap snrmap = _output_batch(seq_id);
+    FrbSnrMap snrmap = snrmap_ringbuf.get_batch(seq_id, nbatches, beams_per_batch, params.initial_chunk);
 
     for (long itree = 0; itree < ntrees; itree++) {
         Array<void> slice_coarse_snr = snrmap.coarse_snr.at(itree);
@@ -978,7 +967,7 @@ FrbSnrMap GpuDedisperser::_acquire_output(long consumer_id, long seq_id, cudaStr
         // Compute the per-batch output views under the lock (unless the caller
         // passed noreturn=true and doesn't need them).
         if (!noreturn)
-            snrmap = _output_batch(seq_id);
+            snrmap = snrmap_ringbuf.get_batch(seq_id, nbatches, beams_per_batch, params.initial_chunk);
     }
 
     // Wait for 'cdd2' to produce the output for seq_id. By default this makes the
@@ -1055,8 +1044,8 @@ void GpuDedisperser::_launch_dedispersion_kernels(long seq_id, cudaStream_t stre
     // Translate seq_id -> (ichunk, ibatch) for the per-kernel _launch_* helpers below.
     long ichunk = seq_id / nbatches;
     long ibatch = seq_id % nbatches;
-    cudaStream_t g2h_stream = stream_pool->g2h_stream;
-    cudaStream_t h2g_stream = stream_pool->low_priority_h2g_stream;
+    cudaStream_t g2h_stream = params.g2h_stream;
+    cudaStream_t h2g_stream = params.dd_h2g_stream;
     cudaStream_t compute_stream = stream_pool->compute_streams.at(seq_id % nstreams);
 
     // Compute kernel waits on the caller-specified stream.
@@ -1169,7 +1158,8 @@ void GpuDedisperser::_launch_dedispersion_kernels(long seq_id, cudaStream_t stre
     if (params.grouper) {
         static const Array<ulong> no_scratch;
         const Array<ulong> &zeroed_scratch = grouper_zeroed_scratch.empty() ? no_scratch : grouper_zeroed_scratch.at(seq_id % nstreams);
-        params.grouper->process_batch(_output_batch(seq_id), zeroed_scratch, compute_stream);
+        FrbSnrMap batch = snrmap_ringbuf.get_batch(seq_id, nbatches, beams_per_batch, params.initial_chunk);
+        params.grouper->process_batch(batch, zeroed_scratch, compute_stream);
         // blocking=false: the only consumer (cdd2-launch) is on this thread (D).
         evrb_grouper->record(compute_stream, seq_id, /*blocking=*/false);
     }
@@ -1203,8 +1193,8 @@ void GpuDedisperser::_worker_main()
     xassert(is_allocated);
 
     // For good throughput, this must not be the stream that the main thread uses for its h2g
-    // copies (low_priority_h2g_stream). See CudaStreamPool.hpp for an explanation.
-    cudaStream_t h2g_stream = stream_pool->high_priority_h2g_stream;
+    // copies (params.dd_h2g_stream). See CudaStreamPool.hpp for an explanation.
+    cudaStream_t h2g_stream = params.et_h2g_stream;
     long seq_id = 0;
 
     // Note that the worker doesn't explicitly check GpuDedisperser::is_stopped.
@@ -1727,6 +1717,18 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
         GpuDedisperser::Params params;
         params.plan = plan;
         params.stream_pool = CudaStreamPool::create(nstreams, compute_stream_priority);
+
+        // Random copy streams: any choice must give correct results.
+        string copy_streams = ksgpu::rand_element<string> ({ "stream pool", "one new stream", "three new streams" });
+        cout << "    // copy streams: " << copy_streams << endl;
+
+        if (copy_streams != "stream pool") {
+            bool shared = (copy_streams == "one new stream");
+            params.g2h_stream = CudaStreamWrapper::create();
+            params.dd_h2g_stream = shared ? params.g2h_stream : CudaStreamWrapper::create();
+            params.et_h2g_stream = shared ? params.g2h_stream : CudaStreamWrapper::create();
+        }
+
         params.nbatches_out = nbatches_out;
         params.nbatches_wt = nbatches_wt;
         params.num_consumers = num_consumers;
@@ -1971,7 +1973,8 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
             // has been checked.
             if (use_grouper) {
                 CUDA_CALL(cudaStreamSynchronize(gdd->stream_pool->compute_streams.at(seq_id % nstreams)));
-                grouper_checker->check_call(*grouper, gdd->_output_batch(seq_id));
+                FrbSnrMap batch = gdd->snrmap_ringbuf.get_batch(seq_id, nbatches, beams_per_batch, initial_chunk);
+                grouper_checker->check_call(*grouper, batch);
             }
 
             if (!host_only && (num_consumers > 0)) {
@@ -2033,11 +2036,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
         grouper->flush(scratch_batch, test_zeroed_scratch, test_stream);
 
         // The second grouper processes the same flush_nchunks chunks of zeros, in its own arrays.
-        FrbSnrMap zero_batch;
-        zero_batch.dtype = scratch_batch.dtype;
-        zero_batch.nbeams = beams_per_batch;
-        zero_batch.ndm_out = scratch_batch.ndm_out;
-        zero_batch.nt_out = scratch_batch.nt_out;
+        FrbSnrMap zero_batch = FrbSnrMap::make_unallocated(*plan, beams_per_batch);
         BumpAllocator zero_allocator(af_gpu | af_zero, -1);   // dummy allocator
         zero_batch.allocate(zero_allocator);
 

@@ -14,7 +14,8 @@ class FrbSnrMapInjections:
 
     Obtained from GpuDedisperser.get_output() or OfflineDedisperser.dedisperse(), passed to a
     PythonGrouper's hook (``_process_batch(batch)``), or built from your own GPU arrays with
-    :meth:`from_arrays`.
+    :meth:`from_arrays`. To allocate new arrays, call :meth:`make_unallocated` and then
+    :meth:`allocate`. Such an FrbSnrMap can also hold several batches, see :meth:`get_batch`.
 
     Example usage::
 
@@ -47,21 +48,41 @@ class FrbSnrMapInjections:
     #
     # WHY THIS CACHE IS SAFE -- and the invariant it depends on:
     #
-    # GpuDedisperser.acquire_output() and FrbSnrMap.from_arrays() return a fresh
-    # FrbSnrMap BY VALUE, and the PythonGrouper trampoline passes its hook a copy
+    # GpuDedisperser.acquire_output() and the methods of FrbSnrMap (get_batch(),
+    # from_arrays(), make_unallocated()) return a fresh FrbSnrMap BY VALUE, and the
+    # PythonGrouper trampoline passes its hook a copy
     # (src_pybind11/pirate_pybind11_kernels.cpp), so pybind creates a NEW Python
     # object (with a fresh, empty __dict__) for every call. The cache
     # therefore lives and dies with a single batch and can never serve a later
-    # batch's arrays. (The members are read-only from python, so the cached lists
-    # can't go stale within one object either.)
+    # batch's arrays. (Within one object, only allocate() changes the members, and
+    # it clears the cache.)
     #
     # DANGER: this correctness rests ENTIRELY on the by-value return. If
-    # acquire_output ever returns a reference/pointer into a persistent FrbSnrMap
+    # acquire_output or get_batch ever returns a reference/pointer into a persistent FrbSnrMap
     # (e.g. GpuDedisperser::snrmap_ringbuf), pybind would hand back the SAME
     # Python object across batches, and this cache would then return stale views
     # into recycled GPU ring-buffer memory -- a silent wrong-answer bug. The C++
     # declaration (Dedisperser.hpp) and the trampoline carry a matching warning; do
     # not switch them to a reference without removing this cache.
+
+    # Save original C++ method
+    _cpp_allocate = FrbSnrMap.allocate
+
+    def allocate(self, gpu_allocator):
+        """Allocate the arrays of an FrbSnrMap from :meth:`make_unallocated`.
+
+        Raises if the arrays are already allocated.
+
+        Parameters
+        ----------
+        gpu_allocator : BumpAllocator
+            Allocator for GPU memory.
+        """
+        self._cpp_allocate(gpu_allocator)
+
+        # Clear the cache of the accessors below, in case they were read before this call.
+        self.__dict__.pop('coarse_snr', None)
+        self.__dict__.pop('argmax_token', None)
 
     @functools.cached_property
     def coarse_snr(self):

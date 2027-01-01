@@ -537,10 +537,8 @@ void FrbGrouperServer::_process_handshake(const fg::Handshake &hs)
     // Geometry cross-checks (defensive).
     num_batch_slots = hs.num_batch_slots();
     initial_chunk = hs.initial_chunk();   // producer's GpuDedisperser::Params::initial_chunk
-    // Positivity check on the raw wire value: a zero would pass every check
-    // below vacuously (consistently empty descriptors) and then hit
-    // acquire_output()'s 'seq_id % num_batch_slots' as an integer division by
-    // zero (SIGFPE), instead of a cleanly stopped-with-error grouper.
+    // Positivity check on the raw wire value: a zero would pass the checks of
+    // the array descriptors below vacuously (consistently empty arrays).
     xassert_gt(num_batch_slots, 0);
     xassert_eq(hs.num_trees(), ntrees);
     xassert_eq(hs.beams_per_batch(), beams_per_batch);
@@ -594,11 +592,7 @@ void FrbGrouperServer::_process_handshake(const fg::Handshake &hs)
     // strided view: data = base + byte_offset, shape/strides as sent, base
     // shared_ptr = ipc_base. We do NOT call FrbSnrMap::allocate() (memory is
     // IPC-mapped, not allocated here).
-    snrmap_ringbuf = FrbSnrMap();
-    snrmap_ringbuf.dtype   = dtype;
-    snrmap_ringbuf.nbeams  = ring_nbeams;   // num_batch_slots * beams_per_batch (NOT total_beams)
-    snrmap_ringbuf.ndm_out = ndm_out;
-    snrmap_ringbuf.nt_out  = nt_out;
+    snrmap_ringbuf = FrbSnrMap::make_unallocated(*dedispersion_plan, ring_nbeams);
     snrmap_ringbuf.coarse_snr.assign(ntrees, Array<void>());
     snrmap_ringbuf.argmax_token.assign(ntrees, Array<uint>());
 
@@ -786,19 +780,7 @@ bool FrbGrouperServer::_try_acquire_output(long seq_id, long timeout_ms, FrbSnrM
             return false;
 
         rb_acquired = seq_id + 1;
-        long iout = seq_id % num_batch_slots;
-        FrbSnrMap snrmap =
-            snrmap_ringbuf.slice(iout * beams_per_batch, (iout + 1) * beams_per_batch);
-
-        // Set the chunk/beam identity fields on the returned slice. These override
-        // the values slice() copied from snrmap_ringbuf: the ring slot 'iout'
-        // (= seq_id % num_batch_slots) is NOT the true chunk/beam index. Reconstruct
-        // them from seq_id = ichunk*nbatches + ibatch, using initial_chunk from the
-        // handshake. Must agree with the producer's mapping, GpuDedisperser::_output_batch().
-        snrmap.ichunk_zero_based = seq_id / nbatches;
-        snrmap.ichunk_fpga_based = snrmap.ichunk_zero_based + initial_chunk;
-        snrmap.ibeam = (seq_id % nbatches) * beams_per_batch;
-        out = snrmap;
+        out = snrmap_ringbuf.get_batch(seq_id, nbatches, beams_per_batch, initial_chunk);
         return true;
     } catch (...) {
         stop(std::current_exception());

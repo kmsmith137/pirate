@@ -1,5 +1,6 @@
 #include "../include/pirate/FrbSnrMap.hpp"
 #include "../include/pirate/BumpAllocator.hpp"
+#include "../include/pirate/DedispersionPlan.hpp"
 
 #include <ksgpu/xassert.hpp>
 
@@ -12,12 +13,29 @@ namespace pirate {
 #endif
 
 
+FrbSnrMap FrbSnrMap::make_unallocated(const DedispersionPlan &plan, long nbeams)
+{
+    xassert_gt(nbeams, 0L);
+
+    FrbSnrMap ret;
+    ret.dtype = plan.dtype;
+    ret.nbeams = nbeams;
+
+    for (const DedispersionTree &tree: plan.trees) {
+        ret.ndm_out.push_back(tree.ndm_out);
+        ret.nt_out.push_back(tree.nt_out);
+    }
+
+    return ret;
+}
+
+
 void FrbSnrMap::allocate(BumpAllocator &gpu_allocator)
 {
     long nt = ndm_out.size();
     xassert(nbeams > 0);
     xassert_eq(ndm_out.size(), nt_out.size());
-    xassert(coarse_snr.empty() && argmax_token.empty());   // not already allocated
+    xassert_msg(coarse_snr.empty() && argmax_token.empty(), "FrbSnrMap::allocate(): the arrays are already allocated");
 
     coarse_snr.resize(nt);
     argmax_token.resize(nt);
@@ -43,9 +61,8 @@ FrbSnrMap FrbSnrMap::slice(long start_beam_index, long end_beam_index) const
     ret.nbeams = end_beam_index - start_beam_index;
 
     // A beam-axis slice leaves the chunk indices unchanged and shifts the
-    // first-beam index by start_beam_index. (Callers that slice by ring slot
-    // rather than by true beam index -- GpuDedisperser::_output_batch() and
-    // FrbGrouperServer::acquire_output() -- overwrite these fields afterwards.)
+    // first-beam index by start_beam_index. (get_batch() slices by ring slot,
+    // not by true beam index, so it overwrites these fields afterwards.)
     ret.ichunk_zero_based = ichunk_zero_based;
     ret.ichunk_fpga_based = ichunk_fpga_based;
     ret.ibeam = ibeam + start_beam_index;
@@ -60,6 +77,28 @@ FrbSnrMap FrbSnrMap::slice(long start_beam_index, long end_beam_index) const
         ret.argmax_token[itree] = argmax_token.at(itree).slice(0, start_beam_index, end_beam_index);
     }
 
+    return ret;
+}
+
+
+FrbSnrMap FrbSnrMap::get_batch(long n, long nbatches, long beams_per_batch, long initial_chunk) const
+{
+    xassert_ge(n, 0L);
+    xassert_gt(nbatches, 0L);
+    xassert_gt(beams_per_batch, 0L);
+    xassert_ge(initial_chunk, 0L);
+    xassert_gt(nbeams, 0L);
+    xassert_divisible(nbeams, beams_per_batch);
+    xassert_msg(!coarse_snr.empty(), "FrbSnrMap::get_batch(): the arrays haven't been allocated");
+
+    long nslots = nbeams / beams_per_batch;
+    long islot = n % nslots;
+    FrbSnrMap ret = slice(islot * beams_per_batch, (islot+1) * beams_per_batch);
+
+    // slice() derived these from the ring slot, which isn't the batch's position in the time chunk.
+    ret.ichunk_zero_based = n / nbatches;
+    ret.ichunk_fpga_based = ret.ichunk_zero_based + initial_chunk;
+    ret.ibeam = (n % nbatches) * beams_per_batch;
     return ret;
 }
 
