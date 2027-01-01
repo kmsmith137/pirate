@@ -39,6 +39,25 @@
 % delay, starting at the highest frequency). The exception is f as a label for "frequency" (as opposed to
 % t for "time"), in the sections on detrending: D_X^{(f)}, A_f, V_f, J_f, h_f, R_f.
 %
+% All sections use the same symbols for the following quantities. Please use them in new text, too:
+%
+%   I, x, y, S          raw intensity; detrended intensity; output of the dedispersion transform, before it
+%                       is normalized; SNR map (coarse-grained)
+%   v_F, u = A v        variance of a channel; variance of y, where A is the variance map
+%   w_{beta tbar}       snrmap weights, 1/sqrt(variance of y)
+%   N_freq, N_time      frequency channels; time samples per chunk (N_u in the sections on detrending)
+%   r_top, R_top        tree rank and pf_rank in the config file
+%   r, R                the same for one tree: r = r_top - e, R = R_top - e. For gamma > 0, the code's
+%                       tree_rank is r-1.
+%   l_n, k_n            level of subband n; it has 2^{k_n} tree-freq channels, k_n = r - R + l_n
+%   d_hi, d_lo, d_sub   coarse and fine DM index in a subband; d_sub = 2^l d_hi + d_lo
+%   N_h                 time samples between two nodes of the time splines (nt_node)
+%   g                   good fraction of a vbin
+%
+% The reverse is not true: most letters have other meanings, too, in places where no confusion is likely. (For
+% example, M is the RFI mask or the number of multiplets, N the noise covariance or the number of subbands, and
+% the solver in the sections on detrending has its own u, y, S.) Each section defines its own.
+%
 % WHEN YOU EDIT THESE NOTES
 %
 %   - If a section changes, check whether its comment in this file is still right. If you add a section,
@@ -98,7 +117,7 @@ Symbol & Meaning & \S \\
 % final detrend, snrmap weights, dedispersion, grouping. Then the three prototype pipelines for CHIME
 % ("cautious", "aspirational", "fake-bonsai"), each with a flowchart and the formulas for what is specific
 % to it: the choice of N_out (cautious), and the variance estimate V, the weights W and the predicted
-% snrmap weights (aspirational). It defines the arrays I, M, V, W, x, w, y, and terms like "vbin".
+% snrmap weights (aspirational). It defines the arrays I, M, V, W, x, w, S, and terms like "vbin".
 %
 % Code: configs/chimefrb/pipeline_*.yml; in pirate_frb/vibe_coded and include/pirate/vibe_coded: PipelineContext,
 % PipelineTransform, CautiousSnrmapWeights, AspirationalVarianceEstimator, AspirationalSnrmapWeights.
@@ -236,7 +255,7 @@ Symbol & Meaning & \S \\
 % THE VARIANCE MAP, without a detrender: the variance of each dedispersion output, given the noise variance v_F
 % of each frequency channel.
 %
-% It defines the variance map A (y = A v), and its coarse-grained version for the peak-finder's weights array.
+% It defines the variance map A (u = A v), and its coarse-grained version for the peak-finder's weights array.
 % Then it derives the "analytic" algorithm: the variance as the norm of an impulse response, its sparse
 % propagation through the tree (SparseTile), the grouping of channels and subbands (dbits, sdbits, the three
 % passes of SdPlan), stored rows and the "lift", row tables for the other trees, a low-rank factorization,

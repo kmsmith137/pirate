@@ -28,9 +28,9 @@ $\Omega_n$ & coefficients in $L_r$: $2^n$ for $n \ge 0$, 1 for $n=-1$, 0 for $n<
 
 \notationtable{The variance map.}{
 $v_F$ & input variance of channel $F$ (with a detrender: the variance at the detrender's input in Appendix \ref{sec:lr_varmap}, but before the subtraction in Appendix \ref{sec:asp_weights}) & \ref{ssec:variance_map_setup} \\
-$L$ & the dedisperser as a linear operator, without normalization or coarse-graining & \ref{ssec:variance_map_setup} \\
-$\alpha$, $y_\alpha$ & fine output index $(d_{\rm hi},m,p)$, where $d_{\rm hi}$ is a coarse DM; output variance & \ref{ssec:variance_map_setup} \\
-$A_{\alpha F}$ & variance map, defined by $y_\alpha = \sum_F A_{\alpha F} v_F$ (in Appendix \ref{sec:lr_varmap}, it includes the detrender) & \ref{ssec:variance_map_setup} \\
+$L$, $y$ & the dedisperser as a linear operator, without normalization or coarse-graining; its output & \ref{ssec:variance_map_setup} \\
+$\alpha$, $u_\alpha$ & fine output index $(d_{\rm hi},m,p)$, where $d_{\rm hi}$ is a coarse DM; output variance & \ref{ssec:variance_map_setup} \\
+$A_{\alpha F}$ & variance map, defined by $u_\alpha = \sum_F A_{\alpha F} v_F$ (in Appendix \ref{sec:lr_varmap}, it includes the detrender) & \ref{ssec:variance_map_setup} \\
 $\beta$, $d_c$ & index of the peak-finder's weights array, $\beta = (d_c, n, p)$; its DM cell & \ref{ssec:variance_map_setup}, \ref{ssec:df_rowtables} \\
 $D_{\rm wt}$ & {\tt wt\_dm\_downsampling}, the size of a DM cell in tree channels & \ref{ssec:variance_map_setup} \\
 $\bar A_{\beta F}$ & coarse-grained variance map, $\max_{\alpha \in \beta} A_{\alpha F}$ & \ref{ssec:variance_map_setup} \\
@@ -79,7 +79,7 @@ $j$ & group of neighboring tree-freq channels, $0 \le j < 256$ & \ref{ssec:lr_ov
 $i$, $\delta_i$ & delay node, and its delay & \ref{ssec:lr_overview} \\
 $w_{jF}$, $N_j$ & share of channel $F$ in group $j$; number of channels in group $j$ & \ref{ssec:lr_overview} \\
 $\bar\phi_{jk}$ & sum of the frequency spline $\hat\phi_k$ over group $j$ & \ref{ssec:lr_sub} \\
-$\hat y$ & approximate output variance, which is computed from the tables & \ref{ssec:lr_overview} \\
+$\hat u$ & approximate output variance, which is computed from the tables & \ref{ssec:lr_overview} \\
 $C^{\rm free}$, $C^{\rm sub}$, $C^{\rm out}$ & contribution of a group per unit of $v_F$: without a detrender; subtracted by the detrender; from outside the subband & \ref{ssec:lr_overview} \\
 $\Delta C^{\rm free}$, $\Delta C^{\rm sub}$ & guard: how much a single channel can deviate from $C^{\rm free}$ and $C^{\rm sub}$ & \ref{ssec:lr_overview} \\
 $C^{\rm low}$ & exact table for the lowest DMs, which replaces the others & \ref{ssec:lr_overview}, \ref{ssec:lr_low} \\

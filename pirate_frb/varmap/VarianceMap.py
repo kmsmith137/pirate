@@ -2,9 +2,9 @@
 
 The variance map A of one dedispersion tree is the nonnegative matrix with
 
-    y_alpha = sum_F A[alpha, F] v_F,
+    u_alpha = sum_F A[alpha, F] v_F,
 
-where v_F is the noise variance of input channel F and y_alpha is the variance of peak-finding
+where v_F is the noise variance of input channel F and u_alpha is the variance of peak-finding
 output alpha. See notes/tex_sections/variance_map.tex.
 
 Index conventions, which nothing else in this package restates

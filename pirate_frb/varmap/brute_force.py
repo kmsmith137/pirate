@@ -1,7 +1,7 @@
 """Brute-force computation of the variance map A, for every DedispersionTree of a config.
 
-The variance map A of a DedispersionTree is defined by ``y_alpha = sum_F A[alpha,F] v_F``,
-where ``v_F`` is the input variance of frequency channel F and ``y_alpha`` is the variance of
+The variance map A of a DedispersionTree is defined by ``u_alpha = sum_F A[alpha,F] v_F``,
+where ``v_F`` is the input variance of frequency channel F and ``u_alpha`` is the variance of
 peak-finding output element alpha. Writing the dedisperser's linear operator as
 ``L[alpha t, F t']``, notes/tex_sections/variance_map_brute_force.tex shows that
 

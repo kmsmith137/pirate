@@ -12,7 +12,7 @@ kernel (one sample), it is 8\% at DM 13, and about 1\% at high DM.
 This section computes the variance map with the detrender, for one kind of detrender: it gives {\bf equal weights to all channels}, and
 there is no mask (\S\ref{ssec:lr_detrender}). Then it is a fixed linear operator. So the output variances are still
 \begin{equation}
-y_\alpha \;=\; \sum_F A_{\alpha F} \, v_F
+u_\alpha \;=\; \sum_F A_{\alpha F} \, v_F
 \label{eq:lr_map}
 \end{equation}
 with a fixed matrix $A$. In this section, $L$ is the dedisperser alone, as before, but $A$ {\em includes} the detrender. We will find an
@@ -96,8 +96,8 @@ $\sum_F \hat\phi_k(F) \, \hat\phi_{k'}(F) = \delta_{kk'}$. The fit is the orthog
 
 {\bf What is computed.} The input is independent noise with variance $v_F$ in channel $F$, constant
 in time. It passes through the detrender, and then through the dedisperser. For every element $\beta$ of the
-peak-finder's weights array, we want one number $\hat y_\beta$ that is close to the largest variance
-$y_\alpha$ of the outputs $\alpha$ that $\beta$ covers. All variances are averaged over the position
+peak-finder's weights array, we want one number $\hat u_\beta$ that is close to the largest variance
+$u_\alpha$ of the outputs $\alpha$ that $\beta$ covers. All variances are averaged over the position
 of the output time in the detrender's chunk.
 
 {\bf Why it is possible.}
@@ -163,7 +163,7 @@ wt\_dm\_downsampling} $= 64$ in all primary trees. Below $r_{\rm top} = 15$, the
 
 {\bf The result.} For the trees without early trigger,
 \begin{align}
-\hat y_{\gamma d_c n p} \;=\; 2^{-k_n} \Bigg\{ \;
+\hat u_{\gamma d_c n p} \;=\; 2^{-k_n} \Bigg\{ \;
 & \underbrace{ \sum_{j \in n} \Big( C^{\rm free}_{d_c p j} - C^{\rm sub}_{\gamma n d_c p j} \Big) \,
   {\cal V}_j }_{\mbox{\footnotesize noise of the subband itself}}
 \;+\; \underbrace{ \bigg[ \sum_{j \in n} \Big( \Delta C^{\rm free}_{d_c p j} + \Delta C^{\rm
@@ -261,7 +261,7 @@ $C^{\rm low}_{n d_c p j}$ & $(16, 8, 16, 256)$ & exact values with the detrender
   $\delta < 512$ & \S\ref{ssec:lr_low} \\
 \midrule
 ${\cal V}_j$, \ ${\cal Q}_j$ & $(256)$ each & the noise state & Eq.\ (\ref{eq:lr_state}) \\
-$\hat y_{\gamma d_c n p}$ & $(512\mbox{ or }256, 16, P_\gamma)$ & the output variances &
+$\hat u_{\gamma d_c n p}$ & $(512\mbox{ or }256, 16, P_\gamma)$ & the output variances &
   \S\ref{ssec:lr_apply} \\
 \bottomrule
 \end{tabular}
@@ -299,9 +299,9 @@ as in (\ref{eq:lr_result}), is interpolated from the nodes to the cell.
 {\bf Once per noise state} (0.1 to 0.2 ms, in batches of 200) \\[2pt]
 \> 5.\> ${\cal V}_j$, ${\cal Q}_j$ for all $j$ \hspace{0.5cm} {\em (shared by everything that
   follows)} \\[2pt]
-\> 6.\> for each $(\gamma, n)$: \ $\hat y_{\gamma d_c n p}$ for all $d_c, p$, from Eq.\
+\> 6.\> for each $(\gamma, n)$: \ $\hat u_{\gamma d_c n p}$ for all $d_c, p$, from Eq.\
   (\ref{eq:lr_result}) \\[2pt]
-\> 7.\> for each early-trigger tree $(\gamma, e)$: maximum over $2^e$ cells of $\hat y_{\gamma d_c n
+\> 7.\> for each early-trigger tree $(\gamma, e)$: maximum over $2^e$ cells of $\hat u_{\gamma d_c n
   p}$ \\[2pt]
 \> 8.\> for each subband $n$: flag it, if it has too little noise to trust the result
 \end{tabbing}
@@ -648,11 +648,11 @@ change from one channel to the next, and go into the guard.
 of a percent inside a group would raise every variance. So we accept that a single channel is
 2\% too low because of item 1, and another 2\% because of items 2 and 3. To see how the numbers 0.98
 and 0.02 do this, let $T^{\rm sub}_F$ be the true subtraction for channel $F$. If $F$ is the only
-channel with noise, then $2^{k_n} \hat y / v_F$ is the sum of $C^{\rm free} + \Delta C^{\rm free}
+channel with noise, then $2^{k_n} \hat u / v_F$ is the sum of $C^{\rm free} + \Delta C^{\rm free}
 \ge 0.98 \, T^{\rm free}_{pF}$ and $-C^{\rm sub} + \Delta C^{\rm sub} \ge -0.98 \, T^{\rm sub}_F -
 0.02 \, A_p[\ell_{ij}]$, so
 \begin{equation}
-\frac{2^{k_n} \hat y}{v_F} \;\ge\; 0.98 \, \big( T^{\rm free}_{pF} - T^{\rm sub}_F \big) \;-\; 0.02
+\frac{2^{k_n} \hat u}{v_F} \;\ge\; 0.98 \, \big( T^{\rm free}_{pF} - T^{\rm sub}_F \big) \;-\; 0.02
   \, A_p[\ell_{ij}] .
 \label{eq:lr_tolerance}
 \end{equation}
@@ -717,8 +717,8 @@ out}$ outside. There is no guard.
 
 {\em What this is good for.} The table is exact, but the cells are too wide. Below DM 26, the
 variance grows quickly with DM, by large factors within one cell, and one number per cell must be
-the largest. So most outputs are divided by too large a $\hat y$: on average, their variance is 5\%
-below $\hat y$ at DM 13--26, and 20\% below DM 13. This is safe for ordinary noise, but it costs
+the largest. So most outputs are divided by too large a $\hat u$: on average, their variance is 5\%
+below $\hat u$ at DM 13--26, and 20\% below DM 13. This is safe for ordinary noise, but it costs
 sensitivity. Smaller cells would help; a better map would not.
 
 \subsection{Step 4: from delay nodes to cells}
@@ -769,15 +769,15 @@ every output of the tree $(\gamma, e)$ is an output of $(\gamma, 0)$, for the sa
 of 64 tree DMs of the early tree covers $2^e$ times more full-band delay. So its variance is the
 largest of $2^e$ consecutive cells,
 \begin{equation}
-\hat y^{\,(\gamma,e)}_{d'_c n p} \;=\; \max_{0 \le a < 2^e} \; \hat y_{\gamma, \; d_{\rm first} +
+\hat u^{\,(\gamma,e)}_{d'_c n p} \;=\; \max_{0 \le a < 2^e} \; \hat u_{\gamma, \; d_{\rm first} +
   2^e d'_c + a, \; n p} ,
 \label{eq:lr_et}
 \end{equation}
 where $d'_c = 0, 1, \ldots$ numbers the cells of the early tree, and $d_{\rm first}$ is 0 for
 $\gamma = 0$ and 256 for $\gamma > 0$. {\tt variances()} does this too.
 
-{\bf Flag.} If a subband has little noise of its own, $\hat y$ is small and unreliable, and the
-weight $\hat y^{-1/2}$ could be huge. For such a subband, the weight must be set to zero {\em
+{\bf Flag.} If a subband has little noise of its own, $\hat u$ is small and unreliable, and the
+weight $\hat u^{-1/2}$ could be huge. For such a subband, the weight must be set to zero {\em
 before} the inverse square root is taken. This is up to the caller of {\tt variances()}. The method {\tt flag()} says where, from the
 same noise state. Subband $n$ is
 flagged if one of these conditions holds:
@@ -815,7 +815,7 @@ c_\beta \;=\; 1 \;+\; \frac{2 \, \sum_{j \in n} A_p[\ell'_{d_c j}] \; {\cal K}_j
   \sum_{j \in n} {\cal V}_j} ,
 \label{eq:lr_corr}
 \end{equation}
-and $\hat y_{\gamma d_c n p}$ is multiplied by $c_\beta$, which depends on $\beta = (d_c,n,p)$, but not on $\gamma$. A pair is counted in the group of the
+and $\hat u_{\gamma d_c n p}$ is multiplied by $c_\beta$, which depends on $\beta = (d_c,n,p)$, but not on $\gamma$. A pair is counted in the group of the
 channel halfway between the two. $\ell'_{d_c j}$ is the lag difference between $F$ and $F+16$:
 $64 \, (d_c + \frac12) / N_{\rm tree}$ times their distance in tree-freq channels, averaged over the
 group with weights $|\kappa_F|$. ($A_p$ is interpolated linearly, and $2 A_p / \|h_p\|^2$ is the attribute {\tt pair\_acf}.) The {\tt
@@ -842,7 +842,7 @@ follow this, because all channels of a group arrive within 1 second, even at the
 ${\cal V}_j(t)$ and ${\cal Q}_j(t)$ be computed at regular intervals, and kept in a ring buffer. An
 output at time $t_0$ then has the variance
 \begin{align}
-\hat y(t_0) \;=\; 2^{-k_n} \Bigg\{ & \sum_{j \in n} \big( C^{\rm free} - C^{\rm sub} \big) \, {\cal
+\hat u(t_0) \;=\; 2^{-k_n} \Bigg\{ & \sum_{j \in n} \big( C^{\rm free} - C^{\rm sub} \big) \, {\cal
   V}_j(t_0 - \tau_j) \;+\; \bigg[ \sum_{j \in n} \big( \Delta C^{\rm free} + \Delta C^{\rm sub}
   \big)^2 {\cal Q}_j(t_0 - \tau_j) \bigg]^{1/2} \nn \\
 & +\; \sum_{j \notin n} C^{\rm out} \, {\cal V}_j(t_0 - \bar\tau_n) \Bigg\} ,
@@ -875,7 +875,7 @@ To evaluate (\ref{eq:lr_smear}), {\tt variances()} and {\tt flag()} accept a noi
   weaker than the rest of the band.
 \item {\em Early triggers} need sums of their own. Eq.\ (\ref{eq:lr_et}) compares outputs with equal
   $v_F$. But at equal output times $t_0$, the trees $(\gamma,e)$ and $(\gamma,0)$ see a group at
-  different times. So $\hat y$ is computed for the $2^e$ cells of the tree $(\gamma,0)$ with the
+  different times. So $\hat u$ is computed for the $2^e$ cells of the tree $(\gamma,0)$ with the
   lags of the tree $(\gamma,e)$, and then the largest is taken.
 \end{itemize}
 
@@ -884,7 +884,7 @@ To evaluate (\ref{eq:lr_smear}), {\tt variances()} and {\tt flag()} accept a noi
 
 The transform {\tt CautiousSnrmapWeights} reads $N_{\rm out}$, which the detrender leaves as a global array of the pipeline, and
 writes the global arrays {\tt snrmap\_weights\_}$i$, one per tree. It does not look at the data. It evaluates
-(\ref{eq:lr_smear}) for every chunk, with the factor (\ref{eq:lr_corr}) for correlated channels. The weight is $\hat y^{-1/2}$.
+(\ref{eq:lr_smear}) for every chunk, with the factor (\ref{eq:lr_corr}) for correlated channels. The weight is $\hat u^{-1/2}$.
 \begin{itemize}
 \item {\em Time steps.} $v_F$ is averaged over steps of 512 samples (0.5 s), and each step gives one
   set of sums ${\cal V}_j$, ${\cal Q}_j$, ${\cal K}_j$. The ring buffer holds the last 4.4 minutes,
@@ -970,7 +970,7 @@ small GPU kernels.
 \item {\em Position in the chunk.} All numbers above are for the average over the output time. At a
   fixed position relative to the time nodes, the variance differs from this average
   (\S\ref{sec:bd_phase}). For the 64-sample kernel and a single channel, the
-  worst position is 7--10\% above $\hat y$. For the real noise states, it was below 2\% in the cases
+  worst position is 7--10\% above $\hat u$. For the real noise states, it was below 2\% in the cases
   that were checked, but smooth test spectra gave up to 6\%.
 \item {\em Below DM 26,} single channels are not protected, and the cells are too wide
   (\S\ref{ssec:lr_low}).
@@ -994,7 +994,7 @@ The pipeline knows the noise only from its own estimates. But these are good eno
 final detrend, the variance of the rescaled data is within 0.15\% of $v_F$, averaged over channels.
 
 {\bf Constant noise.} The result is close to what the exact formula (\ref{eq:lr_exact}) predicts,
-for the given $\hat y$:
+for the given $\hat u$:
 \begin{center}
 \small
 \begin{tabular}{l ccccccc ccc}
@@ -1003,11 +1003,11 @@ for the given $\hat y$:
  & 13--26 & 26--53 & 53--105 & 105--211 & 211--421 & 421--842 & 842--1684 & 1 & 2 & 3 \\
 \midrule
 measured (\%) & $-5.0$ & $-2.4$ & $-0.9$ & $-0.3$ & $-0.2$ & $-0.1$ & $-0.2$ & $-0.2$ & $-0.3$ & $-0.4$ \\
-exact / $\hat y$ (\%) & $-5.0$ & $-2.4$ & $-0.8$ & $-0.3$ & $-0.1$ & $-0.1$ & $-0.2$ & $-0.2$ & $-0.3$ & $-0.4$ \\
+exact / $\hat u$ (\%) & $-5.0$ & $-2.4$ & $-0.8$ & $-0.3$ & $-0.1$ & $-0.1$ & $-0.2$ & $-0.2$ & $-0.3$ & $-0.4$ \\
 \bottomrule
 \end{tabular}
 \end{center}
-So $\hat y$ is slightly too high everywhere, as intended: at low DM because of the width of the
+So $\hat u$ is slightly too high everywhere, as intended: at low DM because of the width of the
 cells, and above because of the guard. The two rows agree to 0.1\%, also for two other beams, for
 the early-trigger trees, and for a config with 4 subbands. This is a test of everything in between,
 since the measured variances come from the real dedisperser.

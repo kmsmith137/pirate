@@ -195,9 +195,9 @@ struct PfVarianceConvolver
 //
 // compute_detrender_free_varfine() returns, for every tree, the vector y with
 //
-//     y_alpha = sum_F A[alpha, F] v_F,
+//     u_alpha = sum_F A[alpha, F] v_F,
 //
-// where A is the tree's variance map (notes/tex_sections/variance_map.tex), v_F is the noise variance of input channel F, and y_alpha is the variance
+// where A is the tree's variance map (notes/tex_sections/variance_map.tex), v_F is the noise variance of input channel F, and u_alpha is the variance
 // of peak-finding output alpha. It is the A v route through pirate_frb/varmap/detrender_free.py;
 // see that file's module docstring for the algorithm.
 //
@@ -397,7 +397,7 @@ expand_fine_vectors(const DedispersionPlan &plan,
 // 'A v' at FINE granularity for EVERY tree of 'plan'. No detrender, no map formed.
 //
 // Returns a length-ntrees vector of (2^(r-R), M, P) arrays INDEXED BY ITREE, each in its own tree's
-// geometry: y_alpha = sum_F A[alpha, F] v_F, as at the top of this section. The python counterpart
+// geometry: u_alpha = sum_F A[alpha, F] v_F, as at the top of this section. The python counterpart
 // is VarianceMap(config, coarse=False).apply(v). The other trees come from the base tree by the
 // two propositions of notes/tex_sections/variance_map_tree_restrictions.tex.
 //

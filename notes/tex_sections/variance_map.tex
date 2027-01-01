@@ -35,9 +35,9 @@ Then, after dedispersion reaches steady state, the variance of the output array 
 depends on $0 \le d_{\rm hi} < D_\gamma$, $0 \le m < M$, $0 \le p < P$, but not time.
 (The coarse DM $d_{\rm hi}$ and the multiplet $m$ are those of \S\ref{sssec:subbanded_dedispersion}.)
 We sometimes ``flatten'' the indices $(d_{\rm hi},m,p)$ to a single index $0 \le \alpha < D_\gamma MP$.
-Since $L$ is linear, the output variance $y_\alpha$ is linear in the input variance $v_F$:
+Since $L$ is linear, the output variance $u_\alpha$ is linear in the input variance $v_F$:
 \begin{equation}
-y_\alpha = \sum_F A_{\alpha F} v_F  \label{eq:variance_map_def}
+u_\alpha = \sum_F A_{\alpha F} v_F  \label{eq:variance_map_def}
 \end{equation}
 where this equation defines the {\bf variance map} $A$, a $(D_\gamma MP)$-by-$N_{\rm freq}$ matrix.
 
@@ -652,7 +652,7 @@ needs tens of GiB for $Q_0$; it works where there is memory.
 \label{ssec:df_varfine}
 
 Production does not need $A$. What it needs, given the current input-channel variances $v_F$, is
-the single vector $y = Av$ per tree, from which the peak-finder's weights are the inverse square
+the single vector $u = Av$ per tree, from which the peak-finder's weights are the inverse square
 roots. Eq.\ (\ref{eq:df_lift_av}) gives it directly: weight each group's rows by $v_F$, sum them,
 and lift the sum, at the rows of whichever trees and granularity are wanted. There is no $Q$ and
 no SVD. This is \verb|VarianceMap.apply()|.

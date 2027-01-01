@@ -20,11 +20,11 @@ dedisperser\_sb2\_et\_wt16.yml}: $16384$ channels, chunks of 4096 samples (4.03 
 \subsection{Overview}
 \label{ssec:aw_overview}
 
-{\bf The problem.} The detrender computes $x = M W D_{MW} I$, and the dedisperser computes outputs $u$, which are linear in $x$. We want
-$w = 1/({\rm standard\ deviation\ of\ } u)$, for noise alone. The noise of $I$ is independent, with the variance $V$. A baseline in
+{\bf The problem.} The detrender computes $x = M W D_{MW} I$, and the dedisperser computes outputs $y$, which are linear in $x$. We want
+$w = 1/({\rm standard\ deviation\ of\ } y)$, for noise alone. The noise of $I$ is independent, with the variance $V$. A baseline in
 $I$ drops out. Let $X = MW$ and $N = {\rm diag}(V)$. Then, for an exact fit,
 \begin{equation}
-{\rm Var}(u) \;=\; L \, X D_X \, N \, D_X^T X \, L^T ,
+{\rm Var}(y) \;=\; L \, X D_X \, N \, D_X^T X \, L^T ,
 \label{eq:aw_exact}
 \end{equation}
 where $L$ is the row of the dedispersion transform for this output. This can't be computed in real time: $X$ jumps from vbin to vbin,
@@ -32,7 +32,7 @@ so $D_X$ is another operator in every chunk, and a sweep can last for more than 
 
 {\bf The idea: two factors with opposite properties.} Write the variance as
 \begin{equation}
-{\rm Var}(u) \;=\; \underbrace{L\, X N X \, L^T}_{\textstyle Y} \;\times\;
+{\rm Var}(y) \;=\; \underbrace{L\, X N X \, L^T}_{\textstyle Y} \;\times\;
 \underbrace{\frac{L \, X D_X N D_X^T X \, L^T}{L\, X N X \, L^T}}_{\textstyle q} .
 \label{eq:aw_split}
 \end{equation}
@@ -245,16 +245,16 @@ Let $\phi_F \in {\mathbb R}^{14}$ be the values of the frequency splines in chan
 G = \sum_F \bar w_F \, \phi_F \phi_F^T , \hspace{1.5cm} B = \sum_F \bar v_F \, \phi_F \phi_F^T .
 \label{eq:aw_GB}
 \end{equation}
-The frequency fit replaces the data $\bar w_F y_F$ by $\bar w_F ( y_F - \phi_F^T G^{-1} \sum_{F'} \bar w_{F'} \phi_{F'} y_{F'} )$. Exchange the names $F$ and $F'$ in the
-second term, to see how the output responds to $y_F$. Since the noise of $\bar w_F y_F$ has the variance $\bar v_F$, the output has the variance
+The frequency fit replaces the data $\bar w_F I_F$ by $\bar w_F ( I_F - \phi_F^T G^{-1} \sum_{F'} \bar w_{F'} \phi_{F'} I_{F'} )$. Exchange the names $F$ and $F'$ in the
+second term, to see how the output responds to $I_F$. Since the noise of $\bar w_F I_F$ has the variance $\bar v_F$, the output has the variance
 \begin{equation}
-{\rm Var}(u) \;=\; \sum_F \bar v_F \; \bigg\langle \sum_t \Big( \tilde L_{Ft} - \phi_F^T G^{-1} \sum_{F'} \bar w_{F'} \phi_{F'} \tilde L_{F't} \Big)^2 \bigg\rangle ,
+{\rm Var}(y) \;=\; \sum_F \bar v_F \; \bigg\langle \sum_t \Big( \tilde L_{Ft} - \phi_F^T G^{-1} \sum_{F'} \bar w_{F'} \phi_{F'} \tilde L_{F't} \Big)^2 \bigg\rangle ,
 \label{eq:aw_square}
 \end{equation}
 where $\langle\cdot\rangle$ is now an average over the position of the output time in the chunk. Expand the square. The response enters only through its overlaps
 $\langle \sum_t \tilde L_{Ft} \tilde L_{F't} \rangle = 2^{-k_n} \, \Xi_{FF'}$, which are given by Proposition L1 (\S\ref{ssec:lr_exact}):
 \begin{align}
-{\rm Var}(u) \;=\; 2^{-k_n} \bigg\{ & \sum_F \Xi_{FF} \, \bar v_F \nn \\
+{\rm Var}(y) \;=\; 2^{-k_n} \bigg\{ & \sum_F \Xi_{FF} \, \bar v_F \nn \\
 & - \sum_{FF'} \Xi_{FF'} \Big[ 2 \, (\bar v \phi)_F^T \, G^{-1} (\bar w \phi)_{F'} \;-\; (\bar w \phi)_F^T \, G^{-1} B \, G^{-1} (\bar w \phi)_{F'} \Big] \bigg\} ,
 \label{eq:aw_expanded}
 \end{align}
