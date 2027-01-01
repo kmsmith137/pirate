@@ -514,7 +514,7 @@ def _test_refusals(rng):
     chunk = (np.ones((32, 1024), dtype=bool), np.ones((512, 32)), np.ones((512, 32)))
     stream = _Stream(geometry, config, **kwargs)
     stream.launch(*chunk, 0)
-    expect_raise(RuntimeError, stream.launch, *chunk, 2, match='expected (ctx.ichunk, ctx.ibatch) = (1, 0), got (2, 0)')
+    expect_raise(RuntimeError, stream.launch, *chunk, 2, match='expected (ichunk, ibatch) = (1, 0), got (2, 0)')
     stream.launch(*chunk, 1)
 
 

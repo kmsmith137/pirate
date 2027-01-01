@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <functional>
 #include <utility>
 #include <cstdint>
 #include <optional>
@@ -260,7 +261,8 @@ struct PipelineTransform
     // starts on device 0. (-1 before initialize().)
     int cuda_device_id = -1;
 
-    // launch(): check that the transform is initialized, that the current device is cuda_device_id, and the arguments, then call
+    // launch(): runs the transform on the current batch of 'ctx'. The driver calls this for the chain, and a container for its elements.
+    // Checks that the transform is initialized, that the current device is cuda_device_id, and the arguments, then calls
     // launch_checked(). Asynchronous on 'stream'. stream=NULL is allowed.
     //
     //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory. Must
@@ -271,14 +273,9 @@ struct PipelineTransform
     //               intensity at a masked sample can be anything, including NaN.
     //
     //   ctx         the context that this transform was initialized with, i.e. the one that was
-    //               constructed from the chain that contains it. The caller sets ctx.ichunk and ctx.ibatch before
-    //               each launch of the chain. In launch n = 0, 1, 2, ..., ctx.ichunk must be
-    //               (n / nbatches), and ctx.ibatch must be (n % nbatches).
+    //               constructed from the chain that contains it. A batch must be in progress: see PipelineContext::begin_batch().
     //
-    //   stream      launch n must be on the same stream as launch (n - num_active_batches).
-    //
-    // (If there is one batch, then an element of the chain can also be launched alone, as in some tests. Then ctx.ichunk and the stream are not
-    // checked.)
+    //   stream      must be the stream of this batch.
     //
     // The intensity and the mask must not overlap, and may both be modified in place, as the subclass sees
     // fit. A failed check throws std::runtime_error with a message that names the transform and says what
@@ -341,17 +338,18 @@ struct PipelineTransform
                                       ksgpu::Dtype dtype, bool persistent = false);
 
 protected:
-    // What launch() does before and after launch_checked(), for a subclass with another entry point. The first one makes all checks.
-    // If there is an exception between the two, then end_launch() must not be called.
-    void begin_launch(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const;
-    void end_launch(PipelineContext &ctx, cudaStream_t stream) const;
+    // This is launch(), with f() instead of launch_checked(), for a subclass with another entry point. It makes all checks, then calls f(). If
+    // f() throws an exception, then 'ctx' can't be used any more.
+    void launch_function(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream,
+                         const std::function<void()> &f) const;
 
 private:
     void _check_launch_args(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,
-                            const PipelineContext &ctx) const;
+                            const PipelineContext &ctx, cudaStream_t stream) const;
 
     bool _initialize_called = false;
     bool _initialized = false;       // true after a successful initialize()
+    long _context_id = 0;            // the PipelineContext that the transform was initialized with
 
     // The names of the arrays that were created or attached. A name that comes twice is an error, but a private array and a
     // global can have the same name.

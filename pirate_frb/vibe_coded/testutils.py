@@ -330,9 +330,7 @@ def run_batch(ctx, intensity, rfi_mask, *, ichunk, ibatch=0, stream=None):
     'stream' is made current. None means the current stream."""
     import cupy as cp
 
-    stream = cp.cuda.get_current_stream() if (stream is None) else stream
-    with stream:
-        (ctx.ichunk, ctx.ibatch) = (ichunk, ibatch)
+    with ctx.batch(ichunk, ibatch, stream):
         ctx.poison_for_test()
         yield types.SimpleNamespace(intensity=cp.array(intensity, order='C'), rfi_mask=cp.array(rfi_mask, order='C'))
 

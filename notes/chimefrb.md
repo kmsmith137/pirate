@@ -337,8 +337,8 @@ it tends to E[m]^(-1/2) whatever the (constant) record.
 ## Running a pipeline on data files
 
 `ChimePipelineRunner` (`pirate_frb/chimefrb/ChimePipelineRunner.py`, python) runs a chain on a stream of files: it decodes them, assembles
-them into chunks, and launches the chain on each chunk, on one CUDA stream. The results are the chain's globals, which a driver
-reads with `pipe.ctx.get_global()`. The class doesn't know what the chain computes. The chain can be RFI removal alone, or
+them into chunks, and launches the chain on each chunk, on one CUDA stream. For every chunk, it then calls a function that the caller has passed to
+the constructor, `process_chunk(ichunk, ctx)`. This function uses the results, which are the chain's globals (`ctx.get_global()`). The class doesn't know what the chain computes. The chain can be RFI removal alone, or
 a whole search. The chain's `nfreq_coarse` must be that of the files, which is checked. Points that matter
 to a driver (the class docstring has the details):
 
@@ -350,13 +350,12 @@ to a driver (the class docstring has the details):
   - *Context.* The class constructs the chain's context, so a second stream of files needs a new chain and a new
     `ChimePipelineRunner`. The beam id of the files and the time of the first one are arguments of
     the constructor, and are compared with the first file (which must start at a whole sample).
-  - *Validity.* `put_file()` returns True when it has launched a chunk. The chunk's results are then valid on the class's stream until
-    the next `put_file()`. The stream is the constructor's argument, by default the cupy stream that is current when the class is
-    built. So a driver that does everything inside one `with stream:` (or all on the default stream) is correct
-    without further thought.
+  - *Validity.* `process_chunk()` runs inside the chunk's `with ctx.batch(...)`, and the class's stream is current there. The results can only be used there, and on
+    this stream (or copied). The stream is the constructor's argument, by default the cupy stream that is current when the class is
+    built.
   - *RFI masks.* `get_rfimask()` returns the extracted mask of one file: a range of columns of the chunk's mask, which, seen as
-    bytes, is what a data file stores as its `rfi_mask`. A driver with one thread puts files until `put_file()` returns True, then
-    takes all masks of that chunk. Without an extractor in the chain there are none.
+    bytes, is what a data file stores as its `rfi_mask`. With one thread, `process_chunk()`
+    takes all masks of its chunk. Without an extractor in the chain there are none.
   - *Device.* The class runs on the chain's device (see "The GPU of a chain" in [notes/vibe_coded.md](vibe_coded.md)).
 
 `pirate_frb cfrb reproduce_rfimask` runs the transforms of a pipeline file up to the one with the `RfiMaskExtractor` over an acquisition, and compares

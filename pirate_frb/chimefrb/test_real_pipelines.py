@@ -92,10 +92,10 @@ def _check_runner_plans():
     ascending = DedispersionPlan(config)
     no_kernels = DedispersionPlan(config, gpu_kernels=False, input_freq_descending=True)
     for flags in ((False, False), (True, False), (True, True)):
-        ChimePipelineRunner(chain=_ToyFlags(params, *flags), plan=complete, prescale=1.0, beam_id=0, initial_t0=0)
+        ChimePipelineRunner(chain=_ToyFlags(params, *flags), plan=complete, prescale=1.0, beam_id=0, initial_t0=0, process_chunk=print)
     for (plan, weights, match) in ((minimal, True, '_ToyFlags: expected a dedispersion plan with'), (ascending, True, 'input_freq_descending=false'),
                                    (no_kernels, True, 'gpu_kernels=false'), (complete, False, 'implies')):
-        expect_raise(RuntimeError, ChimePipelineRunner, _ToyFlags(params, weights, True), plan, 1.0, 0, 0, match=match)
+        expect_raise(RuntimeError, ChimePipelineRunner, _ToyFlags(params, weights, True), plan, 1.0, 0, 0, print, match=match)
 
 
 def _check_real_transforms(rng):

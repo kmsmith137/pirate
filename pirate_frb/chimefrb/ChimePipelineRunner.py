@@ -20,11 +20,13 @@ from ..vibe_coded.RfiMaskExtractor import RfiMaskExtractor
 class ChimePipelineRunner:
     """Runs a chain of transforms on one beam's stream of :class:`MsgpackFile` objects. Usage::
 
-        pipe = ChimePipelineRunner(chain, plan, 1.0e-4, beam_id, initial_t0)    # constructs and allocates the chain's context, pipe.ctx
+        def process_chunk(ichunk, ctx):                    # called for every chunk, after the chain was launched
+            snr = ctx.get_global('coarse_snr_0')
+            ...                                            # use the chunk's results, on the current CUDA stream
+
+        pipe = ChimePipelineRunner(chain, plan, 1.0e-4, beam_id, initial_t0, process_chunk)
         for file in files:                                 # in time order
-            if pipe.put_file(file):                        # True: a chunk was launched
-                snr = pipe.ctx.get_global('coarse_snr_0')
-                ...                                        # read the chunk's results, on the same CUDA stream
+            pipe.put_file(file)
         pipe.finish()
 
     The chain can be anything from RFI removal alone to a whole search. The class only knows its geometry (see
@@ -49,32 +51,32 @@ class ChimePipelineRunner:
 
     **The context.** A chain belongs to one :class:`~pirate_frb.vibe_coded.PipelineContext`, which this class constructs, and keeps state from
     chunk to chunk. So a second stream of files (another beam, or data after a gap) needs a new chain and a new
-    ChimePipelineRunner. Before each launch, the class sets ``ctx.ichunk``, which is 0 for the first chunk of the stream.
+    ChimePipelineRunner.
+
+    **Results.** The class calls ``process_chunk(ichunk, ctx)`` for every chunk, inside the chunk's ``with ctx.batch(...)``, after it has launched the chain.
+    Here, ``ichunk`` = 0, 1, 2, ... counts the chunks of the stream, like ``ctx.ichunk``. The results are the chain's globals, ``ctx.get_global(name)``.
+    They are ready on the current stream, which is the class's (see "CUDA streams" below), and can only be used there and in this function, except for copies. An exception in this function
+    comes out of :meth:`put_file`, and then the instance can't be used any more.
 
     **RFI masks.** If the chain has an RfiMaskExtractor with the default ``array_name`` (``has_rfimask``), its mask
     can be taken with :meth:`get_rfimask`, one file at a time, in the format of the masks in CHIME's data files. Then
     ALL masks of a chunk must be taken: the ``put_file()`` call that would launch the next chunk waits until they are.
     There are two ways to do this:
 
-    - On the same thread, as soon as ``put_file()`` has returned True::
+    - On the same thread, in ``process_chunk()``::
 
-          if pipe.put_file(file):
-              masks = [pipe.get_rfimask() for _ in range(pipe.files_per_chunk)]
+          masks = [pipe.get_rfimask() for _ in range(pipe.files_per_chunk)]
 
-      Any later is too late: the ``put_file()`` that launches the next chunk would wait forever.
+      If they are not taken then, the ``put_file()`` that launches the next chunk waits forever.
     - On a second thread, which calls ``get_rfimask()`` until it returns None. This is the only method (besides
       :meth:`stop`) that a second thread may call, and ``ctx`` is for the first thread only.
 
     Without an extractor, there is nothing to take, and ``put_file()`` doesn't wait.
 
     **CUDA streams.** Everything is queued on ``stream``: the constructor's argument, or by default the cupy stream
-    that is current when the class is built. The results of a chunk (``intensity``, ``rfi_mask``, and the chain's globals) are valid
-    on that stream, after the ``put_file()`` call that launched it, and until the next call of ``put_file()``. So the
-    simple way to be correct is to construct the class, and to run everything that reads its arrays, inside one
-    ``with stream:`` (or no ``with`` at all, i.e. on the default stream). The class's next writes are then queued behind
-    that work. Work on any other stream is not ordered with respect to the class's. (cupy's current stream is per
-    thread.) In detail, ``intensity`` and ``rfi_mask`` are overwritten by the next ``put_file()`` call, which starts to
-    assemble the next chunk in the same arrays, and the globals by the call that launches the next chunk.
+    that is current when the class is built. It is current in ``process_chunk()``, whatever stream is current where ``put_file()`` is called. Work on
+    any other stream is not ordered with respect to the class's. The arrays ``intensity`` and ``rfi_mask`` are valid in ``process_chunk()`` too, since
+    the next ``put_file()`` call starts to assemble the next chunk in them.
 
     **Errors** latch: after an exception in :meth:`put_file` or :meth:`get_rfimask`, every later call reports the same
     error. :meth:`stop` wakes a thread that is blocked in either. Used as a context manager, the class calls ``stop()`` at the
@@ -108,7 +110,7 @@ class ChimePipelineRunner:
       :meth:`finish` is called.
     """
 
-    def __init__(self, chain, plan, prescale, beam_id, initial_t0, *, stream=None, check_alignment=True, cuda_device_id=None):
+    def __init__(self, chain, plan, prescale, beam_id, initial_t0, process_chunk, *, stream=None, check_alignment=True, cuda_device_id=None):
         """Create a ChimePipelineRunner.
 
         Parameters
@@ -130,6 +132,8 @@ class ChimePipelineRunner:
             The beam id of all files.
         initial_t0 : int
             The absolute index of the first sample of the first file, ``fpga_begin / fpga_counts_per_sample``.
+        process_chunk : callable
+            ``process_chunk(ichunk, ctx)`` uses the results of a chunk, see "results" in the class docstring.
         stream : cupy.cuda.Stream or None, optional
             Where all of the class's GPU work is queued (see the class docstring),
             on the device ``cuda_device_id``. None means the stream that is current on that
@@ -158,6 +162,8 @@ class ChimePipelineRunner:
         if plan.config.beams_per_gpu != 1:
             raise ValueError(f'ChimePipelineRunner: expected a dedispersion plan for one beam (this version'
                              f' drives one beam), got beams_per_gpu={plan.config.beams_per_gpu}')
+        if not callable(process_chunk):
+            raise TypeError(f'ChimePipelineRunner: expected process_chunk to be a function, got {type(process_chunk).__name__}')
         # A longer postpadding would have three chunks or more in assembly at once, which the
         # single padded array (see put_file()) does not support.
         if chain.nt_postpadding > chain.nt_unpadded:
@@ -173,6 +179,7 @@ class ChimePipelineRunner:
             self.ctx = PipelineContext(chain, plan, [beam_id], initial_t0)       # initializes the chain, so its geometry is known below
 
         self.chain = chain
+        self._process_chunk = process_chunk      # None after finish() and stop(), see there
         self.nbeams = 1
         self.nfreq = chain.nfreq
         self.nfreq_coarse = chain.nfreq_coarse
@@ -238,26 +245,25 @@ class ChimePipelineRunner:
             self.rfi_mask = cp.empty((1, self.nfreq_coarse, self.nt_padded // 32), dtype=cp.uint32)
             self.ctx.allocate()
 
-            # Only the producer thread uses the context after this. The global that an RfiMaskExtractor creates
-            # stays at the same address, so the consumer can use one view of it for all chunks.
+            # Only the producer thread uses the context.
             self.has_rfimask = self.ctx.has_global(RfiMaskExtractor.DEFAULT_ARRAY_NAME)
             if self.has_rfimask:
-                self._g_mask = self._get_extracted_mask()
+                self._check_extracted_mask()
+                self._g_mask = None        # the global of the current chunk, see put_file()
                 # The consumer's copy of the current chunk's mask (see get_rfimask()).
-                self._h_mask = self._empty_pinned(self._g_mask.shape[1:], dtype=np.uint32)
+                self._h_mask = self._empty_pinned((self.nfreq_coarse, self.nt_unpadded // 32), dtype=np.uint32)
             # Blocking-sync events sleep a waiting thread instead of spinning it.
             self._event = cp.cuda.Event(block=True, disable_timing=True)
             self._h2d_event = cp.cuda.Event(block=True, disable_timing=True)
 
-    def _get_extracted_mask(self):
-        """The global that the chain's RfiMaskExtractor has created, after checks."""
+    def _check_extracted_mask(self):
+        """Checks the shape and the dtype of the global that the chain's RfiMaskExtractor creates."""
         name = RfiMaskExtractor.DEFAULT_ARRAY_NAME
-        a = self.ctx.get_global(name)
-        want = (1, self.nfreq_coarse, self.nt_unpadded // 32)
-        if (a.shape != want) or (a.dtype != np.uint32):
+        a = self.ctx.find_global(name)
+        want = (self.nfreq_coarse, self.nt_unpadded // 32)
+        if (a.shape_per_beam != want) or (a.dtype != np.uint32):
             raise ValueError(f'ChimePipelineRunner: expected the global {name!r} to be a uint32 array of shape'
-                             f' {want}, got {a.dtype} {a.shape}')
-        return a
+                             f' {want} per beam, got {a.dtype} {a.shape_per_beam}')
 
     # ---------------------------------------------------------------------------------
     #
@@ -372,6 +378,7 @@ class ChimePipelineRunner:
             if (e is not None) and (self._error is None):
                 self._error = e
             self._stopped = True
+            self._process_chunk = None       # as in finish()
             self._cond.notify_all()
 
     @property
@@ -425,7 +432,7 @@ class ChimePipelineRunner:
         Copies the file's arrays to the GPU and decodes them into the chunk in assembly or its
         postpadding; the call that completes a chunk's postpadding (the chunk itself when there is
         none) also launches the chain -- if the chain has an extractor, after waiting until every mask of the
-        previous chunk was taken. Returns once the file's arrays are no longer needed (the copies to the
+        previous chunk was taken -- and then calls ``process_chunk()``. Returns once the file's arrays are no longer needed (the copies to the
         GPU are complete), so the caller may drop the file. Work queued on ``stream`` before
         is waited for too, since the copies are queued behind it.
 
@@ -434,12 +441,6 @@ class ChimePipelineRunner:
         file : MsgpackFile
             Fully read (not ``metadata_only``), with the same parameters as the first file,
             starting where the previous one ended.
-
-        Returns
-        -------
-        bool
-            True if this call launched a chunk, whose results are now available: the globals in ``ctx``,
-            ``intensity``, ``rfi_mask``, ``chunk_t0``, and the masks for :meth:`get_rfimask`. False otherwise.
 
         Raises
         ------
@@ -455,6 +456,7 @@ class ChimePipelineRunner:
             if self._finished:
                 raise RuntimeError('ChimePipelineRunner.put_file(): called after finish()')
             i = self._nput
+            process_chunk = self._process_chunk
 
         try:
             with cp.cuda.Device(self.cuda_device_id):
@@ -473,8 +475,7 @@ class ChimePipelineRunner:
                 if self._redecode:
                     # The previous call launched chunk b-1, whose postpadding files are chunk
                     # b's first p files. The chain modified them in place, so they are decoded
-                    # again, from their raw arrays, now rather than in that call: the caller can read
-                    # chunk b-1's 'intensity' and 'rfi_mask' until this call.
+                    # again, from their raw arrays.
                     for q in range(p):
                         self._decode(q, q)
                     self._redecode = False
@@ -497,14 +498,18 @@ class ChimePipelineRunner:
                         while self.has_rfimask and (self._chunks_consumed < b):
                             self._raise_if_unusable('put_file')
                             self._cond.wait()
-                    self.ctx.ichunk = b
-                    self.chain.launch(self.intensity, self.rfi_mask, self.ctx, stream=s)
-                    self._event.record(s)       # for get_rfimask(), which waits for the whole chain
-                    self._redecode = (p > 0)
-                    with self._cond:
-                        self.chunk_t0 = self.ctx.t0
-                        self._chunks_launched += 1
-                        self._cond.notify_all()
+                    with self.ctx.batch(b, 0, s):
+                        self.chain.launch(self.intensity, self.rfi_mask, self.ctx)
+                        self._event.record(s)       # for get_rfimask(), which waits for the whole chain
+                        self._redecode = (p > 0)
+                        with self._cond:
+                            # The consumer uses this array until it has taken all masks, i.e. before the next batch begins.
+                            if self.has_rfimask:
+                                self._g_mask = self.ctx.get_global(RfiMaskExtractor.DEFAULT_ARRAY_NAME)
+                            self.chunk_t0 = self.ctx.t0
+                            self._chunks_launched += 1
+                            self._cond.notify_all()
+                        process_chunk(b, self.ctx)
 
                 self._next_fpga_begin = file.fpga_end
                 with self._cond:
@@ -515,7 +520,6 @@ class ChimePipelineRunner:
                 # copies only -- which on one stream includes the previous chunk's chain, the
                 # "room in the GPU buffer" this class needs before overwriting the array.
                 self._h2d_event.synchronize()
-                return launched
         except BaseException as e:
             self.stop(e)
             raise
@@ -605,6 +609,9 @@ class ChimePipelineRunner:
             self._raise_if_unusable('finish')
             self._ndropped = self._nput - self._chunks_launched * (self.files_per_chunk or 0)
             self._finished = True
+            # The function often refers to this instance, or to its context. Without this line, such a cycle would keep the GPU memory until python's
+            # garbage collector finds it.
+            self._process_chunk = None
             self._cond.notify_all()
 
     def __repr__(self):

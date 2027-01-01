@@ -499,7 +499,7 @@ def _test_refusals():
     refused_later(RuntimeError, 'N_out')
     stream = _Stream(geometry, config, **kwargs)
     stream.launch(np.ones((2048, 128)), 0)
-    expect_raise(RuntimeError, stream.launch, np.ones((2048, 128)), 2, match='expected (ctx.ichunk, ctx.ibatch) = (1, 0), got (2, 0)')
+    expect_raise(RuntimeError, stream.launch, np.ones((2048, 128)), 2, match='expected (ichunk, ibatch) = (1, 0), got (2, 0)')
     stream.launch(np.ones((2048, 128)), 1)
 
 

@@ -24,8 +24,9 @@ class Pipeline(PipelineContainerBase):
         plan = pipeline.make_plan(config, input_freq_descending=True)
         ctx = PipelineContext(pipeline, plan, beam_ids, initial_t0)
         ctx.allocate()
-        for (ctx.ichunk, (intensity, rfi_mask)) in enumerate(chunks):
-            pipeline.launch(intensity, rfi_mask, ctx)
+        for (ichunk, (intensity, rfi_mask)) in enumerate(chunks):
+            with ctx.batch(ichunk, 0):
+                pipeline.launch(intensity, rfi_mask, ctx)
 
     This is for one batch of beams. :class:`PipelineContext` shows the loop for several.
 

@@ -211,6 +211,7 @@ void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pip
     dt_sample = 1.0e-3 * config.time_sample_ms;
     freq_range = { config.zone_freq_edges[0], config.zone_freq_edges[1] };
     cuda_device_id = ctx.cuda_device_id;
+    _context_id = ctx._context_id;
 
     initialize_checked(ctx);
     _initialized = true;
@@ -266,7 +267,7 @@ static bool _overlaps(const Array<T> &a, const Array<U> &b)
 
 
 void PipelineTransform::_check_launch_args(const Array<float> &intensity, const Array<uint> &rfi_mask,
-                                           const PipelineContext &ctx) const
+                                           const PipelineContext &ctx, cudaStream_t stream) const
 {
     auto fail = [this](const string &msg) { throw runtime_error(class_name + ".launch(): " + msg); };
 
@@ -284,11 +285,10 @@ void PipelineTransform::_check_launch_args(const Array<float> &intensity, const 
            << " 'with cupy.cuda.Device(" << cuda_device_id << "):')";
         fail(ss.str());
     }
-    if (ctx.cuda_device_id != cuda_device_id)
-        fail("the PipelineContext is on CUDA device " + to_string(ctx.cuda_device_id) + ", but the transform was"
-             " initialized on device " + to_string(cuda_device_id));
-    if (!ctx.is_allocated())
-        fail("the PipelineContext has no memory yet, call PipelineContext.allocate() first");
+    if (ctx._context_id != _context_id)
+        fail("the transform was initialized with another PipelineContext");
+
+    ctx._check_launch(class_name + ".launch()", stream);
 
     // Some kernels load the intensity as float4, e.g. those in JointSplineFitKernels.cu. The alignment is checked here for all
     // transforms, since an exception in launch_checked() would make the context unusable.
@@ -300,24 +300,23 @@ void PipelineTransform::_check_launch_args(const Array<float> &intensity, const 
 }
 
 
-void PipelineTransform::begin_launch(const Array<float> &intensity, const Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+void PipelineTransform::launch_function(const Array<float> &intensity, const Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream,
+                                        const function<void()> &f) const
 {
-    _check_launch_args(intensity, rfi_mask, ctx);
-    ctx._begin_launch(*this, stream);
-}
+    _check_launch_args(intensity, rfi_mask, ctx, stream);
 
-
-void PipelineTransform::end_launch(PipelineContext &ctx, cudaStream_t stream) const
-{
-    ctx._end_launch(*this, stream);
+    try {
+        f();
+    } catch (...) {
+        ctx._broken = true;
+        throw;
+    }
 }
 
 
 void PipelineTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    begin_launch(intensity, rfi_mask, ctx, stream);
-    launch_checked(intensity, rfi_mask, ctx, stream);
-    end_launch(ctx, stream);
+    launch_function(intensity, rfi_mask, ctx, stream, [&]() { launch_checked(intensity, rfi_mask, ctx, stream); });
 }
 
 

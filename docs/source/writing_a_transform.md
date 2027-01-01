@@ -4,7 +4,7 @@
 Every transform is a subclass of `PipelineTransform` (the module docstring of
 `pirate_frb.vibe_coded.utils` states the whole interface): it processes one chunk of data after another (an intensity array of shape
 `(nbeams, nfreq, nt_padded)`, and its RFI mask at `nfreq_coarse` channels), through
-`launch(intensity, rfi_mask, ctx, stream=None)`, which the base class supplies and which
+`launch(intensity, rfi_mask, ctx)`, which the base class supplies and which
 checks its arguments before running the transform's `launch_checked()`, and it reads and
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The arrays have the `nt_unpadded`
 samples of the chunk, followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
@@ -134,12 +134,12 @@ ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True)
 ctx.allocate()
 # In time order, and ichunk = 0, 1, 2, ... The arrays have nt_padded samples: a chunk and its postpadding.
 for (ichunk, (intensity, rfi_mask)) in enumerate(chunks):
-    ctx.ichunk = ichunk
-    chain.launch(intensity, rfi_mask, ctx)
-    var = ctx.get_global('channel_var')        # valid until the next launch
+    with ctx.batch(ichunk, 0):
+        chain.launch(intensity, rfi_mask, ctx)
+        var = ctx.get_global('channel_var')
 ```
 
-This is for one batch of beams. With several, each chunk is launched once for each batch: see the docstring of `PipelineContext`.
+This is for one batch of beams. With several, the chain is launched once for each chunk and batch: see the docstring of `PipelineContext`.
 
 The mask is a cupy uint32 array of shape `(nbeams, nfreq_coarse, nt_padded//32)`, one bit per sample,
 a set bit meaning good data. `unpack_rfi_mask(rfi_mask, nfreq)` (in `pirate_frb.vibe_coded.utils`)

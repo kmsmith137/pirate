@@ -247,11 +247,13 @@ void GpuBadChannelMask::time_selected()
             ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);
+            long ichunk = 0;
             double dt = 0.0;
 
             while (kt.next()) {
+                ctx.begin_batch(ichunk++, 0, kt.stream);
                 bcm.launch(intensity, rfi_mask, ctx, kt.stream);
-                ctx.ichunk++;
+                ctx.end_batch();
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

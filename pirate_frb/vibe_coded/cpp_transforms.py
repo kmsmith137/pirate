@@ -17,6 +17,8 @@ from pirate_frb.pirate_pybind11, which hands back the same class objects but doe
 that the injections have run.
 """
 
+import contextlib
+
 import ksgpu
 
 from ..pirate_pybind11 import (AspirationalVarianceEstimator, CautiousDetrender, GpuNestedBoxClipper, GpuWiDownsamplingKernel, GpuWrmsKernel,
@@ -168,11 +170,11 @@ class PipelineTransformInjections:
     # Save reference to C++ method
     _cpp_launch = PipelineTransform.launch
 
-    def launch(self, intensity, rfi_mask, ctx, stream=None):
-        """Run the transform on one chunk of one batch of beams (async; does not sync the stream).
+    def launch(self, intensity, rfi_mask, ctx):
+        """Runs the transform on the current batch of ``ctx``, on the current cupy stream (async; does not sync the stream).
 
-        Checks the arguments, then runs the transform's ``launch_checked()`` on ``stream``. Which
-        of the two arrays a transform modifies is stated in its class docstring.
+        The driver calls this for the chain, and a container for its elements. Checks the arguments, then runs the transform's
+        ``launch_checked()``. Which of the two arrays a transform modifies is stated in its class docstring.
 
         Parameters
         ----------
@@ -184,28 +186,21 @@ class PipelineTransformInjections:
             Shape (nbeams, nfreq_coarse, nt_padded//32), uint32, C-contiguous
             (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask` has the format).
         ctx : PipelineContext
-            The context that was constructed from this transform, or from the chain that contains it,
-            and allocated. Its ``ichunk`` and ``ibatch``, the numbers of the chunk and the batch, are set by the caller. In launch n = 0, 1, 2, ... of the chain, ``(ichunk, ibatch)`` must be ``divmod(n, nbatches)``.
-        stream : cupy.cuda.Stream or None, optional
-            CUDA stream to use. If None, uses current cupy stream. Launch n of the chain must be on the same stream as
-            launch ``n - num_active_batches``. The arrays must be ready on this stream: the launch doesn't wait for other streams.
+            The context that was constructed from this transform, or from the chain that contains it. Launch inside ``with ctx.batch(...):``,
+            which makes the right stream current. The two arrays must be ready on this stream: the launch doesn't wait for other streams.
 
         Raises
         ------
         RuntimeError
-            If the transform has not been initialized; if the current CUDA device is not ``cuda_device_id``; if an array has the wrong shape, is
-            not C-contiguous, is not on the GPU, is not aligned, or overlaps the other one; if ``ctx`` is not
-            allocated, or if its ``ichunk`` or ``ibatch`` are wrong; if this transform's arrays were
-            declared in another context; or if a rule for the launches is broken, see :class:`PipelineContext`.
+            If the transform has not been initialized, or with another context; if the current CUDA device is not ``cuda_device_id``; if no batch is
+            in progress, or the current stream is not the one of the batch; or if an array has the wrong shape, is
+            not C-contiguous, is not on the GPU, is not aligned, or overlaps the other one.
         TypeError
             If an argument is not a cupy array, or has the wrong dtype.
         """
         import cupy as cp
 
-        if stream is None:
-            stream = cp.cuda.get_current_stream()
-
-        self._cpp_launch(intensity, rfi_mask, ctx, stream.ptr)
+        self._cpp_launch(intensity, rfi_mask, ctx, cp.cuda.get_current_stream().ptr)
 
     @classmethod
     def check_yaml_keys(cls, d, keys):
@@ -261,19 +256,34 @@ class PipelineContextInjections:
     # No class docstring here: PipelineContext's docstring lives in the pybind11 binding (option 1 in
     # notes/docstrings.md).
 
-    # Save reference to C++ method
-    _cpp_poison_for_test = PipelineContext.poison_for_test
+    @contextlib.contextmanager
+    def batch(self, ichunk, ibatch, stream=None):
+        """Everything that is done with the arrays of a batch is inside ``with ctx.batch(ichunk, ibatch, stream):``
 
-    def poison_for_test(self, stream=None):
-        """For tests: fills all arrays that aren't persistent with bytes 0xff, i.e. NaN for floating-point arrays.
+        Makes ``stream`` current, and makes it wait for the last batch with the same beams, which has used the same persistent arrays. The class docstring
+        has an example, and the rules for the order and the streams of the batches.
 
-        This is to detect a transform that reads what it hasn't written. Only fills the copy that the next launch will use.
-        Asynchronous on ``stream`` (default: the current cupy stream), which must be the stream of the next launch."""
+        Parameters
+        ----------
+        ichunk, ibatch : int
+            The next batch: ``divmod(n, nbatches)`` for batch number n = 0, 1, 2, ...
+        stream : cupy.cuda.Stream or None, optional
+            None means the current stream.
+
+        Raises
+        ------
+        RuntimeError
+            If a rule is broken, and then nothing has happened. Or if there was an exception inside an earlier batch: then the context can't be used
+            any more.
+        """
         import cupy as cp
 
         if stream is None:
             stream = cp.cuda.get_current_stream()
-        self._cpp_poison_for_test(stream.ptr)
+        with stream:
+            self._begin_batch(ichunk, ibatch, stream.ptr)
+            yield
+            self._end_batch()       # not reached after an exception
 
 
 # -------------------------------------------------------------------------------------------------
@@ -499,7 +509,7 @@ class JointFitTransformInjections:
                 raise TypeError(f'{name}.from_yaml_dict: {k} is not a boolean parameter, got {d[k]}')
         return cls(params, **{k: d[k] for k in cls.yaml_keys})
 
-    def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None, stream=None):
+    def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None):
         """FOR TESTS: :meth:`launch`, which also returns intermediate results.
 
         They are a dict of new cupy arrays. The C++ header of the class lists them, at ``launch_fits()``.
@@ -507,18 +517,13 @@ class JointFitTransformInjections:
         ``force_fail``, an integer array with the shape of the counters, treats a fit as failed where it is nonzero. The counters
         do not count it."""
         import cupy as cp
-        if stream is None:
-            stream = cp.cuda.get_current_stream()
-        with stream:    # so that the copy is finished when the kernels run, and cupy reuses its memory in the order of this stream
-            force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
-        return self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream.ptr, force_fail)
+        force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
+        return self._cpp_launch_for_test(intensity, rfi_mask, ctx, cp.cuda.get_current_stream().ptr, force_fail)
 
-    def launch_timed(self, intensity, rfi_mask, ctx, stream=None):
+    def launch_timed(self, intensity, rfi_mask, ctx):
         """FOR TIMING: :meth:`launch`, then waits for the GPU. Returns a dict, {name of the stage: milliseconds}."""
         import cupy as cp
-        if stream is None:
-            stream = cp.cuda.get_current_stream()
-        return dict(self._cpp_launch_timed(intensity, rfi_mask, ctx, stream.ptr))
+        return dict(self._cpp_launch_timed(intensity, rfi_mask, ctx, cp.cuda.get_current_stream().ptr))
 
 
 @register_transform

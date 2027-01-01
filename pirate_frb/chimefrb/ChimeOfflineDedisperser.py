@@ -55,10 +55,11 @@ class _FitCounters:
     Some also count the channels whose variance is below a floor. The counts are cumulative, in pstate arrays of the chain's
     context. This class reads them after every chunk. It waits for the GPU."""
 
-    def __init__(self, chain, ctx):
-        self._ctx = ctx
+    _names = ('pa_failed_counts', 'pa_flag_counts', 'pa_floored_counts')
+
+    def __init__(self, chain):
         self._transforms = list(self._find(chain))
-        self._last = self._read()
+        self._last = [(0,) * len(self._names) for _ in self._transforms]      # pstate starts from zero
         # The value of the manifest's key 'fits': see ChimeRunReader.
         self.result = [dict(class_name=type(t).__name__, nfreq=int(t.nfreq), prelude_failed=0, prelude_flagged=0, failed_chunks=[], flagged_chunks=[],
                             floored_channels=([] if hasattr(t, 'pa_floored_counts') else None)) for t in self._transforms]
@@ -71,16 +72,16 @@ class _FitCounters:
         for x in getattr(t, 'transforms', ()):
             yield from cls._find(x)
 
-    def _read(self):
+    def _read(self, ctx):
         """One tuple of ints per transform: (failed, flagged, floored).
 
         A transform with two fits has two counts of each kind, which are added."""
-        return [tuple(int(self._ctx[getattr(t, name)].sum()) if hasattr(t, name) else 0
-                      for name in ('pa_failed_counts', 'pa_flag_counts', 'pa_floored_counts')) for t in self._transforms]
+        return [tuple(int(ctx[getattr(t, name)].sum()) if hasattr(t, name) else 0
+                      for name in self._names) for t in self._transforms]
 
-    def chunk_done(self, k):
-        """To be called after the launch of data chunk 'k', or with k < 0 after the launch of a prelude chunk."""
-        now = self._read()
+    def chunk_done(self, k, ctx):
+        """To be called in the batch of data chunk 'k', after the launch, or with k < 0 in that of a prelude chunk."""
+        now = self._read(ctx)
         for (r, new, old) in zip(self.result, now, self._last):
             (failed, flagged, floored) = (n - o for (n, o) in zip(new, old))
             if k < 0:
@@ -381,9 +382,8 @@ class ChimeOfflineDedisperser:
         The chain and its context (several GB) are freed when this returns, so that the next run() finds the memory: nothing
         that is stored elsewhere may refer to them, or to an array of the context.
 
-        The chain sees ONE stream of files: the prelude's, then the data's. Each
-        put_file() that launches a chunk is followed by that chunk's handling, in the stream's
-        order: chunk g < nprelude is a prelude chunk (its masks are compared with the saved
+        The chain sees ONE stream of files: the prelude's, then the data's. The function process_chunk() handles the
+        results of a chunk: chunk g < nprelude is a prelude chunk (its masks are compared with the saved
         ones, and its other results are ignored), and chunk g >= nprelude is data chunk
         k = g - nprelude (whose results are written). With postpadding, a chunk is launched by the
         first files of the next one, so the last prelude chunk is handled during the data's first files, and the last data
@@ -410,15 +410,6 @@ class ChimeOfflineDedisperser:
                              f' the prelude\'s length ({n} files of {span} FPGA counts) after count 0,'
                              f' so the prelude\'s timestamps would be negative')
 
-        if self._plan is None:
-            self._plan = self.pipeline.make_plan(self.dedispersion_config, input_freq_descending=True)
-        chain = self.pipeline.clone()
-        pipe = ChimePipelineRunner(chain, self._plan, self.prescale, int(first.beam_id), initial_t0=b0//fpc - nprelude*ntime)
-        ctx = pipe.ctx
-        ChimeRunWriter.check_globals(chain, ctx)
-
-        # Not before the chain is known to be usable: a refused chain leaves no empty directory.
-        os.makedirs(rundir, exist_ok=True)
         mask_out = None      # pipe.get_rfimask()'s 'out' arrays, made after the first file
 
         def take_masks(saved):
@@ -434,26 +425,21 @@ class ChimeOfflineDedisperser:
             new = [pipe.get_rfimask(out=mask_out[j]) for j in range(fpch)]
             return _count_mask_differences(new, saved)
 
-        fits = _FitCounters(chain, ctx)
         saved = []               # the saved masks of the files put whose chunk is not handled yet, in order
         nhandled = 0             # chunks handled so far, prelude first
+        writer = None            # a ChimeRunWriter, made before the first data file
         prelude_mask_diff = []
         data_mask_diff = []
         rfimask = None           # rfimask.npy, made after the first data chunk (the masks' shape is known then)
 
-        def put(file, saved_mask):
-            """put_file(), then the handling of the chunk it launched, if any (see above).
-
-            The data chunks need 'writer' and the rest, which exist before the first data file."""
+        def process_chunk(g, ctx):
+            """Called by 'pipe' after the launch for chunk g (see above)."""
             nonlocal nhandled, rfimask
 
-            saved.append(saved_mask)
-            if not pipe.put_file(file):
-                return
-            (g, chunk_saved) = (nhandled, saved[:fpch])
+            chunk_saved = saved[:fpch]
             del saved[:fpch]
             nhandled += 1
-            fits.chunk_done(g - nprelude)
+            fits.chunk_done(g - nprelude, ctx)
 
             if g < nprelude:
                 prelude_mask_diff.append(take_masks(chunk_saved))
@@ -462,12 +448,12 @@ class ChimeOfflineDedisperser:
                 return
 
             k = g - nprelude
-            if pipe.chunk_t0 != b0 // fpc + k * ntime:
-                raise RuntimeError(f'ChimeOfflineDedisperser: chunk {k} has chunk_t0={pipe.chunk_t0},'
-                                   f' expected {b0 // fpc + k * ntime}')
             writer.write_chunk(k, ctx)
             if (writer.bonsai is not None) and (k > 0):
                 writer.write_estimator(k - 1)               # the launch for chunk k has finished chunk k-1
+            if (writer.bonsai is not None) and (k == nproc - 1):
+                writer.bonsai.finish_chunk(ctx)             # no launch follows the last chunk, to finish it
+                writer.write_estimator(k)
             data_mask_diff.append(take_masks(chunk_saved))
             if self.save_rfimask and pipe.has_rfimask:
                 if rfimask is None:
@@ -477,6 +463,21 @@ class ChimeOfflineDedisperser:
                 rfimask[k*fpch:(k+1)*fpch] = mask_out       # take_masks() just filled mask_out
             if self.verbose and ((k + 1) % 50 == 0):
                 atomic_print(f'    data: {k+1} / {nproc} chunks, {time.time() - t_start:.1f} s')
+
+        if self._plan is None:
+            self._plan = self.pipeline.make_plan(self.dedispersion_config, input_freq_descending=True)
+        chain = self.pipeline.clone()
+        fits = _FitCounters(chain)
+        pipe = ChimePipelineRunner(chain, self._plan, self.prescale, int(first.beam_id), b0 // fpc - nprelude * ntime,
+                                   process_chunk)
+        ChimeRunWriter.check_globals(chain, pipe.ctx)
+
+        # Not before the chain is known to be usable: a refused chain leaves no empty directory.
+        os.makedirs(rundir, exist_ok=True)
+
+        def put(file, saved_mask):
+            saved.append(saved_mask)
+            pipe.put_file(file)
 
         # The prelude: files n-1, ..., 0, each reversed, the i-th starting at b0 - (n-i)*span.
         # After each chunk, the masks are compared with the files' saved masks, reversed with
@@ -495,7 +496,7 @@ class ChimeOfflineDedisperser:
         # The run's chunk 0 is absolute chunk b0 / (fpc * ntime) (run() checks that b0 is a
         # multiple), and the dedisperser has started 'nprelude' chunks earlier.
         ichunk_first = b0 // (fpc * ntime)
-        writer = ChimeRunWriter(rundir, nproc, chain, ctx, beam_id=int(first.beam_id), ichunk_first=ichunk_first,
+        writer = ChimeRunWriter(rundir, nproc, chain, pipe.ctx, beam_id=int(first.beam_id), ichunk_first=ichunk_first,
                                 ichunk_producer_start=ichunk_first - nprelude, seq_per_frb_time_sample=fpc,
                                 dt_ns_per_seq=NANOSECONDS_PER_FPGA_COUNT, unix_ns_at_seq_0=int(first.frame0_nano),
                                 input_path=os.path.dirname(paths[0]))
@@ -510,10 +511,6 @@ class ChimeOfflineDedisperser:
             if (nhandled, pipe.nfiles_dropped) != (nprelude + nproc, (nchunks_tot - nproc) * fpch):
                 raise RuntimeError(f'ChimeOfflineDedisperser: {nhandled} chunks handled and {pipe.nfiles_dropped}'
                                    f' files dropped, expected {nprelude + nproc} and {(nchunks_tot - nproc) * fpch}')
-            if writer.bonsai is not None:
-                # No launch follows the last chunk, to finish it.
-                writer.bonsai.finish_chunk(ctx)
-                writer.write_estimator(nproc - 1)
         except BaseException:
             writer.abort()
             raise

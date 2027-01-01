@@ -66,7 +66,6 @@ PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<Dedi
     beam_ids_per_gpu(beam_ids_per_gpu_),
     initial_t0(initial_t0_),
     _context_id(_new_context_id()),
-    _chain(&chain),
     // (Without a plan, initialize() throws an exception.)
     _nbeams(plan ? plan->config.beams_per_batch : 0),
     _nbatches(plan ? xdiv(plan->config.beams_per_gpu, plan->config.beams_per_batch) : 0),
@@ -87,7 +86,6 @@ PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<Dedi
     if (_globals.size() != 1)
         throw runtime_error("PipelineContext: a transform in this chain calls push_globals() without pop_globals()");
     _check_none_waiting("PipelineContext");
-    _set_t0_and_beam_ids();
 }
 
 
@@ -314,10 +312,10 @@ void PipelineContext::allocate()
     _persistent_mem = Array<char> ({_nbatches * _persistent_nbytes}, af_gpu | af_zero);
     _global_mem = Array<char> ({_num_slots * _global_nbytes}, af_gpu);
 
-    // Each event is used once, by the next launch for the same batch.
-    _launch_events = make_unique<CudaEventRingbuf> ("PipelineContext", /*nconsumers=*/1, /*max_size=*/_nbatches);
+    // Each event is used once, by the next batch with the same beams.
+    _batch_events = make_unique<CudaEventRingbuf> ("PipelineContext", /*nconsumers=*/1, /*max_size=*/_nbatches);
 
-    // Without this line, the first launch could run too early, if it is on another stream:
+    // Without this line, the first batch could run too early, if it is on another stream:
     //
     //   - before the memset of the 'af_zero' flag. This is asynchronous on the default stream, for which a stream created
     //     with cudaStreamNonBlocking doesn't wait.
@@ -339,13 +337,13 @@ Array<void> PipelineContext::_view(const PipelineArray<void> &a) const
         throw runtime_error(what + " was declared in another PipelineContext");
     if (!_allocated)
         throw runtime_error(what + " has no memory yet, call PipelineContext.allocate() first");
-    if (a.persistent && !_in_launch && (_nbatches % _num_slots))
-        throw runtime_error(what + " is persistent, and can only be used during a launch, since nbatches=" + to_string(_nbatches)
-                            + " is not a multiple of num_active_batches=" + to_string(_num_slots) + ". (So the next launch for the same batch can"
-                            " be on another stream, and overwrite the array while it is being read)");
+    if (!_in_batch)
+        throw runtime_error(what + ": the arrays can only be used inside a batch, i.e. between begin_batch() and end_batch() of the PipelineContext"
+                            " (in python, inside 'with ctx.batch(...)')");
 
     const Array<char> &mem = a.persistent ? _persistent_mem : (a.is_global ? _global_mem : _scratch_mem);
-    const long offset = a.offset + (a.persistent ? (_curr_batch * _persistent_nbytes) : (_curr_slot * (a.is_global ? _global_nbytes : _scratch_nbytes)));
+    const long slot = (_nbegun - 1) % _num_slots;
+    const long offset = a.offset + (a.persistent ? (ibatch * _persistent_nbytes) : (slot * (a.is_global ? _global_nbytes : _scratch_nbytes)));
 
     vector<long> shape = { _nbeams };
     shape.insert(shape.end(), a.shape_per_beam.begin(), a.shape_per_beam.end());
@@ -362,71 +360,95 @@ Array<void> PipelineContext::_view(const PipelineArray<void> &a) const
 }
 
 
-void PipelineContext::_set_t0_and_beam_ids()
+void PipelineContext::_check_usable(const string &caller) const
 {
-    t0 = initial_t0 + ichunk * _nt_unpadded;
-    beam_ids.assign(beam_ids_per_gpu.begin() + ibatch * _nbeams, beam_ids_per_gpu.begin() + (ibatch+1) * _nbeams);
+    if (!_allocated)
+        throw runtime_error(caller + ": the PipelineContext has no memory yet, call PipelineContext.allocate() first");
+    if (_broken)
+        throw runtime_error(caller + ": an earlier launch has thrown an exception, and may have changed a part of the persistent arrays."
+                            " So this PipelineContext can't be used any more (make a new pipeline and a new context)");
 }
 
 
-void PipelineContext::_begin_launch(const PipelineTransform &t, cudaStream_t stream)
+void PipelineContext::begin_batch(long ichunk_, long ibatch_, cudaStream_t stream)
 {
-    if (&t != _chain) {
-        if (!_in_launch && (_nbatches > 1))
-            throw runtime_error(t.class_name + ".launch(): this transform is an element of a chain, and was launched alone. This is only possible"
-                                " if there is one batch of beams, got nbatches=" + to_string(_nbatches));
-        if (!_in_launch)
-            _set_t0_and_beam_ids();
-        return;
-    }
+    const string caller = "PipelineContext.begin_batch()";
+    _check_usable(caller);
 
-    const string caller = t.class_name + ".launch()";
+    const int dev = _current_device();
+    if (dev != cuda_device_id)
+        throw runtime_error(caller + ": the current CUDA device is " + to_string(dev) + ", but the context is on device " + to_string(cuda_device_id));
 
-    if (_in_launch)
-        throw runtime_error(caller + ": an earlier launch has thrown an exception, and may have changed a part of the persistent arrays."
-                            " So this PipelineContext can't be used any more (make a new pipeline and a new context)");
+    if (_in_batch)
+        throw runtime_error(caller + ": the last batch, (ichunk, ibatch) = (" + to_string(ichunk) + ", " + to_string(ibatch) + "), was not ended. Either"
+                            " end_batch() is missing, or there was an exception inside the batch. In the second case, this PipelineContext can't be used any more"
+                            " (make a new pipeline and a new context)");
 
-    const long expected_ichunk = _nlaunches / _nbatches;
-    const long expected_ibatch = _nlaunches % _nbatches;
-
-    if ((ichunk != expected_ichunk) || (ibatch != expected_ibatch)) {
+    const long n = _nbegun;
+    if ((ichunk_ != n / _nbatches) || (ibatch_ != n % _nbatches)) {
         stringstream ss;
-        ss << caller << ": expected (ctx.ichunk, ctx.ibatch) = (" << expected_ichunk << ", " << expected_ibatch << "), got (" << ichunk << ", "
-           << ibatch << "). The code that launches the chain must set both, and launch each batch once, in order (nbatches=" << _nbatches << ")";
+        ss << caller << ": expected (ichunk, ibatch) = (" << (n / _nbatches) << ", " << (n % _nbatches) << "), got (" << ichunk_ << ", "
+           << ibatch_ << "). Every batch comes once, in order (nbatches=" << _nbatches << ")";
         throw runtime_error(ss.str());
     }
 
     // The last check, since it remembers the stream.
-    check_launch_stream(stream, _nlaunches, _stream_ids, cuda_device_id, caller);
+    check_launch_stream(stream, n, _stream_ids, cuda_device_id, caller);
 
-    _set_t0_and_beam_ids();
-    _in_launch = true;
-    _curr_slot = _nlaunches % _num_slots;
-    _curr_batch = ibatch;
-    _launch_events->wait(stream, _nlaunches - _nbatches);
+    ichunk = ichunk_;
+    ibatch = ibatch_;
+    t0 = initial_t0 + ichunk * _nt_unpadded;
+    beam_ids.assign(beam_ids_per_gpu.begin() + ibatch * _nbeams, beam_ids_per_gpu.begin() + (ibatch+1) * _nbeams);
+
+    _in_batch = true;
+    _stream = stream;
+    _nbegun++;
+    _batch_events->wait(stream, n - _nbatches);
 }
 
 
-void PipelineContext::_end_launch(const PipelineTransform &t, cudaStream_t stream)
+void PipelineContext::end_batch()
 {
-    if (&t != _chain)
+    const string caller = "PipelineContext.end_batch()";
+    _check_usable(caller);
+    if (!_in_batch)
+        throw runtime_error(caller + ": there is no batch in progress, call begin_batch() first");
+
+    _batch_events->record(_stream, _nbegun - 1);
+    _in_batch = false;
+}
+
+
+void PipelineContext::_check_launch(const string &caller, cudaStream_t stream) const
+{
+    _check_usable(caller);
+    if (!_in_batch)
+        throw runtime_error(caller + ": there is no batch in progress. Launch it between begin_batch() and end_batch() of the PipelineContext"
+                            " (in python, inside 'with ctx.batch(...)')");
+
+    if (stream == _stream)
         return;
-    _launch_events->record(stream, _nlaunches);
-    _in_launch = false;
-    _nlaunches++;
+
+    // The same stream can have different handles: for example, NULL and CUDA_STREAM_LEGACY are both the default stream.
+    unsigned long long stream_id = 0;
+    CUDA_CALL(cudaStreamGetId(stream, &stream_id));
+    if (stream_id != _stream_ids.at((_nbegun - 1) % _num_slots))
+        throw runtime_error(caller + ": this is not the cuda stream of the batch, i.e. the one in begin_batch() (in python: another stream than the one"
+                            " of 'with ctx.batch(...)' is current)");
 }
 
 
-void PipelineContext::poison_for_test(cudaStream_t stream)
+void PipelineContext::poison_for_test()
 {
-    if (!_allocated)
-        throw runtime_error("PipelineContext.poison_for_test(): call allocate() first");
+    _check_usable("PipelineContext.poison_for_test()");
+    if (!_in_batch)
+        throw runtime_error("PipelineContext.poison_for_test(): there is no batch in progress");
 
-    const long slot = _nlaunches % _num_slots;
+    const long slot = (_nbegun - 1) % _num_slots;
     if (_scratch_nbytes > 0)
-        CUDA_CALL(cudaMemsetAsync(_scratch_mem.data + slot * _scratch_nbytes, 0xff, _scratch_nbytes, stream));
+        CUDA_CALL(cudaMemsetAsync(_scratch_mem.data + slot * _scratch_nbytes, 0xff, _scratch_nbytes, _stream));
     if (_global_nbytes > 0)
-        CUDA_CALL(cudaMemsetAsync(_global_mem.data + slot * _global_nbytes, 0xff, _global_nbytes, stream));
+        CUDA_CALL(cudaMemsetAsync(_global_mem.data + slot * _global_nbytes, 0xff, _global_nbytes, _stream));
 }
 
 

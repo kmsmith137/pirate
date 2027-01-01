@@ -42,7 +42,7 @@ C++ by the C++ transforms, and in python by the others, and by anything a user w
 trampoline in `src_pybind11/pirate_pybind11_vibe_coded.cpp` carries the call into python). The second
 virtual method is `initialize_checked()` (see "Two stages" below), which the non-virtual `initialize()` calls. The python side
 shared by every transform is injected in `pirate_frb/vibe_coded/cpp_transforms.py`:
-`launch(intensity, rfi_mask, ctx, stream=None)`; the `check_yaml_keys()` classmethod; and `__repr__`. A transform with a slow
+`launch(intensity, rfi_mask, ctx)`, on the current cupy stream; the `check_yaml_keys()` classmethod; and `__repr__`. A transform with a slow
 running average sets the member `prelude_timescale`
 (the time that the average needs to settle, see "Searching saved data" in [notes/chimefrb.md](chimefrb.md)). A transform written in python subclasses
 `PythonTransform` (`pirate_frb/vibe_coded/PythonTransform.py`), a plain python class on
@@ -163,14 +163,14 @@ beam axis, so its shape is `(nbeams, *shape_per_beam)`.
 
   - `is_global=False`: the array is private to the transform. `is_global=True`: a *global*. Other transforms can use it, if they
     declare it with `attach_global()` and its name, and so can the driver (`ctx.get_global()`).
-  - `persistent=False`: the contents are undefined at the start of a launch. `persistent=True`: the array is zero before the first
+  - `persistent=False`: the contents are undefined at the start of a batch. `persistent=True`: the array is zero before the first
     chunk, and keeps its contents from chunk to chunk.
 
 A private array is called *scratch* if it isn't persistent. This is workspace: the transforms of a chain use the same
 memory, one after another. It is called *pstate* ("persistent state") if it is. The ported RFI transforms have none. Others
 keep their input at the end of the chunk (a "lookback", which their next fit needs), or running averages.
 
-A global that isn't persistent is written by its creator in every launch, and read by later transforms, and by the
+A global that isn't persistent is written by its creator in every batch, and read by later transforms, and by the
 driver. A persistent global is for feedback to an earlier transform: this one also attaches it, with
 `persistent=True`, and sees what the creator has written in the previous chunk. The elements of an `RfiMaskPipeline` work at another
 frequency resolution, so they have globals of their own. With `export=True`, such an element creates a global of the
@@ -186,27 +186,34 @@ context, and a context to one stream of chunks, which are launched in order, by 
 start again from "no history", e.g. for other beams, make a new chain and a new context. The context also
 tells the transforms which chunk and which beams it is: `ctx.beam_ids`, and `ctx.t0`, the absolute index (counted from FPGA
 count 0) of the time sample `intensity[..., 0]`, the first of the chunk. They follow from the
-constructor's arguments `beam_ids` (one for each beam of the GPU) and `initial_t0` (the time of the first sample of chunk 0). The driver sets
-`ctx.ichunk`, which counts the chunks 0, 1, 2, ..., from the start of the
-stream, and `ctx.ibatch`, the number of the batch, before each launch.
+constructor's arguments `beam_ids` (one for each beam of the GPU) and `initial_t0` (the time of the first sample of chunk 0). And `ctx.ichunk` counts the chunks 0, 1, 2, ..., from the start of the
+stream, and `ctx.ibatch` is the number of the batch.
 
 ### Batches of beams
 
 One chain with one context processes all beams of a GPU, in batches, in the same way as `GpuDedisperser`. With
-B = `beams_per_batch`, nbatches = `beams_per_gpu / beams_per_batch` and S = `num_active_batches` from the dedispersion config, launch n = 0, 1, 2, ...
-is for chunk `n // nbatches` and batch `n % nbatches`. Up to S batches can be in progress on the GPU at the same time. `PipelineContext` keeps them apart:
+B = `beams_per_batch`, nbatches = `beams_per_gpu / beams_per_batch` and S = `num_active_batches` from the dedispersion config, batch number n = 0, 1, 2, ...
+is batch `n % nbatches` of chunk `n // nbatches`. Everything that is done with the arrays of a batch comes between `ctx.begin_batch(ichunk, ibatch, stream)` and
+`ctx.end_batch()`, or in python, inside `with ctx.batch(ichunk, ibatch, stream):`, which also makes the stream current.
 
-  - It has one copy of every persistent array for each batch, and S copies ("slots") of all others. Launch n uses slot `n % S`. During the launch, `ctx[...]` is
+Up to S batches can be in progress on the GPU at the same time. `PipelineContext` keeps them apart:
+
+  - It has one copy of every persistent array for each batch, and S copies ("slots") of all others. Batch number n uses slot `n % S`. Inside the batch, `ctx[...]` is
     the right copy. So a transform doesn't see that there are batches, if all its state is in the context. One that has state elsewhere calls
     `require_single_batch()` in its `initialize_checked()`.
-  - Launch n must be on the same CUDA stream as launch n-S. The driver uses S streams in rotation, or one stream for everything. Then launch n can't overwrite a slot
-    before launch n-S has finished, and the driver can read the globals of a launch on its stream until launch n+S. No other synchronization is needed for the slots.
-  - Persistent arrays are protected by an event: launch n waits for launch n-nbatches, the last one for the same batch. (If nbatches is a multiple
-    of S, then it was on the same stream anyway. If not, then the driver can't read persistent arrays, see `PipelineContext`.)
+  - Batch number n must be on the same CUDA stream as batch number n-S. The driver uses S streams in rotation, or one stream for everything. Then batch number n can't overwrite a slot
+    before batch number n-S has finished, and the driver can use the arrays of a batch on its stream until batch number n+S begins. No other synchronization is needed for the slots.
+  - Persistent arrays are protected by an event: batch number n waits for batch number n-nbatches, the last one with the same beams. So the driver can only use them
+    until the batch ends.
 
-`launch()` of the chain raises an exception if a batch is skipped or repeated, or if the launch is on the wrong stream. Then nothing has happened, and the driver can correct its mistake. But after an exception in the computation (in the `launch_checked()` of a
-transform), the context can't be used any more. The tests are `pirate_frb/vibe_coded/test_pipeline_context.py`, with toy transforms, slow kernels and random streams, and
+`begin_batch()` throws an exception if a batch is skipped or repeated, or if it is on the wrong stream. Then nothing has happened, and the driver can correct its mistake. But
+after an exception inside a batch, e.g. in the `launch_checked()` of a
+transform, the context can't be used any more. The tests are `pirate_frb/vibe_coded/test_pipeline_context.py`, with toy transforms, slow kernels and random streams, and
 `pirate_frb/chimefrb/test_pipeline_batches.py`, with the real ones.
+
+In C++, the stream is an argument of `launch()` and `launch_checked()`. In python, it is the current cupy stream: `launch()` of a transform takes it from there, and the trampoline
+of a transform in python makes it current. So C++ and python transforms can be mixed in any way, and the driver can be in either language. `launch()` throws an exception if the stream is not the
+one of the batch.
 
 ### The GPU of a chain
 

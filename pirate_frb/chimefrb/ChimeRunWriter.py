@@ -147,9 +147,10 @@ class ChimeRunWriter:
             for (name, (shape, dtype)) in want.items():
                 if not ctx.has_global(name):
                     raise ValueError(f"no transform of the pipeline creates the global '{name}', which is needed for the run directory")
-                a = ctx.get_global(name)
-                if (a.shape, a.dtype) != (shape, dtype):
-                    raise ValueError(f"the global '{name}' has shape {a.shape} and dtype {a.dtype}, but the run directory needs"
+                a = ctx.find_global(name)
+                got = (1,) + a.shape_per_beam
+                if (got, a.dtype) != (shape, dtype):
+                    raise ValueError(f"the global '{name}' has shape {got} and dtype {a.dtype}, but the run directory needs"
                                      f' {shape} and {dtype}')
 
         if ChimeRunWriter._find_cautious(chain) is not None:
@@ -180,7 +181,7 @@ class ChimeRunWriter:
             The chunk's index in the run (0 for the run's first chunk). The chunks must be
             written in order.
         ctx : PipelineContext
-            The chain's, between the launch for this chunk and the next one.
+            The chain's, in the batch of this chunk, after the launch.
 
         Raises
         ------

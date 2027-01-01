@@ -2127,10 +2127,9 @@ def cfrb_time_pipeline(args):
             # are unrelated, so the history means nothing, but costs the same.
             for ibatch in range(nbatches):
                 i = (ichunk * nbatches + ibatch) % S
-                with streams[i]:
+                with ctx.batch(ichunk, ibatch, streams[i]):
                     for (dst, src) in ((intensity[i], intensity0), (rfi_mask[i], rfi_mask0)):
                         cp.cuda.runtime.memcpyAsync(dst.data.ptr, src.data.ptr, src.nbytes, d2d, streams[i].ptr)
-                    (ctx.ichunk, ctx.ibatch) = (ichunk, ibatch)
                     chain.launch(intensity[i], rfi_mask[i], ctx)
 
         one_chunk(0)

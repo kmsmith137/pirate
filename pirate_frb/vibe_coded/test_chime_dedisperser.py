@@ -145,7 +145,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
             slow.maybe()
             if rng.uniform() < 0.1:
                 wrong = ichunk + int(rng.choice([-1, 1]))
-                _expect_raise(RuntimeError, launch_wrong_chunk, x, wrong, ibatch, match='expected (ctx.ichunk, ctx.ibatch) =')
+                _expect_raise(RuntimeError, launch_wrong_chunk, x, wrong, ibatch, match='expected (ichunk, ibatch) =')
 
             with run_batch(ctx, x, rfi_mask, ichunk=ichunk, ibatch=ibatch) as b:
                 chain.launch(b.intensity, b.rfi_mask, ctx)
@@ -156,7 +156,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
                 variance = [cp.empty(shape, dtype=cp.float32) for shape in cd.wt_shapes] if gdd_has_variance else None
                 gdd.launch(b.intensity[:, :, :nt_in], wt_sets[k], want['coarse_snr'], want['argmax_token'], variance, ichunk, ibatch)
 
-                if cd_has_variance and (nbatches % S == 0):       # otherwise, the context doesn't allow to read this array
+                if cd_has_variance:
                     want['unweighted_dd_variance'] = variance
                 for (name, arrays) in want.items():
                     for (itree, a) in enumerate(arrays):

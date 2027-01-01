@@ -59,10 +59,10 @@ raises RuntimeError, naming the transform, on a violation, before running the tr
   business, stated in its docstring. The two arrays must not overlap.
 - ``ctx`` is the context that was constructed from the chain, and allocated. It tells the transforms
   ``ctx.beam_ids``, one id per beam in [0, 2**32), and ``ctx.t0``, the absolute index of
-  the time sample ``intensity[..., 0]``. The caller numbers the launches n = 0, 1, 2, ...:
-  ``(ctx.ichunk, ctx.ibatch)`` must be ``divmod(n, nbatches)``, which ``launch()`` of the chain checks.
-- ``stream`` is a cupy stream, or None for the current cupy stream. The launch is asynchronous
-  on that stream. :class:`PipelineContext` has the rule for the streams of different batches.
+  the time sample ``intensity[..., 0]``; and ``ctx.ichunk`` and ``ctx.ibatch``, the numbers of the chunk and the batch.
+
+The code that launches a chain (the "driver") does this inside ``with ctx.batch(ichunk, ibatch, stream):``, which makes the stream current. The launch is
+asynchronous on this stream. :class:`PipelineContext` has the rules for the order and the streams of the batches.
 
 SERIALIZATION.
 

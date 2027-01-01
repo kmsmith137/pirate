@@ -183,7 +183,7 @@ class _DuckTransform:
     def initialize(self, plan, ctx):
         pass
 
-    def launch(self, intensity, rfi_mask, ctx, stream=None):
+    def launch(self, intensity, rfi_mask, ctx):
         pass
 
     def to_yaml_dict(self):
@@ -661,8 +661,7 @@ def _check_stateful_toys(cp, rng):
 def _check_devices(cp):
     """Every transform records the CUDA device current at its initialization, where its GPU memory is.
 
-    It doesn't matter where it was constructed. launch() raises on any other device, or with a context on another
-    device. With one GPU, only the recording is checked."""
+    It doesn't matter where it was constructed. launch() raises on any other device. With one GPU, only the recording is checked."""
 
     (B, F, C, T) = (1, 64, 64, 64)
     here = cp.cuda.Device().id
@@ -694,11 +693,6 @@ def _check_devices(cp):
             for x in (t, p):
                 expect_raise(RuntimeError, x.launch, *arrays_here, ctx,
                               match=f'the current CUDA device is {here}, but the transform was initialized on device {other}')
-
-            # A transform of this device, with a context of the other one.
-            u = _ToySpy(make_params(T, 0))
-            init_context(u, plan)
-            expect_raise(RuntimeError, u.launch, *arrays_here, ctx, match='PipelineContext is on CUDA device')
 
         p.launch(b.intensity, b.rfi_mask, ctx)      # the refused launches have changed nothing
         assert (ctx[t.pa_count] == 2).all()

@@ -247,7 +247,7 @@ class CautiousSnrmapWeights(PythonTransform):
 
 
     def group_sums(self, ctx):
-        """The noise states that the last launch has added, for diagnostics. To be called between this launch and the next one.
+        """The noise states that the last launch has added, for diagnostics. To be called in the same batch.
 
         Returns a view of shape (nq, 256, nsteps). See :meth:`DetrendedVarianceMap.noise_state()
         <pirate_frb.vibe_coded.DetrendedVarianceMap.noise_state>`."""

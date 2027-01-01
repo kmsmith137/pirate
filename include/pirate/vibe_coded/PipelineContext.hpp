@@ -67,7 +67,7 @@ struct PipelineArray
 //                then other transforms can attach it by its name (PipelineTransform::attach_global()), and the code
 //                that launches the chain can read it.
 //
-//   persistent   If false, then the contents are undefined at the start of a launch. If true, then the array is
+//   persistent   If false, then the contents are undefined at the start of a batch. If true, then the array is
 //                zero before the first chunk, and keeps its contents from one chunk to the next.
 //
 // A transform has no state of its own: what it remembers of earlier chunks is in persistent arrays. (PipelineTransform.hpp has the
@@ -80,7 +80,7 @@ struct PipelineArray
 //   private, persistent       "Pstate", for "persistent state".
 //
 //   global, not persistent    How a transform passes an array to later transforms. Its creator writes all of it in every
-//                             launch, and nobody else modifies it.
+//                             batch, and nobody else modifies it.
 //
 //   global, persistent        For feedback from a late step of the chain to an early step of the next chunk. Any transform can
 //                             attach it, before or after its creator, and read and write it. A reader sees what
@@ -89,58 +89,60 @@ struct PipelineArray
 // CHUNKS AND BATCHES. A "chunk" is the pipeline's unit of time: nt_unpadded new samples, which is time_samples_per_chunk of the
 // dedispersion config. The arrays also have the postpadding, which is not a part of the chunk (see PipelineTransform.hpp).
 //
-// One chain processes all beams of a GPU, in batches. Each launch is for one chunk and one batch. These numbers
-// are from the dedispersion config:
+// One chain processes all beams of a GPU, in batches. These numbers are from the dedispersion config:
 //
-//   B = beams_per_batch              beams in one launch, the length of the beam axis
-//   nbatches = beams_per_gpu / B     launches per chunk
+//   B = beams_per_batch              beams in one batch, the length of the beam axis
+//   nbatches = beams_per_gpu / B     batches per chunk
 //   S = num_active_batches           how many batches can be in progress on the GPU at the same time
 //
-// Launch n (n = 0, 1, 2, ...) is for chunk (n / nbatches) and batch (n % nbatches).
+// So batch number n = 0, 1, 2, ..., counted over all chunks, is batch (n % nbatches) of chunk (n / nbatches).
 //
-// The context keeps the batches apart. It has one copy of each persistent array for each batch, and S copies of all others. Launch n
-// uses copy (n % S), its "slot". During the launch, ctx[...] is the right copy, so a transform doesn't have to know about the batches.
+// The context keeps the batches apart. It has one copy of each persistent array for each batch, and S copies of all others. Batch number n
+// uses copy (n % S), its "slot". Inside a batch, ctx[...] is the right copy, so a transform doesn't have to know about the batches.
 //
-// How to use it:
+// How to use it. The code that runs a chain is the "driver":
 //
 //   Pipeline chain(...);                  // or any other PipelineTransform
 //   PipelineContext ctx(chain, plan, beam_ids, initial_t0);     // initializes all transforms, in order: PipelineTransform::initialize(plan)
 //   ctx.allocate();
 //
-//   for (long n = 0; n < nchunks * nbatches; n++) {
-//       long i = n % S;
-//       ctx.ichunk = n / nbatches;
-//       ctx.ibatch = n % nbatches;
-//       chain.launch(intensity[i], rfi_mask[i], ctx, stream[i]);
-//       Array<float> a = ctx.get_global<float> ("name");    // this batch's results, valid until launch n+S
+//   for (long ichunk = 0; ichunk < nchunks; ichunk++) {
+//       for (long ibatch = 0; ibatch < nbatches; ibatch++) {
+//           long i = (ichunk * nbatches + ibatch) % S;
+//           ctx.begin_batch(ichunk, ibatch, stream[i]);
+//           chain.launch(intensity[i], rfi_mask[i], ctx, stream[i]);
+//           Array<float> a = ctx.get_global<float> ("name");      // this batch's results
+//           ...                                                   // launch kernels that use them
+//           ctx.end_batch();
+//       }
 //   }
 //
-// With one batch, or with one stream for all batches, one copy of 'intensity' and 'rfi_mask' is enough.
+// With one batch, or with one stream for all batches, one copy of 'intensity' and 'rfi_mask' is enough. In python, there is
+// 'with ctx.batch(ichunk, ibatch, stream):' instead of begin_batch() and end_batch().
 //
-// Rules for the launches. If one is broken, then launch() throws an exception:
+// Rules for the batches. If one is broken, then begin_batch() throws an exception:
 //
 //   - The order is (ichunk, ibatch) = (0,0), (0,1), ..., (0,nbatches-1), (1,0), ... No batch is skipped or repeated.
 //
-//   - Launch n is on the same cuda stream as launch n-S. The usual choices are S streams in rotation, or one
+//   - Batch number n is on the same cuda stream as batch number n-S. The usual choices are S streams in rotation, or one
 //     stream for everything.
 //
 //   - A transform can only be used in one context, and a context for one stream of chunks: to start again
 //     from "no history", make a new chain and a new context.
 //
-// If launch() refuses a launch, since its arguments or the members of the context are wrong, then nothing has
-// happened, and the caller can correct the mistake and launch again. But after an exception in the computation (i.e. in
-// PipelineTransform::launch_checked()), the context can't be used any more.
+// USING THE ARRAYS. ctx[...] and get_global() only work inside a batch. An array that the driver got there can be used on the stream of the batch:
 //
-// READING THE RESULTS. After launch n, ctx[...] and get_global() return the arrays of this launch. (Before the first launch,
-// they return the arrays of slot 0 and batch 0, e.g. to look at the shapes.) The caller can keep them, and read them
-// on the stream of the launch, at any time before launch n+S. By the second rule above, this needs no synchronization. If they are
-// read on another stream, then two waits are needed: that stream must wait for the launch, and the launch
-// stream must wait for the reader, before launch n+S.
+//   - if it is persistent, until end_batch();
+//   - if it is not, also later, until begin_batch() of batch number n+S.
 //
-// There is one restriction. If nbatches is not a multiple of S, then the next launch for the same batch can be on another
-// stream. Then it isn't safe for the caller to read persistent arrays, and ctx[...] and get_global() throw an exception for them, except during a launch.
+// This needs no synchronization. If another stream uses the array, then two waits are needed: that stream must wait for the stream of the batch, and the
+// stream of the batch must wait for the other one, before end_batch() (persistent), or before batch number n+S (otherwise).
 //
-// THE CALLER'S ARRAYS. PipelineTransform::launch() returns before the GPU has used 'intensity' and 'rfi_mask', and doesn't keep them alive. So wait
+// ERRORS. If begin_batch() or PipelineTransform::launch() refuses its arguments, then nothing has happened, and the driver can correct the mistake and
+// try again. But after any other exception inside a batch, e.g. in the computation of a transform (PipelineTransform::launch_checked()), the context can't
+// be used any more, since the persistent arrays may be half updated.
+//
+// THE DRIVER'S ARRAYS. PipelineTransform::launch() returns before the GPU has used 'intensity' and 'rfi_mask', and doesn't keep them alive. So wait
 // for the GPU before you free them.
 //
 // One thread at a time may use the context.
@@ -168,35 +170,41 @@ struct PipelineContext
 
     // Allocates the GPU memory, and zeroes the persistent arrays. To be called once, with 'cuda_device_id'
     // as the current device. Waits for everything that is queued on the device, including what the transforms have
-    // uploaded in their initialization. So the first launch can be on any stream.
+    // uploaded in their initialization. So the first batch can be on any stream.
     void allocate();
     bool is_allocated() const { return _allocated; }
 
-    // The array that 'a' describes, as a view of the context's memory: the copy for the launch in progress, or
-    // for the last one ("reading the results" above). Its shape is (nbeams, *a.shape_per_beam), and it is
-    // contiguous. Throws an exception if 'a' belongs to another context, or before allocate().
+    // begin_batch(): everything that is done with the arrays of a batch comes between begin_batch() and end_batch(). All of it is on 'stream', or
+    // ordered with respect to it by the driver. Asynchronous. Makes 'stream' wait for the last batch with the same beams, which has used the same persistent
+    // arrays. (The other arrays need no wait, since a slot is always used on the same stream.) Throws an exception, and then nothing has happened, if
+    // a rule for the batches is broken ("rules" above), if the last batch was not ended, or if the context can't be used any more.
+    void begin_batch(long ichunk, long ibatch, cudaStream_t stream);
+    void end_batch();
+
+    // The array that 'a' describes, as a view of the context's memory: the copy for the current batch. Its shape is
+    // (nbeams, *a.shape_per_beam), and it is contiguous. Throws an exception if 'a' belongs to another context, or outside of a batch.
     template<typename T>
     ksgpu::Array<T> operator[](const PipelineArray<T> &a) const
     { return _view(a).template cast<T> ("PipelineContext::operator[]"); }
 
-    // For the code that launches the chain: the globals by name. A global that is created inside an
+    // For the driver: the globals by name, inside a batch. A global that is created inside an
     // RfiMaskPipeline (more generally, between push_globals() and pop_globals()) is not visible, unless its
     // creator exports it (PipelineTransform::create_array()).
     template<typename T>
     ksgpu::Array<T> get_global(const std::string &name) const
-    { return (*this)[PipelineArray<T>(_find_global("PipelineContext.get_global()", name))]; }
+    { return (*this)[PipelineArray<T>(find_global(name))]; }
 
+    // Same, the description of a global, with its shape and dtype. These two can be used at any time. find_global() throws an exception if there is no such global.
+    const PipelineArray<void> &find_global(const std::string &name) const { return _find_global("PipelineContext", name); }
     bool has_global(const std::string &name) const;
 
     const std::vector<long> beam_ids_per_gpu;      // the constructor's arguments
     const long initial_t0;
 
-    // What the transforms are told about the chunk and the batch, besides the data. The caller sets the first two before each launch.
+    // What the transforms are told about the current batch, besides the data. Set by begin_batch().
     long ichunk = 0;               // number of the chunk, counted from the start of the stream: 0, 1, 2, ...
     long ibatch = 0;               // number of the batch, 0 <= ibatch < nbatches
-
-    // Set by the launch. Before the first one, they are those of chunk 0 and batch 0.
-    long t0;                       // absolute index of time sample intensity[:,:,0], i.e. initial_t0 + ichunk * nt_unpadded
+    long t0 = 0;                   // absolute index of time sample intensity[:,:,0], i.e. initial_t0 + ichunk * nt_unpadded
     std::vector<long> beam_ids;    // of this batch, length nbeams
 
     // The rest is for initialize_checked() of a transform that runs other transforms, such as Pipeline and
@@ -218,16 +226,14 @@ struct PipelineContext
     long persistent_nbytes() const { return _persistent_nbytes; }    // persistent, both private and global
     long global_nbytes() const { return _global_nbytes; }            // global, not persistent
 
-    // For tests: fills all arrays that aren't persistent with bytes 0xff, i.e. NaN for floating-point arrays, to detect a
-    // transform that reads what it hasn't written. Only fills the copy that the next launch will use. Asynchronous
-    // on 'stream', which must be the stream of the next launch.
-    void poison_for_test(cudaStream_t stream);
+    // For tests, at the beginning of a batch: fills all arrays that aren't persistent with bytes 0xff, i.e. NaN for floating-point arrays, to detect a
+    // transform that reads what it hasn't written. Only fills the copies of this batch. Asynchronous on its stream.
+    void poison_for_test();
 
 private:
     friend struct PipelineTransform;    // it calls the private methods below
 
     const long _context_id;        // a different positive number for each context
-    const PipelineTransform *const _chain;      // the constructor's argument. Only compared, never dereferenced: it may not exist any more
     const long _nbeams;            // length of the beam axis of all arrays: beams_per_batch of the plan
     const long _nbatches;          // beams_per_gpu / beams_per_batch
     const long _num_slots;         // num_active_batches of the plan
@@ -235,13 +241,13 @@ private:
     bool _declaring = false;       // true while the constructor calls PipelineTransform::initialize()
     bool _allocated = false;
 
-    // State of the launches.
-    long _nlaunches = 0;           // launches of the chain so far
-    bool _in_launch = false;       // true during a launch of the chain. Stays true if the computation throws an exception
-    long _curr_slot = 0;           // what ctx[...] returns: the slot and the batch of the launch in progress, or of the last one
-    long _curr_batch = 0;
+    // State of the batches.
+    long _nbegun = 0;              // number of begin_batch() calls so far. The current batch is number (_nbegun - 1)
+    bool _in_batch = false;        // between begin_batch() and end_batch()
+    bool _broken = false;          // there was an exception in PipelineTransform::launch_checked()
+    cudaStream_t _stream = nullptr;                  // of the current batch
     std::vector<unsigned long long> _stream_ids;     // see check_launch_stream() in utils.hpp
-    std::unique_ptr<CudaEventRingbuf> _launch_events;       // recorded at the end of each launch
+    std::unique_ptr<CudaEventRingbuf> _batch_events;        // recorded at the end of each batch
 
     long _scratch_nbytes = 0;      // the largest end of any scratch array
     long _persistent_nbytes = 0;   // the end of the last array (same for the next one)
@@ -279,16 +285,10 @@ private:
     // Throws an exception if the innermost pipeline has globals that are still waiting for their creator.
     void _check_none_waiting(const std::string &caller) const;
 
-    // Called by every PipelineTransform, before and after its computation. They do nothing if 't' is not the chain itself, but one
-    // of its elements. (An element can only be launched alone if there is one batch.)
-    //
-    // _begin_launch() throws an exception if a rule for the launches is broken, and then the context is unchanged. Otherwise, it makes 'stream'
-    // wait for the last launch of the same batch, which has used the same persistent arrays. The other arrays need no wait, since
-    // a slot is always used on the same stream. After an exception in the computation, _end_launch() is not called.
-    void _begin_launch(const PipelineTransform &t, cudaStream_t stream);
-    void _end_launch(const PipelineTransform &t, cudaStream_t stream);
+    // For PipelineTransform::launch(): throws an exception unless 'stream' is the stream of a batch that is in progress.
+    void _check_launch(const std::string &caller, cudaStream_t stream) const;
 
-    void _set_t0_and_beam_ids();     // from 'ichunk' and 'ibatch'
+    void _check_usable(const std::string &caller) const;
 
     ksgpu::Array<void> _view(const PipelineArray<void> &a) const;
 

@@ -341,13 +341,15 @@ void GpuStdDevClipper::time_selected()
                 CUDA_CALL(cudaMemset(m.data, 0xff, 4 * m.size));
 
             KernelTimer kt(niter_timing, 1);
+            long ichunk = 0;
             double dt = 0.0;
             long icall = 0;
 
             while (kt.next()) {
                 Array<uint> &m = masks[(icall++) % long(masks.size())];
+                ctx.begin_batch(ichunk++, 0, kt.stream);
                 sd.launch(intensity, m, ctx, kt.stream);
-                ctx.ichunk++;
+                ctx.end_batch();
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

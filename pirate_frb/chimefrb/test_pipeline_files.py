@@ -341,7 +341,7 @@ def _check_module(rng, tmp):
 
     pipeline = Pipeline.from_yaml_dict(d)
     files = make_file_sequence(rng, fpch * nchunks, nfreq_coarse, nupfreq, nt_coarse, ifile0)
-    pipe = ChimePipelineRunner(pipeline, pipeline.make_plan(dd, input_freq_descending=True), 1.0, files[0].beam_id, ifile0 * nt)
+    pipe = ChimePipelineRunner(pipeline, pipeline.make_plan(dd, input_freq_descending=True), 1.0, files[0].beam_id, ifile0 * nt, lambda ichunk, ctx: None)
     avg = np.zeros((1, nfreq))
     with TempMsgpackFiles(files, rng) as filenames:
         files = [MsgpackFile.read(f) for f in filenames]

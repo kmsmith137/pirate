@@ -626,9 +626,7 @@ def _test_fit_counters(rng):
     fits = [_ToyFit(cp, ctx, int(rng.integers(1, 3)), bool(rng.uniform() < 0.5)) for _ in range(int(rng.integers(0, 4)))]
     split = int(rng.integers(0, len(fits) + 1))
     chain = SimpleNamespace(transforms=[SimpleNamespace(transforms=fits[:split]), SimpleNamespace(x=1)] + fits[split:])
-    for f in fits:
-        ctx[f.pa_failed_counts] += 3            # counts from before are not reported
-    counters = _FitCounters(chain, ctx)
+    counters = _FitCounters(chain)
 
     want = [dict(class_name='_ToyFit', nfreq=f.nfreq, prelude_failed=0, prelude_flagged=0, failed_chunks=[], flagged_chunks=[],
                  floored_channels=([] if hasattr(f, 'pa_floored_counts') else None)) for f in fits]
@@ -648,7 +646,7 @@ def _test_fit_counters(rng):
             w['flagged_chunks'] += [k] if flagged.any() else []
             if hasattr(f, 'pa_floored_counts'):
                 w['floored_channels'].append(n)
-        counters.chunk_done(k)
+        counters.chunk_done(k, ctx)
     assert json.loads(json.dumps(counters.result)) == want, (counters.result, want)
 
 
