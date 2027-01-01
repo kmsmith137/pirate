@@ -1117,8 +1117,7 @@ void register_kernel_bindings(pybind11::module &m)
 
     // GpuBowtieGrouper. Holder: see GpuGrouperBase above.
     //
-    // Skipped: unpack_events() and to_event_list() (low-level, for C++ callers), and the
-    // members other than those of GpuGrouperBase.
+    // Skipped: the members other than those of GpuGrouperBase.
     py::class_<GpuBowtieGrouper, GpuGrouperBase, py::smart_holder>(m, "GpuBowtieGrouper",
         "The bowtie grouper (include/pirate/GpuBowtieGrouper.hpp), on the GPU: a GpuGrouperBase\n"
         "that reduces the dedisperser's S/N maps to a short list of events per beam. Its params\n"

@@ -519,14 +519,14 @@ bool GpuGrouperBase::try_get_events(long timeout_ms, std::optional<FrbEventList>
 // -------------------------------------------------------------------------------------------------
 
 
-shared_ptr<GpuGrouperBase> make_cpp_grouper(const GpuGrouperBase::Params &params, long nevent_slots)
+shared_ptr<GpuGrouperBase> make_cpp_grouper(const GpuGrouperBase::Params &params)
 {
     xassert(params.plan);
     const GrouperConfig &gc = params.grouper.empty() ? params.plan->config.grouper : params.grouper;
 
     // The C++ groupers. (Keep in sync with GrouperConfig::is_cpp_type().)
     if (gc.type == "bowtie")
-        return GpuBowtieGrouper::create(params, nevent_slots);
+        return GpuBowtieGrouper::create(params);
 
     stringstream ss;
     if (gc.empty())

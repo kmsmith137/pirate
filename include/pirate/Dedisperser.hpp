@@ -270,11 +270,7 @@ struct GpuDedisperser
     static void test_random();
 
     // Static member function: do one test run with specified configuration.
-    // If use_grouper is true, the config must have a bowtie grouper (DedispersionConfig::grouper),
-    // and host_only must be false: the test runs a GpuBowtieGrouper on the dedisperser's outputs,
-    // and checks its event lists (GpuGrouperBase::get_events()) against a second one.
-    static void test_one(const DedispersionConfig &config, long nchunks,
-                         bool host_only=false, bool use_grouper=false);
+    static void test_one(const DedispersionConfig &config, long nchunks, bool host_only=false);
 
     // Run timing benchmark (C++ version). Must be called after allocate(), and before the first
     // launch(). Allocates all arrays that it needs: raw data on the GPU and the host, one set of

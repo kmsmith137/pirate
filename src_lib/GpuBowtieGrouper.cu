@@ -1892,7 +1892,7 @@ long GpuBowtieGrouper::get_num_events_dropped() const
 }
 
 
-vector<BowtieEvent> GpuBowtieGrouper::unpack_events(const Array<uint> &out_events, long ichunk, long ibatch) const
+vector<GpuBowtieGrouper::BowtieEvent> GpuBowtieGrouper::unpack_events(const Array<uint> &out_events, long ichunk, long ibatch) const
 {
     long K = max_events_per_beam;
     xassert_shape_eq(out_events, ({beams_per_batch, K, 4}));

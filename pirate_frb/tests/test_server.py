@@ -20,9 +20,8 @@ of the FrbServer's two grouper modes, with equal odds:
     S/N threshold, coarse_snr_max (one value per beam, at least the S/N of the
     beam's events), and shutdown. Events aren't compared against a reference: the
     reference dedisperser matches the GPU only within a tolerance, so events near
-    threshold could legitimately differ. 'test --gbg' and 'test --dd' cover the
-    bowtie itself. The grouper has a low snr_threshold, so that the noise
-    produces events.
+    threshold could legitimately differ. 'test --gbg' covers the bowtie itself.
+    The grouper has a low snr_threshold, so that the noise produces events.
 
 Process layout (external mode): CUDA IPC does not allow opening a memory handle in the process
 that exported it (cudaIpcOpenMemHandle fails on a same-process handle), so the

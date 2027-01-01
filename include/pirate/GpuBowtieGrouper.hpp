@@ -108,7 +108,6 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 //       word 2: (itree << 24) | idm
 //       word 3: it - ichunk * nt_out[itree], as int32 (the event's column relative to the
 //               first column of this call's chunk; usually negative)
-//     unpack_events() converts this to BowtieEvents.
 //
 //   out_nevents: shape (beams_per_batch,), uint32. The number of events decided in this
 //     call, before truncation to K.
@@ -119,15 +118,13 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 // API. GpuBowtieGrouper implements GpuGrouperBase (GpuGrouperBase.hpp): each process_batch()
 // takes one batch (an FrbSnrMap). Its kernels write the packed output straight into
 // one slot of a small ring of pinned host memory (no cudaMemcpy). An event thread waits for
-// each call's kernels, converts the slot to an FrbEventList (unpack_events(), then
-// to_event_list()), and hands it off (GpuGrouperBase::_put_events()): to the sifter client,
-// or to get_events(). The low-level call process_batch_raw() instead writes the packed output
+// each call's kernels, converts the slot to an FrbEventList, and hands it off
+// (GpuGrouperBase::_put_events()): to the sifter client, or to get_events(). The low-level call process_batch_raw() instead writes the packed output
 // to the caller's arrays, for tests and timing.
 //
 // Thread-backed class (notes/thread_backed_class.md). Entry points: allocate(),
 // process_batch_raw(), and (in GpuGrouperBase) process_batch(), flush() and get_events().
-// Stopped-tolerant accessor: get_num_events_dropped(). unpack_events() and to_event_list() are
-// pure conversions, which don't check the stopped state.
+// Stopped-tolerant accessor: get_num_events_dropped().
 
 
 // The bowtie's params, as GpuBowtieGrouper::validate_config() returns them.
@@ -137,18 +134,6 @@ struct BowtieGrouperParams
     long dm_reach = 0;              // R
     long waist_bins = 0;            // W
     long max_events_per_beam = 0;   // K
-};
-
-
-// One event, unpacked on the host.
-struct BowtieEvent
-{
-    long ibeam = 0;      // global beam index
-    float snr = 0;
-    uint argmax_token = 0;   // argmax token; decode with DedispersionPlan::decode_argmax()
-    long itree = 0;
-    long idm = 0;        // coarse DM index (row of coarse_snr)
-    long it = 0;         // coarse time index, as a global column (see above)
 };
 
 
@@ -187,7 +172,7 @@ struct GpuBowtieGrouper : public GpuGrouperBase
 
     // For tests: a random GrouperConfig of type 'bowtie', valid for 'plan'. If 'low_threshold'
     // is true, snr_threshold is drawn from a low range, which a dedisperser's output crosses
-    // often when its input is noise, as in GpuDedisperser::test_random(). Otherwise it is drawn
+    // often when its input is noise, as in 'test --serv'. Otherwise it is drawn
     // from a realistic range (mostly 7.5 to 10), which noise input rarely crosses.
     static GrouperConfig make_random_config(const DedispersionPlan &plan, bool low_threshold = false);
 
@@ -229,18 +214,6 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     void process_batch_raw(const FrbSnrMap &batch, const ksgpu::Array<ulong> &zeroed_scratch,
                            const ksgpu::Array<uint> &out_events, const ksgpu::Array<uint> &out_nevents,
                            const ksgpu::Array<float> &out_coarse_snr_max, cudaStream_t stream);
-
-    // Unpacks one call's 'out_events' (shape (bpb, K, 4), on the host). Returns at most
-    // max_events_per_beam events per beam, beam by beam, best first.
-    std::vector<BowtieEvent> unpack_events(const ksgpu::Array<uint> &out_events, long ichunk, long ibatch) const;
-
-    // Converts one call's unpacked events to an FrbEventList (FrbEventList::
-    // from_dedisperser_output()), with coverage: chunk ichunk + initial_chunk, the beams of batch
-    // ibatch, and the call's 'coarse_snr_max' (a host array of shape (beams_per_batch,), copied
-    // to the list's float64 array). Order is preserved: beam by beam, best first. Requires
-    // Params::xmd.
-    FrbEventList to_event_list(const std::vector<BowtieEvent> &events, const ksgpu::Array<float> &coarse_snr_max,
-                               long ichunk, long ibatch) const;
 
     // Stopped-tolerant accessor: the number of events lost to the max_events_per_beam cap so
     // far, in the calls that the event thread has converted.
@@ -345,6 +318,29 @@ protected:
 
     void worker_main();
     void _worker_main();
+
+    // The event thread converts the packed output of one call to an FrbEventList in two steps.
+
+    struct BowtieEvent
+    {
+        long ibeam = 0;      // global beam index
+        float snr = 0;
+        uint argmax_token = 0;   // argmax token; decode with DedispersionPlan::decode_argmax()
+        long itree = 0;
+        long idm = 0;        // coarse DM index (row of coarse_snr)
+        long it = 0;         // coarse time index, as a global column (see above)
+    };
+
+    // Step 1: unpacks the call's 'out_events' (shape (bpb, K, 4), on the host). Returns at most
+    // max_events_per_beam events per beam, beam by beam, best first.
+    std::vector<BowtieEvent> unpack_events(const ksgpu::Array<uint> &out_events, long ichunk, long ibatch) const;
+
+    // Step 2: converts the unpacked events (FrbEventList::from_dedisperser_output()), in the same
+    // order. The list has coverage: chunk ichunk + initial_chunk, the beams of batch ibatch, and the
+    // call's 'coarse_snr_max' (a host array of shape (beams_per_batch,), which is copied). Requires
+    // Params::xmd.
+    FrbEventList to_event_list(const std::vector<BowtieEvent> &events, const ksgpu::Array<float> &coarse_snr_max,
+                               long ichunk, long ibatch) const;
 
     void _on_stop(std::exception_ptr e) const override;
 };

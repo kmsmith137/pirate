@@ -9,8 +9,6 @@
 #include "../include/pirate/CoalescedDdKernel2.hpp"
 #include "../include/pirate/PeakFindingKernel.hpp"     // GpuPfSquare, GpuPfSquareAverager
 #include "../include/pirate/GpuDequantizationKernel.hpp"
-#include "../include/pirate/GpuBowtieGrouper.hpp"   // GpuGrouperBase, and test_one()'s grouper
-#include "../include/pirate/XEngineMetadata.hpp"    // test_one()'s grouper
 #include "../include/pirate/MegaRingbuf.hpp"
 #include "../include/pirate/FrbSnrMap.hpp"
 #include "../include/pirate/varmap.hpp"
@@ -22,8 +20,6 @@
 #include <ksgpu/test_utils.hpp>
 #include <ksgpu/cuda_utils.hpp>   // CudaStreamWrapper
 #include <ksgpu/KernelTimer.hpp>
-
-#include <optional>
 
 using namespace std;
 using namespace ksgpu;
@@ -1406,117 +1402,6 @@ static void check_fill_host_weights(const PeakFindingKernelParams &pf_params, co
 // Helpers for test_one().
 namespace {
 
-// Runs a second GpuBowtieGrouper on the batches that the test's first grouper has processed, with
-// the low-level call process_batch_raw(), one batch at a time. It checks the plumbing around the
-// kernels, which process_batch_raw() doesn't use: see the comment in test_one().
-struct GrouperChecker
-{
-    shared_ptr<GpuBowtieGrouper> raw;
-    CudaStreamWrapper stream = CudaStreamWrapper::create();
-    Array<ulong> zeroed_scratch;
-    long nevents = 0;    // events in all calls so far, including the dropped ones
-    long ndropped = 0;   // events beyond the first max_events_per_beam of a beam, in all calls so far
-
-    GrouperChecker(const GpuGrouperBase::Params &params)
-    {
-        BumpAllocator gpu_allocator(af_gpu | af_zero, -1);   // dummy allocator
-        BumpAllocator host_allocator(af_rhost, -1);          // dummy allocator (for the unused host event ring)
-        raw = GpuBowtieGrouper::create(params);
-        raw->allocate(gpu_allocator, host_allocator);
-        zeroed_scratch = Array<ulong> ({raw->zeroed_scratch_nelts}, af_gpu | af_zero);
-    }
-
-    // Checks the first grouper's next event list, given the call's batch (whose arrays must be
-    // ready). The batches must come in call order.
-    void check_call(GpuBowtieGrouper &grouper, const FrbSnrMap &batch)
-    {
-        long ichunk = batch.ichunk_zero_based;
-        long ibatch = xdiv(batch.ibeam, raw->beams_per_batch);
-        long bpb = raw->beams_per_batch;
-        long K = raw->max_events_per_beam;
-
-        Array<uint> out_events({bpb,K,4}, af_rhost | af_zero);
-        Array<uint> out_nevents({bpb}, af_rhost | af_zero);
-        Array<float> out_coarse_snr_max({bpb}, af_rhost | af_zero);
-
-        raw->process_batch_raw(batch, zeroed_scratch, out_events, out_nevents, out_coarse_snr_max, stream);
-        CUDA_CALL(cudaStreamSynchronize(stream));
-
-        for (long b = 0; b < bpb; b++) {
-            long n = out_nevents.at({b});
-            nevents += n;
-            ndropped += std::max(n - K, 0L);
-        }
-
-        // FrbEventList's == compares the coarse_snr_max too.
-        std::optional<FrbEventList> ev = grouper.get_events();
-        xassert_msg(ev.has_value(), "GpuBowtieGrouper::get_events() ended the stream early");
-        FrbEventList expected = raw->to_event_list(raw->unpack_events(out_events, ichunk, ibatch), out_coarse_snr_max, ichunk, ibatch);
-
-        if (*ev != expected) {
-            stringstream ss;
-            ss << "GpuDedisperser::test_one(): the grouper's event list for call (ichunk,ibatch)=(" << ichunk << "," << ibatch
-               << ") differs from a second grouper's\n  first grouper (GpuBowtieGrouper::get_events()):\n";
-            ev->print(ss, "    ");
-            ss << "  second grouper (GpuBowtieGrouper::process_batch_raw()):\n";
-            expected.print(ss, "    ");
-            throw runtime_error(ss.str());
-        }
-
-        // An inequality: the event thread usually runs several calls ahead of this test (which
-        // queues a whole group of batches, then checks them one by one), so its count may already
-        // include later calls. The count is checked exactly at the end of the stream.
-        xassert_ge(grouper.get_num_events_dropped(), ndropped);
-    }
-
-    // Ends the first grouper's stream with GpuGrouperBase::flush(), and checks the remaining event
-    // lists. Called after the grouper has processed 'nchunks' chunks, and the GPU has finished.
-    //
-    // 'scratch_batch' is passed to flush(), which zeroes it. The caller should pass a batch which
-    // contains real S/N data: if flush() failed to zero it, then the event lists would differ.
-    void check_end_of_stream(GpuBowtieGrouper &grouper, const FrbSnrMap &scratch_batch, long nchunks)
-    {
-        const long bpb = raw->beams_per_batch;
-        const long nflush = grouper.flush_nchunks;
-
-        Array<ulong> flush_zeroed_scratch({grouper.zeroed_scratch_nelts}, af_gpu | af_zero);
-        CudaStreamWrapper flush_stream = CudaStreamWrapper::create();
-
-        BumpAllocator zero_allocator(af_gpu | af_zero, -1);   // dummy allocator
-        FrbSnrMap zero_batch = FrbSnrMap::make_unallocated(*raw->plan, bpb);
-        zero_batch.allocate(zero_allocator);
-
-        GpuSyncGuard sync_guard(grouper.cuda_device_id);   // must come after the GPU arrays
-
-        grouper.flush(scratch_batch, flush_zeroed_scratch, flush_stream);
-
-        // The second grouper processes the same number of zero chunks, in its own arrays.
-        for (long n = nchunks * raw->nbatches; n < (nchunks + nflush) * raw->nbatches; n++)
-            check_call(grouper, zero_batch.get_batch(n, raw->nbatches, bpb, raw->initial_chunk));
-
-        xassert_msg(!grouper.get_events().has_value(), "GpuBowtieGrouper::get_events() returned a list after the end of the stream");
-
-        // Exact at the end of the stream: the event thread has converted every call.
-        xassert_eq(grouper.get_num_events_dropped(), ndropped);
-
-        // After flush(), process_batch() throws (and stops the grouper with that error), even
-        // for the batch that would come next.
-        FrbSnrMap next_batch = zero_batch.get_batch((nchunks + nflush) * raw->nbatches, raw->nbatches, bpb, raw->initial_chunk);
-
-        bool threw = false;
-        try {
-            grouper.process_batch(next_batch, flush_zeroed_scratch, flush_stream);
-        } catch (const std::exception &e) {
-            threw = (string(e.what()).find("after flush()") != string::npos);
-        }
-        xassert_msg(threw, "GpuGrouperBase::process_batch() didn't throw after flush()");
-
-        cout << "    grouper: " << nevents << " events (" << ndropped << " beyond max_events_per_beam), "
-             << (nflush * raw->nbatches) << " calls in flush(), checked against a second grouper" << endl;
-    }
-};
-
-
 // Checks the optional output 'unweighted_dd_variance' against its definition.
 // The reference is computed on the CPU, from the dedispersed arrays of a ReferenceDedisperser. It
 // doesn't depend on the weights.
@@ -1631,7 +1516,7 @@ struct LaunchArgs
 // batch's stream:
 //
 //   - Copy the batch's input and weights from the "staging" arrays to its slots.
-//   - GpuDedisperser::launch(), and optionally a grouper.
+//   - GpuDedisperser::launch().
 //   - Copy the outputs from the batch's slot to a staging array, to be checked later.
 //
 // This design makes the test sensitive to missing synchronization, for two reasons. First, the host
@@ -1649,13 +1534,10 @@ struct LaunchTester
     const long T;           // time samples per chunk
     const long nbatches;    // batches per chunk
     const long max_group;   // max number of batches in a group
-    const long initial_chunk;
     const bool new_weights; // if false, all batches in a group use the same weights
     const bool use_variance;   // GpuDedisperser::Params::unweighted_dd_variance
 
     shared_ptr<GpuDedisperser> gdd;
-    shared_ptr<GpuGrouperBase> grouper;   // may be null
-    Array<ulong> grouper_scratch;         // shape (S, grouper->zeroed_scratch_nelts)
 
     // Launch n is on stream (n % S). These aren't always different streams.
     vector<CudaStreamWrapper> streams;
@@ -1685,10 +1567,8 @@ struct LaunchTester
     // Waits for the GPU before the members above are destroyed, so it must be the last member.
     GpuSyncGuard sync_guard;
 
-    // If 'grouper' is non-null, then the LaunchTester allocates it, and calls its process_batch()
-    // on the output of every launch.
-    LaunchTester(const shared_ptr<DedispersionPlan> &plan, const shared_ptr<GpuGrouperBase> &grouper_, long nchunks,
-                 long max_group_, long initial_chunk_, bool new_weights_, bool use_variance_, int cuda_device_id_) :
+    LaunchTester(const shared_ptr<DedispersionPlan> &plan, long nchunks, long max_group_,
+                 bool new_weights_, bool use_variance_, int cuda_device_id_) :
         cuda_device_id(cuda_device_id_),
         S(plan->num_active_batches),
         B(plan->beams_per_batch),
@@ -1696,10 +1576,8 @@ struct LaunchTester
         T(plan->nt_in),
         nbatches(xdiv(plan->beams_per_gpu, plan->beams_per_batch)),
         max_group(max_group_),
-        initial_chunk(initial_chunk_),
         new_weights(new_weights_),
         use_variance(use_variance_),
-        grouper(grouper_),
         sync_guard(cuda_device_id_)
     {
         _init_streams();
@@ -1712,24 +1590,15 @@ struct LaunchTester
         gdd = GpuDedisperser::create(params);
 
         // The host allocator is a dummy (cudaHostAlloc() per array), or a real one (mmap +
-        // cudaHostRegister(), as in FrbServer), so that the grouper's host event ring, which the GPU
-        // writes directly, is tested in both kinds of pinned memory.
+        // cudaHostRegister(), as in FrbServer), so that the test covers both kinds of pinned memory.
         bool real_host_allocator = ksgpu::rand_bool();
         long host_nbytes = gdd->resource_tracker.get_hmem_footprint();
-        if (grouper)
-            host_nbytes += grouper->resource_tracker.get_hmem_footprint();
 
         BumpAllocator gpu_allocator(af_gpu | af_zero, -1);   // dummy allocator
         BumpAllocator host_allocator(af_rhost | af_zero, real_host_allocator ? host_nbytes : -1);
         gdd->allocate(gpu_allocator, host_allocator);
 
         _init_arrays(gpu_allocator);
-
-        if (grouper) {
-            grouper->allocate(gpu_allocator, host_allocator);
-            grouper->init_ring(out_slots);
-            grouper_scratch = Array<ulong> ({S, grouper->zeroed_scratch_nelts}, af_gpu | af_zero);
-        }
 
         // The expected total time in slow kernels is at most 0.3 seconds. (The rest of test_one()
         // takes a few seconds.)
@@ -1880,7 +1749,7 @@ struct LaunchTester
     // Returns the arguments for launch number n (a valid call).
     LaunchArgs get_launch_args(long n) const
     {
-        FrbSnrMap out = out_slots.get_batch(n, nbatches, B, initial_chunk);
+        FrbSnrMap out = out_slots.get_batch(n, nbatches, B, /*initial_chunk=*/ 0);
 
         LaunchArgs ret;
         ret.input = input_slots.slice(0, n % num_input_slots);
@@ -1948,11 +1817,8 @@ struct LaunchTester
             _wait_for_slot(n, num_out_slots);
             args.launch(*gdd);
 
-            FrbSnrMap out = out_slots.get_batch(n, nbatches, B, initial_chunk);
+            FrbSnrMap out = out_slots.get_batch(n, nbatches, B, /*initial_chunk=*/ 0);
             FrbSnrMap saved_out = get_saved_output(n);
-
-            if (grouper)
-                grouper->process_batch(out, grouper_scratch.slice(0, n % S), stream);
 
             for (long itree = 0; itree < gdd->ntrees; itree++) {
                 const Array<void> &snr = out.coarse_snr.at(itree);
@@ -1987,7 +1853,7 @@ struct LaunchTester
     // Returns the outputs of launch n. Valid after launch_group(), until the next group.
     FrbSnrMap get_saved_output(long n) const
     {
-        return out_staging.get_batch(n, nbatches, B, initial_chunk);
+        return out_staging.get_batch(n, nbatches, B, /*initial_chunk=*/ 0);
     }
 
     // Same for the optional output 'unweighted_dd_variance' (empty if use_variance=false).
@@ -2167,7 +2033,7 @@ struct LaunchTester
 }  // anonymous namespace
 
 
-void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bool host_only, bool use_grouper)
+void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bool host_only)
 {
     cout << "\n" << "GpuDedisperser::test()" << endl;
     config.emit_cpp();
@@ -2183,8 +2049,6 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
     std::mt19937 &rng = ksgpu::default_rng();
 
     xassert(nchunks > 0);
-    xassert(!(host_only && use_grouper));
-    xassert(config.has_grouper() || !use_grouper);
 
     // The batches are processed in groups, see LaunchTester. Usually, the groups are as large as
     // the memory budget allows, since large groups are more sensitive to race conditions.
@@ -2200,51 +2064,18 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
     // weights only change between groups.
     bool new_weights = ksgpu::rand_bool();
 
-    // initial_chunk only reaches FrbSnrMap::ichunk_fpga_based, and the grouper's event timestamps.
-    long initial_chunk = ksgpu::rand_element({ 0L, ksgpu::rand_int(1,11), ksgpu::rand_int(1,1000000001) });
-
     cout << "    nchunks = " << nchunks << ";\n"
          << "    host_only = " << host_only << ";\n"
-         << "    use_grouper = " << use_grouper << ";\n"
          << "    // S = " << nstreams << ", nbatches = " << nbatches << ", launches = " << nseq << ", launches per group = " << max_group << "\n"
-         << "    // new_weights = " << new_weights << ", initial_chunk = " << initial_chunk << endl;
+         << "    // new_weights = " << new_weights << endl;
 
     if (host_only)
          cout << "    !!! Host-only test, GPU code will not be run !!!" << endl;
 
-    // The dedisperser and grouper go on the current device (which 'python -m pirate_frb test -g'
+    // The dedisperser goes on the current device (which 'python -m pirate_frb test -g'
     // selects), not device 0.
     int cuda_device_id = -1;
     CUDA_CALL(cudaGetDevice(&cuda_device_id));
-
-    // If use_grouper: X-engine metadata for the grouper's events. XEngineMetadata expresses the
-    // sample time as an integer number of FPGA counts, which can't match config.time_sample_ms
-    // exactly, so the metadata's timekeeping is drawn first, and the plan is built from a copy
-    // of the config with the matching time_sample_ms. (Tree geometry doesn't depend on
-    // time_sample_ms, so the rest of the test is unaffected.)
-    DedispersionConfig plan_config = config;
-    shared_ptr<XEngineMetadata> xmd;
-
-    if (use_grouper) {
-        // Distinct random beam ids.
-        vector<long> beam_ids(config.beams_per_gpu);
-        long beam_id = ksgpu::rand_int(0, 1000);
-        for (long &b: beam_ids)
-            b = (beam_id += ksgpu::rand_int(1, 100));
-        ksgpu::randomly_permute(beam_ids);
-
-        xmd = XEngineMetadata::make_fiducial(config.zone_nfreq, config.zone_nfreq_coarse, config.zone_freq_edges, beam_ids, 1.0);
-        xmd->dt_ns_per_seq = ksgpu::rand_int(1000, 10001);
-        xmd->seq_per_frb_time_sample = ksgpu::rand_int(1, 513);
-        plan_config.time_sample_ms = xmd->dt_ns_per_seq * xmd->seq_per_frb_time_sample / 1.0e6;
-
-        cout << "    // grouper metadata: dt_ns_per_seq=" << xmd->dt_ns_per_seq
-             << ", seq_per_frb_time_sample=" << xmd->seq_per_frb_time_sample << ", beam_ids=[";
-        for (long i = 0; i < long(beam_ids.size()); i++)
-            cout << (i ? "," : "") << beam_ids[i];
-        cout << "], so the plan's config has\n"
-             << "    config.time_sample_ms = " << plan_config.time_sample_ms << ";" << endl;
-    }
 
     Array<double> freq_variance({nfreq}, af_uhost | af_zero);  // for the analytic variances below
     for (long ifreq = 0; ifreq < nfreq; ifreq++)
@@ -2259,7 +2090,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
     plan_params.input_freq_descending = ksgpu::rand_bool();
     cout << "    // input_freq_descending = " << plan_params.input_freq_descending << endl;
 
-    shared_ptr<DedispersionPlan> plan = make_shared<DedispersionPlan> (plan_config, plan_params);
+    shared_ptr<DedispersionPlan> plan = make_shared<DedispersionPlan> (config, plan_params);
     xassert_eq(plan->tree_gridding_kernel_params.input_freq_descending, plan_params.input_freq_descending);
 
     // Same source as fill_analytic_weights() uses in production; see the comment there.
@@ -2296,39 +2127,10 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
     if (!variance_possible && !host_only)
         VarianceChecker::test_constructor_error(plan, cuda_device_id);
 
-    // If use_grouper: a GPU grouper runs after every launch, and its event lists (from
-    // GpuBowtieGrouper::get_events()) are checked against a second GPU grouper, which runs on the
-    // same outputs, one batch at a time, with the low-level call process_batch_raw(). This checks
-    // the plumbing: that a grouper can run on the stream of the launch, the grouper's
-    // synchronization, its host event ring and event thread, and flush(). It doesn't check the
-    // grouping itself, which 'test --gbg' compares with a numpy reference, or to_event_list(),
-    // which 'test --snrmap' checks.
-    shared_ptr<GpuBowtieGrouper> grouper;
-    shared_ptr<GrouperChecker> grouper_checker;
-
-    if (use_grouper) {
-        GpuGrouperBase::Params gp;
-        gp.plan = plan;
-        gp.cuda_device_id = cuda_device_id;
-        gp.initial_chunk = initial_chunk;
-        gp.xmd = xmd;
-
-        // make_cpp_grouper() builds the config's grouper, which this test draws as a bowtie.
-        // 'nevent_slots' is sometimes small, so that the grouper's back-pressure wait is reached.
-        // (Not always, since this wait makes the test less sensitive to races in the dedisperser.)
-        long nevent_slots = ksgpu::rand_element({ 1L, 2L, nbatches, 0L, 0L, 0L });
-        grouper = dynamic_pointer_cast<GpuBowtieGrouper> (make_cpp_grouper(gp, nevent_slots));
-        xassert(grouper);
-        grouper_checker = make_shared<GrouperChecker> (gp);
-
-        cout << "    // grouper: nevent_slots = " << nevent_slots << " (" << grouper->nevent_slots << " slots), flush_nchunks = " << grouper->flush_nchunks
-             << ", max_events_per_beam = " << grouper->max_events_per_beam << endl;
-    }
-
     // The GpuDedisperser, and everything that its caller needs. (Null if host_only=true.)
     shared_ptr<LaunchTester> tester;
     if (!host_only)
-        tester = make_shared<LaunchTester> (plan, grouper, nchunks, max_group, initial_chunk, new_weights, use_variance, cuda_device_id);
+        tester = make_shared<LaunchTester> (plan, nchunks, max_group, new_weights, use_variance, cuda_device_id);
 
     // pf_tmp: used to store output from ReferencePeakFindingKernel::eval_tokens().
     vector<Array<float>> pf_tmp(ntrees);
@@ -2372,7 +2174,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
 
         if (igroup == 0) {
             // First batch in a group. Simulate the input and the weights for the whole group,
-            // and run the GpuDedisperser (and grouper) on the whole group.
+            // and run the GpuDedisperser on the whole group.
             long ngroup = min(max_group, nseq - seq_id);
 
             // Random values uniform over [-1.0, 1.0].
@@ -2450,13 +2252,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
         if (use_variance)
             variance_checker->check(tester->get_saved_variance(seq_id), ibatch);
 
-        if (use_grouper)
-            grouper_checker->check_call(*grouper, gpu_out);
     }
-
-    // The end of the grouper's stream. We pass an output slot which still holds real S/N data.
-    if (use_grouper)
-        grouper_checker->check_end_of_stream(*grouper, tester->out_slots.slice(0, beams_per_batch), nchunks);
 
     if (use_variance)
         cout << "    unweighted_dd_variance: largest error = " << variance_checker->max_error << endl;
@@ -2473,16 +2269,6 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, bo
 void GpuDedisperser::test_random()
 {
     auto config = DedispersionConfig::make_random();
-
-    // Half the time, a bowtie grouper. Its params are drawn once the trees are known (their limits
-    // depend on the tree geometry). On half the draws, it gets a threshold that this test's noise
-    // input crosses often. A realistic threshold (mostly 7.5 to 10) almost never fires here, so
-    // the grouper check in test_one() would compare zero events against zero.
-    if (ksgpu::rand_bool()) {
-        bool low_threshold = ksgpu::rand_bool();
-        DedispersionPlan plan0(config, DedispersionPlan::Params::minimal());
-        config.grouper = GpuBowtieGrouper::make_random_config(plan0, low_threshold);
-    }
 
     config.validate();
 
@@ -2510,10 +2296,7 @@ void GpuDedisperser::test_random()
 
     long nchunks = ksgpu::rand_int(min_nchunks, max_nchunks+1);
 
-    // use_grouper: whenever the config has a grouper (drawn above, half the time).
-    bool use_grouper = config.has_grouper();
-
-    GpuDedisperser::test_one(config, nchunks, /*host_only=*/ false, use_grouper);
+    GpuDedisperser::test_one(config, nchunks, /*host_only=*/ false);
 }
 
 

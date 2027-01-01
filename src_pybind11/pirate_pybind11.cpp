@@ -912,7 +912,6 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                py::arg("config"),
                py::arg("nchunks"),
                py::arg("host_only") = false,
-               py::arg("use_grouper") = false,
                py::call_guard<py::gil_scoped_release>())
           .def("time", &GpuDedisperser::time,
                py::arg("stream_pool"), py::arg("gpu_allocator"), py::arg("cpu_allocator"), py::arg("niterations"),
