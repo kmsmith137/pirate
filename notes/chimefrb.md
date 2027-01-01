@@ -695,7 +695,7 @@ file, see [`notes/snrmap_format.md`](snrmap_format.md)), the trigger mask, if th
 default), and the RFI mask of every data file (`rfimask.npy`, unless `save_rfimask=False`). The manifest has the texts of the three yaml
 files, and per chunk the number of mask samples that differ from the saved masks (in the prelude, both reversed). If the
 dedisperser measures the variance of its output, there is also `nmsq`, the check of the weights that is described above (computed by
-`normalized_mean_square()` in `ChimeRunWriter.py`). If the
+`normalized_mean_square()` in `ChimeDedisperser.py`). If the
 chain has a `BonsaiSnrmapWeights`, there are also its diagnostics: the weights, Omega, m and vhat, the filler's V and W, and the variance record. If it has a
 `CautiousSnrmapWeights`, whose weights change within a chunk, there are other files: V and
 `N_out` at the end of each chunk, and the sums over groups of channels from which the weights are computed. The weights themselves are not

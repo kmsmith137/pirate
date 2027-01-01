@@ -2,9 +2,9 @@
 
 The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybind11 in
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
-needs, with ksgpu.inject_methods, and re-exports them. That is a default for the CUDA stream (the current
+needs, with ksgpu.inject_methods, and re-exports them: a default for the CUDA stream (the current
 cupy stream), the yaml methods of the transforms,
-and conversions of constructor arguments. What all transforms share is in the first section (PipelineTransform).
+and conversions of constructor arguments. It also registers the transforms that a yaml file can name (@register_transform). What all transforms share is in the first section (PipelineTransform).
 
 The numpy reference for each class -- which is the interesting code, and much longer -- is in its own
 Reference<ClassName>.py.
@@ -28,7 +28,7 @@ from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, 
                                GpuIntensityClipper, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                                PipelineTransform, PipelineTransformParams, GpuWiDownsamplingKernel, GpuWrmsKernel, JointDetrender,
                                JointFitTransform, MaskFillingJointDetrender, PipelineArray, PipelineContext)
-
+from .utils import register_transform
 
 
 # -------------------------------------------------------------------------------------------------
@@ -455,6 +455,7 @@ def _as_range_list(mask_ranges):
     return ranges
 
 
+@register_transform
 @ksgpu.inject_methods(GpuBadChannelMask)
 class GpuBadChannelMaskInjections:
     # No class docstring here: GpuBadChannelMask's docstring lives in the pybind11 binding
@@ -501,6 +502,7 @@ class GpuBadChannelMaskInjections:
 INTENSITY_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt', 'two_pass')
 
 
+@register_transform
 @ksgpu.inject_methods(GpuIntensityClipper)
 class GpuIntensityClipperInjections:
     # No class docstring here: GpuIntensityClipper's docstring lives in the pybind11
@@ -531,6 +533,7 @@ class GpuIntensityClipperInjections:
 STD_DEV_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'Df', 'Dt', 'two_pass')
 
 
+@register_transform
 @ksgpu.inject_methods(GpuStdDevClipper)
 class GpuStdDevClipperInjections:
     # No class docstring here: GpuStdDevClipper's docstring lives in the pybind11 binding
@@ -561,6 +564,7 @@ class GpuStdDevClipperInjections:
 POLYNOMIAL_DETRENDER_YAML_KEYS = ('polydeg', 'epsilon', 'nt_window', 'axis')
 
 
+@register_transform
 @ksgpu.inject_methods(GpuPolynomialDetrender)
 class GpuPolynomialDetrenderInjections:
     # No class docstring here: GpuPolynomialDetrender's docstring lives in the pybind11
@@ -591,6 +595,7 @@ class GpuPolynomialDetrenderInjections:
 SPLINE_DETRENDER_YAML_KEYS = ('nbins', 'epsilon', 'axis')
 
 
+@register_transform
 @ksgpu.inject_methods(GpuSplineDetrender)
 class GpuSplineDetrenderInjections:
     # No class docstring here: GpuSplineDetrender's docstring lives in the pybind11
@@ -625,6 +630,7 @@ class GpuSplineDetrenderInjections:
 NESTED_BOX_CLIPPER_YAML_KEYS = ('outer', 'inner', 'sigma', 'lags', 'memory')
 
 
+@register_transform
 @ksgpu.inject_methods(GpuNestedBoxClipper)
 class GpuNestedBoxClipperInjections:
     # No class docstring here: GpuNestedBoxClipper's docstring lives in the pybind11 binding
@@ -709,21 +715,25 @@ class JointFitTransformInjections:
         return dict(self._cpp_launch_timed(intensity, rfi_mask, ctx, stream.ptr))
 
 
+@register_transform
 @ksgpu.inject_methods(JointDetrender)
 class JointDetrenderInjections:
     yaml_keys = ('weights',)
 
 
+@register_transform
 @ksgpu.inject_methods(MaskFillingJointDetrender)
 class MaskFillingJointDetrenderInjections:
     yaml_keys = ('variance_timescale', 'reweighting_timescale', 'mask_fill_variance_floor')
 
 
+@register_transform
 @ksgpu.inject_methods(CautiousVarianceEstimator)
 class CautiousVarianceEstimatorInjections:
     yaml_keys = ('variance_timescale', 'variance_correction')
 
 
+@register_transform
 @ksgpu.inject_methods(CautiousDetrender)
 class CautiousDetrenderInjections:
     yaml_keys = ('n_out_timescale', 'mask_fill_variance_floor', 'spectral_index')
@@ -738,6 +748,7 @@ class CautiousDetrenderInjections:
 BONSAI_MASK_FILLER_YAML_KEYS = ('variance_timescale', 'reweighting_timescale')
 
 
+@register_transform
 @ksgpu.inject_methods(BonsaiMaskFiller)
 class BonsaiMaskFillerInjections:
     # No class docstring here: BonsaiMaskFiller's docstring lives in the pybind11 binding
@@ -767,6 +778,7 @@ class BonsaiMaskFillerInjections:
 ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS = ('max_drift', 'max_sigma', 'min_V_local', 'min_V_band', 'alpha')
 
 
+@register_transform
 @ksgpu.inject_methods(AspirationalVarianceEstimator)
 class AspirationalVarianceEstimatorInjections:
     # No class docstring here: AspirationalVarianceEstimator's docstring lives in the pybind11 binding

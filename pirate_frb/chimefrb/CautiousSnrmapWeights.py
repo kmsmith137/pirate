@@ -9,7 +9,7 @@ import numpy as np
 
 from ..varmap import DetrendedVarianceMap
 from .PythonTransform import PythonTransform
-from .utils import get_search_config
+from .utils import get_search_config, register_transform
 
 
 # The noise level is averaged over steps of this many samples, and each step gets one set of weights.
@@ -37,6 +37,7 @@ def _get_map(config, **kwargs):
     return _last_map[1]
 
 
+@register_transform
 class CautiousSnrmapWeights(PythonTransform):
     """Peak-finding weights, computed from the noise level of the dedisperser's input.
 

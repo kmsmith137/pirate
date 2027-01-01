@@ -64,8 +64,7 @@ import numpy as np
 from . import BonsaiSnrmapWeights, Pipeline, PipelineContext
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
-from .ChimeDedisperser import ChimeDedisperser
-from .ChimeRunWriter import normalized_mean_square
+from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
 from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator

@@ -8,9 +8,10 @@ the whole base class a python transform sees.
 """
 
 from .PythonTransform import PythonTransform
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from .utils import pack_rfi_mask, register_transform, unpack_rfi_mask
 
 
+@register_transform
 class ExamplePythonTransform(PythonTransform):
     """Masks every sample more than ``sigma`` standard deviations from its row's mean.
 

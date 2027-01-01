@@ -10,9 +10,10 @@ test_pipeline.py and test_pipeline_files.py.
 from ..pirate_pybind11 import DedispersionPlan
 from .PipelineContainerBase import PipelineContainerBase
 from .cpp_transforms import PipelineTransformParams
-from .utils import _checked_int, _checked_seed, read_transform_yaml, write_yaml
+from .utils import _checked_int, _checked_seed, read_transform_yaml, register_transform, write_yaml
 
 
+@register_transform
 class Pipeline(PipelineContainerBase):
     """An ordered list of transforms, run one after another on the same chunk of data.
 

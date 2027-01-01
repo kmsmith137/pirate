@@ -147,9 +147,3 @@ from .ChimeRunWriter import ChimeRunWriter
 from .ChimeRunReader import ChimeRunReader
 from .BonsaiRunReader import BonsaiRunReader
 from .TreeGeometry import TreeGeometry
-
-# WARNING: the CLASSES above are load-bearing, and not merely a convenience. utils.
-# resolve_class() turns a yaml 'class_name' into a class by getattr() on this package, so
-# dropping one from this file makes every yaml file that names it unreadable -- reported as
-# "unknown transform class_name ...", which reads like a bad file rather than a missing
-# export. Functions are not resolved this way, which is why they can go.

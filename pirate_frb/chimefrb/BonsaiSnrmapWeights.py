@@ -13,9 +13,10 @@ from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, variance_record
 from .PythonTransform import PythonTransform
-from .utils import get_search_config
+from .utils import get_search_config, register_transform
 
 
+@register_transform
 class BonsaiSnrmapWeights(PythonTransform):
     """Bonsai's running normalization of the dedisperser's output, as a transform.
 

@@ -6,8 +6,10 @@ the class docstring for where the mask goes.
 """
 
 from .PythonTransform import PythonTransform
+from .utils import register_transform
 
 
+@register_transform
 class RfiMaskExtractor(PythonTransform):
     """Copies the RFI mask at its position in a chain into a global array.
 

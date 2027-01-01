@@ -55,7 +55,7 @@ from ..utils import no_stream_sync
 from .PythonTransform import PythonTransform
 from .SweepWeightTables import (CORRELATED_DISTANCE, NGROUPS, NT_CELL, Q_MAX, SweepWeightTables, check_typical_noise,
                                 read_typical_noise)
-from .utils import get_search_config
+from .utils import get_search_config, register_transform
 
 
 # For each ring buffer: the length of its time steps, and the distance of the output times where the variance is computed. In samples.
@@ -86,6 +86,7 @@ def _get_tables(config, typical_noise, channel_correlation, **detrender):
     return _last_tables[1]
 
 
+@register_transform
 class AspirationalSnrmapWeights(PythonTransform):
     """Peak-finding weights, predicted from the noise variance of every channel at every moment.
 

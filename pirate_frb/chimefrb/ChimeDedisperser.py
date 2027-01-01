@@ -1,7 +1,7 @@
 """ChimeDedisperser: a chimefrb transform that dedisperses CHIME data, by means of pirate's GpuDedisperser.
 
 Also strided_pf_weights() and expand_pf_weights(), which put peak-finding weights into the GPU layout of the
-dedispersion kernels. The test is test_chime_dedisperser.py.
+dedispersion kernels, and normalized_mean_square(), which checks the weights. The test is test_chime_dedisperser.py.
 """
 
 import numpy as np
@@ -9,6 +9,7 @@ import numpy as np
 from ..GpuDedisperser import GpuDedisperser
 from ..core import BumpAllocator
 from .PythonTransform import PythonTransform
+from .utils import register_transform
 
 
 def strided_pf_weights(layout, mem, nbeams, ndm_wt, nt_wt):
@@ -89,6 +90,39 @@ def expand_pf_weights(layout, wt, out):
     out[...] = w.transpose(0, 1, 2, 5, 4, 3, 6)                 # (B, D, Touter, Pouter, N, Tinner, Pinner)
 
 
+def normalized_mean_square(variance, weights):
+    """The variance of the signal-to-noise ratio in one chunk of one tree, per peak-finding weight.
+
+    This is the measured variance divided by the predicted one, for weights that are meant to be 1/sqrt(variance).
+    So for noise, it is 1 if the weights are right. It is ``weights^2 * variance``, averaged over the time cells of the chunk
+    in which the weight is not 0. If the weight is 0 in the whole chunk, then it is 0. A value that is inf or NaN gives
+    inf or NaN, if the weight is not 0.
+
+    Parameters
+    ----------
+    variance : cupy.ndarray
+        The tree's global ``unweighted_dd_variance_{i}`` (:class:`ChimeDedisperser`), shape (1, ndm_wt, nt_wt, N, P).
+    weights : cupy.ndarray
+        The tree's global ``snrmap_weights_{i}``, with which the chunk was dedispersed. The same shape.
+
+    Returns
+    -------
+    cupy.ndarray
+        Shape (ndm_wt, N, P), float64.
+    """
+    import cupy as cp
+
+    if (weights.ndim != 5) or (weights.shape[0] != 1) or (variance.shape != weights.shape):
+        raise ValueError(f'normalized_mean_square: expected two arrays of the same shape (1, ndm_wt, nt_wt, N, P), got {variance.shape}'
+                         f' and {weights.shape}')
+
+    w = weights[0].astype(cp.float64)
+    nonzero = (w != 0)
+    total = cp.where(nonzero, w * w * variance[0], 0.0).sum(axis=1)
+    return total / cp.maximum(nonzero.sum(axis=1), 1)
+
+
+@register_transform
 class ChimeDedisperser(PythonTransform):
     """Dedisperses CHIME data, with peak-finding weights from an earlier transform.
 

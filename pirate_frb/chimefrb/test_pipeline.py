@@ -44,7 +44,7 @@ from . import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrende
                GpuIntensityClipper, GpuPolynomialDetrender, PythonTransform,
                GpuNestedBoxClipper, GpuSplineDetrender, GpuStdDevClipper, PipelineTransform,
                JointDetrender, MaskFillingJointDetrender, RfiMaskPipeline, Pipeline, PipelineContext)
-from .utils import pack_rfi_mask, transform_from_yaml_dict, unpack_rfi_mask
+from .utils import _registered_transforms, pack_rfi_mask, register_transform, transform_from_yaml_dict, unpack_rfi_mask
 from ..utils import atomic_print
 from .cpp_transforms import GpuWiDownsamplingKernel
 from .testutils import (ToyGlobalSource, ToyStatefulTransform, default_rng as _default_rng, fill_masked_samples, make_context,
@@ -792,6 +792,33 @@ def _check_container_base(cp):
         raise AssertionError('check_transforms accepted a mixed geometry')
 
 
+def _check_register_transform():
+    """The decorator that makes a class known to the yaml reader."""
+    d = {'class_name': '_ToyRegistered', 'c': 2.0}
+    params = make_params(64, 0)
+    _expect_raise(ValueError, transform_from_yaml_dict, d, params, match='with the decorator @register_transform')
+
+    def define(name):
+        return type(name, (_ToyAdd,), {'__module__': __name__, '__qualname__': name, 'to_yaml_dict': lambda self: dict(d, c=self.c)})
+
+    cls = register_transform(define('_ToyRegistered'))
+    try:
+        t = transform_from_yaml_dict(d, params)
+        assert (type(t) is cls) and (t.to_yaml_dict() == d)
+        again = define('_ToyRegistered')                # as if a cell of a notebook was run twice
+        assert (register_transform(again) is again) and (type(transform_from_yaml_dict(d, params)) is again)
+    finally:
+        del _registered_transforms['_ToyRegistered']
+
+    # A name that exists already, of a C++ and of a python class.
+    for name in ('GpuSplineDetrender', 'RfiMaskExtractor'):
+        _expect_raise(ValueError, register_transform, define(name), match=f'two transforms with the name {name!r}')
+    for x in (_DuckTransform, int, None, t):
+        _expect_raise(TypeError, register_transform, x, match='expected a subclass of PipelineTransform')
+    for name in ('PythonTransform', 'PipelineContainerBase', 'JointFitTransform', 'utils'):        # not registered
+        _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': name}, params, match='unknown transform class_name')
+
+
 def _check_params(rng):
     """PipelineTransformParams: the copies, the rules, the optional parameters, and what a container does with them.
 
@@ -1305,6 +1332,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
         _check_base_class(cp)
         _check_globals(cp)
         _check_container_base(cp)
+        _check_register_transform()
         _check_devices(cp)
         _check_real_transforms(cp, rng)
         _check_params(rng)

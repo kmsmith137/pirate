@@ -85,8 +85,8 @@ SERIALIZATION.
 
 HOW A class_name BECOMES A CLASS. :func:`resolve_class` looks the name up first among the
 ``classes`` the caller passed in (matched by ``__name__``; this is how a transform you wrote
-yourself, in a notebook or in your own module, gets found: :func:`load_module_classes`), then as an attribute of the
-``pirate_frb.chimefrb`` package.
+yourself, in a notebook or in your own module, gets found: :func:`load_module_classes`), then among the classes with the
+decorator :func:`register_transform`.
 """
 
 import importlib
@@ -97,6 +97,7 @@ import sys
 import numpy as np
 import yaml
 
+from ..pirate_pybind11 import PipelineTransform
 
 
 # The CHIME band, in MHz.
@@ -279,6 +280,41 @@ REPLACED_CLASSES = {
 }
 
 
+# The transforms that a yaml file can name: {class name: class}. See register_transform().
+_registered_transforms = {}
+
+
+def register_transform(cls):
+    """Class decorator for a transform: a yaml file can then name it, as ``class_name: <name of the class>``.
+
+    For a python transform, and for a C++ transform whose python methods are injected (``inject_methods`` returns the C++ class)::
+
+        @register_transform
+        class MyTransform(PythonTransform):
+
+        @register_transform
+        @ksgpu.inject_methods(JointDetrender)
+        class JointDetrenderInjections:
+
+    A subclass of a registered class is not registered by itself. Base classes like :class:`PythonTransform` are not registered.
+
+    Raises
+    ------
+    TypeError
+        If ``cls`` is not a subclass of :class:`PipelineTransform`.
+    ValueError
+        If a different class of the same name is registered. (If the same class is defined again, e.g. by running a cell of a
+        notebook twice, then the new one replaces the old one.)
+    """
+    if not (isinstance(cls, type) and issubclass(cls, PipelineTransform)):
+        raise TypeError(f'register_transform: expected a subclass of PipelineTransform, got {cls!r}')
+    (name, old) = (cls.__name__, _registered_transforms.get(cls.__name__))
+    if (old is not None) and ((old.__module__, old.__qualname__) != (cls.__module__, cls.__qualname__)):
+        raise ValueError(f'register_transform: there are two transforms with the name {name!r}, in {old.__module__} and {cls.__module__}')
+    _registered_transforms[name] = cls
+    return cls
+
+
 def resolve_class(class_name, classes=None):
     """The transform class named ``class_name``.
 
@@ -308,14 +344,10 @@ def resolve_class(class_name, classes=None):
     if class_name in REPLACED_CLASSES:
         raise ValueError(f"the transform class {class_name!r} no longer exists: please change the yaml file. {REPLACED_CLASSES[class_name]}")
 
-    import pirate_frb.chimefrb as pkg
-    cls = getattr(pkg, class_name, None)
-    if cls is None:
-        extra = f", nor among the {len(classes)} class(es) passed in classes=[...]" if classes else \
-            ". A transform of your own must be passed to the reader in classes=[...]"
-        raise ValueError(f"unknown transform class_name {class_name!r}: not found in"
-                         f" pirate_frb.chimefrb{extra}")
-    return _checked_transform_class(cls, class_name)
+    if class_name not in _registered_transforms:
+        raise ValueError(f"unknown transform class_name {class_name!r}: there is no transform of this name with the decorator"
+                         " @register_transform, nor in the argument 'classes'")
+    return _registered_transforms[class_name]
 
 
 def load_module_classes(filename):
@@ -341,8 +373,6 @@ def load_module_classes(filename):
     OSError
         If there is no such file.
     """
-    from .cpp_transforms import PipelineTransform   # here, not at module level: import cycle
-
     path = os.path.abspath(filename)
     (directory, basename) = os.path.split(path)
     (name, ext) = os.path.splitext(basename)
@@ -366,7 +396,6 @@ def load_module_classes(filename):
 
 
 def _checked_transform_class(cls, class_name):
-    from .cpp_transforms import PipelineTransform   # here, not at module level: import cycle
     if not (isinstance(cls, type) and issubclass(cls, PipelineTransform)):
         raise ValueError(f"{class_name!r} is not a transform class (it does not subclass PipelineTransform)")
     return cls

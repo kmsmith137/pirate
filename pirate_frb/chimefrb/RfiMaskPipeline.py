@@ -10,8 +10,10 @@ for the plain (undownsampled) container.
 from ..pirate_pybind11 import DedispersionPlan
 from .PipelineContainerBase import PipelineContainerBase
 from .cpp_transforms import GpuWiDownsamplingKernel
+from .utils import register_transform
 
 
+@register_transform
 class RfiMaskPipeline(PipelineContainerBase):
     """An ordered list of transforms, run at the frequency resolution of the RFI mask.
 

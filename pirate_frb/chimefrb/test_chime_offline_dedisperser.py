@@ -286,7 +286,7 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
 
     from . import MsgpackFile, BonsaiMaskFiller, BonsaiMaskFillingKernel, ReferenceBonsaiSnrmapWeights
     from .ChimeDedisperser import ChimeDedisperser
-    from .ChimeRunWriter import normalized_mean_square
+    from .ChimeDedisperser import normalized_mean_square
     from .ChimeVarianceRingbuf import variance_record
     from .test_chime_pipeline_runner import OracleChain, decode_chunk
 

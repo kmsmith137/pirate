@@ -17,7 +17,7 @@ time, which must have no effect. A weight cell is between 32 samples and the who
 of them. Then the SNR map must come from the rows and times that belong to this weight (_check_single_weight()). So the weight that the
 peak finder uses for a row, sample and profile is the one in whose element unweighted_dd_variance counts them.
 
-test_normalized_mean_square() checks normalized_mean_square() (ChimeRunWriter.py) against a plain loop over its elements. The weights change
+test_normalized_mean_square() checks normalized_mean_square() (ChimeDedisperser.py) against a plain loop over its elements. The weights change
 with time, and some are 0, in some of the time cells or in all of them. Some elements are inf or NaN. Also wrong shapes.
 
 MEASURED, by mutating the code: the iterations out of 20 (seed 137) that fail.
@@ -41,8 +41,7 @@ from ..GpuDedisperser import GpuDedisperser
 from ..core import BumpAllocator
 from ..kernels import GpuPeakFindingKernel
 from ..utils import atomic_print
-from .ChimeDedisperser import ChimeDedisperser, expand_pf_weights, strided_pf_weights
-from .ChimeRunWriter import normalized_mean_square
+from .ChimeDedisperser import ChimeDedisperser, expand_pf_weights, normalized_mean_square, strided_pf_weights
 from .testutils import (SlowKernels, ToyGlobalSource, default_rng as _default_rng, draw_within_budget, free_stream_memory, make_context, make_params, make_plan, merge_zones,
                         random_nt_postpadding, random_streams, weight_arrays)
 
