@@ -626,8 +626,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         // Not read-only, since python transforms set them.
         .def_readwrite("uses_dedispersion_weights", &PipelineTransform::uses_dedispersion_weights)
         .def_readwrite("uses_dedispersion_kernels", &PipelineTransform::uses_dedispersion_kernels)
-        .def_property("prelude_timescale", _late("prelude_timescale", &PipelineTransform::prelude_timescale),
-            [](PipelineTransform &self, double x) { self.prelude_timescale = x; })
+        .def_readwrite("prelude_timescale", &PipelineTransform::prelude_timescale)
 
         .def("launch",
             [](const PipelineTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,

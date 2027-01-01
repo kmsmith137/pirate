@@ -45,7 +45,6 @@ class PipelineContainerBase(PythonTransform):
     - ``params`` -- those of the elements.
     - ``uses_dedispersion_weights``, ``uses_dedispersion_kernels`` -- True if it is for one of the elements.
     - ``prelude_timescale`` -- the largest ``prelude_timescale`` of the elements (at any depth, since that is what a container among them has).
-      As for any transform, it is known after the initialization.
     """
 
     # ---------------------------------------------------------------------------------
@@ -107,18 +106,18 @@ class PipelineContainerBase(PythonTransform):
         self.transforms = transforms
         self.uses_dedispersion_weights = any(t.uses_dedispersion_weights for t in transforms)
         self.uses_dedispersion_kernels = any(t.uses_dedispersion_kernels for t in transforms)
+        self.prelude_timescale = max(t.prelude_timescale for t in transforms)
 
     def initialize_transforms(self, plan, ctx):
         """For ``initialize_checked()`` of a subclass: initializes the elements, in launch order.
 
         They get the dedispersion plan ``plan``, which is the container's own, unless it changes the data. The elements run one after
-        another, so they all use the same scratch memory. Also sets ``prelude_timescale``."""
+        another, so they all use the same scratch memory."""
 
         pos = ctx.scratch_pos
         for t in self.transforms:
             ctx.scratch_pos = pos
             t.initialize(plan, ctx)
-        self.prelude_timescale = max(t.prelude_timescale for t in self.transforms)
 
     # ---------------------------------------------------------------------------------
     #

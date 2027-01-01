@@ -174,7 +174,7 @@ the time a driver that starts from zeroed estimates should run the chain before 
 (see `ChimeOfflineDedisperser` below; a
 real-time driver ignores it). The seed is in its `params`, and it refuses
 to be built without one. A driver asks the whole chain for the prelude, never
-the filler: `chain.prelude_timescale` is the largest of the elements', and known after the context was constructed. The old
+the filler: `chain.prelude_timescale` is the largest of the elements'. The old
 scalar code (`scalar_mask_fill_in_place()`) is not equivalent to the old AVX2 code, which is the
 one that ran in production, and the one we ported. The filler does not compute bonsai's record
 of the weighted variance (the record part of `bonsai::online_mask_filler`): it is a function of

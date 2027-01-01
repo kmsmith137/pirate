@@ -947,7 +947,7 @@ def check_late_attributes(transforms, late_attributes):
     plan = make_plan(1, 64, 64, 1024)
     for t in transforms:
         name = type(t).__name__
-        late = ('nbeams', 'nfreq', 'nfreq_coarse', 'dt_sample', 'freq_range', 'dedispersion_plan', 'cuda_device_id', 'prelude_timescale',
+        late = ('nbeams', 'nfreq', 'nfreq_coarse', 'dt_sample', 'freq_range', 'dedispersion_plan', 'cuda_device_id',
                 *late_attributes.get(name, ()))
         for k in late:
             expect_raise(RuntimeError, getattr, t, k, match=f'{name}.{k} is only known after')

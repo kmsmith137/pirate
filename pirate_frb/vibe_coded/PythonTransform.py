@@ -62,7 +62,7 @@ class PythonTransform(PipelineTransform):
       ``ctx``:** it is a temporary object. (In ``launch_checked()``, ``ctx`` is the caller's context.)
 
     **Slow transforms.** A transform with a running average that takes longer than a chunk to settle sets ``self.prelude_timescale``
-    (seconds, see :class:`PipelineTransform`), in either stage.
+    (seconds, see :class:`PipelineTransform`) in its constructor.
 
     **Search transforms.** A transform that computes the weights of the search sets ``self.uses_dedispersion_weights = True`` in its
     constructor. One that runs dedispersion kernels also sets ``self.uses_dedispersion_kernels = True``. See :class:`PipelineTransform`.

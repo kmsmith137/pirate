@@ -151,9 +151,8 @@ class PipelineTransformInjections:
     - ``cuda_device_id`` -- the CUDA device that was current at the initialization. The transform's
       GPU memory is there, so ``launch()`` must run with that device current (the current
       device is per thread, and a new thread starts on device 0).
-    - ``prelude_timescale``, see below.
 
-    Three attributes are set by the transform itself, the first two in its constructor:
+    Three attributes are set by the transform itself, in its constructor:
 
     - ``uses_dedispersion_weights`` (bool) -- True if the transform computes or uses the weights of the search. So the dedispersion config
       must be the one of the search, and not a placeholder. False by default; a container has the logical "or" of its elements.

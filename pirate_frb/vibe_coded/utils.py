@@ -31,7 +31,7 @@ transform has::
     from_yaml_dict(d, params)                              classmethod -> instance
 
 TWO STAGES. The constructor (or ``from_yaml_dict()``) only knows what is in the yaml file. ``initialize()`` is called by the constructor of
-:class:`PipelineContext`, with a dedispersion plan, and ``prelude_timescale`` and the attributes below it are only known after that. The
+:class:`PipelineContext`, with a dedispersion plan, and ``nbeams`` and the attributes below it are only known after that. The
 docstring of :class:`PipelineTransform` has more.
 
 Most transforms treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the mask of the chunk only,

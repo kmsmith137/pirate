@@ -705,7 +705,6 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     nprelude = min(nchunks_tot, max(1, int(np.floor(2 * tau / t_chunk)))) if prelude else 0
     nshort = int(np.ceil(tau / t_chunk)) - 1               # the most chunks shorter than tau
     for (c, want) in ((no_filler.clone(), 0), (chain.clone(), tau)):
-        PipelineContext(c, make_plan(1, nfreq, config.zone_nfreq_coarse[0], ntime, config=config))
         assert c.prelude_timescale == want
     assert s._prelude_chunks(nchunks_tot, 0.0) == 0
 

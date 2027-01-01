@@ -107,6 +107,11 @@ CautiousVarianceEstimator::CautiousVarianceEstimator(
     };
     check("variance_timescale", variance_timescale, variance_timescale > 0.0, "positive");
     check("variance_correction", variance_correction, variance_correction > 0.0, "positive");
+
+    // The time over which V averages (see BonsaiMaskFiller::checked_var_weight()). It depends weakly on the length of a time sample,
+    // which the constructor doesn't know. This is CHIME's.
+    const double chime_dt_sample = 0.98304e-3;
+    prelude_timescale = pow(variance_timescale, 2.0/3.0) * pow(chime_dt_sample, 1.0/3.0);
 }
 
 
@@ -120,7 +125,6 @@ void CautiousVarianceEstimator::initialize_checked(PipelineContext &ctx)
     JointFitTransform::initialize_checked(ctx);
 
     var_weight = BonsaiMaskFiller::checked_var_weight(class_name, dt_sample, variance_timescale);
-    prelude_timescale = 32.0 * dt_sample / var_weight;     // the time over which V averages
 
     pa_state = create_array<float> (ctx, "state", {2, nfreq}, false, true);                      // is_global=false, persistent=true
     pa_V = create_array<float> (ctx, "V", {nfreq, nt_padded/32}, true, false);                   // is_global=true, persistent=false

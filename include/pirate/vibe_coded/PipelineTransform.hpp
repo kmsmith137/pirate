@@ -242,8 +242,8 @@ struct PipelineTransform
     // before it uses the output, on a "prelude". (For the transforms, the prelude is data like any other, and its first chunk is
     // chunk 0.) A real-time driver ignores it.
     //
-    // Set by the subclass, in the constructor or in initialize_checked(). So it is only valid after initialize(). A container has the
-    // maximum of its elements'.
+    // Set by the constructor of the subclass, so that a driver knows the length of the prelude, and the time of its first sample, before
+    // it makes the context. A container has the maximum of its elements'.
     double prelude_timescale = 0.0;
 
     // The constructor's checks on the time geometry: nt_unpadded >= 32, nt_postpadding >= 0,
