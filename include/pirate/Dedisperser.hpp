@@ -572,7 +572,8 @@ struct ReferenceDedisperserBase
 // Tolerance for comparing a peak-finding 'coarse_snr' array against a reference, as the
 // (epsabs, epsrel) pair that ksgpu::assert_arrays_equal() expects. Arguments are the
 // dedisperser dtype, n = (primary_tree_index + tree_rank) of the tree being compared,
-// and ref_max = max |value| over the REFERENCE array.
+// and ref_max = max |value| over the REFERENCE array. Assumes that the largest values are
+// of order 1 or more, once the tree is full.
 //
 // Two tests make this same comparison and must use the same tolerance:
 // GpuDedisperser::test_one() ('pirate_frb test --dd') and the end-to-end server test

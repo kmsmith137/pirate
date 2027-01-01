@@ -1214,7 +1214,8 @@ void register_core_bindings(pybind11::module &m)
           "Args:\n"
           "    dtype: dedisperser dtype (float16 or float32).\n"
           "    n: primary_tree_index + tree_rank of the tree being compared.\n"
-          "    ref_max: max |value| over the REFERENCE array.\n\n"
+          "    ref_max: max |value| over the REFERENCE array. The largest values are assumed to be of\n"
+          "        order 1 or more, once the tree is full.\n\n"
           "Returns:\n"
           "    (epsabs, epsrel) tuple.");
 

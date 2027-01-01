@@ -1305,7 +1305,7 @@ std::pair<double, double> peak_finding_test_tolerance(Dtype dtype, long n, doubl
     xassert(ref_max >= 0.0);
 
     // Returns (epsabs, epsrel), so the per-element bound that assert_arrays_equal()
-    // applies is  pf_tol_coeff * dtype.epsilon() * sqrt(n+2) * (ref_max + |x| + |y|).
+    // applies is  pf_tol_coeff * dtype.epsilon() * sqrt(n+2) * (max(ref_max,1) + |x| + |y|).
     //
     // Each of the three factors is load-bearing:
     //
@@ -1316,30 +1316,34 @@ std::pair<double, double> peak_finding_test_tolerance(Dtype dtype, long n, doubl
     //    two dtypes would not be held to the same standard. Measured, the coefficient
     //    float16 requires exceeds float32's by only 1.1-1.6x with epsilon().
     //
-    //  - ref_max (max |value| over the REFERENCE array), NOT a bare constant 1.0. The
+    //  - max(ref_max, 1), where ref_max is the max |value| over the REFERENCE array. The
     //    error being bounded is roundoff in dedispersion sums whose TERMS are of order
     //    ref_max, whereas the coarse_snr element being compared is usually much smaller
     //    (median ~8% of ref_max: coarse_snr is a max over candidates, and most candidates
-    //    are quiet). An absolute floor pinned to 1.0 would under-cover precisely the
-    //    small elements, where relative error is largest. This is why the tolerance
-    //    has to be recomputed per tree rather than hoisted out of the loop.
+    //    are quiet). If ref_max is larger than 1, then a bare constant 1.0 would under-cover
+    //    precisely the small elements, where relative error is largest. This is why the
+    //    tolerance has to be recomputed per tree rather than hoisted out of the loop.
+    //
+    //    The minimum of 1 is for the first few chunks, when most of a deep tree is still
+    //    empty. Then ref_max can be very small (we have seen 2e-4), since it comes from sums
+    //    of a few terms which mostly cancel. But the terms have the same size as later, when
+    //    ref_max is of order 1, and so does the roundoff.
     //
     //  - sqrt(n+2), a random walk of (n+2) rounding steps down the tree. Measurement
     //    says it is doing its job: the required coefficient is then flat in n
     //    (0.37-0.95 over n = 5..12) and in array size N (0.24-0.59 over N = 64..49152),
     //    so no additional N-dependent factor is warranted.
     //
-    // Calibration, over 35k instrumented comparisons from 'test --dd' and 'test --serv'
+    // Calibration, over 120k instrumented comparisons from 'test --dd' and 'test --serv'
     // across both dtypes: the largest coefficient any single comparison required was
-    // 0.95. Fitting the upper tail to a Gumbel and extrapolating, coefficient 3.0 gives
-    // an expected 1.5e-5 assertion failures per 100-iteration run -- about one per
-    // 65000 runs -- with 3.2x margin over the worst case actually seen.
+    // 0.95, so coefficient 3.0 has 3.2x margin over the worst case actually seen. (Without
+    // the minimum of 1, some comparisons in the first chunk required up to 150.)
     //
     // The bound is looser for float16 and tighter for float32 than a bare-constant one
     // of similar coefficient. That asymmetry is the correction, not lost detection
     // power: real errors are order-unity relative, and stay far above it.
     double u = pf_tol_coeff * dtype.epsilon() * sqrt(n+2);
-    return { u * ref_max, u };
+    return { u * std::max(ref_max, 1.0), u };
 }
 
 
