@@ -153,7 +153,8 @@ from . import GpuStdDevClipper, ReferenceStdDevClipper
 from ..vibe_coded import GpuWiDownsamplingKernel, GpuWrmsKernel
 from ..utils import atomic_print
 from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_context, plant_degenerate_rows,
-                                    random_good, random_wi_pair, make_params, make_plan)
+                                    random_wi_pair, make_params, make_plan)
+from .testutils import random_good
 from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
 
 

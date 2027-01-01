@@ -13,10 +13,9 @@ import yaml
 
 from ..pirate_pybind11 import DedispersionConfig
 from . import AspirationalVarianceEstimator, Pipeline, PipelineContext, ReferenceAspirationalVarianceEstimator
-from ..chimefrb import CautiousVarianceEstimator
 from .ReferenceAspirationalVarianceEstimator import lower_median
-from .test_pipeline import _expect_raise
-from .testutils import default_rng as _default_rng, fill_masked_samples, make_context, make_params, make_plan, make_transform
+from .testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, make_context, make_params, make_plan,
+                        make_transform)
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, channel_frequencies, pack_rfi_mask, transform_from_yaml_dict, yaml_string
 
 
@@ -241,7 +240,7 @@ def _check_yaml(rng):
     assert t.nt_lookback == nt_lookback
 
     k = str(rng.choice([k for k in d if k != 'class_name']))
-    _expect_raise(ValueError, transform_from_yaml_dict, {q: v for (q, v) in d.items() if q != k}, params, match=k)
+    expect_raise(ValueError, transform_from_yaml_dict, {q: v for (q, v) in d.items() if q != k}, params, match=k)
 
     chain = Pipeline([t])
     plan = make_plan(*g, freq_range=(lo, 2*lo))
@@ -256,9 +255,9 @@ def _check_yaml(rng):
     assert (freqs.shape == (F,)) and (np.diff(freqs) < 0).all() and np.isclose(freqs.mean(), 1.5*lo, rtol=1.0e-12)
     assert (W[:, :, i] > 0).all() and np.allclose(V[:, :, i] * W[:, :, i], (freqs / (lo * np.sqrt(2)))**d['alpha'], rtol=1.0e-5, atol=0)
 
-    other = CautiousVarianceEstimator(make_params(1024, 128, nt_node=128, nfreq_intervals=1), 200.0, 1.0)
+    other = ToyGlobalSource(make_params(1024, 128), {'V': ((64, 36), 'float32')})
     chain = Pipeline([other, AspirationalVarianceEstimator(make_params(1024, 128), 0.5, 0.15, 0.1, 0.0, 0.0)])
-    _expect_raise(RuntimeError, PipelineContext, chain, make_plan(1, 64, 64, 1024), match="AspirationalVarianceEstimator: can't create global 'V', since CautiousVarianceEstimator")
+    expect_raise(RuntimeError, PipelineContext, chain, make_plan(1, 64, 64, 1024), match="AspirationalVarianceEstimator: can't create global 'V', since ToyGlobalSource")
 
 
 def _check_channel_frequencies(rng):
@@ -285,12 +284,12 @@ def _check_refusals():
                      ('min_V_local', -0.1), ('min_V_band', nan), ('alpha', nan), ('nt_node', 48),
                      ('nt_node', -32)):
         what = 'nt_' if (k == 'nt_node') else k
-        _expect_raise(RuntimeError, make(**{k: bad}), match=what)
+        expect_raise(RuntimeError, make(**{k: bad}), match=what)
     for (args, match) in ((make(max_drift=30.0), 'max_drift'), (make(nt_node=544), 'too short'),       # one vbin more than the chunk has
                           (make(max_drift=0.1), 'too short'), (make((2, 96, 6, 32*41, 32)), 'nfreq'),
                           (make((2, 1088, 68, 32*41, 32), freq_range=(400.0, 426.0)), 'too narrow')):
-        _expect_raise(RuntimeError, PipelineContext, *args(), match=match)
-    _expect_raise(TypeError, make(alpha='-1'))
+        expect_raise(RuntimeError, PipelineContext, *args(), match=match)
+    expect_raise(TypeError, make(alpha='-1'))
 
 
 def test_aspirational_variance_estimator_yaml(iteration=0, rng=None):

@@ -408,6 +408,7 @@ PYEXT_SRCFILES = \
   src_pybind11/pirate_pybind11_casm.cpp \
   src_pybind11/pirate_pybind11_chime.cpp \
   src_pybind11/pirate_pybind11_chimefrb.cpp \
+  src_pybind11/pirate_pybind11_vibe_coded.cpp \
   src_pybind11/pirate_pybind11_loose_ends.cpp \
   src_pybind11/pirate_pybind11_simpulse.cpp \
   src_pybind11/pirate_pybind11_utils.cpp
@@ -448,6 +449,10 @@ PYFILES = \
   pirate_frb/yaml_utils.py \
   pirate_frb/chime/__init__.py \
   pirate_frb/chimefrb/__init__.py \
+  pirate_frb/chimefrb/cpp_transforms.py \
+  pirate_frb/chimefrb/testutils.py \
+  pirate_frb/chimefrb/test_joint_fit_transforms.py \
+  pirate_frb/chimefrb/test_real_pipelines.py \
   pirate_frb/chimefrb/MsgpackReader.py \
   pirate_frb/chimefrb/BonsaiMaskFillingKernel.py \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \

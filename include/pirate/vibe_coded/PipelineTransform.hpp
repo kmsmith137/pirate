@@ -106,7 +106,7 @@ namespace vibe_coded {
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, and launch(), which checks its arguments and then calls the virtual
 // launch_checked(), and likewise initialize() and initialize_checked(). A C++ subclass overrides the two virtual methods in
-// C++; a python subclass overrides them in python, through a pybind11 trampoline in src_pybind11/pirate_pybind11_chimefrb.cpp (the two pipeline classes,
+// C++; a python subclass overrides them in python, through a pybind11 trampoline in src_pybind11/pirate_pybind11_vibe_coded.cpp (the two pipeline classes,
 // ExamplePythonTransform, and whatever a user writes). Which of the two arrays a transform
 // modifies is the transform's business, stated in its docstring.
 //

@@ -169,7 +169,7 @@ class PythonTransform(PipelineTransform):
 
     def _dispatch_launch_checked(self, intensity, rfi_mask, ctx, stream_ptr):
         # Called from C++ -- PipelineTransform::launch(), through the pybind11 trampoline in
-        # src_pybind11/pirate_pybind11_chimefrb.cpp -- after the arguments have been checked.
+        # src_pybind11/pirate_pybind11_vibe_coded.cpp -- after the arguments have been checked.
         # Making the stream current is what lets cupy code in launch_checked() run in order with
         # the rest of the chain.
         import cupy as cp

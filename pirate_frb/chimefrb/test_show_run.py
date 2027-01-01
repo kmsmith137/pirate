@@ -244,7 +244,7 @@ def test_show_run_pirate(iteration=0, rng=None):
     from .test_msgpack_reader import TempMsgpackFiles
     from .test_chime_offline_dedisperser import _draw_case, random_search_nbins, search_pipeline, with_filler
     from .test_compare_runs import _scratch_dir
-    from ..vibe_coded.testutils import ToyCautiousWeights, ToySnrmapWeights
+    from .testutils import ToyCautiousWeights, ToySnrmapWeights
 
     rng = _default_rng(rng)
     (config, chain, files, nchunks_tot, prescale, seed) = _draw_case(rng)

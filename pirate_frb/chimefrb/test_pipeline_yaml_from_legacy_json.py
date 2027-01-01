@@ -22,8 +22,7 @@ import yaml
 from ..vibe_coded import Pipeline
 from . import pipeline_yaml_from_legacy_json as pyflj        # the module
 from .pipeline_yaml_from_legacy_json import pipeline_yaml_from_legacy_json
-from ..vibe_coded.test_pipeline import _expect_raise
-from ..vibe_coded.testutils import default_rng as _default_rng
+from ..vibe_coded.testutils import default_rng as _default_rng, expect_raise
 from ..vibe_coded.utils import source_configs_dir
 
 
@@ -156,7 +155,7 @@ def _check_refused():
     clipper = _std_dev_clipper()
 
     def refused(j, match, nt_unpadded=None):
-        _expect_raise(ValueError, pipeline_yaml_from_legacy_json, j, 512, 128, nt_unpadded, match=match)
+        expect_raise(ValueError, pipeline_yaml_from_legacy_json, j, 512, 128, nt_unpadded, match=match)
 
     refused(_sub_pipeline(clipper, nds_out=2), 'downsamples in time')
     refused(_sub_pipeline(clipper, Dt=2, nds_out=0), 'downsamples in time')
@@ -182,7 +181,7 @@ def _check_refused():
 
     # A parameter that only the transform refuses.
     d = pipeline_yaml_from_legacy_json(_pipeline(_polynomial_detrender(axis='AXIS_FREQ')), 512, 128, 1024)
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, d, match='transforms[0]: GpuPolynomialDetrender')
+    expect_raise(ValueError, Pipeline.from_yaml_dict, d, match='transforms[0]: GpuPolynomialDetrender')
 
 
 def _json2yaml(filename, *args):
@@ -212,7 +211,7 @@ def _check_json2yaml():
     for (elements, match) in [((sub, sub), 'exactly one RfiMaskPipeline'),
                               ((clipper, detrender), 'Put it inside an RfiMaskPipeline'),      # a clipper at full resolution
                               ((sub, _polynomial_detrender(nt_chunk=768)), 'nt_window')]:      # not a divisor of the chunk length
-        _expect_raise(SystemExit, convert, *elements, match=match)
+        expect_raise(SystemExit, convert, *elements, match=match)
 
 
 def _check_production_chain():

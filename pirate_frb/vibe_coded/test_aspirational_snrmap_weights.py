@@ -39,8 +39,7 @@ from ..varmap.tests import _map_config, _random_map_config, _random_noise
 from .AspirationalSnrmapWeights import AspirationalSnrmapWeights
 from .ReferenceAspirationalSnrmapWeights import ReferenceAspirationalSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
-from .test_pipeline import _expect_raise
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_plan, make_transform
+from .testutils import default_rng as _default_rng, expect_raise, make_context, make_params, make_plan, make_transform, ToyGlobalSource
 from .utils import pack_rfi_mask, transform_from_yaml_dict
 
 
@@ -462,7 +461,7 @@ def _test_yaml(rng):
     assert tables(d, nfreq_intervals=7) is not stream.weights.tables
 
     del d['min_neff']
-    _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry[3:], **splines), match='min_neff')
+    expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry[3:], **splines), match='min_neff')
 
 
 def _test_refusals(rng):
@@ -474,12 +473,12 @@ def _test_refusals(rng):
     kwargs = dict(nt_node=256, nfreq_intervals=2, min_neff=0.1, channel_correlation=None, typical_noise=files.noise)
 
     def refused(match, geometry=geometry, config=config, **kw):
-        _expect_raise((ValueError, RuntimeError), make_transform, AspirationalSnrmapWeights, geometry, config=config, **{**kwargs, **kw}, match=match)
+        expect_raise((ValueError, RuntimeError), make_transform, AspirationalSnrmapWeights, geometry, config=config, **{**kwargs, **kw}, match=match)
 
     def refused_later(match, geometry=geometry, config=config, **kw):
         """By the second stage of the initialization, since the constructor doesn't know the dedispersion config."""
         (t, plan) = make_transform(AspirationalSnrmapWeights, geometry, config=config, **{**kwargs, **kw})
-        _expect_raise((ValueError, RuntimeError), make_context, t, plan, match=match)
+        expect_raise((ValueError, RuntimeError), make_context, t, plan, match=match)
 
     refused_later('one beam', geometry=(2, 512, 32, 1024, 256))
     refused_later('dedispersion config', geometry=(1, 512, 32, 2048, 256))
@@ -509,13 +508,13 @@ def _test_refusals(rng):
     source = ToyGlobalSource(make_params(*geometry[3:]), {k: ((512, 44), 'float32') for k in 'VW'})       # 128 samples before the chunk
     (t, plan) = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
     d = t.to_yaml_dict()
-    _expect_raise(RuntimeError, make_context, Pipeline([source, t]), plan, match='V')
+    expect_raise(RuntimeError, make_context, Pipeline([source, t]), plan, match='V')
     refused_later('V')
-    _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
+    expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
     chunk = (np.ones((32, 1024), dtype=bool), np.ones((512, 32)), np.ones((512, 32)))
     stream = _Stream(geometry, config, **kwargs)
     stream.launch(*chunk, 0)
-    _expect_raise(RuntimeError, stream.launch, *chunk, 2, match='expected (ctx.ichunk, ctx.ibatch) = (1, 0), got (2, 0)')
+    expect_raise(RuntimeError, stream.launch, *chunk, 2, match='expected (ctx.ichunk, ctx.ibatch) = (1, 0), got (2, 0)')
 
 
 ####################################   6. a failed fit of the detrender   ####################################

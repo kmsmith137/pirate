@@ -276,7 +276,7 @@ def _check_refusals():
     """Arguments that the constructor and from_yaml_dict() must refuse, and geometries that the initialization must refuse.
 
     They must be refused with a message that names the argument."""
-    from .test_pipeline import _expect_raise
+    from .testutils import expect_raise
 
     ok = dict(geometry=(1, 64, 64, 128, 32), outer=(16, 32), inner=(4, 8), sigma=4.0, lags=None,
               memory=None, dt_sample=CHIME_DT_SAMPLE)
@@ -290,29 +290,29 @@ def _check_refusals():
                             ('lags', (0, 2), 'lags'), ('lags', (2, 1), 'lags'), ('lags', (1, 4), 'lags'),
                             ('memory', (0.0, 0.1), 'memory'), ('memory', (float('inf'), 0.1), 'memory'),
                             ('memory', (60.0, -0.1), 'memory'), ('memory', (60.0, 1.0), 'memory')]:
-        _expect_raise(RuntimeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, k: bad}), match=match)
+        expect_raise(RuntimeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, k: bad}), match=match)
 
     # These are only known in the second stage.
     for (geometry, match) in [((1, 72, 72, 128, 32), 'nfreq'), ((1, 64, 32, 128, 32), 'nfreq_coarse')]:
         (c, plan) = make_transform(GpuNestedBoxClipper, **{**ok, 'geometry': geometry})
-        _expect_raise(RuntimeError, make_context, c, plan, match=match)
+        expect_raise(RuntimeError, make_context, c, plan, match=match)
 
     # 160 samples are allowed, but not for outer boxes of 64.
-    _expect_raise(RuntimeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, 'geometry': (1, 64, 64, 160, 32), 'outer': (16, 64)}), match='nt_unpadded')
+    expect_raise(RuntimeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, 'geometry': (1, 64, 64, 160, 32), 'outer': (16, 64)}), match='nt_unpadded')
 
     # The largest allowed lag.
     make_transform(GpuNestedBoxClipper, **{**ok, 'lags': (3, 3)})
 
     # Wrong types are refused by pybind11: three numbers, floats, and a missing argument.
     for (k, bad) in [('outer', (16, 32, 1)), ('inner', (4.0, 8.5)), ('outer', None)]:
-        _expect_raise(TypeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, k: bad}))
-    _expect_raise(TypeError, lambda: make_transform(GpuNestedBoxClipper, **{k: v for (k, v) in ok.items() if k != 'lags'}))
+        expect_raise(TypeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, k: bad}))
+    expect_raise(TypeError, lambda: make_transform(GpuNestedBoxClipper, **{k: v for (k, v) in ok.items() if k != 'lags'}))
 
     d = make_transform(GpuNestedBoxClipper, **ok)[0].to_yaml_dict()
     make = lambda d: (lambda: GpuNestedBoxClipper.from_yaml_dict(d, make_params(128, 32)))
     make(d)()
-    _expect_raise(ValueError, make({k: v for (k, v) in d.items() if k != 'memory'}), match='memory')
-    _expect_raise(ValueError, make({**d, 'overlap': 2}), match='overlap')
+    expect_raise(ValueError, make({k: v for (k, v) in d.items() if k != 'memory'}), match='memory')
+    expect_raise(ValueError, make({**d, 'overlap': 2}), match='overlap')
 
 
 def test_gpu_nested_box_clipper(iteration=0, rng=None, verbose=False):

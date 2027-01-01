@@ -21,8 +21,7 @@ import scipy.linalg
 
 from . import JointSplineFitSettings, Pipeline
 from .ReferenceJointSplineFit import RCOND, basis_matrix, gram_matrices, joint_detrend_cg, per_sample
-from ..chimefrb.test_bonsai_mask_filling_kernel import random_stream as random_seed_beam_time
-from .testutils import ToyGlobalSource, fill_masked_samples, make_context, make_params, make_plan, random_good_samples
+from .testutils import fill_masked_samples, make_context, make_params, make_plan, random_good_samples, random_seed_beam_time, ToyGlobalSource
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 

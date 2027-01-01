@@ -37,8 +37,7 @@ from ..utils import atomic_print
 from ..varmap.tests import _map_config, _random_map_config, _random_noise, _variance_by_loops
 from .CautiousSnrmapWeights import CautiousSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
-from .test_pipeline import _expect_raise
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_plan, make_transform
+from .testutils import default_rng as _default_rng, expect_raise, make_context, make_params, make_plan, make_transform, ToyGlobalSource
 from .utils import transform_from_yaml_dict
 
 
@@ -461,7 +460,7 @@ def _test_yaml(rng):
     assert (t3.map is not t.map) and (t3.map.guard != t.map.guard)
 
     del d['dm_min']
-    _expect_raise(ValueError, transform_from_yaml_dict, d, params, match='dm_min')
+    expect_raise(ValueError, transform_from_yaml_dict, d, params, match='dm_min')
 
 
 def _test_refusals():
@@ -474,12 +473,12 @@ def _test_refusals():
     kwargs.update(nt_node=512, nfreq_intervals=6)
 
     def refused(error, match, geometry=geometry, **kw):
-        _expect_raise(error, make_transform, CautiousSnrmapWeights, geometry, config=config, **{**kwargs, **kw}, match=match)
+        expect_raise(error, make_transform, CautiousSnrmapWeights, geometry, config=config, **{**kwargs, **kw}, match=match)
 
     def refused_later(error, match, geometry=geometry, **kw):
         """By the second stage of the initialization, since the constructor doesn't know the dedispersion config."""
         (t, plan) = make_transform(CautiousSnrmapWeights, geometry, config=config, **{**kwargs, **kw})
-        _expect_raise(error, make_context, t, plan, match=match)
+        expect_raise(error, make_context, t, plan, match=match)
 
     refused_later(ValueError, 'one beam', geometry=(2, 2048, 1, 4096, 1024))
     refused_later(RuntimeError, 'dedispersion config', geometry=(1, 2048, 1, 2048, 1024))
@@ -490,13 +489,13 @@ def _test_refusals():
     refused_later(RuntimeError, 'nt_postpadding', nt_node=2048)                  # nor of the postpadding
     refused(RuntimeError, 'nfreq_intervals', nfreq_intervals=0)
     refused(ValueError, 'correlation', channel_correlation=[0.1] * 8)
-    _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
+    expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
 
     # No transform before it that creates N_out. A chunk that is left out.
     refused_later(RuntimeError, 'N_out')
     stream = _Stream(geometry, config, **kwargs)
     stream.launch(np.ones((2048, 128)), 0)
-    _expect_raise(RuntimeError, stream.launch, np.ones((2048, 128)), 2, match='expected (ctx.ichunk, ctx.ibatch) = (1, 0), got (2, 0)')
+    expect_raise(RuntimeError, stream.launch, np.ones((2048, 128)), 2, match='expected (ctx.ichunk, ctx.ibatch) = (1, 0), got (2, 0)')
 
 
 ####################################   entry point   ####################################

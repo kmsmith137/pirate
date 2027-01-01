@@ -12,8 +12,7 @@ import numpy as np
 from .fit_cases import CASE_NAMES, EXACT_RELRES, _table_row, make_case, read_window, run_case
 from .joint_fit_testutils import random_mask, random_weights
 from .ReferenceJointSplineFit import joint_detrend_cg
-from .test_pipeline import _expect_raise
-from .testutils import default_rng
+from .testutils import default_rng, expect_raise
 from .utils import unpack_rfi_mask
 
 
@@ -103,15 +102,15 @@ def check_cg_on_gpu(rng, measure=None):
 
 
 def _check_refusals():
-    _expect_raise(ValueError, make_case, 'no_such_case', match='staircase')
-    _expect_raise(ValueError, make_case, 'few_good_samples_1', 1024, 64)
+    expect_raise(ValueError, make_case, 'no_such_case', match='staircase')
+    expect_raise(ValueError, make_case, 'few_good_samples_1', 1024, 64)
     with tempfile.TemporaryDirectory() as tmp:
         filename = os.path.join(tmp, 'x.npz')
         case = make_case('easy', 1024, 64)
         np.savez(filename, rfi_mask=case.rfi_mask)
-        _expect_raise(ValueError, read_window, filename, match='variance')
+        expect_raise(ValueError, read_window, filename, match='variance')
         np.savez(filename, rfi_mask=case.rfi_mask, variance=case.variance, weights=case.weights[:, 1:])
-        _expect_raise(ValueError, read_window, filename, match='shapes')
+        expect_raise(ValueError, read_window, filename, match='shapes')
     for name in CASE_NAMES:          # the masks do not change from one call to the next
         (a, b) = (make_case(name, 1024), make_case(name, 1024))
         assert np.array_equal(a.rfi_mask, b.rfi_mask) and (0.05 < unpack_rfi_mask(a.rfi_mask).mean() < 0.95)

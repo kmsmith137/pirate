@@ -27,8 +27,7 @@ from . import MsgpackFile, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimePipelineR
 from ..vibe_coded import ChimeDedisperser, Pipeline, PipelineContext, PythonTransform
 from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
-from ..vibe_coded.test_pipeline import _expect_raise
-from ..vibe_coded.testutils import ToyClockTransform, ToyStatefulTransform, default_rng as _default_rng
+from ..vibe_coded.testutils import default_rng as _default_rng, expect_raise
 from ..vibe_coded.utils import import_transform_file, register_transform, yaml_string
 
 
@@ -137,11 +136,11 @@ def _check_random_pipeline(rng, tmp):
     # Another seed.
     new_seed = int(rng.integers(1, 1 << 62))
     if seed == 0:
-        _expect_raise(ValueError, read, seed=new_seed, match='a seed was given, but the file has none')
+        expect_raise(ValueError, read, seed=new_seed, match='a seed was given, but the file has none')
     else:
         q = read(seed=new_seed)
         assert q.params.seed == new_seed and q.to_yaml_dict() == {**d, 'seed': new_seed}, tag
-        _expect_raise(ValueError, read, seed=0, match='must not be 0')
+        expect_raise(ValueError, read, seed=0, match='must not be 0')
 
     # The plan has the kernels if there is a dedisperser. Without a mask filler, or without unweighted_dd_variance, BonsaiSnrmapWeights has
     # no input, so the pipeline can't be initialized. Then the two search transforms are left out.
@@ -151,7 +150,7 @@ def _check_random_pipeline(rng, tmp):
     if search:
         has_filler = any(isinstance(t, BonsaiMaskFiller) for t in p.transforms)
         if not (has_filler and has_variance):
-            _expect_raise(RuntimeError, PipelineContext, p, plan, match=("'unweighted_dd_variance_0'" if has_filler else "'V'"))
+            expect_raise(RuntimeError, PipelineContext, p, plan, match=("'unweighted_dd_variance_0'" if has_filler else "'V'"))
             p = Pipeline(p.clone().transforms[:-2])
     PipelineContext(p, plan)
     assert (p.nbeams, p.nfreq, p.nfreq_coarse, p.nt_unpadded, p.nt_postpadding) == G, tag
@@ -198,7 +197,7 @@ def _check_errors(tmp):
     def bad(old, new, match, exc=ValueError):
         """The pipeline file with 'old' replaced by 'new' is refused. The message starts with the filename."""
         assert good.count(old) == 1
-        _expect_raise(exc, read, good.replace(old, new), match=match)
+        expect_raise(exc, read, good.replace(old, new), match=match)
         try:
             read(good.replace(old, new))
         except exc as e:
@@ -219,33 +218,33 @@ def _check_errors(tmp):
     bad('seed: 5\n', 'seed: 5\ndetrender_nt_node: 512\ndetrender_nfreq_intervals: 0\n', 'detrender_nfreq_intervals must be an integer >= 1')
     bad(good[good.index('transforms:'):], 'transforms: []\n', 'non-empty list')
     bad('transforms:', 'transforms: [', 'p.yml: not valid yaml')
-    _expect_raise(ValueError, read, 'just text', match='p.yml: expected a yaml file')
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, None, match='expected a pipeline')
+    expect_raise(ValueError, read, 'just text', match='p.yml: expected a yaml file')
+    expect_raise(ValueError, Pipeline.from_yaml_dict, None, match='expected a pipeline')
 
     # Includes.
     R = '- include: r.yml\n'
     bad(R, '- {include: r.yml, x: 1}\n', "p.yml: expected 'include: FILENAME', without other keys")
     bad(R, '- {include: null}\n', "p.yml: expected 'include: FILENAME'")
     bad(R, '- include: p.yml\n', 'p.yml: the file includes itself')
-    _expect_raise(ValueError, read, rfi=good_rfi + '- include: p.yml\n', match='p.yml: the file includes itself')
-    _expect_raise(FileNotFoundError, read, good.replace(R, '- include: nothing.yml\n'), match='p.yml: no such file: ')
-    _expect_raise(ValueError, read, rfi='- {class_name: RfiMaskExtractor}\n', match='r.yml: expected a yaml file')
-    _expect_raise(ValueError, read, rfi='class_name: {', match='r.yml: not valid yaml')
-    _expect_raise(ValueError, read, rfi=good, match='r.yml: the file includes itself')
+    expect_raise(ValueError, read, rfi=good_rfi + '- include: p.yml\n', match='p.yml: the file includes itself')
+    expect_raise(FileNotFoundError, read, good.replace(R, '- include: nothing.yml\n'), match='p.yml: no such file: ')
+    expect_raise(ValueError, read, rfi='- {class_name: RfiMaskExtractor}\n', match='r.yml: expected a yaml file')
+    expect_raise(ValueError, read, rfi='class_name: {', match='r.yml: not valid yaml')
+    expect_raise(ValueError, read, rfi=good, match='r.yml: the file includes itself')
     pipeline = good.replace(R, '')
-    _expect_raise(ValueError, read, rfi=pipeline, match='transforms[0] (Pipeline): a Pipeline can only be at the root')
+    expect_raise(ValueError, read, rfi=pipeline, match='transforms[0] (Pipeline): a Pipeline can only be at the root')
     bad(R, R + R.replace('include: r.yml', '{class_name: Pipeline, transforms: [{class_name: RfiMaskExtractor}]}'), 'transforms[1] (Pipeline): a Pipeline can only be')
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'nt_unpadded': 4096, 'nt_postpadding': 0, 'transforms': [{'include': 'r.yml'}]},
+    expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'nt_unpadded': 4096, 'nt_postpadding': 0, 'transforms': [{'include': 'r.yml'}]},
                   match="an 'include' only works in a yaml file")
 
     # The position of a mistake: in an included file, and in the parameters of the C++ and python classes.
-    _expect_raise(ValueError, read, rfi=good_rfi + '- {class_name: GpuBadChannelMask, mask_range: []}\n',
+    expect_raise(ValueError, read, rfi=good_rfi + '- {class_name: GpuBadChannelMask, mask_range: []}\n',
                   match='p.yml: transforms[0] (RfiMaskPipeline): transforms[1]: GpuBadChannelMask.from_yaml_dict: missing key(s)')
-    _expect_raise(ValueError, read, rfi=good_rfi + 'nt_unpadded: 4096\n', match='belong at the root of a pipeline file')
+    expect_raise(ValueError, read, rfi=good_rfi + 'nt_unpadded: 4096\n', match='belong at the root of a pipeline file')
     ext = '- {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}\n- {class_name: ChimeDedisperser%s}\n'
     for value in ('"false"', '1', 'null'):
-        _expect_raise(ValueError, read, good + ext % f', unweighted_dd_variance: {value}', match='unweighted_dd_variance must be true or false')
-    _expect_raise(ValueError, read, good + ext % '', match="missing key(s) ['unweighted_dd_variance']")
+        expect_raise(ValueError, read, good + ext % f', unweighted_dd_variance: {value}', match='unweighted_dd_variance must be true or false')
+    expect_raise(ValueError, read, good + ext % '', match="missing key(s) ['unweighted_dd_variance']")
 
     # The numbers of beams and batches are those of the dedispersion config. The rules for the config are tested in test_pipeline.py.
     for (n, ngpu, active) in ((2, 2, 1), (2, 4, 1), (1, 3, 2)):
@@ -258,13 +257,13 @@ def _check_errors(tmp):
     # import_transform_file().
     path = list(sys.path)
     try:
-        _expect_raise(ValueError, import_transform_file, write('numpy.py', 'x = 1\n'), match='gives another module')
-        _expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_a.py', 'from pirate_frb.vibe_coded import Pipeline\n'),
+        expect_raise(ValueError, import_transform_file, write('numpy.py', 'x = 1\n'), match='gives another module')
+        expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_a.py', 'from pirate_frb.vibe_coded import Pipeline\n'),
                       match='has no transform class with the decorator')
         toy = 'from pirate_frb.vibe_coded import PythonTransform\nclass Toy(PythonTransform): pass\n'
-        _expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_c.py', toy), match='has no transform class with the decorator')
-        _expect_raise(ValueError, import_transform_file, write('x.txt', 'x = 1\n'), match='NAME.py')
-        _expect_raise(FileNotFoundError, import_transform_file, os.path.join(tmp, 'nothing.py'), match='no such file')
+        expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_c.py', toy), match='has no transform class with the decorator')
+        expect_raise(ValueError, import_transform_file, write('x.txt', 'x = 1\n'), match='NAME.py')
+        expect_raise(FileNotFoundError, import_transform_file, os.path.join(tmp, 'nothing.py'), match='no such file')
     finally:
         sys.path[:] = path
 
@@ -328,7 +327,7 @@ def _check_module(rng, tmp):
     (tau, nchunks, ifile0) = (float(rng.uniform(1.0, 5.0)), 4, 8 * fpch)
     transforms = [{'class_name': 'RunningVariance', 'tau': tau}, {'class_name': 'DumpGlobal', 'array_name': 'running_variance', 'outdir': tmp}]
     d = {'class_name': 'Pipeline', 'nt_unpadded': fpch * nt, 'nt_postpadding': 0, 'transforms': transforms}
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, d, match="unknown transform class_name 'RunningVariance'")
+    expect_raise(ValueError, Pipeline.from_yaml_dict, d, match="unknown transform class_name 'RunningVariance'")
 
     name = f'pirate_pf_{os.getpid()}_b'
     with open(os.path.join(tmp, name + '.py'), 'w') as f:

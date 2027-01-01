@@ -16,7 +16,7 @@ namespace vibe_coded {
 // JointDetrender: subtracts a smooth baseline, a sum of splines in time and in frequency that are fitted together. It can use weights,
 // which an earlier transform has created as a global (for example AspirationalVarianceEstimator).
 //
-// The python docstring (in src_pybind11/pirate_pybind11_chimefrb.cpp) describes the class. JointFitTransform has what is not
+// The python docstring (in src_pybind11/pirate_pybind11_vibe_coded.cpp) describes the class. JointFitTransform has what is not
 // specific to it. The numpy reference pirate_frb.vibe_coded.ReferenceJointDetrender defines the operation. Theory:
 // notes/tex_sections/detrending_implementation.tex.
 

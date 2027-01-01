@@ -71,8 +71,8 @@ from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim, variance_record
 from .test_chime_transfer_matrix import random_nbins
-from ..vibe_coded.test_pipeline import _expect_raise
-from ..vibe_coded.testutils import ToyGlobalSource, default_rng as _default_rng, make_params, make_plan, merge_zones, random_nt_postpadding
+from ..vibe_coded.testutils import (default_rng as _default_rng, expect_raise, make_params, make_plan, merge_zones, random_nt_postpadding,
+                                    ToyGlobalSource)
 
 
 def _random_rw_kwargs(rng, config):
@@ -199,7 +199,7 @@ def _test_against_pieces(rng):
         ctx.ichunk = ichunk
         chain.launch(intensity, rfi_mask, ctx)
 
-    _expect_raise(RuntimeError, t.finish_chunk, ctx, match='finish_chunk')
+    expect_raise(RuntimeError, t.finish_chunk, ctx, match='finish_chunk')
 
     # In half of the trees, some of the (weight cell, subband) pairs are always 0. (If a DM bin has nothing else, then m = 0.)
     base = [rng.uniform(0.5, 2.0, size=shape) * (rng.uniform(size=shape[:4] + (1,)) > rng.choice([0, 0.05])) for shape in var_shapes]
@@ -231,7 +231,7 @@ def _test_against_pieces(rng):
 
         if rng.uniform() < 0.05:
             # A wrong chunk index is refused, before anything changes.
-            _expect_raise(RuntimeError, launch, k + int(rng.choice([-1, 1])), match='ichunk')
+            expect_raise(RuntimeError, launch, k + int(rng.choice([-1, 1])), match='ichunk')
         ctx.poison_for_test()
         launch(k)
 
@@ -260,8 +260,8 @@ def _test_against_pieces(rng):
 
     t.finish_chunk(ctx)
     check_finished(nchunks - 1)
-    _expect_raise(RuntimeError, t.finish_chunk, ctx, match='finish_chunk')
-    _expect_raise(RuntimeError, launch, nchunks, match='finish_chunk')
+    expect_raise(RuntimeError, t.finish_chunk, ctx, match='finish_chunk')
+    expect_raise(RuntimeError, launch, nchunks, match='finish_chunk')
 
     return (f'{ad.ntrees} tree(s), subbands {list(config.frequency_subband_counts)}, {kw}, {nchunks} chunks,'
             f' {nonzero} (chunk, tree) pairs with nonzero weights, {nexceptions} rows masked only by hand, where m = 0')
@@ -277,25 +277,25 @@ def _check_errors(rng):
 
     for (exc, bad) in ((ValueError, (2,) + G[1:]), (RuntimeError, G[:3] + (G[3] + 32, 0))):
         t = BonsaiSnrmapWeights(make_params(*bad[3:]), **kw)
-        _expect_raise(exc, PipelineContext, t, make_plan(bad[0], *G[1:4], config=config), match='dedispersion config')
-    _expect_raise(RuntimeError, PipelineContext, new(), make_plan(*G, nbatches=2, config=config), match='one batch of beams')
+        expect_raise(exc, PipelineContext, t, make_plan(bad[0], *G[1:4], config=config), match='dedispersion config')
+    expect_raise(RuntimeError, PipelineContext, new(), make_plan(*G, nbatches=2, config=config), match='one batch of beams')
     for bad in ('nfreq_bins', 'nbins'):
-        _expect_raise(ValueError, BonsaiSnrmapWeights, make_params(*G[3:]), **{**kw, bad: 0}, match='positive')
+        expect_raise(ValueError, BonsaiSnrmapWeights, make_params(*G[3:]), **{**kw, bad: 0}, match='positive')
 
     plan = make_plan(*G, config=config)
 
     # No mask filler; nobody creates the measured variances (a ChimeDedisperser without them: test_pipeline_files.py);
     # and they have a wrong shape or dtype.
-    _expect_raise(RuntimeError, PipelineContext, Pipeline([new()]), plan, match="'V'")
+    expect_raise(RuntimeError, PipelineContext, Pipeline([new()]), plan, match="'V'")
     source = toy_variance_source(make_params(*G[3:]), G[1])
-    _expect_raise(RuntimeError, PipelineContext, Pipeline([source, new()]), plan, match="'unweighted_dd_variance_0'")
+    expect_raise(RuntimeError, PipelineContext, Pipeline([source, new()]), plan, match="'unweighted_dd_variance_0'")
     shape = ChimeTreeAdapter(config, nclip0=kw['nclip0']).wt_shapes[0][1:]
     axis = int(rng.integers(0, 4))
     longer = shape[:axis] + (shape[axis] + 1,) + shape[axis+1:]
     for bad in ((longer, 'float32'), (shape[:1] + shape[2:], 'float32'), (shape, 'float64')):
         source = toy_variance_source(make_params(*G[3:]), G[1])
         measured = ToyGlobalSource(source.params, {'unweighted_dd_variance_0': bad}, persistent=True)
-        _expect_raise(RuntimeError, PipelineContext, Pipeline([source, new(), measured]), plan, match="'unweighted_dd_variance_0'")
+        expect_raise(RuntimeError, PipelineContext, Pipeline([source, new(), measured]), plan, match="'unweighted_dd_variance_0'")
 
     (intensity, rfi_mask) = (cp.zeros((1, G[1], G[3]), dtype=cp.float32), cp.zeros((1, 1, G[3]//32), dtype=cp.uint32))
 
@@ -315,14 +315,14 @@ def _check_errors(rng):
     chain.launch(intensity, rfi_mask, ctx)
     for bad in (np.nan, -1.0):
         ctx.get_global('unweighted_dd_variance_0')[...] = bad
-        _expect_raise(ValueError, t.finish_chunk, ctx, match="'unweighted_dd_variance_0'")
+        expect_raise(ValueError, t.finish_chunk, ctx, match="'unweighted_dd_variance_0'")
     ctx.get_global('unweighted_dd_variance_0')[...] = 1.0
     t.finish_chunk(ctx)
 
     # Weights that are not finite.
     (t, chain, ctx) = new_chain()
     t.adapter.weights = lambda i, est: np.full(t.adapter.wt_shapes[i], np.nan, dtype=np.float32)
-    _expect_raise(RuntimeError, chain.launch, intensity, rfi_mask, ctx, match='negative, inf or nan')
+    expect_raise(RuntimeError, chain.launch, intensity, rfi_mask, ctx, match='negative, inf or nan')
 
 
 ####################################   2. on noise   ####################################

@@ -35,6 +35,7 @@ Pybind11 code is in the following source files:
    src_pybind11/pirate_pybind11_casm.cpp
    src_pybind11/pirate_pybind11_chime.cpp
    src_pybind11/pirate_pybind11_chimefrb.cpp
+   src_pybind11/pirate_pybind11_vibe_coded.cpp
    src_pybind11/pirate_pybind11_core.cpp
    src_pybind11/pirate_pybind11_kernels.cpp
    src_pybind11/pirate_pybind11_loose_ends.cpp
@@ -174,7 +175,7 @@ The rules:
   `PythonGrouper` (see the comment at the `GpuGrouperBase` binding). Don't give such a class
   `std::enable_shared_from_this`: pybind11 3.0 doesn't support it with a trampoline.
 
-  The holder matters only if C++ may keep the object. The chimefrb `PipelineTransform` hierarchy
+  The holder matters only if C++ may keep the object. The `PipelineTransform` hierarchy
   also has a trampoline (python subclasses `PythonTransform`), but keeps the default holder,
   since its containers keep their children in python. If C++ ever keeps transforms (e.g. a C++
   chain runner), switch all of its bound classes to `py::smart_holder` together.

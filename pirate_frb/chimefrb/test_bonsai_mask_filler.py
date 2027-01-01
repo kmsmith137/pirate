@@ -35,10 +35,10 @@ import numpy as np
 from . import BonsaiMaskFiller, BonsaiMaskFillingKernel
 from ..vibe_coded import PipelineContainerBase, PythonTransform, Pipeline, PipelineContext
 from ..utils import atomic_print
-from .test_bonsai_mask_filling_kernel import random_intensity, random_state, random_stream
-from ..vibe_coded.test_pipeline import _ToyContainer, _expect_raise
-from ..vibe_coded.testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, make_context, random_good_samples,
-                                    random_nt_postpadding, make_params, make_plan)
+from .test_bonsai_mask_filling_kernel import random_intensity, random_state
+from ..vibe_coded.test_pipeline import _ToyContainer     # noqa: F401  (the yaml dicts below name it)
+from ..vibe_coded.testutils import (assert_same_bits, default_rng as _default_rng, expect_raise, fill_masked_samples, make_context, make_params,
+                                    make_plan, random_good_samples, random_nt_postpadding, random_seed_beam_time)
 from ..vibe_coded.utils import pack_rfi_mask, register_transform, transform_from_yaml_dict
 
 
@@ -84,7 +84,7 @@ def _check_against_kernel(cp, rng):
     case = random_filler_case(rng)
     (B, F, C, U, P) = (case[k] for k in ('B', 'F', 'C', 'U', 'P'))
     T = U + P
-    (seed, beam_id, t0) = random_stream(rng)
+    (seed, beam_id, t0) = random_seed_beam_time(rng)
     beam_id = min(beam_id, 2**32 - B)
     (dt, tv, tr) = random_timescales(rng)
 
@@ -230,7 +230,7 @@ def _check_params_from_reader(rng):
     if nfillers <= 1:
         assert PipelineContext(chain, plan).has_global('V') == (nfillers == 1), tag
     else:
-        _expect_raise(RuntimeError, PipelineContext, chain, plan, match="'V'")     # both create it
+        expect_raise(RuntimeError, PipelineContext, chain, plan, match="'V'")     # both create it
 
     # Every leaf, at any depth, has these parameters. Inside an RfiMaskPipeline, nfreq is _C.
     preludes = [0.0]
@@ -252,7 +252,7 @@ def _check_params_from_reader(rng):
 
     if nfillers > 0:
         # The filler needs a seed.
-        _expect_raise(RuntimeError, read, params.replace(seed=0), match="'seed' is missing")
+        expect_raise(RuntimeError, read, params.replace(seed=0), match="'seed' is missing")
 
 
 def _check_refusals(cp):
@@ -263,17 +263,17 @@ def _check_refusals(cp):
     P5 = lambda U=256, P=64, seed=5: make_params(U, P, seed=seed)
 
     # The constructor.
-    _expect_raise(RuntimeError, BonsaiMaskFiller, P5(96, 0), *ok, match='multiple of 128')
+    expect_raise(RuntimeError, BonsaiMaskFiller, P5(96, 0), *ok, match='multiple of 128')
     for (i, bad) in ((0, -1.0), (1, 0.0), (1, float('inf'))):
         args = list(ok)
         args[i] = bad
-        _expect_raise(RuntimeError, BonsaiMaskFiller, P5(), *args, match='BonsaiMaskFiller')
-    _expect_raise(RuntimeError, PipelineContext, BonsaiMaskFiller(P5(), 0.1, 400.0), make_plan(*g), match='var_weight')     # depends on dt_sample
+        expect_raise(RuntimeError, BonsaiMaskFiller, P5(), *args, match='BonsaiMaskFiller')
+    expect_raise(RuntimeError, PipelineContext, BonsaiMaskFiller(P5(), 0.1, 400.0), make_plan(*g), match='var_weight')     # depends on dt_sample
     f = BonsaiMaskFiller(P5(seed=2**64 - 1), *ok)
     make_context(f, make_plan(*g))
     assert (f.seed, f.prelude_timescale) == (2**64 - 1, 400.0)
     for bad in (-1, 2**64, 1.5, None):
-        _expect_raise(TypeError, lambda: P5().replace(seed=bad))
+        expect_raise(TypeError, lambda: P5().replace(seed=bad))
 
     # launch(): the filler's rules on the beam ids and t0. (After an exception, a context can't be used again.)
     (B, F, C, U, P) = g
@@ -286,9 +286,9 @@ def _check_refusals(cp):
         (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
         return lambda: f.launch(intensity, rfi_mask, ctx)
 
-    _expect_raise(RuntimeError, launch([], 0), match='expected known')
-    _expect_raise(RuntimeError, launch([0, 1], -1), match='expected known')
-    _expect_raise(RuntimeError, launch([0, 1], 64), match='multiple of 128')
+    expect_raise(RuntimeError, launch([], 0), match='expected known')
+    expect_raise(RuntimeError, launch([0, 1], -1), match='expected known')
+    expect_raise(RuntimeError, launch([0, 1], 64), match='multiple of 128')
     launch([2**32 - 2, 2**32 - 1], 128)()
 
     # The reader. A seed in the filler's element or in a container.
@@ -296,9 +296,9 @@ def _check_refusals(cp):
     read = lambda *transforms: Pipeline.from_yaml_dict({'class_name': 'Pipeline', 'nt_unpadded': 256, 'nt_postpadding': 64, 'seed': 5,
                                                         'transforms': list(transforms)})
     assert read(filler).transforms[0].seed == 5
-    _expect_raise(ValueError, read, dict(filler, seed=3), match='belong at the root')
-    _expect_raise(ValueError, read, {'class_name': 'RfiMaskPipeline', 'seed': 3, 'transforms': [filler]}, match='belong at the root')
-    _expect_raise(ValueError, read, dict(filler, prelude_timescale=400.0), match="delete the line with 'prelude_timescale'")
+    expect_raise(ValueError, read, dict(filler, seed=3), match='belong at the root')
+    expect_raise(ValueError, read, {'class_name': 'RfiMaskPipeline', 'seed': 3, 'transforms': [filler]}, match='belong at the root')
+    expect_raise(ValueError, read, dict(filler, prelude_timescale=400.0), match="delete the line with 'prelude_timescale'")
 
 
 def test_bonsai_mask_filler(iteration=0, rng=None, verbose=False):

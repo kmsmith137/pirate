@@ -43,8 +43,7 @@ from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim
 from ..vibe_coded.test_chime_dedisperser import _average_rows_by_hand, _row_cells
-from ..vibe_coded.test_pipeline import _expect_raise
-from ..vibe_coded.testutils import default_rng as _default_rng
+from ..vibe_coded.testutils import default_rng as _default_rng, expect_raise
 
 
 # 6 sigma rather than 5, because of how many cells one run checks: a few hundred per draw, so
@@ -483,7 +482,7 @@ def _check_empty_bin(rng, config, nclip):
     nmax = min([16] + [(1 << int(t.tree_rank)) - n for (t, n) in zip(_minimal_trees(config), nclip)])
     bad = sorted(set(range(1, nmax + 1)) - set(usable_nbins(config, nclip, nmax)))
     if bad:
-        _expect_raise(ValueError, ChimeTransferMatrix, config, nfreq_bins=1, nbins=int(rng.choice(bad)), nclip=nclip,
+        expect_raise(ValueError, ChimeTransferMatrix, config, nfreq_bins=1, nbins=int(rng.choice(bad)), nclip=nclip,
                       match='does not hold the center of any weight cell')
 
 

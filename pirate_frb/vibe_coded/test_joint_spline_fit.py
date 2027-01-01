@@ -33,8 +33,7 @@ from .joint_fit_testutils import (DOCUMENTED_RCOND, EPS64, WELL_SPECTRUM_MIN, De
                                   random_mask, random_weights, unit_diagonal, variance_bound)
 from .ReferenceJointSplineFit import (basis, basis_matrix, gram_matrices, gram_pinv, hermite, joint_detrend, joint_detrend_cg, one_pass_detrend,
                                       per_sample)
-from .test_pipeline import _expect_raise
-from .testutils import default_rng, fill_masked_samples
+from .testutils import default_rng, expect_raise, fill_masked_samples
 from .utils import pack_rfi_mask
 
 
@@ -437,7 +436,7 @@ def _check_refusals():
     def arrays(nt=160, nfreq=64, nfreq_coarse=4, nt_mask=None):
         return (cp.zeros((2, nfreq, nt), dtype=cp.float32), cp.zeros((2, nfreq_coarse, (nt_mask or nt)//32), dtype=cp.uint32))
     def refused(args, match, **kwargs):
-        _expect_raise(RuntimeError, joint_spline_fit, *args, match=match, **{**dict(nt_node=32, nfreq_intervals=2), **kwargs})
+        expect_raise(RuntimeError, joint_spline_fit, *args, match=match, **{**dict(nt_node=32, nfreq_intervals=2), **kwargs})
 
     for nt in (3*32, 15*32):
         joint_spline_fit(*arrays(nt), 32, 2)

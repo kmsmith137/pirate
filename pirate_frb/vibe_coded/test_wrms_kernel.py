@@ -56,8 +56,7 @@ import numpy as np
 from . import GpuWrmsKernel, ReferenceWrmsKernel
 from .ReferenceWrmsKernel import wrms_iterate, iclip
 from ..utils import atomic_print
-from ..chimefrb.test_msgpack_file import _expect_raise
-from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples,
+from .testutils import (default_rng as _default_rng, assert_same_bits, expect_raise, fill_masked_samples,
                         plant_degenerate_rows, random_good_samples, random_wi_pair)
 from .utils import pack_rfi_mask
 
@@ -363,15 +362,15 @@ def _check_masked_arguments(cp):
 
     wrms.launch_masked(mean, var, in_i, mask)     # these arguments are fine
 
-    _expect_raise('L not a multiple of 32', lambda: GpuWrmsKernel(L+16, 1, 3.0, True).launch_masked(
+    expect_raise(RuntimeError, lambda: GpuWrmsKernel(L+16, 1, 3.0, True).launch_masked(      # L not a multiple of 32
         mean, var, cp.zeros((R, L+16), dtype=cp.float32), mask))
-    _expect_raise('mask with the wrong number of words', lambda: wrms.launch_masked(
+    expect_raise(RuntimeError, lambda: wrms.launch_masked(      # mask with the wrong number of words
         mean, var, in_i, cp.zeros((R, L//32 + 1), dtype=cp.uint32)))
-    _expect_raise('mask with the wrong number of rows', lambda: wrms.launch_masked(
+    expect_raise(RuntimeError, lambda: wrms.launch_masked(      # mask with the wrong number of rows
         mean, var, in_i, cp.zeros((R+1, L//32), dtype=cp.uint32)))
-    _expect_raise('mask on the host', lambda: wrms.launch_masked(
+    expect_raise(RuntimeError, lambda: wrms.launch_masked(      # mask on the host
         mean, var, in_i, np.zeros((R, L//32), dtype=np.uint32)))
-    _expect_raise('mask not contiguous', lambda: wrms.launch_masked(
+    expect_raise(RuntimeError, lambda: wrms.launch_masked(      # mask not contiguous
         mean, var, in_i, cp.zeros((R, 2*(L//32)), dtype=cp.uint32)[:, ::2]))
 
 

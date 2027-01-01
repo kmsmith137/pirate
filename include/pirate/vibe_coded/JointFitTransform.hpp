@@ -24,7 +24,7 @@ namespace vibe_coded {
 // JointFitTransform: the base class of the transforms that fit splines in time and in frequency together. It has what they
 // share: the splines, the samples before the chunk (the "lookback"), the counters, the simulated noise and the launch.
 //
-// The python docstring (in src_pybind11/pirate_pybind11_chimefrb.cpp) describes all this for users: the fit and its window, the persistent
+// The python docstring (in src_pybind11/pirate_pybind11_vibe_coded.cpp) describes all this for users: the fit and its window, the persistent
 // state, failed fits, and the rules for the arguments. The python side is in pirate_frb/vibe_coded/cpp_transforms.py.
 //
 // TO WRITE A SUBCLASS: it has its parameters, its own arrays, and the function launch_fits(), which says what to fit and what to

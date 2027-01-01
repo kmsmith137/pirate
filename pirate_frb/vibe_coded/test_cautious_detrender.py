@@ -8,9 +8,10 @@ The numpy reference, ReferenceCautiousDetrender, is checked against the theory, 
   - check_chain(): a chain of chunks against a second computation, which has the whole history of the stream
     at hand instead of a state that is passed from chunk to chunk;
   - check_linearity(): what is linear in the data, and what depends on the unit of the data;
-  - check_output_variance(): N_out in cases with a simple answer: a constant mask, and the spectral index;
-  - check_same_as_mask_filler(): CautiousVarianceEstimator and CautiousDetrender together do the same mask fill as
-    MaskFillingJointDetrender.
+  - check_output_variance(): N_out in cases with a simple answer: a constant mask, and the spectral index.
+
+CautiousVarianceEstimator and CautiousDetrender together do the same mask fill as MaskFillingJointDetrender. This is tested in
+chimefrb/test_mask_filling_joint_detrender.py.
 
 check_kernels() compares the CUDA kernels with the reference, step by step, on a random stream (check_stream() in joint_fit_testutils.py).
 
@@ -23,9 +24,7 @@ from . import CautiousDetrender, JointSplineFitSettings
 from .joint_fit_testutils import (EPS32, LARGE_EVERY, NUM_STREAMS, STREAM_NCHUNKS, DenseProjection, check_stream, exact_tolerance, geometry_params, geometry_plan,
                                   random_stream)
 from .ReferenceCautiousDetrender import ReferenceCautiousDetrender, noise_model
-from ..chimefrb.ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
 from .ReferenceJointSplineFit import basis_matrix, joint_detrend, per_sample
-from ..chimefrb.ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 from .testutils import default_rng, draw_within_budget, fill_masked_samples, random_good_samples
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE
 
@@ -81,7 +80,7 @@ def fixed_detrender(y, nt_node, nfreq_intervals):
     return y - Qf @ (Qf.T @ y)
 
 
-def _keep_into(kept):
+def keep_into(kept):
     """A function ``keep`` for the reference, which puts its intermediate results into the dict ``kept``."""
     return lambda w, name, x: kept.setdefault(name, x)
 
@@ -120,7 +119,7 @@ def check_covariance(rng, measure=None):
     # The response of the scaled data and of the output to each sample of the data, and to each random number (whose variance is 1/3).
     def run(d, u):
         kept = {}
-        out = ref.apply(d[:, :, h:], m[:, h:], dict(state, d=d[:, :, :h]), u, [failed], keep=_keep_into(kept), V=V[:, hs:])
+        out = ref.apply(d[:, :, h:], m[:, h:], dict(state, d=d[:, :, :h]), u, [failed], keep=keep_into(kept), V=V[:, hs:])
         return (kept['scaled'], out['x'], per_sample(kept['scale']).ravel(), per_sample(out['N_out']).ravel())
     (e, zero) = (np.eye(n).reshape(n, F, T), np.zeros((n, F, T)))
     ((yd, xd, a, nout), (yu, xu, _, _)) = (run(e, zero), run(zero, e))
@@ -224,7 +223,7 @@ def check_chain(rng, measure=None):
         (failed, tag) = (b['failed'], f'chunk {k} (nfreq={F}, nt_node={h}, nt_unpadded={U}, nt_postpadding={P}, nfreq_intervals={nf})')
         u = ref.uniform(seed, beam_id, t0 + k*U)
         kept = {}
-        out = ref.apply(b['intensity'], b['good'], pstate, u, [failed], keep=_keep_into(kept), V=b['V'])
+        out = ref.apply(b['intensity'], b['good'], pstate, u, [failed], keep=keep_into(kept), V=b['V'])
         pstate = out['pstate']
 
         def check(name, err, tol):
@@ -300,7 +299,7 @@ def check_linearity(rng):
         (pstate, ret) = (ref.initial_pstate(), [])
         for (k, b) in enumerate(chunks):
             kept = {}
-            out = ref.apply(unit * d[k], b['good'], pstate, u[k], [b['failed']], keep=_keep_into(kept), V=unit**2 * b['V'])
+            out = ref.apply(unit * d[k], b['good'], pstate, u[k], [b['failed']], keep=keep_into(kept), V=unit**2 * b['V'])
             pstate = out['pstate']
             ret.append(dict(N_out=out['N_out'], scaled=kept['scaled'], x=out['x']))
         return ret
@@ -352,51 +351,6 @@ def check_output_variance(rng):
     for (f, nu) in ((0, 799.99), (16383, 400.01), (F1, 799.99 - F1 * 400 / 16384)):
         if nbad[f] < 32:
             check(f'the spectral index in channel {f}', N_alpha[f] / N_out[f], (nu / 565.685)**(2 * alpha), 1.0e-4)
-
-
-def check_same_as_mask_filler(rng, measure=None):
-    """The two cautious references together, against ReferenceMaskFillingJointDetrender on the same chain of chunks.
-
-    V is the same, and the scaled data are the factor a = sqrt(N_out/Nhat) times the mask filler's data z. The mask filler makes the same fit, but
-    to the residual of an earlier fit. That makes no difference if all fits have the same splines ("Detrending twice" in
-    notes/tex_sections/detrending_projection.tex).
-
-    At least 70% of the samples are good. (With few channels and many masked samples, the first fit explains nearly all data, so V is tiny. Then
-    the rounding of two fits in a row is much larger than exact_tolerance(). MEASURED: up to 8 times, in 2 of 3400 chunks with 50% good samples; at most
-    0.01 times in 4500 chunks with 70%.)"""
-    ref = random_reference(rng, COVARIANCE_MAX_SAMPLES)
-    (F, h, U, P, nf) = g = (ref.nfreq, ref.nt_node, ref.nt_unpadded, ref.nt_padded - ref.nt_unpadded, ref.nfreq_intervals)
-    var_weight = float(rng.uniform(0.01, 0.19))
-    filler = ReferenceMaskFillingJointDetrender(F, U, P, h, nf, var_weight, 0.1, ref.variance_floor)
-    estimator = ReferenceCautiousVarianceEstimator(F, U, P, h, nf, var_weight, 1.0)
-    (p_filler, p_estimator, p_ref) = (r.initial_pstate() for r in (filler, estimator, ref))
-    level = np.sqrt(random_variances(rng, F, 1))
-    for k in range(3):
-        d = level * (rng.normal(size=(F, U + P)) + rng.uniform(-10, 10, size=(F, 1)))
-        good = rng.uniform(size=(F, U + P)) < rng.uniform(0.7, 1.0)
-        fail = [bool(rng.uniform() < 0.1)] * 2
-        u = rng.uniform(-1, 1, size=(F, h + U + P))
-        (k1, k2) = ({}, {})
-        r1 = filler.apply(d, good, p_filler, u, fail, keep=_keep_into(k1))
-        r2 = estimator.apply(d, good, p_estimator, fail=fail)
-        r3 = ref.apply(d, good, p_ref, u, fail, keep=_keep_into(k2), V=r2['V'])
-        m = np.concatenate([p_ref['m'], good], axis=1)
-        (p_filler, p_estimator, p_ref) = (r1['pstate'], r2['pstate'], r3['pstate'])
-
-        x2 = np.where(m, per_sample(k2['w2']), 0.0)
-        tol = exact_tolerance(*[joint_detrend(np.zeros(m.shape), x, h, nf)[1] for x in (m.astype(float), x2)])
-        if tol is None:
-            return                                       # the fits may have different splines, and from here on so may V
-        err_V = float((np.abs(r2['V'] - r1['V']) / np.maximum(r1['V'], 1.0e-300)).max())
-        (a, w2) = (per_sample(k2['scale']), per_sample(k2['w2']))
-        sigma = np.sqrt(np.where(w2 > 0, k2['vbar'] / np.where(w2 > 0, w2, 1.0), 1.0))                  # the standard deviation, for a noise of variance Nhat
-        err_z = float((np.abs(k2['scaled'] - a * k1['z']) / np.where(a > 0, a * sigma, 1.0)).max() / (1 + np.abs(d / sigma[:, h:]).max()))
-        if measure is not None:
-            measure.append((err_V, err_z, tol))
-            continue
-        where = f'chunk {k}, (nfreq, nt_node, nt_unpadded, nt_postpadding, nfreq_intervals) = {g}, {fail=}'
-        assert err_V <= tol, f'the cautious references: V differs from that of the mask filler by a relative {err_V:.3g}, {where}'
-        assert err_z <= tol, f'the cautious references: the filled data differ from those of the mask filler by {err_z:.3g}, {where}'
 
 
 # ------------------------------------------------------------------------------------------------
@@ -467,7 +421,6 @@ def test_cautious_detrender(iteration=0, rng=None):
     check_chain(rng)
     check_linearity(rng)
     check_output_variance(rng)
-    check_same_as_mask_filler(rng)
     for _ in range(NUM_STREAMS):
         check_kernels(rng)
     if iteration % LARGE_EVERY == 0:

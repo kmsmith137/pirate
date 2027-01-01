@@ -59,6 +59,8 @@ from .vibe_coded import test_cautious_snrmap_weights as chimefrb_csw_tests
 from .vibe_coded import test_aspirational_snrmap_weights as chimefrb_asw_tests
 from .chimefrb import test_compare_runs as chimefrb_cmp_tests
 from .chimefrb import test_show_run as chimefrb_show_tests
+from .chimefrb import test_joint_fit_transforms as chimefrb_jfts_tests
+from .chimefrb import test_real_pipelines as chimefrb_real_tests
 from . import kernels
 from . import loose_ends
 from . import core
@@ -401,6 +403,8 @@ def test(args):
             chimefrb_cod_tests.test_chime_offline_dedisperser(i)
             chimefrb_cmp_tests.test_compare_runs(i)
             chimefrb_show_tests.test_show_run(i)
+            chimefrb_jfts_tests.test_joint_fit_transforms(i)
+            chimefrb_real_tests.test_real_pipelines(i)
 
         if run_all_tests or args.zomb:
             loose_ends.test_avx2_m64_outbuf()
@@ -893,6 +897,7 @@ def time_command(args):
         chimefrb_mf_tests.BonsaiMaskFillingKernel.time_selected()
         chimefrb_ave_tests.AspirationalVarianceEstimator.time_selected()
         chimefrb_jft_tests.time_selected()      # the transforms with a joint spline fit
+        chimefrb_jfts_tests.time_selected()     # two more
     if run_all_timings or args.sim:
         utils.time_avx2_simulate_4bit_noise(nthreads)
 

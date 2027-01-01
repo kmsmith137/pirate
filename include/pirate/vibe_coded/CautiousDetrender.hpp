@@ -18,7 +18,7 @@ namespace vibe_coded {
 // simulated noise, and scales every channel to a noise variance N_out that changes slowly in time. It reads the global 'V',
 // the noise variance of every channel (for example from CautiousVarianceEstimator), and creates the global 'N_out'.
 //
-// The python docstring (in src_pybind11/pirate_pybind11_chimefrb.cpp) describes the class. JointFitTransform has what is not
+// The python docstring (in src_pybind11/pirate_pybind11_vibe_coded.cpp) describes the class. JointFitTransform has what is not
 // specific to it. The numpy reference pirate_frb.vibe_coded.ReferenceCautiousDetrender defines the operation. Theory:
 // notes/tex_sections/detrending_implementation.tex and notes/tex_sections/introduction.tex.
 //

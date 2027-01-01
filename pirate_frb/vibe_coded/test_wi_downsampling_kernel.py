@@ -21,8 +21,7 @@ import numpy as np
 
 from . import GpuWiDownsamplingKernel, ReferenceWiDownsamplingKernel
 from ..utils import atomic_print
-from ..chimefrb.test_msgpack_file import _expect_raise
-from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples,
+from .testutils import (default_rng as _default_rng, assert_same_bits, expect_raise, fill_masked_samples,
                         random_good_samples)
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
@@ -242,19 +241,19 @@ def _check_masked_arguments(cp):
     def launch_mask(m):
         return lambda: ds.launch_masked(out_i, out_w, in_i, m)
 
-    _expect_raise('transpose=True', lambda: GpuWiDownsamplingKernel(2, 1, True).launch_masked(
+    expect_raise(RuntimeError, lambda: GpuWiDownsamplingKernel(2, 1, True).launch_masked(      # transpose=True
         cp.zeros((B, T, F//2), dtype=cp.float32), None, in_i, mask))
-    _expect_raise('number of mask channels does not divide F', launch_mask(
+    expect_raise(RuntimeError, launch_mask(      # number of mask channels does not divide F
         cp.zeros((B, 48, T//32), dtype=cp.uint32)))
-    _expect_raise('mask with the wrong number of words', launch_mask(
+    expect_raise(RuntimeError, launch_mask(      # mask with the wrong number of words
         cp.zeros((B, F, T//32 + 1), dtype=cp.uint32)))
-    _expect_raise('mask with the wrong number of beams', launch_mask(
+    expect_raise(RuntimeError, launch_mask(      # mask with the wrong number of beams
         cp.zeros((B+1, F, T//32), dtype=cp.uint32)))
-    _expect_raise('mask not contiguous', launch_mask(
+    expect_raise(RuntimeError, launch_mask(      # mask not contiguous
         cp.zeros((B, 2*F, T//32), dtype=cp.uint32)[:, ::2]))
-    _expect_raise('mask on the host', launch_mask(
+    expect_raise(RuntimeError, launch_mask(      # mask on the host
         np.zeros((B, F, T//32), dtype=np.uint32)))
-    _expect_raise('weights output with the wrong shape', lambda: ds.launch_masked(
+    expect_raise(RuntimeError, lambda: ds.launch_masked(      # weights output with the wrong shape
         out_i, cp.zeros((B, F, T), dtype=cp.float32), in_i, mask))
 
 

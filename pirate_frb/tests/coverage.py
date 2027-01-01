@@ -1386,10 +1386,11 @@ def _sec_chimefrb(rep, ndraw):
 
     from ..chimefrb import test_bonsai_mask_filling_kernel as mft
     from ..chimefrb import ReferenceBonsaiMaskFillingKernel
-    from ..vibe_coded.testutils import random_good
+    from ..chimefrb.testutils import random_good
+    from ..vibe_coded.testutils import random_seed_beam_time
 
     rep.section('chimefrb.test_bonsai_mask_filling_kernel randomization',
-                subtitle=f'{ndraw} draws of random_config() + random_r() + random_stream()'
+                subtitle=f'{ndraw} draws of random_config() + random_r() + random_seed_beam_time()'
                          f' + random_weights(binary=True) + random_good() + random_intensity() + random_state()',
                 consumer='test --cfrb: BonsaiMaskFillingKernel against ReferenceBonsaiMaskFillingKernel')
 
@@ -1401,7 +1402,7 @@ def _sec_chimefrb(rep, ndraw):
     for _ in range(ndraw):
         (nfreq_coarse, nt, var_weight, w_clamp, _) = mft.random_config(rng)
         r = mft.random_r(rng)
-        (seed, beam_id, t0) = mft.random_stream(rng)
+        (seed, beam_id, t0) = random_seed_beam_time(rng)
         # The mask as the test draws it (testutils.random_good()), as weights 0 and 1.
         w = mft.random_weights(rng, nfreq_coarse, nt, 0.5, binary=True)
         w = random_good(rng, w[None] > 0)[0].astype(np.float32)

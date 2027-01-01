@@ -85,8 +85,8 @@ import yaml
 
 from ..vibe_coded import Pipeline, PipelineContext
 from ..utils import atomic_print
-from ..vibe_coded.testutils import (ToyCautiousWeights, ToyGlobalSource, ToySnrmapWeights, default_rng as _default_rng, make_context,
-                                    make_params, make_plan, weight_arrays)
+from ..vibe_coded.testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_plan, weight_arrays
+from .testutils import ToyCautiousWeights, ToySnrmapWeights
 
 
 def random_search_config(rng):

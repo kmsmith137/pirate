@@ -19,8 +19,7 @@ from . import AspirationalVarianceEstimator, JointDetrender, JointSplineFitSetti
 from .joint_fit_testutils import (LARGE_EVERY, NUM_STREAMS, STREAM_NCHUNKS, ExactFit, check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask,
                                   random_stream, random_weights, read_counters, variance_bound)
 from .ReferenceJointSplineFit import RCOND, joint_detrend, per_sample
-from .test_pipeline import _expect_raise
-from .testutils import make_plan, ToyGlobalSource, default_rng, fill_masked_samples, make_context
+from .testutils import default_rng, expect_raise, fill_masked_samples, make_context, make_plan, ToyGlobalSource
 from .utils import pack_rfi_mask
 
 
@@ -203,11 +202,11 @@ def check_with_variance_estimator(rng):
     (params, plan) = (geometry_params(g), geometry_plan(g))
     estimator = lambda params: AspirationalVarianceEstimator(params, max_drift=1.0, max_sigma=0.2, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0)
     detrender = lambda: JointDetrender(params, weights='W')
-    _expect_raise(RuntimeError, PipelineContext, detrender(), plan, match="global 'W'")
-    _expect_raise(ValueError, Pipeline, [estimator(params.replace(detrender_nt_node=h + 32)), detrender()], match='detrender_nt_node')
+    expect_raise(RuntimeError, PipelineContext, detrender(), plan, match="global 'W'")
+    expect_raise(ValueError, Pipeline, [estimator(params.replace(detrender_nt_node=h + 32)), detrender()], match='detrender_nt_node')
     # Without splines, the estimator makes weights that start with the chunk.
     no_splines = params.replace(detrender_nt_node=0, detrender_nfreq_intervals=0)
-    _expect_raise(RuntimeError, PipelineContext, Pipeline([estimator(no_splines), detrender()]), plan, match="global 'W'")
+    expect_raise(RuntimeError, PipelineContext, Pipeline([estimator(no_splines), detrender()]), plan, match="global 'W'")
 
     t = detrender()
     chain = Pipeline([estimator(params), t])

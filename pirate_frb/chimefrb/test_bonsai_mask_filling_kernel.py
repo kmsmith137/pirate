@@ -57,7 +57,8 @@ from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 from ..vibe_coded.reference_inlines import fill_uniform, philox4x32_10
 from ..utils import atomic_print
 from .test_msgpack_file import _expect_raise
-from ..vibe_coded.testutils import BASE_KINDS, assert_same_bits, default_rng as _default_rng, fill_masked_samples, random_good, random_weight_base
+from ..vibe_coded.testutils import assert_same_bits, default_rng as _default_rng, fill_masked_samples, random_seed_beam_time
+from .testutils import BASE_KINDS, random_good, random_weight_base
 from ..vibe_coded.utils import pack_rfi_mask
 
 
@@ -78,19 +79,6 @@ PHILOX_KNOWN_ANSWERS = [
     ([0x243f6a88, 0x85a308d3, 0x13198a2e, 0x03707344], [0xa4093822, 0x299f31d0],
      [0xd16cfe09, 0x94fdcceb, 0x5001e420, 0x24126ea1]),
 ]
-
-
-def random_stream(rng):
-    """Draw (seed, beam_id, t0), with t0 a multiple of 128.
-
-    Every word of the Philox counter and key is nonzero an order-one fraction of the time:
-    the seed has 64 bits, and half of the draws of t0 are above 2^34, where the 64-bit time
-    count overflows its low word.
-    """
-    seed = int(rng.integers(1 << 32)) + (int(rng.integers(1 << 32)) << 32)
-    beam_id = int(rng.integers(1 << 32)) if (rng.uniform() < 0.3) else int(rng.integers(2000))
-    t0 = 128 * int(rng.integers(1 << 40 if (rng.uniform() < 0.5) else 1 << 24))
-    return (seed, beam_id, t0)
 
 
 def random_config(rng):
@@ -261,7 +249,7 @@ def _check_philox():
 def _check_fill_uniform(rng):
     """fill_uniform() against its definition, sample by sample, in python integers."""
 
-    (seed, beam_id, t0) = random_stream(rng)
+    (seed, beam_id, t0) = random_seed_beam_time(rng)
     t0 += int(rng.integers(128))          # fill_uniform() has no alignment rule
     nt = int(rng.integers(1, 400))
     freqs = rng.integers(0, 16384, size=3)
@@ -451,7 +439,7 @@ def _check_random(cp, rng, verbose):
     (nfreq_coarse, nt, var_weight, w_clamp, _) = random_config(rng)
     r = random_r(rng)
     nfreq = r * nfreq_coarse
-    (seed, beam_id, t0) = random_stream(rng)
+    (seed, beam_id, t0) = random_seed_beam_time(rng)
     good = random_good(rng, random_weights(rng, nfreq_coarse, nt, 0.5, binary=True)[None] > 0)[0]
     fine = np.repeat(good, r, axis=0)
     weights = fine.astype(np.float32)
@@ -535,7 +523,7 @@ def _check_fill_statistics(cp, rng):
 
     (nfreq, nt) = (256, 4096)
     nfreq_coarse = nfreq // int(rng.choice([1, 16]))
-    (seed, beam_id, t0) = random_stream(rng)
+    (seed, beam_id, t0) = random_seed_beam_time(rng)
     beam_id = min(beam_id, 2**32 - 2)
     sigma = 10.0 ** rng.uniform(-6.0, 6.0)
 
@@ -570,7 +558,7 @@ def _check_production_size(cp, rng):
     seconds."""
 
     (nfreq, nfreq_coarse, nt) = (16384, 1024, 4096)
-    (seed, beam_id, t0) = random_stream(rng)
+    (seed, beam_id, t0) = random_seed_beam_time(rng)
     k = BonsaiMaskFillingKernel.from_timescales(nfreq, nfreq_coarse, nt, 0.00098304, 200.0, 400.0, seed)
 
     gi = cp.random.RandomState(int(rng.integers(1 << 31))).normal(size=(nfreq, nt), dtype=cp.float32)
