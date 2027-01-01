@@ -72,13 +72,102 @@ frequency ($\delta t = 0$) or the highest radio frequency ($\delta t = \delta d$
 \par\noindent
 Two more details:
 \begin{itemize}
-\item {\bf Multiple trees.} Consider two trees with the same early trigger level $e$, and adjacent DM ranges
-(i.e.\ $\gamma$ and $\gamma+1$). A bowtie near the boundary extends into the other tree. If the cell sizes differ,
-then the comparison is done on the coarser tree's grid.
+\item {\bf Multiple trees.} Two trees with the same early trigger level $e$ and adjacent DM ranges
+(i.e.\ $\gamma$ and $\gamma+1$) are compared near their boundary, see \S\ref{ssec:bowtie_tree_boundaries}.
 Trees with different $e$ are never compared, so a burst can produce one event for each value of $e$.
 \item {\bf Latency.} A cell can't be an event until its whole bowtie has arrived, which takes
-$(R_b+W_b)$ columns. (Near a boundary with a tree whose cells are twice as large, $2(R_b+W_b)$ columns.)
+$(R_b+W_b)$ columns. (In the top $2R_b$ rows of a tree, if the next tree has cells which are twice as large,
+$2(R_b+W_b)$ columns. See \S\ref{ssec:bowtie_tree_boundaries}.)
 \end{itemize}
+
+\subsection{Bowties at tree boundaries}
+\label{ssec:bowtie_tree_boundaries}
+
+Trees with the same early trigger level $e$ search adjacent DM ranges: tree $\gamma+1$ starts at the DM where
+tree $\gamma$ ends. A burst near this boundary is bright in both trees, so we need to compare cells across the
+boundary, or the burst will give two events.
+
+However, the cells of tree $\gamma+1$ are usually twice as large, in both DM and time. (For some configs with
+odd $r_{\rm top}$, the cells of the $\gamma=0$ and $\gamma=1$ trees have the same size, and then nothing special
+is needed.) Since $R_b$ and $W_b$ are in units of cells, the bowtie of a coarse cell $B$ (in tree $\gamma+1$) is
+physically larger than the bowtie of a fine cell $A$ (in tree $\gamma$). So $A$ can be in the bowtie of $B$, even
+though $B$ is not in the bowtie of $A$. If each cell simply used its own bowtie, and $B$ is brighter than $A$,
+then nothing would stop $A$ from being a second event.
+
+Our solution is to compare cells in different trees on the coarse grid. We extend the grid of tree $\gamma+1$
+below the boundary, where each coarse cell consists of exactly $2 \times 2$ fine cells. Let $P(A)$ be the coarse
+cell which contains the fine cell $A$. Then {\bf $A$ and $B$ are compared if $B$ is in the bowtie around $P(A)$,
+where $R_b$ and $W_b$ are in units of coarse cells} (Figure \ref{fig:bowtie_tree_boundary}).
+Since the bowtie is symmetric, this is the same as saying that $P(A)$ is in the bowtie around $B$. So if $B$ is
+compared with $A$, then $A$ is compared with $B$, and at most one of them can be an event.
+Only the location of $A$ is rounded to the coarse grid: $A$ keeps its own SNR.
+Two cells in the same tree are compared as usual, with the bowtie in units of that tree's cells.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  x=3.4mm, y=3.4mm, font=\footnotesize,
+  same/.style={fill=blue!18}, other/.style={fill=green!60!black!25}, this/.style={fill=orange!90!black},
+  ax/.style={-{Latex[length=1.8mm]}, semithick}
+]
+% R_b=3, W_b=1. One unit is one fine cell, and the boundary is at y=0. Fine cell (i,j) (row, column) has
+% lower left corner (j,i), with i < 0. Coarse cell (I,J) has lower left corner (2J,2I).
+% In both panels, A = (-3,1), P(A) = (-2,0) and B = (0,3).
+
+% Draws the grids, the boundary, P(A) and the labels. #1 = top of the plot.
+\newcommand{\treeboundary}[1]{
+  \draw[black!25, very thin, xstep=1, ystep=1] (-4,-7) grid (17,0);
+  \draw[black!25, very thin, xstep=2, ystep=2] (-4,0) grid (17,#1);
+  \draw[very thick] (-4,0) -- (17,0);
+  \draw[semithick, dashed] (0,-4) rectangle (2,-2);
+  \node[anchor=east, fill=white, inner sep=1.5pt] at (-0.25,-2.5) {$P(A)$};
+  \node at (1.5,-2.5) {$A$};
+  \node at (7,1) {$B$};
+  \node[anchor=north west, fill=white, inner sep=2pt] at (-3.8,#1-0.3) {tree $\gamma+1$};
+  \node[anchor=south east, fill=white, inner sep=2pt] at (16.8,-6.7) {tree $\gamma$};
+  \draw[ax] (-3,-7.8) -- node[below] {arrival time} (16,-7.8);
+}
+
+% Panel (a): the cells compared with A.
+\begin{scope}
+  \foreach \dd in {-3,...,2}
+    \fill[same] ({1+min(0,\dd)-1},-3+\dd) rectangle ({1+max(0,\dd)+2},-2+\dd);
+  \foreach \dd in {2,3}
+    \fill[other] (-2,{2*(\dd-2)}) rectangle ({2*(\dd+2)},{2*(\dd-1)});
+  \fill[this] (1,-3) rectangle (2,-2);
+  \treeboundary{8}
+  \draw[semithick] (6,0) rectangle (8,2);
+  \draw[ax] (-4.8,-6) -- node[above, rotate=90] {DM} (-4.8,7);
+  \node[anchor=south] at (6.5,8.3) {(a) cells compared with $A$};
+\end{scope}
+
+% Panel (b): the cells compared with B.
+\begin{scope}[xshift=79mm]
+  \foreach \dd in {0,...,3}
+    \fill[same] (4,{2*\dd}) rectangle ({2*(3+\dd+2)},{2*\dd+2});
+  \foreach \dd in {-3,...,-1}
+    \fill[other] ({2*(3+\dd-1)},{2*\dd}) rectangle (10,{2*\dd+2});
+  \fill[this] (6,0) rectangle (8,2);
+  \treeboundary{8}
+  \draw[semithick] (1,-3) rectangle (2,-2);
+  \node[anchor=south] at (6.5,8.3) {(b) cells compared with $B$};
+\end{scope}
+\end{tikzpicture}
+\caption{The boundary (thick line) between tree $\gamma$ and tree $\gamma+1$, for $R_b=3$ and $W_b=1$.
+In each panel, the orange cell is an event if it is above threshold, and no colored cell has larger SNR. Blue
+cells are in the same tree as the orange cell, and green cells are in the other tree. The dashed square is $P(A)$.
+In (a), the green region is the part above the boundary of the bowtie around $P(A)$. In (b), the blue and green
+regions together are the ordinary bowtie around $B$, and each coarse cell below the boundary stands for its
+$2 \times 2$ fine cells. Note that $A$ and $B$ are in each other's regions, although $B$ would be outside
+an ordinary bowtie around $A$, in units of fine cells.}
+\label{fig:bowtie_tree_boundary}
+\end{figure}
+
+The comparison across the boundary involves the top $2R_b$ rows of tree $\gamma$, and the bottom $R_b$ rows of tree
+$\gamma+1$. These rows of tree $\gamma$ must wait for the coarse bowtie to arrive, which takes $2(R_b+W_b)$ of their
+own columns, instead of $(R_b+W_b)$. For example, in the CHORD tree with $\gamma=e=0$, and for the
+default $R_b$ and $W_b$, this is 0.58 s instead of 0.29 s. The maximum latency of the grouper doesn't change, since it is set by the tree with the largest cells
+(2.3 s for CHORD).
 
 \subsection{Config parameters}
 \label{ssec:grouper_params}
