@@ -14,18 +14,18 @@ uses the class, not by where its name appears.
 This is a judgement call about typical usage, and typical usage changes -- so revisit it
 when it stops matching how callers actually write code.
 
-The classes of the `pirate_frb.chimefrb` subpackage have their own section, [Chimefrb](classes/chimefrb/index.md).
+The first two entries are subpackages, with lists of their own. The section [Chimefrb](chimefrb.md) says how the classes of these two are
+related.
 
-% maxdepth is 1 on purpose. Raising it does NOT expand classes/vibe_coded/index in this
-% list -- that page's own toctree is :hidden:, so it feeds the sidebar and not a parent toctree.
-% All a deeper maxdepth does here is pull in each page's py:class object entry (sphinx's
+% maxdepth is 1 on purpose. A deeper maxdepth pulls in each page's py:class object entry (sphinx's
 % toc_object_entries, on by default since 5.2), so every class is listed twice. The sidebar
-% submenu works at maxdepth 1: furo builds it from the global toctree, not from this one.
+% submenus of the two subpackages work at maxdepth 1: furo builds them from the global toctree.
 
 ```{toctree}
 ---
 maxdepth: 1
 ---
+classes/chimefrb/index
 classes/vibe_coded/index
 classes/Acquisition
 classes/AssembledFrame

@@ -31,7 +31,7 @@ Some ports are here too, since other code in this subpackage uses them, or since
 
 Every step of a pipeline is a "transform", a subclass of the C++ class `PipelineTransform`
 (`include/pirate/vibe_coded/PipelineTransform.hpp`). There are ports of the old RFI transforms and of bonsai's mask filler (in `chimefrb`), and new
-transforms. `docs/source/classes/chimefrb/index.md` lists them all, and says what each one does. Two of them run other
+transforms. `docs/source/chimefrb.md` lists them all, and says what each one does. Two of them run other
 transforms: `Pipeline`, which is constructed from a yaml file, and `RfiMaskPipeline` (a port of `rf_pipelines::wi_sub_pipeline`), which are
 python. The base class owns the geometry
 members `nbeams`, `nfreq`, `nfreq_coarse`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (see

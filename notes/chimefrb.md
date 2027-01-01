@@ -74,7 +74,7 @@ explicitly), but if you're unsure, just ask.
 
 ## The ported transforms
 
-There are ports of the old RFI transforms and of bonsai's mask filler. `docs/source/classes/chimefrb/index.md` lists all
+There are ports of the old RFI transforms and of bonsai's mask filler. `docs/source/chimefrb.md` lists all
 transforms, ported or new, and says what each one does.
 A newly ported transform should follow the interface in [notes/vibe_coded.md](vibe_coded.md)
 (constructor: `params` first, then the semantic

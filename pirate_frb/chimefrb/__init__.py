@@ -3,7 +3,7 @@
 They are built on ``pirate_frb.vibe_coded``, which has the pipelines (``Pipeline``, ``PipelineContext``, ``PipelineTransform``), and the
 transforms that are not ports. Its docstring says what a pipeline is. The classes of both subpackages can be used in one
 pipeline, and the pipelines in ``configs/chimefrb/`` do; the README there says which transforms each one has, and when to use
-it. ``docs/source/classes/chimefrb/index.md`` has a list of all classes, of both subpackages.
+it. ``docs/source/chimefrb.md`` has a list of all classes, of both subpackages.
 
 The ported transforms are those of the RFI removal (clippers and detrenders), bonsai's mask filler (``BonsaiMaskFiller``), and bonsai's
 normalization of the dedisperser's output by its measured variance (``BonsaiSnrmapWeights``).

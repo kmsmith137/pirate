@@ -22,7 +22,7 @@ notes/developer
 notes/grouper_interface
 notes/build
 notes/hardware
-classes/chimefrb/index
+chimefrb
 cli
 formats
 python_class_reference

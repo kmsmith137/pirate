@@ -3,11 +3,36 @@
 Exploratory code for searching data with pipelines: the pipelines themselves (`Pipeline`, `PipelineContext`, `PipelineTransform`), and the
 transforms that are not ports of the old CHIME search. Most of it was written with an LLM, and not reviewed line by line.
 
-The ports, and the programs that search CHIME's saved data, are in [chimefrb](../chimefrb/index.md), which is built on this subpackage. That page describes
-the classes of both subpackages, in the order in which the data flow through a search. This subpackage doesn't use `chimefrb`, and the rest of pirate uses
-neither.
+The ports, and the programs that search CHIME's saved data, are in [chimefrb](../chimefrb/index.md), which is built on this subpackage.
+This subpackage doesn't use `chimefrb`, and the rest of pirate uses neither.
 
-(Keep a new class in its category on the chimefrb page, and in alphabetical order in the toctree at the end of this file.)
+The section [Chimefrb](../../chimefrb.md) says what each class of both subpackages does, and how the classes are related. To write a
+transform of your own, see {ref}`below <writing-transform>`.
+
+```{toctree}
+:maxdepth: 1
+
+AspirationalSnrmapWeights
+AspirationalVarianceEstimator
+CautiousDetrender
+CautiousSnrmapWeights
+ChimeDedisperser
+ExamplePythonTransform
+GpuNestedBoxClipper
+GpuWiDownsamplingKernel
+GpuWrmsKernel
+joint_spline_fit
+JointDetrender
+JointFitTransform
+Pipeline
+PipelineContainerBase
+PipelineContext
+PipelineTransform
+PipelineTransformParams
+PythonTransform
+RfiMaskExtractor
+RfiMaskPipeline
+```
 
 (writing-transform)=
 ## Writing your own transform
@@ -188,29 +213,3 @@ dedispersion kernels. These flags protect the transform from being used with a d
 
 A transform that RUNS other transforms subclasses `PipelineContainerBase` instead, one level
 further down. It supplies what containers share.
-
-```{toctree}
-:hidden:
-:maxdepth: 1
-
-AspirationalSnrmapWeights
-AspirationalVarianceEstimator
-CautiousDetrender
-CautiousSnrmapWeights
-ChimeDedisperser
-ExamplePythonTransform
-GpuNestedBoxClipper
-GpuWiDownsamplingKernel
-GpuWrmsKernel
-joint_spline_fit
-JointDetrender
-JointFitTransform
-Pipeline
-PipelineContainerBase
-PipelineContext
-PipelineTransform
-PipelineTransformParams
-PythonTransform
-RfiMaskExtractor
-RfiMaskPipeline
-```
