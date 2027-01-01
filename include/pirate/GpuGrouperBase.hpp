@@ -295,7 +295,7 @@ protected:
     long _check_batch(const FrbSnrMap &batch) const;
 
     // The part of _check_batch() that ignores the metadata: dtype, nbeams == beams_per_batch,
-    // ntrees, per-tree shapes, and on the GPU.
+    // ntrees, and for each tree: dtype, shape, and on the grouper's GPU. (Any strides are allowed.)
     void _check_batch_shapes(const FrbSnrMap &batch) const;
 
     // Shared by process_batch() and GpuBowtieGrouper::process_batch_raw(): under 'mutex',

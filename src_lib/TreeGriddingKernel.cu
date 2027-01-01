@@ -1,13 +1,16 @@
 #include "../include/pirate/TreeGriddingKernel.hpp"
 #include "../include/pirate/BumpAllocator.hpp"
 #include "../include/pirate/inlines.hpp"   // xdiv(), align_up(), pow2()
+#include "../include/pirate/utils.hpp"     // check_gpu_array()
 #include "../include/pirate/DedispersionConfig.hpp"  // for make_channel_map()
 
 #include <cuda_fp16.h>
 #include <algorithm>  // std::sort()
+#include <sstream>
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/cuda_utils.hpp>
 #include <ksgpu/rand_utils.hpp>
+#include <ksgpu/string_utils.hpp>  // tuple_str()
 #include <ksgpu/test_utils.hpp>
 #include <ksgpu/KernelTimer.hpp>
 
@@ -278,13 +281,12 @@ static void _launch(const GpuTreeGriddingKernel &k, Array<void> &out, const Arra
     int s = xdiv(32, k.params.dtype.nbits);
 
     // Pointer to the channel with the lowest frequency, and the offset from each channel to
-    // the next higher one. The offset is the input's frequency stride, in 32-bit words (for
-    // fp16, xdiv() refuses an odd stride). The kernel indexes the input channels with this
-    // offset in 32-bit int arithmetic, hence the check.
+    // the next higher one. The offset is the input's frequency stride, in 32-bit words. The
+    // kernel indexes the input channels with this offset in 32-bit int arithmetic, which
+    // can't overflow, see GpuTreeGriddingKernel::check_input().
 
     const T32 *inp = reinterpret_cast<const T32 *> (in.data);
     long in_fstride32 = xdiv(in.strides[1], s);
-    xassert_lt((k.params.nfreq - 1) * in_fstride32, 1L << 31);
 
     if (k.params.input_freq_descending) {
         inp += (k.params.nfreq - 1) * in_fstride32;
@@ -309,41 +311,47 @@ static void _launch(const GpuTreeGriddingKernel &k, Array<void> &out, const Arra
 }
 
 
+void GpuTreeGriddingKernel::check_input(const Array<void> &in, const string &where) const
+{
+    const long F = params.nfreq;
+    const long T = params.ntime;
+
+    check_gpu_array(in, params.dtype, { params.beams_per_batch, F, T }, "input", where, /*ncontig=*/ 1);
+
+    // The kernel's channel offsets are 32-bit integers, in units of 4 bytes.
+    const long elts_per_word = xdiv(32, params.dtype.nbits);
+    const long max_fstride = (elts_per_word << 31) / F;
+    const long bstride = in.strides[0];
+    const long fstride = in.strides[1];
+
+    bool valid = (fstride >= T) && (fstride < max_fstride);
+    valid = valid && ((bstride % elts_per_word) == 0) && ((fstride % elts_per_word) == 0);
+
+    if (!valid) {
+        auto str = [](const long *v) { return ksgpu::tuple_str(3, v, " ", '(', ')'); };
+        stringstream ss;
+        ss << where << ": array 'input' has strides " << str(in.strides) << " and shape " << str(in.shape)
+           << ". The time axis must be contiguous, and the frequency stride must be >= " << T << " and < " << max_fstride;
+        if (elts_per_word > 1)
+            ss << ". For dtype " << params.dtype << ", the beam and frequency strides must be multiples of " << elts_per_word;
+        throw runtime_error(ss.str());
+    }
+}
+
+
 void GpuTreeGriddingKernel::launch(Array<void> &out, const Array<void> &in, cudaStream_t stream)
 {
-    long B = params.beams_per_batch;
-    long N = params.nchan;
-    long F = params.nfreq;
-    long T = params.ntime;
-    
-    xassert(out.on_gpu());
-    xassert_shape_eq(out, ({B,N,T}));
-    xassert_eq(out.dtype, params.dtype);
-    xassert(out.get_ncontig() >= 2);
-    
-    xassert(in.on_gpu());
-    xassert_shape_eq(in, ({B,F,T}));
-    xassert_eq(in.dtype, params.dtype);
+    const char *where = "GpuTreeGriddingKernel::launch()";
 
-    // The input's time axis must be contiguous, but its frequency stride may exceed T (e.g. a
-    // view of the first T samples of a longer array). _launch() checks that the stride fits the
-    // kernel's 32-bit channel offsets.
-    xassert_eq(in.strides[2], 1);
-    xassert_ge(in.strides[1], T);
+    // Each beam's (nchan, ntime) block must be contiguous. (For fp16, the beam stride must be even:
+    // xdiv() in _launch() refuses an odd one.)
+    check_gpu_array(out, params.dtype, { params.beams_per_batch, params.nchan, params.ntime }, "out", where, /*ncontig=*/ 2);
+    check_input(in, where);
 
     xassert(this->is_allocated);
-    
+
     Dtype fp16(df_float, 16);
     Dtype fp32(df_float, 32);
-
-    // For fp16 the kernel reads pairs of values as __half2, which must be 4-byte aligned. The
-    // strides must then be even (xdiv() in _launch() refuses an odd one), and the arrays must
-    // start on a 4-byte boundary: a view that starts at an odd time sample would pass every
-    // other check, and fail in the kernel with a "misaligned address" error.
-    if (params.dtype == fp16) {
-        xassert((uintptr_t(in.data) & 3) == 0);
-        xassert((uintptr_t(out.data) & 3) == 0);
-    }
 
     if (params.dtype == fp32)
         _launch<float> (*this, out, in, stream);

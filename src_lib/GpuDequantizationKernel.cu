@@ -1,4 +1,5 @@
 #include "../include/pirate/GpuDequantizationKernel.hpp"
+#include "../include/pirate/utils.hpp"     // check_gpu_array()
 
 #include <iostream>
 #include <cuda_fp16.h>
@@ -396,22 +397,11 @@ void GpuDequantizationKernel::launch(Array<void> &out,
     Dtype fp16(df_float, 16);
     Dtype fp32(df_float, 32);
 
-    // Validate data
-    xassert(data.on_gpu());
-    xassert(data.dtype == dt_int4);
-    xassert_shape_eq(data, ({nbeams, nfreq, ntime}));
-    xassert(data.is_fully_contiguous());
-
-    // Validate scales_offsets (dtype enforced by Array<__half>)
-    xassert(scales_offsets.on_gpu());
-    xassert_shape_eq(scales_offsets, ({nbeams, nfreq, ntime/256, 2}));
-    xassert(scales_offsets.is_fully_contiguous());
-
-    // Validate output
-    xassert(out.on_gpu());
-    xassert(out.dtype == dtype);
-    xassert_shape_eq(out, ({nbeams, nfreq, ntime}));
-    xassert(out.is_fully_contiguous());
+    // The kernels store the output 16 bytes at a time.
+    const char *where = "GpuDequantizationKernel::launch()";
+    check_gpu_array(data, dt_int4, { nbeams, nfreq, ntime }, "data", where);
+    check_gpu_array(scales_offsets, { nbeams, nfreq, ntime/256, 2 }, "scales_offsets", where);
+    check_gpu_array(out, dtype, { nbeams, nfreq, ntime }, "out", where, /*ncontig=*/ -1, /*nalign=*/ 16);
 
     // Flatten (beam, freq, time_chunk) into a single 1D spectator index for
     // the GPU kernel. Since all arrays are contiguous, no strides are needed.

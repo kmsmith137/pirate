@@ -1,4 +1,5 @@
 #include "../include/pirate/ChimeBeamformer.hpp"
+#include "../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <algorithm>   // std::max
 #include <cmath>       // cos, sin, M_PI
@@ -699,47 +700,16 @@ void launch_chime_frb_beamform(
     const ksgpu::Array<float> &gains,        // shape (F,2,4,256), dtype float32+32, axes (freq,pol,ew,ns)
     cudaStream_t stream)
 {
-    // inputData: shape (T,F,2,4,256), dtype uint8_t
-    xassert(inputData.ndim == 5);
-    xassert_eq(inputData.shape[2], 2);
-    xassert_eq(inputData.shape[3], 4);
-    xassert_eq(inputData.shape[4], 256);
-    xassert(inputData.on_gpu());
-    xassert(inputData.is_fully_contiguous());
-    
-    long T = inputData.shape[0];
-    long F = inputData.shape[1];
+    const long T = inputData.shape[0];
+    const long F = inputData.shape[1];
 
-    // map: shape (F,256), dtype uint
-    xassert_shape_eq(map, ({F, 256}));
-    xassert(map.on_gpu());
-    xassert(map.is_fully_contiguous());
-
-    // co: shape (F,4,4,2), dtype float
-    xassert_shape_eq(co, ({F, 4, 4, 2}));
-    xassert(co.on_gpu());
-    xassert(co.is_fully_contiguous());
-
-    // outputData: shape (T,F,2,4,256), dtype __half (stored as float16+16, so shape has extra dim 2)
-    xassert(outputData.ndim == 6);
-    xassert_eq(outputData.shape[0], T);
-    xassert_eq(outputData.shape[1], F);
-    xassert_eq(outputData.shape[2], 2);
-    xassert_eq(outputData.shape[3], 4);
-    xassert_eq(outputData.shape[4], 256);
-    xassert_eq(outputData.shape[5], 2);
-    xassert(outputData.on_gpu());
-    xassert(outputData.is_fully_contiguous());
-
-    // gains: shape (F,2,4,256), dtype float (stored as float32+32, so shape has extra dim 2)
-    xassert(gains.ndim == 5);
-    xassert_eq(gains.shape[0], F);
-    xassert_eq(gains.shape[1], 2);
-    xassert_eq(gains.shape[2], 4);
-    xassert_eq(gains.shape[3], 256);
-    xassert_eq(gains.shape[4], 2);
-    xassert(gains.on_gpu());
-    xassert(gains.is_fully_contiguous());
+    // Complex arrays have an extra axis of length 2. The kernel loads 'inputData' and 'gains' 8 bytes at a time.
+    const char *where = "launch_chime_frb_beamform()";
+    check_gpu_array(inputData, {T,F,2,4,256}, "inputData", where, /*ncontig=*/ -1, /*nalign=*/ 8);
+    check_gpu_array(map, {F,256}, "map", where);
+    check_gpu_array(co, {F,4,4,2}, "co", where);
+    check_gpu_array(outputData, {T,F,2,4,256,2}, "outputData", where);
+    check_gpu_array(gains, {F,2,4,256,2}, "gains", where, /*ncontig=*/ -1, /*nalign=*/ 8);
 
     launch_chime_frb_beamform(
         inputData.data, map.data, co.data,

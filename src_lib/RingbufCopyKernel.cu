@@ -2,6 +2,7 @@
 #include "../include/pirate/BumpAllocator.hpp"
 #include "../include/pirate/constants.hpp"  // bytes_per_gpu_cache_line
 #include "../include/pirate/inlines.hpp"    // xdiv()
+#include "../include/pirate/utils.hpp"      // check_gpu_array()
 
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/cuda_utils.hpp>
@@ -209,9 +210,10 @@ __global__ void gpu_copy_kernel(uint4 *ringbuf, const uint *octuples, long noctu
 
 void GpuRingbufCopyKernel::launch(ksgpu::Array<void> &ringbuf, long ichunk, long ibatch, cudaStream_t stream)
 {
-    xassert(ringbuf.on_gpu());
-    xassert(ringbuf.ndim == 1);
-    xassert(ringbuf.is_fully_contiguous());
+    // Any length is accepted here, since this class doesn't know the length of the ring buffer. (The
+    // dtype is checked below.) The kernel loads and stores 16 bytes at a time.
+    check_gpu_array(ringbuf, ringbuf.dtype, { ringbuf.size }, "ringbuf", "GpuRingbufCopyKernel::launch()",
+                    /*ncontig=*/ 1, /*nalign=*/ 16);
 
     xassert(ibatch >= 0);
     xassert(ibatch * params.beams_per_batch < params.total_beams);

@@ -4,6 +4,7 @@
 #include "../include/pirate/XEngineMetadata.hpp"
 #include "../include/pirate/constants.hpp"
 #include "../include/pirate/inlines.hpp"             // pow2(), bit_length(), xdiv()
+#include "../include/pirate/utils.hpp"               // check_gpu_array()
 
 #include <cmath>
 #include <cstdint>     // uintptr_t
@@ -1576,8 +1577,7 @@ void GpuBowtieGrouper::_launch_kernels(const vector<Array<void>> &coarse_snr, co
     xassert_shape_eq(out_events, ({beams_per_batch, K, 4}));
     xassert_shape_eq(out_nevents, ({beams_per_batch}));
     xassert_shape_eq(out_coarse_snr_max, ({beams_per_batch}));
-    xassert_shape_eq(zeroed_scratch, ({zeroed_scratch_nelts}));
-    xassert(zeroed_scratch.on_gpu() && zeroed_scratch.is_fully_contiguous());
+    check_gpu_array(zeroed_scratch, {zeroed_scratch_nelts}, "zeroed_scratch", "GpuBowtieGrouper::_launch_kernels()");
 
     // The outputs may be on the GPU, or in pinned host memory, which the kernel writes directly.
     xassert(out_events.on_gpu() || (out_events.aflags & af_rhost));

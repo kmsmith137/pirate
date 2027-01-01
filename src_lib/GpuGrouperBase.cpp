@@ -4,7 +4,7 @@
 #include "../include/pirate/FrbSifterClient.hpp"
 #include "../include/pirate/XEngineMetadata.hpp"
 #include "../include/pirate/inlines.hpp"   // xdiv()
-#include "../include/pirate/utils.hpp"     // AtomicPrint
+#include "../include/pirate/utils.hpp"     // AtomicPrint, check_gpu_array()
 
 #include <algorithm>   // std::max()
 #include <chrono>      // try_get_events() deadline
@@ -107,17 +107,22 @@ void GpuGrouperBase::_check_batch_shapes(const FrbSnrMap &batch) const
     xassert_eq(long(batch.coarse_snr.size()), ntrees);
     xassert_eq(long(batch.argmax_token.size()), ntrees);
 
+    // check_gpu_array() requires arrays on the current device, but the caller's may be another one.
+    ksgpu::CudaSetDevice set_device(cuda_device_id);
+    const char *where = "GpuGrouperBase::_check_batch_shapes()";
+
     for (long itree = 0; itree < ntrees; itree++) {
         const DedispersionTree &t = plan->trees.at(itree);
-        const Array<void> &m = batch.coarse_snr[itree];
-        const Array<uint> &a = batch.argmax_token[itree];
+        const string tree = "[" + to_string(itree) + "]";
 
         xassert_eq(batch.ndm_out[itree], t.ndm_out);
         xassert_eq(batch.nt_out[itree], t.nt_out);
-        xassert(m.dtype == plan->dtype);
-        xassert_shape_eq(m, ({beams_per_batch, t.ndm_out, t.nt_out}));
-        xassert_shape_eq(a, ({beams_per_batch, t.ndm_out, t.nt_out}));
-        xassert(m.on_gpu() && a.on_gpu());
+
+        // Any strides are allowed here. Subclasses may have stricter rules.
+        check_gpu_array(batch.coarse_snr[itree], plan->dtype, {beams_per_batch, t.ndm_out, t.nt_out},
+                        "coarse_snr" + tree, where, /*ncontig=*/ 0);
+        check_gpu_array(batch.argmax_token[itree], {beams_per_batch, t.ndm_out, t.nt_out},
+                        "argmax_token" + tree, where, /*ncontig=*/ 0);
     }
 }
 

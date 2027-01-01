@@ -25,6 +25,7 @@
 //x std::cout / printf here. (The audit greps in notes/cpp.md skip this file.)
 
 #include "../include/pirate/CasmBeamformer.hpp" //x
+#include "../include/pirate/utils.hpp"  //x check_gpu_array()
 //i #include "CasmBeamformer.hpp"
 
 #include <random>
@@ -2887,22 +2888,15 @@ void CasmBeamformer::launch_beamformer(
     Array<float> &i_out,
     cudaStream_t stream) const
 {
-    xassert(e_in.ndim >= 1);    
-    xassert_shape_eq(e_in, ({ e_in.shape[0], F, 2, 256 }));
-    xassert(e_in.is_fully_contiguous());
-    xassert(e_in.on_gpu());
+    const long Tin = e_in.shape[0];
+    const long Tout = i_out.shape[0];
 
-    xassert_shape_eq(feed_weights, ({ F,2,256,2 }));
-    xassert(feed_weights.is_fully_contiguous());
-    xassert(feed_weights.on_gpu());
+    // The kernel loads 'e_in' 16 bytes at a time, and 'feed_weights' 8 bytes at a time.
+    const char *where = "CasmBeamformer::launch_beamformer()";
+    check_gpu_array(e_in, {Tin,F,2,256}, "e_in", where, /*ncontig=*/ -1, /*nalign=*/ 16);
+    check_gpu_array(feed_weights, {F,2,256,2}, "feed_weights", where, /*ncontig=*/ -1, /*nalign=*/ 8);
+    check_gpu_array(i_out, {Tout,F,B}, "i_out", where);
 
-    xassert(i_out.ndim >= 1);
-    xassert_shape_eq(i_out, ({ i_out.shape[0], F, B }));
-    xassert(i_out.is_fully_contiguous());
-    xassert(i_out.on_gpu());
-
-    long Tin = e_in.shape[0];
-    long Tout = i_out.shape[0];
     xassert(Tin == Tout * downsampling_factor);
 
     this->launch_beamformer(e_in.data, feed_weights.data, i_out.data, Tin, stream);

@@ -4,7 +4,7 @@
 #include "../include/pirate/CudaEventRingbuf.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"
 #include "../include/pirate/constants.hpp"           // grouper_connect_timeout_ms
-#include "../include/pirate/utils.hpp"               // AtomicPrint
+#include "../include/pirate/utils.hpp"               // AtomicPrint, check_gpu_array()
 
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/cuda_utils.hpp>
@@ -181,11 +181,18 @@ void GpuExternalGrouper::_init_ring(const FrbSnrMap &r)
     xassert_eq(long(r.coarse_snr.size()), ntrees);
     xassert_eq(long(r.argmax_token.size()), ntrees);
 
+    // check_gpu_array() requires arrays on the current device, but the caller's may be another one.
+    ksgpu::CudaSetDevice set_device(cuda_device_id);
+    const char *where = "GpuExternalGrouper::init_ring()";
+
     for (long itree = 0; itree < ntrees; itree++) {
         const DedispersionTree &t = plan->trees.at(itree);
-        xassert_shape_eq(r.coarse_snr[itree], ({r.nbeams, t.ndm_out, t.nt_out}));
-        xassert_shape_eq(r.argmax_token[itree], ({r.nbeams, t.ndm_out, t.nt_out}));
-        xassert(r.coarse_snr[itree].on_gpu() && r.argmax_token[itree].on_gpu());
+        const string tree = "[" + to_string(itree) + "]";
+
+        check_gpu_array(r.coarse_snr[itree], plan->dtype, {r.nbeams, t.ndm_out, t.nt_out},
+                        "coarse_snr" + tree, where, /*ncontig=*/ 0);
+        check_gpu_array(r.argmax_token[itree], {r.nbeams, t.ndm_out, t.nt_out},
+                        "argmax_token" + tree, where, /*ncontig=*/ 0);
     }
 
     // The ring must be the first thing in the exported allocation. I don't know if this is

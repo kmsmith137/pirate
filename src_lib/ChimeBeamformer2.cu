@@ -1,4 +1,5 @@
 #include "../include/pirate/ChimeBeamformer.hpp"
+#include "../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <algorithm>   // std::max
 #include <cmath>       // cos, sin, M_PI
@@ -481,24 +482,18 @@ void launch_chime_frb_upchan(const __half *data, float *results_array, long T, l
 // 'results_array': shape=(B,F,T/384,16), axes (beam,cfreq,time,ufreq)
 void launch_chime_frb_upchan(const Array<__half> &data, Array<float> &results_array, cudaStream_t stream)
 {
-    // data: shape=(T,F,2,B,2), axes (time,freq,pol,beam,ReIm)
-    xassert(data.ndim == 5);
-    xassert_eq(data.shape[2], 2);
-    xassert_eq(data.shape[4], 2);
-    xassert(data.on_gpu());
-    xassert(data.is_fully_contiguous());
+    const long T = data.shape[0];
+    const long F = data.shape[1];
+    const long B = data.shape[3];
 
-    long T = data.shape[0];
-    long F = data.shape[1];
-    long B = data.shape[3];
-    
+    // The kernel loads 'data' 8 bytes at a time.
+    const char *where = "launch_chime_frb_upchan()";
+    check_gpu_array(data, {T,F,2,B,2}, "data", where, /*ncontig=*/ -1, /*nalign=*/ 8);
+
     xassert_divisible(T, 768);
     xassert_divisible(B, 32);
-    
-    // results_array: shape=(B,F,T/384,16), axes (beam,cfreq,time,ufreq)
-    xassert_shape_eq(results_array, ({B, F, T/384, 16}));
-    xassert(results_array.on_gpu());
-    xassert(results_array.is_fully_contiguous());
+
+    check_gpu_array(results_array, {B,F,T/384,16}, "results_array", where);
 
     launch_chime_frb_upchan(data.data, results_array.data, T, F, B, stream);
 }

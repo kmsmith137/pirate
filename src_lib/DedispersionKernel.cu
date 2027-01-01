@@ -92,7 +92,8 @@ void DedispersionKernelParams::print(const char *prefix) const
 // -------------------------------------------------------------------------------------------------
 //
 // DedispersionKernelIobuf: helper class for ReferenceDedispersionKernel and GpuDedispersionKernel,
-// to process and error-check the input/output arrays.
+// to process and error-check the input/output arrays. ('name' and 'where' are for error messages,
+// see check_gpu_array().)
 //
 // Represents an input/output buffer for a dedispersion kernel, which could be either a
 // "simple" buffer, or a ring buffer. Shapes are (where all variables beams_per_batch,
@@ -108,7 +109,8 @@ struct DedispersionKernelIobuf
 {
     DedispersionKernelIobuf(const DedispersionKernelParams &params,
                             const ksgpu::Array<void> &arr,
-                            bool is_ringbuf_, bool on_gpu_);
+                            bool is_ringbuf_, bool on_gpu_,
+                            const string &name, const string &where);
 
     void *buf = nullptr;
     bool is_ringbuf;
@@ -121,7 +123,8 @@ struct DedispersionKernelIobuf
 }; 
 
 
-DedispersionKernelIobuf::DedispersionKernelIobuf(const DedispersionKernelParams &params, const Array<void> &arr, bool is_ringbuf_, bool on_gpu_)
+DedispersionKernelIobuf::DedispersionKernelIobuf(const DedispersionKernelParams &params, const Array<void> &arr, bool is_ringbuf_, bool on_gpu_,
+                                                 const string &name, const string &where)
 {
     this->buf = arr.data;
     this->is_ringbuf = is_ringbuf_;
@@ -129,63 +132,55 @@ DedispersionKernelIobuf::DedispersionKernelIobuf(const DedispersionKernelParams 
 
     // We assume that params.validate() has already been called. Asserts in this function
     // just test for consistency between the array and the params.
-    xassert_eq(arr.dtype, params.dtype);
-    
-    // Check alignment. Not strictly necessary, but failure would be unintentional and indicate a bug somewhere.
-    xassert(is_aligned(buf, constants::bytes_per_gpu_cache_line));   // also checks non_NULL
-    
+
+    const long B = params.beams_per_batch;
+    const long A = pow2(params.amb_rank);
+    const long N = pow2(params.dd_rank);
+    const long T = params.ntime;
+    const long S = params.nspec;
+
+    // Expected shape, and number of contiguous axes, see the comment above.
+    vector<long> shape = {B,A,N,T,S};
+    int ncontig = 2;
+
+    if (is_ringbuf) {
+        xassert(params.mega_ringbuf);
+        shape = { params.mega_ringbuf->gpu_global_nseg * params.nt_per_segment * S };
+        ncontig = 1;
+    }
+    else if ((S == 1) && (arr.ndim == 4)) {
+        shape = {B,A,N,T};
+        ncontig = 1;
+    }
+
+    // The alignment isn't strictly necessary, but failure would be unintentional and indicate a bug somewhere.
+    const long nalign = constants::bytes_per_gpu_cache_line;
+
     if (on_gpu)
-        xassert(arr.on_gpu());
-    else
+        check_gpu_array(arr, params.dtype, shape, name, where, ncontig, nalign);
+    else {
+        if (!arr.shape_equals(shape)) {
+            throw runtime_error(where + ": array '" + name + "' has shape " + arr.shape_str()
+                                + ", expected shape " + ksgpu::tuple_str(shape));
+        }
+        xassert_eq(arr.dtype, params.dtype);
         xassert(arr.on_host());
+        xassert_ge(arr.get_ncontig(), ncontig);
+        xassert(is_aligned(buf, nalign));
+    }
+
+    xassert(buf != nullptr);
 
     // FIXME constructor should include overflow checks on strides.
     // (Check on act_stride is nontrivial, since it gets multiplied by a small integer in the kernel.)
-    
-    if (is_ringbuf) {
-        // Case 1: ringbuf, 1-d array of length (mega_ringbuf->gpu_global_nseg * nt_per_segment * nspec).
-        xassert(params.mega_ringbuf);
-        xassert_shape_eq(arr, ({ params.mega_ringbuf->gpu_global_nseg * params.nt_per_segment * params.nspec }));
-        xassert(arr.get_ncontig() == 1);  // fully contiguous
+
+    if (is_ringbuf)
         return;
-    }
-    
-    // Case 2: simple buf. Shape is either:
-    //     (beams_per_batch, pow2(amb_rank), pow2(dd_rank), ntime, nspec)
-    //  or (beams_per_batch, pow2(amb_rank), pow2(dd_rank), ntime)  if nspec==1
-
-    long B = params.beams_per_batch;
-    long A = pow2(params.amb_rank);
-    long N = pow2(params.dd_rank);
-    long T = params.ntime;
-    long S = params.nspec;
-
-    std::initializer_list<long> shape1 = {B,A,N,T,S};
-    std::initializer_list<long> shape2 = {B,A,N,T};  // also allowed if S==1
-    
-    bool valid1 = arr.shape_equals(shape1);
-    bool valid2 = (S==1) && arr.shape_equals(shape2);
-
-    if (!valid1 && !valid2) {
-        stringstream ss;
-        ss << "DedispersionKernelIobuf: got shape " << arr.shape_str() << ", expected shape " << ksgpu::tuple_str(shape1);
-        if (S == 1)
-            ss << " or " << ksgpu::tuple_str(shape2);
-        throw runtime_error(ss.str());
-    }
- 
-    // Valid for both shapes.
-    xassert(arr.get_ncontig() >= arr.ndim-3);
 
     long denom = xdiv(32, arr.dtype.nbits);
     this->beam_stride32 = xdiv(arr.strides[0], denom);   // 32-bit stride
     this->amb_stride32 = xdiv(arr.strides[1], denom);    // 32-bit stride
     this->act_stride32 = xdiv(arr.strides[2], denom);    // 32-bit stride
-    
-    // FIXME could improve these checks, by verifying that strides are non-overlapping.
-    xassert((params.beams_per_batch == 1) || (beam_stride32 != 0));
-    xassert((params.amb_rank == 0) || (amb_stride32 != 0));
-    xassert((params.dd_rank == 0) || (act_stride32 != 0));
 
     if (on_gpu) {
         // Check alignment. Not strictly necessary, but failure would be unintentional and indicate a bug somewhere.
@@ -256,8 +251,9 @@ void ReferenceDedispersionKernel::apply(Array<void> &in_, Array<void> &dd_out_, 
     long S = params.nspec;
     
     // Error checking, shape checking.
-    DedispersionKernelIobuf inbuf(params, in_, params.input_is_ringbuf, false);        // on_gpu=false
-    DedispersionKernelIobuf outbuf(params, dd_out_, params.output_is_ringbuf, false);  // on_gpu=false
+    const char *where = "ReferenceDedispersionKernel::apply()";
+    DedispersionKernelIobuf inbuf(params, in_, params.input_is_ringbuf, /*on_gpu=*/ false, "in", where);
+    DedispersionKernelIobuf outbuf(params, dd_out_, params.output_is_ringbuf, /*on_gpu=*/ false, "dd_out", where);
     
     _check_sb_out(sb_out_);
 
@@ -582,8 +578,9 @@ void GpuDedispersionKernel::launch(Array<void> &in_arr, Array<void> &out_arr, lo
     xassert((ibatch >= 0) && (ibatch < nbatches));
     xassert(ichunk >= 0);
 
-    DedispersionKernelIobuf in(params, in_arr, params.input_is_ringbuf, true);     // on_gpu=true
-    DedispersionKernelIobuf out(params, out_arr, params.output_is_ringbuf, true);  // on_gpu=true
+    const char *where = "GpuDedispersionKernel::launch()";
+    DedispersionKernelIobuf in(params, in_arr, params.input_is_ringbuf, /*on_gpu=*/ true, "in_arr", where);
+    DedispersionKernelIobuf out(params, out_arr, params.output_is_ringbuf, /*on_gpu=*/ true, "out_arr", where);
 
     // The global persistent_state array has shape { total_beams, pow2(params.amb_rank), ninner }.
     // We want to select a subset of beams corresponding to the current batch.
@@ -1202,16 +1199,12 @@ void GpuSbDedispersionKernel::launch(
 
     // Validate 'in' array (reminder: nspec==1, so nt_per_segment == nelts_per_segment).
     long global_nseg = dd_params.mega_ringbuf->gpu_global_nseg;
-    xassert_shape_eq(in, ({ global_nseg * dd_params.nt_per_segment }));
+    const char *where = "GpuSbDedispersionKernel::launch()";
+    check_gpu_array(in, { global_nseg * dd_params.nt_per_segment }, "in", where);
 
     // Validate 'sb_out' array. The kernel derives all of its strides from (fs.M, ntime),
     // so full contiguity is required (not just contiguity of the last axis).
-    xassert_shape_eq(sb_out, ({ dd_params.beams_per_batch, Dpf, fs.M, dd_params.ntime }));
-
-    xassert(in.is_fully_contiguous());
-    xassert(sb_out.is_fully_contiguous());
-    xassert(in.on_gpu());
-    xassert(sb_out.on_gpu());
+    check_gpu_array(sb_out, { dd_params.beams_per_batch, Dpf, fs.M, dd_params.ntime }, "sb_out", where);
 
     // The global persistent_state array has shape { total_beams, pow2(amb_rank), pstate32 }.
     // We want to select a "slice" of beams corresponding to the current batch.

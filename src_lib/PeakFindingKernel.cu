@@ -2054,14 +2054,11 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
     xassert((ibatch >= 0) && (ibatch < nbatches));
     xassert_eq(ibatch, expected_ibatch);
 
-    xassert_shape_eq(acc, ({ beams_per_batch, ndm, nt_out, nprofiles }));
-    xassert_shape_eq(in, ({ beams_per_batch, ndm, nt_in }));
-
-    // The kernel derives the strides of 'acc' and 'pstate' from (nt_out, nprofiles, tpad).
-    xassert(acc.is_fully_contiguous());
-    xassert(in.get_ncontig() >= 1);    // time axis must be contiguous
-    xassert(acc.on_gpu());
-    xassert(in.on_gpu());
+    // The kernel derives the strides of 'acc' and 'pstate' from (nt_out, nprofiles, tpad), so 'acc'
+    // must be fully contiguous. For 'in', only the time axis must be contiguous.
+    const char *where = "GpuPfSquare::launch()";
+    check_gpu_array(acc, { beams_per_batch, ndm, nt_out, nprofiles }, "acc", where);
+    check_gpu_array(in, { beams_per_batch, ndm, nt_in }, "in", where, /*ncontig=*/ 1);
 
     // Slice the persistent state along its beam axis. Note that the beam axis is outermost,
     // so the slice is still fully contiguous, and reshapes to (nrows, tpad).
@@ -2373,12 +2370,9 @@ GpuPfSquareAverager::GpuPfSquareAverager(const FrequencySubbands &fs_, long npro
 
 void GpuPfSquareAverager::launch(Array<float> &out, const Array<double> &sums, cudaStream_t stream)
 {
-    xassert_shape_eq(out, ({ beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles }));
-    xassert_shape_eq(sums, ({ beams_per_batch, Dpf * fs.M, nt_wt, nprofiles }));
-    xassert(out.is_fully_contiguous());
-    xassert(sums.is_fully_contiguous());
-    xassert(out.on_gpu());
-    xassert(sums.on_gpu());
+    const char *where = "GpuPfSquareAverager::launch()";
+    check_gpu_array(out, { beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles }, "out", where);
+    check_gpu_array(sums, { beams_per_batch, Dpf * fs.M, nt_wt, nprofiles }, "sums", where);
 
     PfsqaSubbandCounts subbands;
     for (long level = 0; level <= constants::max_peak_finding_rank; level++)

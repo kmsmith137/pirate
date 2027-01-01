@@ -3,6 +3,7 @@
 #include "../include/pirate/DedispersionBuffer.hpp"
 #include "../include/pirate/constants.hpp"
 #include "../include/pirate/inlines.hpp"   // pow2(), simd32_type
+#include "../include/pirate/utils.hpp"     // check_gpu_array()
 
 #include <sstream>
 #include <iostream>
@@ -874,7 +875,8 @@ void DownsamplingKernelImpl<T>::launch(DedispersionBuffer &buf, long ichunk, lon
         long nb = params.beams_per_batch;
         long rk = params.input_toplevel_rank - (ipri ? 1 : 0);
         long nt = xdiv(params.ntime, pow2(ipri));
-        xassert_shape_eq(buf.bufs.at(ipri), ({ nb, pow2(rk), nt }));
+        check_gpu_array(buf.bufs.at(ipri), params.dtype, { nb, pow2(rk), nt }, "buf.bufs[" + to_string(ipri) + "]",
+                        "GpuLaggedDownsamplingKernel::launch()", /*ncontig=*/ 2);
     }
 
     if (params.num_primary_trees <= 1)

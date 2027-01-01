@@ -353,7 +353,6 @@ public:
     void _time(const CudaStreamPool &stream_pool, BumpAllocator &gpu_allocator, BumpAllocator &cpu_allocator, long niterations);
 
     // Argument checking, called by launch() before any GPU work is queued.
-    void _check_input(const ksgpu::Array<void> &input) const;
     void _check_arrays(const ksgpu::Array<void> &input,
                        const std::vector<ksgpu::Array<float>> &weights,
                        const std::vector<ksgpu::Array<void>> &coarse_snr,

@@ -790,31 +790,6 @@ void GpuDedisperser::_launch_variance(const vector<Array<float>> &unweighted_dd_
 // Argument checking for launch()
 
 
-void GpuDedisperser::_check_input(const Array<void> &input) const
-{
-    const string where = "GpuDedisperser::launch()";
-    check_gpu_array(input, dtype, { beams_per_batch, nfreq, nt_in }, "input", where, /*ncontig=*/ 1);
-
-    // The kernel's channel offsets are 32-bit integers, in units of 4 bytes.
-    const long elts_per_word = xdiv(32, dtype.nbits);
-    const long max_fstride = (elts_per_word << 31) / nfreq;
-    const long bstride = input.strides[0];
-    const long fstride = input.strides[1];
-
-    bool valid = (input.strides[2] == 1) && (fstride >= nt_in) && (fstride < max_fstride);
-    valid = valid && ((bstride % elts_per_word) == 0) && ((fstride % elts_per_word) == 0);
-
-    if (!valid) {
-        stringstream ss;
-        ss << where << ": input has strides " << input.stride_str() << " and shape " << input.shape_str()
-           << ". The time axis must be contiguous, and the frequency stride must be >= " << nt_in << " and < " << max_fstride;
-        if (elts_per_word > 1)
-            ss << ". For dtype " << dtype << ", the beam and frequency strides must be multiples of " << elts_per_word;
-        throw runtime_error(ss.str());
-    }
-}
-
-
 // Called by launch(), before any GPU work is queued. (So after an error in the arguments, no kernel uses
 // the caller's arrays.)
 void GpuDedisperser::_check_arrays(const Array<void> &input, const vector<Array<float>> &weights,
@@ -824,7 +799,7 @@ void GpuDedisperser::_check_arrays(const Array<void> &input, const vector<Array<
     const string where = "GpuDedisperser::launch()";
     const long B = beams_per_batch;
 
-    _check_input(input);
+    tree_gridding_kernel->check_input(input, where);
 
     xassert_eq(long(weights.size()), ntrees);
     xassert_eq(long(coarse_snr.size()), ntrees);
@@ -1748,6 +1723,12 @@ struct LaunchTester
             strides.clear();   // contiguous, see below
             expected += "has the wrong shape";
             details += ", axis " + to_string(axis);
+        }
+        else if ((mistake == "strides") && (name == "input") && (dtype.nbits == 16) && ksgpu::rand_bool()) {
+            // Odd frequency stride. (The array is valid otherwise, see GpuTreeGriddingKernel::check_input().)
+            strides = { F*(T+1), T+1, 1 };
+            expected += "has strides";
+            details += ", odd frequency stride";
         }
         else if (mistake == "strides") {
             for (long &s: strides)

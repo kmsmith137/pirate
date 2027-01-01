@@ -1,6 +1,7 @@
 #ifndef _PIRATE_TREE_GRIDDING_KERNEL_HPP
 #define _PIRATE_TREE_GRIDDING_KERNEL_HPP
 
+#include <string>
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 #include "BumpAllocator.hpp"
@@ -88,6 +89,10 @@ struct GpuTreeGriddingKernel
     // even, and both arrays must start on a 4-byte boundary.) Each beam's (nchan, ntime) block
     // of the output must be contiguous. Both beam strides are free.
     void launch(ksgpu::Array<void> &out, const ksgpu::Array<void> &in, cudaStream_t stream);
+
+    // Throws an exception unless 'in' is a valid input array for launch(). (See check_gpu_array()
+    // in utils.hpp for the meaning of 'where'.)
+    void check_input(const ksgpu::Array<void> &in, const std::string &where) const;
 
     // Reminder: contains 'channel_map', which lives in host memory.
     const TreeGriddingKernelParams params;

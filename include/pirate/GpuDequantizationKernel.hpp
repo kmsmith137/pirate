@@ -58,7 +58,8 @@ struct GpuDequantizationKernel
     GpuDequantizationKernel(ksgpu::Dtype dtype, long nbeams, long nfreq, long ntime);
 
     // GPU kernel launch (async, does not sync stream).
-    //   out:            shape (nbeams, nfreq, ntime),       dtype matches this->dtype, contiguous, on GPU
+    //   out:            shape (nbeams, nfreq, ntime),       dtype matches this->dtype, contiguous, on GPU,
+    //                   starts at a multiple of 16 bytes
     //   scales_offsets: shape (nbeams, nfreq, ntime/256, 2), dtype float16, contiguous, on GPU
     //   data:           shape (nbeams, nfreq, ntime),       dtype int4,    contiguous, on GPU
     // The float32 kernel converts (scale, offset) from fp16 to fp32 before any
