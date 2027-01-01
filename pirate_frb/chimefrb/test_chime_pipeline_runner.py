@@ -529,7 +529,6 @@ def check_errors(cp, rng):
                 pipe.put_file(read(0))
                 if bad:
                     _expect_raise(AssertionError, pipe.put_file, read(1))
-                    pipe._error = None              # (its traceback refers to the instance)
                 else:
                     pipe.put_file(read(1))
                     pipe.finish()

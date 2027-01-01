@@ -191,7 +191,8 @@ class PipelineTransformInjections:
         ------
         RuntimeError
             If the transform has not been initialized, or with another context; if the current CUDA device is not ``cuda_device_id``; if no batch is
-            in progress, or the current stream is not the one of the batch; or if ``ctx.intensity`` has another shape than the transform was initialized for.
+            in progress, or the current stream is not the one of the batch; or if ``ctx.intensity`` is not the array that the
+            transform was initialized for (see :meth:`PipelineContext.push_scope`).
         """
         import cupy as cp
 

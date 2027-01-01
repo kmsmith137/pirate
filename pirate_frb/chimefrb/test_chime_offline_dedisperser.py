@@ -45,7 +45,7 @@ postpadding, is not processed (N-1 of the N data chunks are):
     that ChimeRunReader shares with BonsaiRunReader (tree_geometry(), trial_live(), weights_at(),
     live_triggers(), winner()) with the by-hand arrays and decode().
 
-Also the counters of failed fits, with toy transforms (_test_fit_counters()).
+Also the counters of failed fits, in up to two toy transforms (ToyFitCounters).
 
 Also the length rules: with the prelude, the number of prelude chunks is min(T, 2 tau) in whole
 chunks, but at least one (T the selected data, all N chunks, whatever the postpadding; tau the chain's
@@ -86,7 +86,7 @@ import yaml
 from ..vibe_coded import Pipeline
 from ..utils import atomic_print
 from ..vibe_coded.testutils import ToyGlobalSource, default_rng as _default_rng, init_context, make_context, make_params, make_plan, run_batch, weight_arrays
-from .testutils import ToyCautiousWeights, ToySnrmapWeights
+from .testutils import ToyCautiousWeights, ToySnrmapWeights, ToyFitCounters
 
 
 def random_search_config(rng):
@@ -569,7 +569,6 @@ def _check_with_toy(rng, run, m, want, toy, has_variance, tag):
         for f in (run.v_nout, run.group_sums):
             _expect_raise(ValueError, f, match='no CautiousSnrmapWeights')
 
-    assert run.fits() == [], (tag, run.fits())          # no transform of these chains has a spline fit
     _check_common_accessors(rng, run, want, tag, toy)
     assert type(open_run(run.rundir)) is type(run), tag
 
@@ -602,52 +601,17 @@ def _test_check_globals(rng, config):
         _expect_raise(ValueError, check, arrays, match=f"'{name}'")
 
 
-class _ToyFit:
-    """Has the counters of a transform with 'nfits' spline fits, which the test increases.
-
-    They are in 'ctx', a dict that takes the place of the PipelineContext."""
-
-    def __init__(self, cp, ctx, nfits, floor):
-        self.nfreq = 1024 * nfits
-        for name in ['pa_failed_counts', 'pa_flag_counts'] + ['pa_floored_counts'] * floor:
-            setattr(self, name, (id(self), name))               # the key in 'ctx'
-            ctx[id(self), name] = cp.zeros((1,) if (name == 'pa_floored_counts') else (1, nfits), dtype=np.int64)
-
-
-def _test_fit_counters(rng):
-    """Tests _FitCounters on a chain of toy objects with counters, some of them inside others.
-
-    The result against lists of what was counted in each chunk."""
-    import cupy as cp
-    from types import SimpleNamespace
-    from .ChimeOfflineDedisperser import _FitCounters
-
-    ctx = {}
-    fits = [_ToyFit(cp, ctx, int(rng.integers(1, 3)), bool(rng.uniform() < 0.5)) for _ in range(int(rng.integers(0, 4)))]
-    split = int(rng.integers(0, len(fits) + 1))
-    chain = SimpleNamespace(transforms=[SimpleNamespace(transforms=fits[:split]), SimpleNamespace(x=1)] + fits[split:])
-    counters = _FitCounters(chain)
-
-    want = [dict(class_name='_ToyFit', nfreq=f.nfreq, prelude_failed=0, prelude_flagged=0, failed_chunks=[], flagged_chunks=[],
-                 floored_channels=([] if hasattr(f, 'pa_floored_counts') else None)) for f in fits]
-    for k in range(-int(rng.integers(0, 4)), int(rng.integers(1, 6))):
-        for (f, w) in zip(fits, want):
-            (failed, flagged) = (rng.integers(0, 2, size=ctx[f.pa_failed_counts].shape) for _ in range(2))
-            ctx[f.pa_failed_counts] += cp.asarray(failed)
-            ctx[f.pa_flag_counts] += cp.asarray(flagged)
-            n = int(rng.integers(0, 100))
-            if hasattr(f, 'pa_floored_counts'):
-                ctx[f.pa_floored_counts] += n
-            if k < 0:
-                w['prelude_failed'] += int(failed.any())
-                w['prelude_flagged'] += int(flagged.any())
-                continue
-            w['failed_chunks'] += [k] if failed.any() else []
-            w['flagged_chunks'] += [k] if flagged.any() else []
-            if hasattr(f, 'pa_floored_counts'):
-                w['floored_channels'].append(n)
-        counters.chunk_done(k, ctx)
-    assert json.loads(json.dumps(counters.result)) == want, (counters.result, want)
+def _expected_fits(fits, nprelude, nproc, nfreq):
+    """What the manifest should say about the counters of the transforms 'fits', which are ToyFitCounters."""
+    ret = []
+    for t in fits:
+        values = [t.values(k) for k in range(nprelude + nproc)]                  # the prelude's chunks come first
+        (failed, flagged) = ([bool(v[i].any()) for v in values] for i in (0, 1))
+        chunks = lambda x: [k for k in range(nproc) if x[nprelude + k]]
+        ret.append(dict(class_name='ToyFitCounters', nfreq=nfreq, prelude_failed=sum(failed[:nprelude]), prelude_flagged=sum(flagged[:nprelude]),
+                        failed_chunks=chunks(failed), flagged_chunks=chunks(flagged),
+                        floored_channels=([v[2] for v in values[nprelude:]] if t.floor else None)))
+    return ret
 
 
 def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
@@ -662,7 +626,6 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     from .test_msgpack_reader import TempMsgpackFiles
 
     rng = _default_rng(rng)
-    _test_fit_counters(rng)
     prelude = (rng.uniform() < 0.5)
     (config, chain, files, nchunks_tot, prescale, seed) = _draw_case(rng)
     (nt, ntime) = (files[0].nt, chain.nt_unpadded)
@@ -696,7 +659,10 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
 
     no_filler = chain.clone()
     chain = with_filler(chain, tau, seed)
+    fits = [ToyFitCounters(chain.params, int(rng.integers(1 << 31)), int(rng.integers(1, 3)), bool(rng.uniform() < 0.5)) for _ in range(int(rng.integers(3)))]
+    chain = Pipeline(fits + list(chain.transforms))
     s = new(chain)
+    _expect_raise(ValueError, ChimeOfflineDedisperser, Pipeline([ToyFitCounters(make_params(ntime, 2*ntime), 0, 1, False)]), config, match='nt_postpadding <=')
 
     # The length rules, with the prelude. A chain without slow transforms (tau = 0) has none.
     t_chunk = ntime * dt_sample
@@ -779,6 +745,9 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         assert f.pipeline_yaml == m['inputs']['pipeline_yaml'], tag
         assert f.provenance['input_path'] == acqdir, (tag, f.provenance['input_path'], acqdir)
         del f
+
+        want_fits = _expected_fits(fits, nprelude, nproc, nfreq)
+        assert m['fits'] == want_fits == run.fits(), f"{tag}: {m['fits']}, expected {want_fits}"
 
         # The counts are compared, unless the chain has no extractor. Then there are none.
         has_rfimask = (len(want['rfimask']) > 0)

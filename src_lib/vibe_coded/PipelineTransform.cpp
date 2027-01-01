@@ -212,6 +212,7 @@ void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pip
     freq_range = { config.zone_freq_edges[0], config.zone_freq_edges[1] };
     cuda_device_id = ctx.cuda_device_id;
     _context_id = ctx._context_id;
+    _pa_intensity = ctx._intensities.empty() ? PipelineArray<float>() : ctx._intensities.back();
 
     // The intensity that the transform will work on: the chain's, or that of a container, see PipelineContext::push_scope().
     if ((nfreq != ctx._intensity_nfreq()) || (nfreq_coarse != ctx._nfreq_coarse) || (nt_padded != ctx._nt_padded)) {
@@ -223,7 +224,11 @@ void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pip
     }
 
     const size_t nscopes = ctx._intensities.size();
+    const double old_prelude_timescale = prelude_timescale;
     initialize_checked(ctx);
+    if (prelude_timescale != old_prelude_timescale)
+        throw runtime_error(class_name + ".initialize_checked() has changed prelude_timescale from " + to_string(old_prelude_timescale) + " to "
+                            + to_string(prelude_timescale) + ". It must be set in the constructor, since the driver reads it before it makes the PipelineContext");
     if (ctx._intensities.size() != nscopes)
         throw runtime_error(class_name + ".initialize_checked() calls PipelineContext.push_scope() without pop_scope(), or the other way round");
     _initialized = true;
@@ -288,11 +293,14 @@ void PipelineTransform::_check_launch_args(const PipelineContext &ctx, cudaStrea
 
     ctx._check_launch(class_name + ".launch()", stream);
 
-    const vector<long> want = {nbeams, nfreq, nt_padded};
-    const Array<float> intensity = ctx.intensity();
-    if (!intensity.shape_equals(want))
-        fail("expected ctx.intensity to have shape " + tuple_str(want) + ", got " + intensity.shape_str() + ". (If a transform runs others on another intensity,"
-             " then it must call PipelineContext.push_scope() in its initialize_checked() AND in its launch_checked())");
+    // The descriptions are compared, since the arrays themselves are different in every batch.
+    const PipelineArray<float> pa = ctx._intensities.empty() ? PipelineArray<float>() : ctx._intensities.back();
+    auto describe = [](const PipelineArray<float> &a) { return a.context_id ? ("array '" + a.array_name + "' of " + a.class_name) : string("that of the chain"); };
+
+    if ((pa.context_id != _pa_intensity.context_id) || (pa.class_name != _pa_intensity.class_name) || (pa.array_name != _pa_intensity.array_name)
+        || (pa.offset != _pa_intensity.offset) || (pa.is_global != _pa_intensity.is_global) || (pa.persistent != _pa_intensity.persistent))
+        fail("expected the same intensity as in the initialization, which was " + describe(_pa_intensity) + ", got " + describe(pa) + ". (If a transform runs others"
+             " on another intensity, then it must call PipelineContext.push_scope() in its initialize_checked() AND in its launch_checked(), with the same array)");
 }
 
 

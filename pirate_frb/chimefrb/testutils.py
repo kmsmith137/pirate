@@ -122,6 +122,45 @@ class ToySnrmapWeights(PythonTransform):
 
 
 @register_transform
+class ToyFitCounters(PythonTransform):
+    """Has the counters of a transform with a joint spline fit (:class:`~pirate_frb.vibe_coded.JointFitTransform`), and increases them by random numbers.
+
+    There are 'nfits' fits, and if 'floor' is True, also a count of floored channels. The numbers depend only on 'toy_seed' and the chunk (:meth:`values`).
+    Does nothing else."""
+
+    def __init__(self, params, toy_seed, nfits, floor):
+        super().__init__(params)
+        (self.toy_seed, self.nfits, self.floor) = (int(toy_seed), int(nfits), bool(floor))
+
+    def values(self, ichunk):
+        """What one chunk adds to the counts of failed and flagged fits, two numpy arrays of length nfits, and of floored channels, an int."""
+        rng = np.random.default_rng([self.toy_seed, ichunk])
+        return (*rng.integers(0, 2, size=(2, self.nfits)), int(rng.integers(0, 100)))
+
+    def initialize_checked(self, ctx):
+        create = lambda name, shape: self.create_array(ctx, name, shape, 'int64', is_global=False, persistent=True)
+        (self.pa_failed_counts, self.pa_flag_counts) = (create('failed_counts', (self.nfits,)), create('flag_counts', (self.nfits,)))
+        if self.floor:
+            self.pa_floored_counts = create('floored_counts', ())
+
+    def launch_checked(self, ctx):
+        import cupy as cp
+        (failed, flagged, floored) = self.values(ctx.ichunk)
+        ctx[self.pa_failed_counts][...] += cp.asarray(failed)
+        ctx[self.pa_flag_counts][...] += cp.asarray(flagged)
+        if self.floor:
+            ctx[self.pa_floored_counts][...] += floored
+
+    def to_yaml_dict(self):
+        return {'class_name': 'ToyFitCounters', 'toy_seed': self.toy_seed, 'nfits': self.nfits, 'floor': self.floor}
+
+    @classmethod
+    def from_yaml_dict(cls, d, params):
+        cls.check_yaml_keys(d, ['toy_seed', 'nfits', 'floor'])
+        return cls(params, d['toy_seed'], d['nfits'], d['floor'])
+
+
+@register_transform
 class ToyCautiousWeights(ToySnrmapWeights):
     """Takes the place of a CautiousDetrender and a CautiousSnrmapWeights in a test.
 

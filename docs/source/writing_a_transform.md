@@ -167,7 +167,7 @@ a mistake in the file is found immediately, and it shouldn't use the GPU. What d
 beams and channels (`self.nbeams`, `self.nfreq`, `self.nfreq_coarse`), the length of a time sample in seconds (`self.dt_sample`), the band (`self.freq_range`)
 and the dedispersion plan (`self.dedispersion_plan`) are known. In the constructor, these attributes raise an exception.
 
-If a transform has a slow running average, then it sets `self.prelude_timescale` to the time that the average needs to settle,
+If a transform has a slow running average, then its constructor sets `self.prelude_timescale` to the time that the average needs to settle,
 in seconds. Before it searches the data, `run_acq` runs the chain for twice the longest of these times.
 
 If a transform computes the weights of the search (the globals `snrmap_weights_{i}`), then its constructor sets

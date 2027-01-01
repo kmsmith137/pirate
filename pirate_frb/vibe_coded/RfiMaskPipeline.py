@@ -127,7 +127,7 @@ class RfiMaskPipeline(PipelineContainerBase):
         if extra:
             raise ValueError(f'RfiMaskPipeline.from_yaml_dict: got the key(s) {extra}, which an RfiMaskPipeline'
                              f' does not take: it always downsamples from nfreq to nfreq_coarse channels, and'
-                             f' not in time, and its transforms modify the RFI mask of the caller. Delete'
+                             f' not in time, and its transforms modify the same RFI mask as those outside. Delete'
                              f' these lines from the file. The chain is then the one the file described if'
                              f' Df = nfreq/nfreq_coarse, Dt = 1 and w_cutoff = 0; otherwise it cannot be expressed')
 

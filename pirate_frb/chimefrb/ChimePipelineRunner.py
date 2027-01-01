@@ -85,8 +85,7 @@ class ChimePipelineRunner:
     One thread at a time may use the class.
 
     **Memory.** On the GPU: the chain's context, and the raw
-    arrays of the files of one chunk and its postpadding (about 17 MB for each file of CHIME). In pinned host memory: one chunk's
-    extracted RFI mask. The caller may drop a file as soon as ``put_file()`` returns. Files in pinned
+    arrays of the files of one chunk and its postpadding (about 17 MB for each file of CHIME). The caller may drop a file as soon as ``put_file()`` returns. Files in pinned
     memory make the copies to the GPU faster: ``MsgpackReader(paths, allocator=SlabAllocator('af_rhost'))``.
 
     Attributes (read-only):
@@ -193,7 +192,7 @@ class ChimePipelineRunner:
         self.nchunks_launched = 0
         self.nfiles_dropped = 0
         self._finished = False
-        self._error = None            # the first exception in put_file()
+        self._error = None            # repr() of the first exception in put_file()
 
         with cp.cuda.Device(self.cuda_device_id):
             if stream is None:
@@ -376,8 +375,9 @@ class ChimePipelineRunner:
                 # "room in the GPU buffer" this class needs before overwriting the array.
                 self._h2d_event.synchronize()
         except BaseException as e:
-            self._error = e
-            self._process_chunk = None       # as in finish()
+            # (Not the exception itself: its traceback refers to this instance. See finish() for the next line.)
+            self._error = repr(e)
+            self._process_chunk = None
             raise
 
     def finish(self):
@@ -396,8 +396,8 @@ class ChimePipelineRunner:
     def _raise_if_broken(self, where):
         if self._error is not None:
             raise RuntimeError(f'ChimePipelineRunner.{where}(): a previous call raised'
-                               f' ({self._error!r}); the GPU state may be out of sync, so construct'
-                               f' a fresh ChimePipelineRunner') from self._error
+                               f' ({self._error}); the GPU state may be out of sync, so construct'
+                               f' a fresh ChimePipelineRunner')
 
     def __repr__(self):
         return (f'ChimePipelineRunner(nfreq={self.nfreq}, nt_unpadded={self.nt_unpadded},'

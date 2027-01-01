@@ -829,7 +829,7 @@ def _check_scopes(cp):
 
         def initialize_checked(self, ctx):
             _expect(lambda: ctx.intensity, 'allocate()')
-            self.pa = self.create_array(ctx, 'x', self.shape, 'float32', is_global=False, persistent=False)
+            (self.pa, self.pa2) = (self.create_array(ctx, name, self.shape, 'float32', is_global=False, persistent=False) for name in ('x', 'x2'))
             if 'push' not in self.skip:
                 ctx.push_scope(self.pa)
             self.element.initialize(make_plan(2, self.plan_nfreq, *_GEOMETRY[1:]), ctx)
@@ -872,9 +872,12 @@ def _check_scopes(cp):
     with ctx.batch(1, 0):
         _expect(lambda: ctx.push_scope(ctx.find_global('V')), "'V'", 'number of channels')
 
-    for (skip, *match) in ((('launch push', 'launch pop'), '_A.launch()', f'{{2,{2*_NFREQ},{_NT_PADDED}}}', 'push_scope() in its initialize_checked() AND'),
-                           (('launch pop',), '_Container.launch_checked()', 'push_scope() without pop_scope()')):
-        t = _Container(skip=skip)
+    same_shape = dict(nfreq=_NFREQ, plan_nfreq=_NFREQ)
+    for (kwargs, *match) in ((dict(same_shape, skip=('launch push', 'launch pop')), "array 'x' of _Container, got that of the chain"),
+                             (dict(f=lambda ctx: ctx.push_scope(t.pa2)), "array 'x' of _Container, got array 'x2' of _Container"),
+                             (dict(skip=('launch push', 'launch pop')), '_A.launch()', "array 'x' of _Container, got that of the chain", 'push_scope() in its initialize_checked() AND'),
+                             (dict(skip=('launch pop',)), '_Container.launch_checked()', 'push_scope() without pop_scope()')):
+        t = _Container(**kwargs)
         ctx = _new_context(t)
         ctx.allocate()
         def one_batch():
@@ -882,6 +885,12 @@ def _check_scopes(cp):
                 t.launch(ctx)
         _expect(one_batch, *match)
         _expect(one_batch, 'an earlier launch has thrown an exception')
+
+    # prelude_timescale can't be changed in the second stage.
+    class _Late(_Toy):
+        def initialize_checked(self, ctx):
+            self.prelude_timescale = 60.0
+    _expect(lambda: _new_context(_Late()), '_Late', 'prelude_timescale', 'in the constructor')
 
     # The driver forgets the pop.
     t = _Container()

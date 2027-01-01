@@ -704,7 +704,7 @@ def _check_container_base():
     back = Pipeline.from_yaml_dict(d)
     assert back.to_yaml_dict() == d, "a caller's own container did not round-trip through yaml"
 
-    # It runs: (i + 2) * 3, through the container, on the caller's arrays.
+    # It runs: (i + 2) * 3, through the container.
     (gi, _) = _run(back, make_context(back, make_plan(*G)), np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
     _assert_equal(gi, 9.0 * np.ones((B, F, T), dtype=np.float32), 'intensity through _ToyContainer')
 

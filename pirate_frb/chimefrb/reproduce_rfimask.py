@@ -138,8 +138,9 @@ def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4,
                  f' {md.nfreq}, {md.nfreq_coarse}, {nt_unpadded}, {nt_postpadding}), {files_per_chunk}'
                  f' files per chunk, of {md.nt} samples each')
     if nt_postpadding > 0:
-        atomic_print(f'Each chunk is processed with the {nt_postpadding} samples after it, so the last chunk'
-                     f' ({files_per_chunk} files) is not processed')
+        n = -(-nt_postpadding // nt_unpadded)          # rounded up
+        atomic_print(f'Each chunk is processed with the {nt_postpadding} samples after it, so the last {n} chunk(s)'
+                     f' ({n * files_per_chunk} files) are not processed')
 
     # A non-blocking stream of its own, so that the driver's work is not ordered with
     # anything else on the GPU (the default stream would be).

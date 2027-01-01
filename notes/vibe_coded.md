@@ -74,7 +74,7 @@ beams, the frequency channels and the length of a time sample much later.
 
   1. The *constructor* knows the transform's own parameters and `Params`, i.e. what is in the pipeline file. It checks everything that can be checked with
      these, so that a bad file is refused immediately. It doesn't use the GPU.
-  2. `initialize(plan, ctx)` also gets a dedispersion plan. The constructor of `PipelineContext(chain, plan)` calls it for the chain, and a container calls it
+  2. `initialize(plan, ctx)` also gets a dedispersion plan. The constructor of `PipelineContext(chain, plan, beam_ids, initial_t0)` calls it for the chain, and a container calls it
      for its elements. It checks the plan, sets the members that depend on it (`nbeams`, `nfreq`, `nfreq_coarse`, `dt_sample`, `freq_range`), and calls the
      virtual `initialize_checked(ctx)`, where the transform computes its tables and declares its arrays. Before this stage, these members can't be used. (In
      C++ they are zero. In python they raise an exception.)
@@ -250,7 +250,7 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 from `nfreq` to `nfreq_coarse` channels with `GpuWiDownsamplingKernel` (each sample becomes the
 mean of the good samples behind it), and runs the pipeline's transforms on that copy and on the
 same mask as outside, which they modify in place. For this, it calls `ctx.push_scope()` before and `ctx.pop_scope()` after the elements, when they are initialized, and again
-when they are launched. In between, `ctx.intensity` is the copy. `launch()` of each element checks its shape, so a container that forgets this is noticed. So there is nothing to upsample afterwards, and the
+when they are launched. In between, `ctx.intensity` is the copy. `launch()` of each element checks that it is the same array as in the initialization, so a container that forgets this is noticed. So there is nothing to upsample afterwards, and the
 class has none of the old `wi_sub_pipeline`'s parameters: it always downsamples to the mask's
 resolution, never in time, and has no weight cutoff. `cfrb json2yaml` refuses an old chain with a
 `wi_sub_pipeline` that does anything else, or with a clipper outside one (unless `nfreq ==

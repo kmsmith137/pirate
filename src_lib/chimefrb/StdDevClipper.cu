@@ -324,7 +324,7 @@ void GpuStdDevClipper::time_selected()
             ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);
-            fill_for_timing(ctx, kt.stream);
+            fill_for_timing(ctx, kt.streams.at(0));
             long ichunk = 1;
             double dt = 0.0;
 

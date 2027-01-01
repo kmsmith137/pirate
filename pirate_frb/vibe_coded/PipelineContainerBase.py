@@ -14,8 +14,8 @@ class PipelineContainerBase(PythonTransform):
 
     A container is a transform whose work is done by a list of other transforms: it holds
     them in ``self.transforms``, and its ``launch_checked()`` runs them, possibly with
-    something of its own around them. :class:`Pipeline` runs them in order on the caller's
-    arrays; :class:`RfiMaskPipeline` runs them on a copy of the intensity downsampled to the
+    something of its own around them. :class:`Pipeline` runs them in order on its own
+    intensity; :class:`RfiMaskPipeline` runs them on a copy of the intensity downsampled to the
     resolution of the mask, and on the same mask. A container is itself a transform, so
     containers nest.
 

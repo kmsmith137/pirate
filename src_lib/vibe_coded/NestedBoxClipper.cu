@@ -529,7 +529,7 @@ void GpuNestedBoxClipper::time_selected()
             ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);
-            fill_for_timing(ctx, kt.stream);      // on this noise, almost nothing is flagged, so the mask stays nearly the same
+            fill_for_timing(ctx, kt.streams.at(0));      // on this noise, almost nothing is flagged, so the mask stays nearly the same
             long ichunk = 1;
             while (kt.next()) {
                 ctx.begin_batch(ichunk++, 0, kt.stream);

@@ -458,7 +458,7 @@ void AspirationalVarianceEstimator::time_selected()
     ctx.allocate();
 
     KernelTimer kt(200, 1);
-    fill_for_timing(ctx, kt.stream);      // every sample is good, so that no kernel can skip any work
+    fill_for_timing(ctx, kt.streams.at(0));      // every sample is good, so that no kernel can skip any work
     long ichunk = 1;
     while (kt.next()) {
         ctx.begin_batch(ichunk++, 0, kt.stream);

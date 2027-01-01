@@ -248,7 +248,7 @@ struct PipelineTransform
     // chunk 0.) A real-time driver ignores it.
     //
     // Set by the constructor of the subclass, so that a driver knows the length of the prelude, and the time of its first sample, before
-    // it makes the context. A container has the maximum of its elements'.
+    // it makes the context. (initialize() throws an exception if it changes later.) A container has the maximum of its elements'.
     double prelude_timescale = 0.0;
 
     // The constructor's checks on the time geometry: nt_unpadded >= 32, nt_postpadding >= 0,
@@ -281,7 +281,7 @@ struct PipelineTransform
     // A failed check throws std::runtime_error with a message that names the transform and says what
     // was expected and what was received. Then nothing has happened, and the caller can launch again. But after an exception in
     // launch_checked(), the context can't be used any more. The checks: the transform is initialized, with this context; the current device is
-    // cuda_device_id; the batch and the stream; and the intensity has the shape that the transform was initialized for.
+    // cuda_device_id; the batch and the stream; and the intensity is the one that the transform was initialized for (PipelineContext::push_scope()).
     void launch(PipelineContext &ctx, cudaStream_t stream) const;
 
     // launch_checked(): the computation. Called by launch() after the checks above. Must launch
@@ -351,6 +351,7 @@ private:
     bool _initialize_called = false;
     bool _initialized = false;       // true after a successful initialize()
     long _context_id = 0;            // the PipelineContext that the transform was initialized with
+    PipelineArray<float> _pa_intensity;      // the intensity that it works on, see PipelineContext::push_scope(). Not set (context_id=0) if it is the chain's
 
     // The names of the arrays that were created or attached. A name that comes twice is an error, but a private array and a
     // global can have the same name.

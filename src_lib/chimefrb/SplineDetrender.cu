@@ -644,7 +644,7 @@ void GpuSplineDetrender::time_selected()
              << endl;
 
         KernelTimer kt(niter, 1);
-        fill_for_timing(ctx, kt.stream);      // the work does not depend on the data or on the mask
+        fill_for_timing(ctx, kt.streams.at(0));      // the work does not depend on the data or on the mask
         long ichunk = 1;
         double dt = 0.0;
         while (kt.next()) {

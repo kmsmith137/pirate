@@ -226,6 +226,9 @@ class ChimeOfflineDedisperser:
 
         if not isinstance(pipeline, Pipeline):
             raise TypeError(f'ChimeOfflineDedisperser: expected a Pipeline, got {type(pipeline).__name__}')
+        if pipeline.nt_postpadding > pipeline.nt_unpadded:
+            raise ValueError(f'ChimeOfflineDedisperser: expected a pipeline with nt_postpadding <= nt_unpadded (only the last chunk of the data is without'
+                             f' postpadding then), got nt_unpadded={pipeline.nt_unpadded}, nt_postpadding={pipeline.nt_postpadding}')
         if not isinstance(dedispersion_config, DedispersionConfig):
             raise TypeError(f'ChimeOfflineDedisperser: expected a DedispersionConfig, got {type(dedispersion_config).__name__}')
         filenames = dict(filenames or {})
@@ -462,9 +465,9 @@ class ChimeOfflineDedisperser:
         if self._plan is None:
             self._plan = self.pipeline.make_plan(self.dedispersion_config, input_freq_descending=True)
         chain = self.pipeline.clone()
-        fits = _FitCounters(chain)
         pipe = ChimePipelineRunner(chain, self._plan, self.prescale, int(first.beam_id), b0 // fpc - nprelude * ntime,
                                    process_chunk)
+        fits = _FitCounters(chain)
         ChimeRunWriter.check_globals(chain, pipe.ctx)
 
         # Not before the chain is known to be usable: a refused chain leaves no empty directory.

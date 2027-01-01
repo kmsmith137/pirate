@@ -153,7 +153,7 @@ struct PipelineArray
 struct PipelineContext
 {
     // Calls chain.initialize(plan), which declares the arrays. The context's own memory is not allocated yet. The context doesn't keep a
-    // reference to the chain, only its address, to recognize it. (In python, it does. In C++, the caller must not destroy the chain while the
+    // reference to the chain. (In python, it does. In C++, the caller must not destroy the chain while the
     // GPU is using its memory.) Throws an exception if chain.initialize() does, or if a transform
     // attaches a persistent global, and nobody creates it.
     //
