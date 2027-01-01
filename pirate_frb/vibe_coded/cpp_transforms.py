@@ -180,7 +180,8 @@ class PipelineTransformInjections:
         ----------
         intensity : cupy.ndarray
             Shape (nbeams, nfreq, nt_padded), float32, C-contiguous. Can be anything, including
-            NaN, where masked.
+            NaN, where masked. Must start at a multiple of 16 bytes, which a view of a larger array
+            may not do.
         rfi_mask : cupy.ndarray
             Shape (nbeams, nfreq_coarse, nt_padded//32), uint32, C-contiguous
             (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask` has the format).
@@ -196,7 +197,7 @@ class PipelineTransformInjections:
         ------
         RuntimeError
             If the transform has not been initialized; if the current CUDA device is not ``cuda_device_id``; if an array has the wrong shape, is
-            not C-contiguous, is not on the GPU, or overlaps the other one; if ``ctx`` is not
+            not C-contiguous, is not on the GPU, is not aligned, or overlaps the other one; if ``ctx`` is not
             allocated, or if its ``beam_ids``, ``t0``, ``ichunk`` or ``ibatch`` are invalid; if this transform's arrays were
             declared in another context; or if a rule for the launches is broken, see :class:`PipelineContext`.
         TypeError

@@ -260,7 +260,8 @@ struct PipelineTransform
     // launch(): check that the transform is initialized, that the current device is cuda_device_id, and the arguments, then call
     // launch_checked(). Asynchronous on 'stream'. stream=NULL is allowed.
     //
-    //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
+    //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory. Must
+    //               start at a multiple of 16 bytes, which a view of a larger array may not do.
     //
     //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32, fully contiguous, in GPU
     //               memory. The format is in rfi_mask.hpp: a SET bit means good data. The

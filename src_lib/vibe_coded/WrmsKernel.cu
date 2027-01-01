@@ -1,5 +1,6 @@
 #include "../../include/pirate/vibe_coded/WrmsKernel.hpp"
 #include "../../include/pirate/vibe_coded/rfi_mask.hpp"
+#include "../../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <sstream>
 #include <iostream>
@@ -486,32 +487,25 @@ static void _launch_global(float *mean, float *var,
 }
 
 
-// The body of launch() and launch_masked(), which differ only in the type of the weights.
+// The body of launch() and launch_masked(), which differ only in the type of the weights. For error
+// messages: 'where' is the public function, and 'wname' is its name for the argument 'in_w'.
 template<class Weights>
 static void _launch(const GpuWrmsKernel &self, Array<float> &mean, Array<float> &var,
                     const Array<float> &in_i, const Array<typename Weights::elt> &in_w,
-                    Array<float> &scratch, cudaStream_t stream)
+                    Array<float> &scratch, cudaStream_t stream, const string &where, const char *wname)
 {
     const long L = self.L;
 
     xassert_eq(in_i.ndim, 2);
-    xassert_eq(in_i.shape[1], L);
 
     long R = in_i.shape[0];
     xassert_gt(R, 0);
 
     xassert_divisible(L, Weights::samples_per_elt);
-    xassert_shape_eq(in_w, ({R, L / Weights::samples_per_elt}));
-    xassert_shape_eq(mean, ({R}));
-    xassert_shape_eq(var, ({R}));
-
-    for (const Array<float> *a: std::initializer_list<const Array<float> *> { &mean, &var, &in_i }) {
-        xassert(a->is_fully_contiguous());
-        xassert(a->on_gpu());
-    }
-
-    xassert(in_w.is_fully_contiguous());
-    xassert(in_w.on_gpu());
+    check_gpu_array(in_i, {R, L}, "in_i", where);
+    check_gpu_array(in_w, {R, L / Weights::samples_per_elt}, wname, where);
+    check_gpu_array(mean, {R}, "mean", where);
+    check_gpu_array(var, {R}, "var", where);
 
     const void *wp = in_w.data;
     xassert(mean.data != in_i.data);
@@ -524,10 +518,7 @@ static void _launch(const GpuWrmsKernel &self, Array<float> &mean, Array<float> 
     float *sp = nullptr;
 
     if (ns > 0) {
-        xassert_eq(scratch.ndim, 1);
-        xassert_ge(scratch.shape[0], ns);
-        xassert(scratch.is_fully_contiguous());
-        xassert(scratch.on_gpu());
+        check_gpu_array(scratch, {ns}, "scratch", where);
         sp = scratch.data;
     }
 
@@ -560,7 +551,7 @@ void GpuWrmsKernel::launch(Array<float> &mean, Array<float> &var,
                            const Array<float> &in_i, const Array<float> &in_w,
                            Array<float> &scratch, cudaStream_t stream) const
 {
-    _launch<FloatWeights> (*this, mean, var, in_i, in_w, scratch, stream);
+    _launch<FloatWeights> (*this, mean, var, in_i, in_w, scratch, stream, "GpuWrmsKernel::launch()", "in_w");
 }
 
 
@@ -575,7 +566,7 @@ void GpuWrmsKernel::launch_masked(Array<float> &mean, Array<float> &var,
         throw runtime_error(ss.str());
     }
 
-    _launch<MaskWeights> (*this, mean, var, in_i, rfi_mask, scratch, stream);
+    _launch<MaskWeights> (*this, mean, var, in_i, rfi_mask, scratch, stream, "GpuWrmsKernel::launch_masked()", "rfi_mask");
 }
 
 

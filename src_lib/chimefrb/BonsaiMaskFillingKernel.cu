@@ -1,6 +1,7 @@
 #include "../../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
 #include "../../include/pirate/chimefrb/bonsai_device.hpp"
 #include "../../include/pirate/vibe_coded/device_inlines.hpp"
+#include "../../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <cmath>
 #include <vector>
@@ -209,46 +210,16 @@ BonsaiMaskFillingKernel::BonsaiMaskFillingKernel(long nfreq_, long nfreq_coarse_
 // launch()
 
 
-// Checks one of the arrays with a time axis, which should have shape (nrows, ncols).
-template<typename T>
-static void _check_array(const Array<T> &arr, const char *name, long nrows, long ncols)
-{
-    stringstream ss;
-
-    if ((arr.ndim != 2) || (arr.shape[0] != nrows) || (arr.shape[1] != ncols))
-        ss << name << ": expected shape (" << nrows << ", " << ncols << "), got " << arr.shape_str();
-
-    else if (arr.strides[1] != 1)
-        ss << name << ": expected a contiguous time axis (stride 1), got stride " << arr.strides[1];
-
-    // ksgpu::Array refuses an overlapping array when it is constructed, so a caller is unlikely
-    // to get here.
-    else if (arr.strides[0] < ncols)
-        ss << name << ": frequency stride " << arr.strides[0] << " is smaller than the row length "
-           << ncols << ", so its rows overlap";
-
-    else if (!arr.on_gpu())
-        ss << name << ": expected an array in GPU memory";
-
-    else
-        return;
-
-    throw runtime_error("BonsaiMaskFillingKernel: " + ss.str());
-}
-
-
 void BonsaiMaskFillingKernel::launch(Array<float> &out, Array<float> &state,
                                      const Array<float> &intensity, const Array<uint> &rfi_mask,
                                      long beam_id, long t0, cudaStream_t stream,
                                      const Array<float> &V, const Array<float> &W) const
 {
-    _check_array(out, "out", nfreq, nt);
-    _check_array(intensity, "intensity", nfreq, nt);
-    _check_array(rfi_mask, "rfi_mask", nfreq_coarse, nt/32);
-
-    xassert_shape_eq(state, ({3, nfreq}));
-    xassert(state.is_fully_contiguous());
-    xassert(state.on_gpu());
+    const string where = "BonsaiMaskFillingKernel::launch()";
+    check_gpu_array(out, {nfreq, nt}, "out", where, /*ncontig=*/ 1);
+    check_gpu_array(intensity, {nfreq, nt}, "intensity", where, /*ncontig=*/ 1);
+    check_gpu_array(rfi_mask, {nfreq_coarse, nt/32}, "rfi_mask", where, /*ncontig=*/ 1);
+    check_gpu_array(state, {3, nfreq}, "state", where);
 
     xassert_ge(beam_id, 0);
     xassert_lt(beam_id, 1L << 32);
@@ -268,11 +239,9 @@ void BonsaiMaskFillingKernel::launch(Array<float> &out, Array<float> &state,
 
     const long nout = (V.size > 0) ? V.shape[V.ndim-1] : 0;
     if ((V.size > 0) || (W.size > 0)) {
-        xassert_shape_eq(V, ({nfreq, nout}));
-        xassert_shape_eq(W, ({nfreq, nout}));
+        check_gpu_array(V, {nfreq, nout}, "V", where);
+        check_gpu_array(W, {nfreq, nout}, "W", where);
         xassert_ge(nout, nt/32);
-        xassert(V.is_fully_contiguous() && W.is_fully_contiguous());
-        xassert(V.on_gpu() && W.on_gpu());
         xassert(V.data != W.data);
         for (const Array<float> &a: { V, W })
             xassert((a.data != out.data) && (a.data != intensity.data) && (a.data != state.data) && (a.data != mask_data));

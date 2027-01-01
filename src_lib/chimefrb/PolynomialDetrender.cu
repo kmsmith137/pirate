@@ -460,10 +460,7 @@ static void _launch(float *intensity, uint *rfi_mask, float *records, long nrows
 
 void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    // The fit kernel loads and stores float2, so the base pointer must be 8-byte aligned. A
-    // cudaMalloc'ed array always is; a contiguous view starting at an odd element offset
-    // of a larger array is not, and would fault inside the kernel rather than here.
-    xassert((reinterpret_cast<uintptr_t>(intensity.data) & 7) == 0);
+    // The fit kernel loads and stores float2. The intensity is aligned, since PipelineTransform::launch() has checked it.
 
     const long nwindow = nt_padded / nt_window;
     const long nrows = nbeams * nfreq * nwindow;

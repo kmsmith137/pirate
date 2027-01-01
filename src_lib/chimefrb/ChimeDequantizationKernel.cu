@@ -1,4 +1,5 @@
 #include "../../include/pirate/chimefrb/ChimeDequantizationKernel.hpp"
+#include "../../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <vector>
 #include <sstream>
@@ -173,58 +174,20 @@ ChimeDequantizationKernel::ChimeDequantizationKernel(long nfreq_, long nt_, long
 // launch()
 
 
-// Checks one output array, which should have shape (nrows, ncols). Written out rather than
-// xassert-ed because all outputs go through the same code: an xassert would report a line number
-// that does not say which array was wrong.
-template<typename T>
-static void _check_output(const Array<T> &arr, const char *name, long nrows, long ncols)
-{
-    stringstream ss;
-
-    if ((arr.ndim != 2) || (arr.shape[0] != nrows) || (arr.shape[1] != ncols))
-        ss << name << ": expected shape (" << nrows << ", " << ncols << "), got " << arr.shape_str();
-
-    else if (arr.strides[1] != 1)
-        ss << name << ": expected a contiguous time axis (stride 1), got stride "
-           << arr.strides[1];
-
-    // The frequency stride is otherwise free -- that is the point of the array being only
-    // partially contiguous -- but a smaller stride would make consecutive rows overlap, and
-    // the kernel's warps would then race to write the same elements.
-    else if (arr.strides[0] < ncols)
-        ss << name << ": frequency stride " << arr.strides[0] << " is smaller than the row length "
-           << ncols << ", so its rows overlap";
-
-    else if (!arr.on_gpu())
-        ss << name << ": expected an array in GPU memory";
-
-    else
-        return;
-
-    throw runtime_error("ChimeDequantizationKernel: " + ss.str());
-}
-
-
 void ChimeDequantizationKernel::launch(Array<float> &intensity, Array<uint> &rfi_mask,
                                        const Array<float> &scales, const Array<float> &offsets,
                                        const Array<uint8_t> &data, float scale,
                                        cudaStream_t stream) const
 {
-    _check_output(intensity, "intensity", nfreq, nt);
-    _check_output(rfi_mask, "rfi_mask", nfreq_coarse, nt/32);
+    const string where = "ChimeDequantizationKernel::launch()";
+    check_gpu_array(intensity, {nfreq, nt}, "intensity", where, /*ncontig=*/ 1);
+    check_gpu_array(rfi_mask, {nfreq_coarse, nt/32}, "rfi_mask", where, /*ncontig=*/ 1);
+    check_gpu_array(scales, {nfreq_coarse, nt_coarse}, "scales", where);
+    check_gpu_array(offsets, {nfreq_coarse, nt_coarse}, "offsets", where);
+    check_gpu_array(data, {nfreq, nt}, "data", where, /*ncontig=*/ -1, /*nalign=*/ 1);   // the kernel reads single bytes
 
     // A partial overlap is the caller's responsibility: there is nothing cheap to check.
     xassert((void *) intensity.data != (void *) rfi_mask.data);
-
-    xassert_shape_eq(scales, ({nfreq_coarse, nt_coarse}));
-    xassert_shape_eq(offsets, ({nfreq_coarse, nt_coarse}));
-    xassert_shape_eq(data, ({nfreq, nt}));
-    xassert(scales.is_fully_contiguous());
-    xassert(offsets.is_fully_contiguous());
-    xassert(data.is_fully_contiguous());
-    xassert(scales.on_gpu());
-    xassert(offsets.on_gpu());
-    xassert(data.on_gpu());
 
     const long nwarps = nfreq_coarse * ((nt + 127) / 128);
     const long nblocks = (nwarps + warps_per_block - 1) / warps_per_block;

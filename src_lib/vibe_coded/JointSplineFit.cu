@@ -3,6 +3,7 @@
 #include "../../include/pirate/vibe_coded/PipelineTransform.hpp"
 #include "../../include/pirate/constants.hpp"
 #include "../../include/pirate/inlines.hpp"
+#include "../../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <cmath>
 #include <limits>
@@ -498,26 +499,24 @@ FitWindow::FitWindow(const JointSplineFit &fit, const FitWindowArgs &args) :
 {
     const FitGeometry &g = geometry;
     const long B = g.nbeams, F = g.nfreq, FR = g.nfreq_coarse;
-    auto on_gpu = [](const auto &x) { return x.is_fully_contiguous() && x.on_gpu(); };
+    const string where = fit.class_name + ": FitWindow";
 
-    xassert_shape_eq(args.intensity, ({B, F, g.nt_padded}));
-    xassert_shape_eq(args.rfi_mask, ({B, FR, g.nvbin_padded}));
-    xassert_shape_eq(args.saved_look, ({B, F, g.nt_node}));
-    xassert_shape_eq(args.saved_mask, ({B, FR, g.nvbin_look}));
-    xassert_shape_eq(args.scratch, ({fit.scratch_nbytes()}));
-    xassert(on_gpu(args.intensity) && on_gpu(args.rfi_mask) && on_gpu(args.saved_look) && on_gpu(args.saved_mask) && on_gpu(args.scratch));
+    // The kernels load and store the intensity and the lookback as float4.
+    check_gpu_array(args.intensity, {B, F, g.nt_padded}, "intensity", where, /*ncontig=*/ -1, /*nalign=*/ 16);
+    check_gpu_array(args.saved_look, {B, F, g.nt_node}, "saved_look", where, /*ncontig=*/ -1, /*nalign=*/ 16);
+    check_gpu_array(args.rfi_mask, {B, FR, g.nvbin_padded}, "rfi_mask", where);
+    check_gpu_array(args.saved_mask, {B, FR, g.nvbin_look}, "saved_mask", where);
+    check_gpu_array(args.scratch, {fit.scratch_nbytes()}, "scratch", where, /*ncontig=*/ -1, /*nalign=*/ constants::bytes_per_gpu_cache_line);
 
     xassert_eq(args.flag_counts.ndim, 2);
     const long ncount = args.flag_counts.shape[1];
     xassert(ncount > 0);
-    for (const Array<long> &counts: { args.flag_counts, args.iteration_counts, args.failed_counts, args.limit_counts }) {
-        xassert_shape_eq(counts, ({B, ncount}));
-        xassert(on_gpu(counts));
-    }
-    if (args.force_fail.size > 0) {
-        xassert_shape_eq(args.force_fail, ({B, ncount}));
-        xassert(on_gpu(args.force_fail));
-    }
+    check_gpu_array(args.flag_counts, {B, ncount}, "flag_counts", where);
+    check_gpu_array(args.iteration_counts, {B, ncount}, "iteration_counts", where);
+    check_gpu_array(args.failed_counts, {B, ncount}, "failed_counts", where);
+    check_gpu_array(args.limit_counts, {B, ncount}, "limit_counts", where);
+    if (args.force_fail.size > 0)
+        check_gpu_array(args.force_fail, {B, ncount}, "force_fail", where);
     if (args.noise) {
         static_assert(FitNoise::max_nbeams == jd_nbeams_noise);
         xassert_eq(long(args.noise->beam_ids.size()), B);
@@ -561,12 +560,7 @@ void FitWindow::_check(bool ok, const char *what) const
 const float *FitWindow::_vbin_array(const Array<float> &x, const char *name) const
 {
     const FitGeometry &g = geometry;
-    if (!x.shape_equals({g.nbeams, g.nfreq, g.nvbin_window}) || !x.is_fully_contiguous() || !x.on_gpu()) {
-        stringstream ss;
-        ss << _fit.class_name << ": FitWindow: expected '" << name << "' to be a contiguous GPU array of shape (" << g.nbeams << ", " << g.nfreq
-           << ", " << g.nvbin_window << "), got shape " << x.shape_str();
-        throw runtime_error(ss.str());
-    }
+    check_gpu_array(x, {g.nbeams, g.nfreq, g.nvbin_window}, name, _fit.class_name + ": FitWindow");
     return x.data;
 }
 
@@ -635,8 +629,7 @@ void FitWindow::sum_squares(Array<float> &squares)
 {
     const FitGeometry &g = geometry;
     _check(_have_fit, "sum_squares() without a fit of the present data");
-    xassert_shape_eq(squares, ({g.nbeams, g.nfreq, g.nvbin_unpadded}));
-    xassert(squares.is_fully_contiguous() && squares.on_gpu());
+    check_gpu_array(squares, {g.nbeams, g.nfreq, g.nvbin_unpadded}, "squares", _fit.class_name + ": FitWindow");
     jd_launch_sum_squares(*_a, g.nfreq / g.nfreq_coarse, squares.data, stream);
     mark(_prefix() + "sum_squares");
 }
@@ -743,15 +736,12 @@ JointSplineFitInfo joint_spline_fit(Array<float> &residual, const Array<float> &
     // The constructor copies tables to the GPU on the default stream. If 'stream' is non-blocking, it doesn't wait for them.
     CUDA_CALL(cudaStreamSynchronize(nullptr));
 
-    xassert_shape_eq(rfi_mask, ({B, FR, NT/32}));
-    xassert_shape_eq(residual, ({B, F, NT}));
-    xassert(d.is_fully_contiguous() && d.on_gpu());
-    xassert(rfi_mask.is_fully_contiguous() && rfi_mask.on_gpu());
-    xassert(residual.is_fully_contiguous() && residual.on_gpu());
-    if (weights.size > 0) {
-        xassert_shape_eq(weights, ({B, F, NT/32}));
-        xassert(weights.is_fully_contiguous() && weights.on_gpu());
-    }
+    const string where = "joint_spline_fit()";
+    check_gpu_array(d, {B, F, NT}, "d", where);
+    check_gpu_array(rfi_mask, {B, FR, NT/32}, "rfi_mask", where);
+    check_gpu_array(residual, {B, F, NT}, "residual", where);
+    if (weights.size > 0)
+        check_gpu_array(weights, {B, F, NT/32}, "weights", where);
 
     const Array<float> look({B, F, HT}, af_gpu), chunk({B, F, T}, af_gpu);
     const Array<uint> look_mask({B, FR, HT/32}, af_gpu), chunk_mask({B, FR, T/32}, af_gpu);

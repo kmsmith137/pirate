@@ -1,5 +1,6 @@
 #include "../../include/pirate/vibe_coded/WiDownsamplingKernel.hpp"
 #include "../../include/pirate/vibe_coded/rfi_mask.hpp"
+#include "../../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <sstream>
 #include <iostream>
@@ -313,29 +314,17 @@ void GpuWiDownsamplingKernel::launch(Array<float> &out_i, Array<float> &out_w,
     long T = in_i.shape[2];
 
     xassert_gt(B, 0);
-    xassert_shape_eq(in_w, ({B, F, T}));
-
     _check_divisibility("launch", F, T, Df, Dt);
 
     long F_ds = F / Df;
     long T_ds = T / Dt;
 
-    if (transpose) {
-        xassert_shape_eq(out_i, ({B, T_ds, F_ds}));
-        xassert_shape_eq(out_w, ({B, T_ds, F_ds}));
-    }
-    else {
-        xassert_shape_eq(out_i, ({B, F_ds, T_ds}));
-        xassert_shape_eq(out_w, ({B, F_ds, T_ds}));
-    }
-
-    const std::initializer_list<const Array<float> *> arrays =
-        { &out_i, &out_w, &in_i, &in_w };
-
-    for (const Array<float> *a: arrays) {
-        xassert(a->is_fully_contiguous());
-        xassert(a->on_gpu());
-    }
+    const vector<long> out_shape = transpose ? vector<long> {B, T_ds, F_ds} : vector<long> {B, F_ds, T_ds};
+    const string where = "GpuWiDownsamplingKernel::launch()";
+    check_gpu_array(in_i, {B, F, T}, "in_i", where);
+    check_gpu_array(in_w, {B, F, T}, "in_w", where);
+    check_gpu_array(out_i, out_shape, "out_i", where);
+    check_gpu_array(out_w, out_shape, "out_w", where);
 
     // The kernel reads each input cell after writing no output, but only within a
     // threadblock; across blocks there is no ordering, so overlapping input and output is
@@ -385,27 +374,22 @@ void GpuWiDownsamplingKernel::launch_masked(Array<float> &out_i, Array<float> &o
     }
 
     // T is a multiple of 32, since it is a multiple of 32*Dt.
-    xassert_shape_eq(rfi_mask, ({B, nfreq_coarse, T/32}));
-    xassert(rfi_mask.is_fully_contiguous());
-    xassert(rfi_mask.on_gpu());
-
-    xassert(in_i.is_fully_contiguous());
-    xassert(in_i.on_gpu());
+    const string where = "GpuWiDownsamplingKernel::launch_masked()";
+    check_gpu_array(rfi_mask, {B, nfreq_coarse, T/32}, "rfi_mask", where);
+    check_gpu_array(in_i, {B, F, T}, "in_i", where);
 
     // The outputs must not overlap the inputs, for the reason given in launch().
-    auto check_output = [&](const Array<float> &out) {
-        xassert_shape_eq(out, ({B, F_ds, T_ds}));
-        xassert(out.is_fully_contiguous());
-        xassert(out.on_gpu());
+    auto check_output = [&](const Array<float> &out, const char *name) {
+        check_gpu_array(out, {B, F_ds, T_ds}, name, where);
         xassert(out.data != in_i.data);
         xassert((const void *) out.data != (const void *) rfi_mask.data);
     };
 
     const bool want_w = (out_w.size > 0);
-    check_output(out_i);
+    check_output(out_i, "out_i");
 
     if (want_w) {
-        check_output(out_w);
+        check_output(out_w, "out_w");
         xassert(out_w.data != out_i.data);
     }
 

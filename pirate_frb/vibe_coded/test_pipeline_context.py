@@ -15,8 +15,9 @@ Then it launches the tree for a few chunks, with a random number of beam batches
     found, and so is a later launch that overwrites them too early.
   - All of this is queued on the GPU, without waiting for results, and there are slow kernels at random places. So if the context doesn't
     make a launch wait when it should, then another batch is still running, and a check fails.
-  - Sometimes, the test first makes a mistake, such as a wrong stream or a batch that is skipped, and checks that it is refused before any transform
-    runs. In the end, a transform sometimes raises an exception. After that, the context must refuse all launches.
+  - Sometimes, the test first makes a mistake, such as a wrong stream, a batch that is skipped, or an intensity array that isn't
+    aligned, and checks that it is refused before any transform runs. In the end, a transform sometimes
+    raises an exception. After that, the context must refuse all launches.
 
 On iteration 0, also the errors: each mistake in declaring or using arrays, and the message that it should give. And
 allocate() must wait for what the transforms have queued in their initialization, and the destructor for everything (_check_waits()).
@@ -370,7 +371,7 @@ class _Driver:
             t.values = self.values
 
         (nfreq, nfreq_coarse, nt, _) = _GEOMETRY
-        self.intensity = cp.zeros((nbeams, nfreq, nt), dtype=cp.float32)
+        self.intensity = self.make_intensity((nbeams, nfreq, nt), 4 * int(rng.integers(3)))
         self.rfi_mask = cp.zeros((nbeams, nfreq_coarse, nt // 32), dtype=cp.uint32)
 
         # Half of the time, the beams are known.
@@ -381,25 +382,33 @@ class _Driver:
         self.can_read_persistent = (nbatches % self.S == 0)
         self.kept = []       # what is still to be checked: (launch number, arrays, launch number before which this must happen)
 
+    def make_intensity(self, shape, offset):
+        """An intensity array that starts at index 'offset' of a larger array. launch() accepts multiples of 4, i.e. of 16 bytes."""
+        size = int(np.prod(shape))
+        return self.cp.zeros(offset + size, dtype=self.cp.float32)[offset:].reshape(shape)
+
     def set_members(self, n):
         """Sets the members of the context for launch n."""
         (self.ctx.ichunk, self.ctx.ibatch) = divmod(n, self.nbatches)
         self.ctx.beam_ids = self.beam_ids[n % self.nbatches]
 
-    def launch(self, stream):
-        self.root.launch(self.intensity, self.rfi_mask, self.ctx, stream=stream)
+    def launch(self, stream, intensity=None):
+        self.root.launch(self.intensity if (intensity is None) else intensity, self.rfi_mask, self.ctx, stream=stream)
 
     def make_mistake(self, n):
         """Instead of launch n, a launch with a mistake."""
         (ctx, rng, S, nbatches) = (self.ctx, self.rng, self.S, self.nbatches)
-        (known, stream) = (bool(self.beam_ids[0]), self.streams[n % S])
+        (known, stream, intensity) = (bool(self.beam_ids[0]), self.streams[n % S], self.intensity)
 
-        kinds = ['order'] + ['stream'] * (n >= S) + ['new beams'] * (known and (n >= nbatches)) + ['beams of another batch'] * (known and (0 < n < nbatches))
+        kinds = ['order', 'alignment'] + ['stream'] * (n >= S) + ['new beams'] * (known and (n >= nbatches)) + ['beams of another batch'] * (known and (0 < n < nbatches))
         kind = str(rng.choice(kinds))
         if kind == 'order':
             m = (n + int(rng.choice([-1, 1]))) if (rng.uniform() < 0.5) else int(rng.integers(0, n + 2*nbatches))
             (ctx.ichunk, ctx.ibatch) = divmod(m + (m == n), nbatches) if (rng.uniform() < 0.8) else (n + nbatches, 0)
             match = f'(ctx.ichunk, ctx.ibatch) = {divmod(n, nbatches)}, got {(ctx.ichunk, ctx.ibatch)}'
+        elif kind == 'alignment':
+            intensity = self.make_intensity(intensity.shape, 4 * int(rng.integers(3)) + int(rng.integers(1, 4)))
+            match = "array 'intensity' is not aligned to 16 bytes"
         elif kind == 'stream':
             others = [s for s in self.streams if s.ptr != stream.ptr] + [self.cp.cuda.Stream()]
             stream = others[int(rng.integers(len(others)))]
@@ -415,7 +424,7 @@ class _Driver:
             match = f'has a beam of ctx.ibatch={b}'
 
         count = self.values.count
-        _expect(lambda: self.launch(stream), match)
+        _expect(lambda: self.launch(stream, intensity), match)
         assert self.values.count == count, 'test_pipeline_context: a launch was refused, but a transform has run'
         self.set_members(n)
 

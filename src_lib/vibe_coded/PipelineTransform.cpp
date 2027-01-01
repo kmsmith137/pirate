@@ -1,6 +1,7 @@
 #include "../../include/pirate/vibe_coded/PipelineTransform.hpp"
 #include "../../include/pirate/DedispersionConfig.hpp"
 #include "../../include/pirate/DedispersionPlan.hpp"
+#include "../../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <cmath>
 #include <cstdint>
@@ -250,22 +251,8 @@ void PipelineTransform::require_beam_ids_and_t0(const PipelineContext &ctx) cons
 
 // -------------------------------------------------------------------------------------------------
 //
-// launch(). The messages are written the way the python side of the code writes them
-// ("expected 'rfi_mask' of shape (1, 64, 2), got (1, 64, 1)"), since a python caller who
+// launch(). The messages start with "ClassName.launch()", as in python, since a python caller who
 // wrote the transform in python is the reader these checks are for.
-
-
-// An array's shape as python prints it: "(1, 64, 32)", "(4096,)".
-template<typename T>
-static string _shape_str(const Array<T> &a)
-{
-    stringstream ss;
-    ss << "(";
-    for (int i = 0; i < a.ndim; i++)
-        ss << ((i > 0) ? ", " : "") << a.shape[i];
-    ss << ((a.ndim == 1) ? ",)" : ")");
-    return ss.str();
-}
 
 
 // True if the two arrays' byte ranges intersect. An empty array (data == nullptr, size 0)
@@ -276,24 +263,6 @@ static bool _overlaps(const Array<T> &a, const Array<U> &b)
     const uintptr_t a0 = reinterpret_cast<uintptr_t>(a.data), a1 = a0 + sizeof(T) * a.size;
     const uintptr_t b0 = reinterpret_cast<uintptr_t>(b.data), b1 = b0 + sizeof(U) * b.size;
     return (a0 < b1) && (b0 < a1);
-}
-
-
-// The checks on 'intensity' or 'rfi_mask', whose shape should be (n0, n1, n2).
-template<typename T>
-static void _check_data_array(const string &class_name, const char *what, const Array<T> &a, long n0, long n1, long n2)
-{
-    if ((a.ndim != 3) || (a.shape[0] != n0) || (a.shape[1] != n1) || (a.shape[2] != n2)) {
-        stringstream ss;
-        ss << class_name << ".launch(): expected '" << what << "' of shape (" << n0 << ", " << n1
-           << ", " << n2 << "), got " << _shape_str(a);
-        throw runtime_error(ss.str());
-    }
-    if (!a.is_fully_contiguous())
-        throw runtime_error(class_name + ".launch(): expected '" + what + "' to be C-contiguous");
-    if (!a.on_gpu())
-        throw runtime_error(class_name + ".launch(): expected '" + what + "' to be on the GPU (got a host"
-                            " array; pass a cupy array)");
 }
 
 
@@ -322,8 +291,11 @@ void PipelineTransform::_check_launch_args(const Array<float> &intensity, const 
     if (!ctx.is_allocated())
         fail("the PipelineContext has no memory yet, call PipelineContext.allocate() first");
 
-    _check_data_array(class_name, "intensity", intensity, nbeams, nfreq, nt_padded);
-    _check_data_array(class_name, "rfi_mask", rfi_mask, nbeams, nfreq_coarse, nt_padded/32);
+    // Some kernels load the intensity as float4, e.g. those in JointSplineFitKernels.cu. The alignment is checked here for all
+    // transforms, since an exception in launch_checked() would make the context unusable.
+    const string where = class_name + ".launch()";
+    check_gpu_array(intensity, {nbeams, nfreq, nt_padded}, "intensity", where, /*ncontig=*/ -1, /*nalign=*/ 16);
+    check_gpu_array(rfi_mask, {nbeams, nfreq_coarse, nt_padded/32}, "rfi_mask", where);
     if (_overlaps(intensity, rfi_mask))
         fail("'rfi_mask' overlaps 'intensity'");
 

@@ -1,4 +1,5 @@
 #include "../../include/pirate/vibe_coded/SweepWeightKernels.hpp"
+#include "../../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <algorithm>
 #include <ksgpu/xassert.hpp>
@@ -94,12 +95,11 @@ void launch_sweep_sums(Array<float> &sums, const Array<float> &ring, long nt_ste
     const long ndelays = sums.shape[2], ntout = sums.shape[3], N = sums.shape[4];
     const long ngroups_ring = ring.shape[2], nring = ring.shape[3];
 
-    xassert_shape_eq(sums, ({2, nterms, ndelays, ntout, N}));
-    xassert_shape_eq(ring, ({2, nterms, ngroups_ring, nring}));
+    const string where = "launch_sweep_sums()";
+    check_gpu_array(sums, {2, nterms, ndelays, ntout, N}, "sums", where);
+    check_gpu_array(ring, {2, nterms, ngroups_ring, nring}, "ring", where);
     xassert_shape_eq(n_to_flo, ({N}));
     xassert_shape_eq(n_to_fhi, ({N}));
-    xassert(sums.is_fully_contiguous() && sums.on_gpu());
-    xassert(ring.is_fully_contiguous() && ring.on_gpu());
     xassert(n_to_flo.is_fully_contiguous() && n_to_flo.on_host());
     xassert(n_to_fhi.is_fully_contiguous() && n_to_fhi.on_host());
 
@@ -246,15 +246,14 @@ void launch_sweep_weights(Array<float> &weights, const Array<float> &sums, const
 
     xassert_gt(ncells, 0);
     xassert_divisible(ndm_wt, ncells);
-    xassert_shape_eq(sums, ({2, nterms, ncells+1, ntout, N}));
-    xassert_shape_eq(factors, ({ncells, N, P, nterms}));
-    xassert_shape_eq(flat_variance, ({ncells, N, P}));
-    xassert_shape_eq(loss, ({ncells, N, P}));
-    xassert_shape_eq(first_cell, ({ncells, N}));
 
-    for (const Array<float> *a : {(const Array<float> *) &weights, &sums, &factors, &flat_variance, &loss})
-        xassert(a->is_fully_contiguous() && a->on_gpu());
-    xassert(first_cell.is_fully_contiguous() && first_cell.on_gpu());
+    const string where = "launch_sweep_weights()";
+    check_gpu_array(weights, {ndm_wt, nt_wt, N, P}, "weights", where);
+    check_gpu_array(sums, {2, nterms, ncells+1, ntout, N}, "sums", where);
+    check_gpu_array(factors, {ncells, N, P, nterms}, "factors", where);
+    check_gpu_array(flat_variance, {ncells, N, P}, "flat_variance", where);
+    check_gpu_array(loss, {ncells, N, P}, "loss", where);
+    check_gpu_array(first_cell, {ncells, N}, "first_cell", where);
 
     xassert_gt(ntout_step, 0);
     xassert_ge(ntout, (nt_wt-1) * ntout_step + 1);

@@ -3,6 +3,7 @@
 #include "../../include/pirate/vibe_coded/WrmsKernel.hpp"
 #include "../../include/pirate/vibe_coded/rfi_mask.hpp"
 #include "../../include/pirate/inlines.hpp"   // xdiv()
+#include "../../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <sstream>
 #include <ksgpu/xassert.hpp>
@@ -160,9 +161,12 @@ static void _launch_transpose(Array<float> &out_i, Array<uint> &out_mask,
 
     xassert_divisible(F, 32);
     xassert_divisible(T, 32);
-    xassert_shape_eq(in_mask, ({B, F, T/32}));
-    xassert_shape_eq(out_i, ({B, T, F}));
-    xassert_shape_eq(out_mask, ({B, T, F/32}));
+
+    const string where = "GpuClipperBase::_launch_transpose()";
+    check_gpu_array(in_i, {B, F, T}, "in_i", where);
+    check_gpu_array(in_mask, {B, F, T/32}, "in_mask", where);
+    check_gpu_array(out_i, {B, T, F}, "out_i", where);
+    check_gpu_array(out_mask, {B, T, F/32}, "out_mask", where);
 
     const dim3 nblocks(T/32, F/32, B);
     const dim3 nthreads(32, 32);
