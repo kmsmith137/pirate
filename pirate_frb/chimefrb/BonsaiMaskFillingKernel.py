@@ -51,6 +51,7 @@ class BonsaiMaskFillingKernelInjections:
             only. In a chimefrb data file, it is ``fpga_begin / fpga_counts_per_sample``.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
+            The arrays must be ready on this stream: the launch doesn't wait for other streams.
         V, W : cupy.ndarray or None, optional
             Outputs (both, or neither): the history of the state's V and W. Shape ``(nfreq, nout)``,
             float32, fully contiguous, with ``nout >= nt//32``. Element ``[f,s]`` is the value after

@@ -31,6 +31,7 @@ class GpuDequantizationKernelInjections:
             on GPU. Reinterpreted as int4 with shape (nbeams, nfreq, ntime).
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
+            The arrays must be ready on this stream: the launch doesn't wait for other streams.
 
         Note
         ----

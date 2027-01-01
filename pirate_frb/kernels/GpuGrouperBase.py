@@ -31,15 +31,30 @@ class GpuGrouperBaseInjections:
             shapes, on the GPU (e.g. from ``FrbSnrMap.from_arrays()``). Its seq_id,
             ``ichunk_zero_based * nbatches + ibeam // beams_per_batch``, must be the next one
             (0, 1, 2, ...), and ``ichunk_fpga_based - ichunk_zero_based`` must equal the
-            grouper's ``initial_chunk``. Never written. Its arrays must stay unchanged until
-            the work queued on ``stream`` has finished (for instance, until
-            :meth:`get_events` has returned this call's list).
+            grouper's ``initial_chunk``. Never written. Its arrays must be ready on ``stream``
+            (see below), and must stay unchanged until the work queued on ``stream`` has
+            finished (for instance, until :meth:`get_events` has returned this call's list).
         zeroed_scratch : cupy.ndarray
             uint64, shape ``(zeroed_scratch_nelts,)``, zeroed once (e.g. by
             ``cupy.zeros()``) and never written by the caller afterwards. One per stream in
-            use at once.
+            use at once. Must be ready on ``stream``.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use, on the grouper's GPU. If None, uses current cupy stream.
+
+        Notes
+        -----
+        "Ready on ``stream``" means that the GPU work that writes an array was queued on
+        ``stream``, or that ``stream`` waits for it. Nothing in this call waits for work on
+        another stream. So this is a race condition::
+
+            with A:
+                coarse_snr = [cp.asarray(x) for x in ...]    # queued on stream A
+                batch = FrbSnrMap.from_arrays(coarse_snr, ...)
+            grouper.process_batch(batch, zeroed_scratch, stream=B)
+
+        Either use one stream for everything, or wait before the call, e.g. with
+        ``A.synchronize()``. (An exception: ordinary streams, i.e. without
+        ``non_blocking=True``, always wait for cupy's default stream.)
         """
         import cupy as cp
 
@@ -63,7 +78,8 @@ class GpuGrouperBaseInjections:
         scratch_batch : FrbSnrMap
             One batch with the plan's shapes and dtype, on the GPU, each array contiguous.
             flush() zeroes it on ``stream``, and its metadata (chunk, beam) is ignored. If
-            ``flush_nchunks`` is 0, it is unused.
+            ``flush_nchunks`` is 0, it is unused. Earlier work on its arrays must be finished,
+            or on ``stream``.
         zeroed_scratch : cupy.ndarray
             As in :meth:`process_batch`.
         stream : cupy.cuda.Stream or None, optional

@@ -18,9 +18,9 @@ class OfflineGrouperDriver:
     grouper with one of these.
 
     The grouper is built with make_grouper(), on the current CUDA device, from a one-beam plan
-    (``plan.beams_per_gpu == 1``). Every call runs on the current cupy stream, and waits for the
-    grouper's list (``get_events()``), so the caller may overwrite the batch once the call
-    returns. Before dropping the driver, synchronize the stream (the grouper's GPU work may write
+    (``plan.beams_per_gpu == 1``). Every call runs on the current cupy stream, which must be the
+    same in all calls and in the constructor. A call waits for the grouper's list
+    (``get_events()``), so the caller may overwrite the batch once the call returns. Before dropping the driver, synchronize the stream (the grouper's GPU work may write
     its memory).
 
     Constructor arguments:

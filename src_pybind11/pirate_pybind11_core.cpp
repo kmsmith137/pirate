@@ -2231,7 +2231,9 @@ void register_core_bindings(pybind11::module &m)
             py::arg("ichunk_fpga_based"), py::arg("ibeam"),
             "Build an FrbSnrMap from your own GPU arrays, e.g. to pass to\n"
             "``GpuBowtieGrouper.process_batch()``.\n\n"
-            "The FrbSnrMap references the arrays (no copy), and keeps them alive.\n\n"
+            "The FrbSnrMap references the arrays (no copy), and keeps them alive. This doesn't wait\n"
+            "for the GPU, or synchronize cuda streams: see \"Notes\" in\n"
+            "``GpuGrouperBase.process_batch()``.\n\n"
             "Parameters\n"
             "----------\n"
             "coarse_snr : list of cupy.ndarray\n"

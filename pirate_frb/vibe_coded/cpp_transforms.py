@@ -190,7 +190,7 @@ class PipelineTransformInjections:
             are set by the caller. In launch n = 0, 1, 2, ... of the chain, ``(ichunk, ibatch)`` must be ``divmod(n, nbatches)``.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream. Launch n of the chain must be on the same stream as
-            launch ``n - num_active_batches``.
+            launch ``n - num_active_batches``. The arrays must be ready on this stream: the launch doesn't wait for other streams.
 
         Raises
         ------
@@ -311,6 +311,7 @@ class GpuWiDownsamplingKernelInjections:
             must not alias the output arrays. ``in_w`` must be >= 0.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
+            The arrays must be ready on this stream: the launch doesn't wait for other streams.
         """
         import cupy as cp
 
@@ -341,6 +342,7 @@ class GpuWiDownsamplingKernelInjections:
             only.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
+            The arrays must be ready on this stream: the launch doesn't wait for other streams.
         """
         import cupy as cp
 
@@ -379,6 +381,7 @@ class GpuWrmsKernelInjections:
             whole point of the argument is to reuse one allocation across chunks.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
+            The arrays must be ready on this stream: the launch doesn't wait for other streams.
         """
         import cupy as cp
 
@@ -410,6 +413,7 @@ class GpuWrmsKernelInjections:
             As in :meth:`launch`.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
+            The arrays must be ready on this stream: the launch doesn't wait for other streams.
         """
         import cupy as cp
 

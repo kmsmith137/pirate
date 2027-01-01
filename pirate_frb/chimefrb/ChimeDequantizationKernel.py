@@ -49,6 +49,7 @@ class ChimeDequantizationKernelInjections:
             docstring. Defaults to 1.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
+            The arrays must be ready on this stream: the launch doesn't wait for other streams.
         """
         import cupy as cp
 

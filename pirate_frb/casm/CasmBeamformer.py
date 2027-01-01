@@ -36,6 +36,7 @@ class CasmBeamformerInjections:
             where Tout = T / downsampling_factor, B = number of beams
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
+            The arrays must be ready on this stream: the launch doesn't wait for other streams.
 
         Examples
         --------
