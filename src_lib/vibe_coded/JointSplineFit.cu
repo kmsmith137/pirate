@@ -740,6 +740,9 @@ JointSplineFitInfo joint_spline_fit(Array<float> &residual, const Array<float> &
     // The fit treats all samples alike. So the data can be split in this way, and the result is put together again.
     const JointSplineFit fit("joint_spline_fit()", B, F, FR, NT - 2*HT, HT, HT, nfreq_intervals, settings, default_max_iterations);
 
+    // The constructor copies tables to the GPU on the default stream. If 'stream' is non-blocking, it doesn't wait for them.
+    CUDA_CALL(cudaStreamSynchronize(nullptr));
+
     xassert_shape_eq(rfi_mask, ({B, FR, NT/32}));
     xassert_shape_eq(residual, ({B, F, NT}));
     xassert(d.is_fully_contiguous() && d.on_gpu());

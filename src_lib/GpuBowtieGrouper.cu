@@ -1549,6 +1549,10 @@ void GpuBowtieGrouper::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &ho
                                 " cudaHostAlloc() or registered with cudaHostRegister())");
     }
 
+    // Wait until the GPU arrays are zeroed or filled. This happens on the default stream, and can still
+    // be pending. Kernels on a non-blocking stream wouldn't wait for it.
+    CUDA_CALL(cudaDeviceSynchronize());
+
     // Publish is_allocated and spawn the event thread in one critical section (see "Spawning,
     // joining, and teardown" in notes/cpp.md). The stopped-recheck covers a stop() that lands
     // during the allocations above. Holding the lock across the spawn is safe, since we never

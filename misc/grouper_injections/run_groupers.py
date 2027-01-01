@@ -102,6 +102,10 @@ def run_stream(cells_file, rows, taus, out_dir, gpu, log=print):
     snr_maps = [cp.zeros(s, dtype=dtype) for s in shapes]
     tok_maps = [cp.zeros(s, dtype=cp.uint32) for s in shapes]
     stream_ = cp.cuda.Stream(non_blocking=True)
+
+    # Wait for the copies to the GPU, and for the arrays that are set to zero. They are on the default stream, and
+    # a non-blocking stream doesn't wait for it.
+    cp.cuda.Device().synchronize()
     t0 = time.time()
 
     # The finally: every grouper's GPU work must finish before it is dropped.
