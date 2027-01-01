@@ -1571,6 +1571,23 @@ def _sec_chimefrb(rep, ndraw):
              'the driver must launch the chain with the chunk\'s own beam_id and t0')
     rep.rate('random_chain_layout: no RfiMaskExtractor', no_ext, ndraw, (8, 35), 'nobody takes masks, and put_file() must not wait for that')
 
+    # ---- The DM bins of bonsai's variance estimator: each must hold a weight cell, so small configs allow only a few
+
+    from ..chimefrb import test_bonsai_snrmap_weights as bst
+    from ..chimefrb import test_chime_offline_dedisperser as odt
+
+    rep.section('chimefrb BonsaiSnrmapWeights: the number of DM bins',
+                subtitle=f'{ndraw} draws each of test_bonsai_snrmap_weights.random_config_and_kwargs() and'
+                         f' test_chime_offline_dedisperser.random_search_nbins()',
+                consumer='test --cfrb: test_bonsai_snrmap_weights; test_chime_offline_dedisperser, test_pipeline_files,'
+                         ' test_compare_runs, test_show_run')
+    nbins1 = [bst.random_config_and_kwargs(rng)[1]['nbins'] for _ in range(ndraw)]
+    nbins2 = [odt.random_search_nbins(rng, odt.random_search_config(rng)[0]) for _ in range(ndraw)]
+    for (name, nbins) in (('random_config_and_kwargs', nbins1), ('random_search_nbins', nbins2)):
+        rep.rate(f'{name}: 1 DM bin', nbins.count(1), ndraw, (20, 65), 'nothing to interpolate')
+        rep.rate(f'{name}: 2 to 7 DM bins', ndraw - nbins.count(1) - nbins.count(8), ndraw, (25, 65), 'the ordinary case')
+        rep.rate(f'{name}: 8 DM bins', nbins.count(8), ndraw, (5, 40), 'as in the pipeline files')
+
     # ---- The joint spline fit, and the transforms that use it. Many rows need the kernels on the GPU, and a fit in float64: the tests'
     # own check functions make a record of every comparison.
 

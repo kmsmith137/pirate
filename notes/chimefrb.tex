@@ -1130,6 +1130,8 @@ predictions. This makes a difference only where $m = 0$, where bonsai masks too.
 $m_{\bar d sp}$, $\hat v^\pm_{\bar d sp}$ and $\Omega_{\bar d sp}$, for pirate's subbands $s$.
 \item {\bf Coarser fine weights.} Pirate's weights $\omega_{dsp}$ are constant over cells of 64 DM
 indices: each cell gets the interpolation of step (e) at its centre.
+\item {\bf DM bins of whole cells.} In $T$ and $m$, each of these cells belongs to the DM bin that contains its
+centre. So the lowest 64 DM indices of tree 0 are left out, not 32.
 \end{itemize}
 On Gaussian noise the weights converge to the exact ones to better than 1\%, and $\Omega$ scatters
 by 0.04--1.1\% from chunk to chunk; on real data by 2--7\%. On the 12 beams of B0458+46, the

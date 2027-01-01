@@ -74,7 +74,7 @@ MEASURED (seed 137): every comparison holds in both trees.
   - Time: worst offsets 0.56 and 0.54 of the tolerance (at most 1.3 data samples, early).
   - Cells: 9 of 16 exact; the 7 exceptions are all one time cell off, and each is exactly where
     the anchoring puts bonsai's output for pirate's winning trial.
-  - SNR: the ratios are 0.9973 to 1.0013, inside bounds of [0.9904, 1.0075] (tree 0) and
+  - SNR: the ratios are 0.9964 to 1.0011, inside bounds of [0.9877, 1.0061] (tree 0) and
     [0.9933, 1.0069] (tree 1). Tree 1, the first downsampled tree compared, behaves like
     tree 0 throughout.
   - Negative controls: (a) misses by 352 to 1850 times the tolerance; (b) by up to 441 (DM)

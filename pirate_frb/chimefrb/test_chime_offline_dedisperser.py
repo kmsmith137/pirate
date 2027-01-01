@@ -90,15 +90,16 @@ def random_search_config(rng):
     """A small random DedispersionConfig for data in files, and the geometry of the files.
 
     Returns (config, nfreq_coarse, nupfreq, nt_coarse, fpch), with fpch files per chunk. Configs that
-    ChimeDedisperser or BonsaiSnrmapWeights reject (early triggers, or a tree too small for its
-    default DM bins) are redrawn."""
+    ChimeDedisperser rejects are redrawn, and so are those that BonsaiSnrmapWeights rejects for every
+    number of DM bins (tree 0 too small for nclip0 = 32). For the others, :func:`random_search_nbins`
+    draws the number of DM bins."""
 
     from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
     from .ChimeDedisperser import ChimeDedisperser
     from .ChimeOfflineDedisperser import NANOSECONDS_PER_FPGA_COUNT
     from .ChimeTreeAdapter import ChimeTreeAdapter
-    from .ChimeTransferMatrix import ChimeTransferMatrix
     from .test_chime_pipeline_runner import random_coarse_geometry
+    from .test_chime_transfer_matrix import usable_nbins
 
     for _ in range(200):
         (nfreq_coarse, nupfreq) = random_coarse_geometry(rng)
@@ -124,14 +125,20 @@ def random_search_config(rng):
                 continue
             params = make_params(fpch * nt, 0)
             PipelineContext(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params)]), plan)
-            # BonsaiSnrmapWeights' defaults (8 DM bins, nclip0 = 32).
-            ad = ChimeTreeAdapter(config)
-            ChimeTransferMatrix(config, nfreq_bins=1, nclip=ad.nclip)
+            nclip = ChimeTreeAdapter(config).nclip
         except (RuntimeError, ValueError):
             continue
-        return (config, nfreq_coarse, nupfreq, nt_coarse, fpch)
+        if usable_nbins(config, nclip):
+            return (config, nfreq_coarse, nupfreq, nt_coarse, fpch)
 
     raise RuntimeError('test_chime_offline_dedisperser: no usable config in 200 draws')
+
+
+def random_search_nbins(rng, config):
+    """A random number of DM bins, up to 8, for BonsaiSnrmapWeights with a :func:`random_search_config`."""
+    from .ChimeTreeAdapter import ChimeTreeAdapter
+    from .test_chime_transfer_matrix import random_nbins
+    return random_nbins(rng, config, ChimeTreeAdapter(config).nclip)
 
 
 def _draw_case(rng):
@@ -188,17 +195,17 @@ def with_filler(chain, tau, seed):
     return append_filler(chain, BonsaiMaskFiller(make_params(chain.nt_unpadded, chain.nt_postpadding, seed=seed), 200.0, tau))
 
 
-def search_pipeline(chain, nfreq_bins, toy=None, dedisperse=True):
+def search_pipeline(chain, nfreq_bins, nbins, toy=None, dedisperse=True):
     """The Pipeline of a search.
 
     Its transforms are those of 'chain' (which ends in its filler, :func:`with_filler`), then
-    BonsaiSnrmapWeights and ChimeDedisperser. With 'toy', a testutils.ToySnrmapWeights, that one is
-    used instead of BonsaiSnrmapWeights, and there is no output variance. With a ToyCautiousWeights,
-    there is normalized_mean_square_{i}. With dedisperse=False, there is no ChimeDedisperser."""
+    BonsaiSnrmapWeights (with 'nfreq_bins' and 'nbins') and ChimeDedisperser. With 'toy', a
+    testutils.ToySnrmapWeights, that one is used instead of BonsaiSnrmapWeights, and there is no output
+    variance. With a ToyCautiousWeights, there is normalized_mean_square_{i}. With dedisperse=False, there is no ChimeDedisperser."""
     from . import BonsaiSnrmapWeights, ChimeDedisperser
     transforms = list(chain.clone().transforms)
     if toy is None:
-        transforms.append(BonsaiSnrmapWeights(chain.params, nfreq_bins=nfreq_bins, nbins=8))
+        transforms.append(BonsaiSnrmapWeights(chain.params, nfreq_bins=nfreq_bins, nbins=nbins))
     else:
         transforms.append(type(toy).from_yaml_dict(toy.to_yaml_dict(), chain.params))
     if dedisperse:
@@ -267,7 +274,7 @@ def _run_and_check_freed(s, files, rundir):
     return m
 
 
-def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale, nfreq_bins, toy):
+def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale, nfreq_bins, nbins, toy):
     """The run done by hand (module docstring).
 
     It has a prelude of 'nprelude' chunks (0 for none), on data of 'nchunks_tot' chunks, of which all but
@@ -326,7 +333,7 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
         (_, masks, _, chunk) = front_end(g)
         ret['prelude_masks'].append(_mask_diff(masks, [c.rfi_mask for c in chunk], True))
 
-    rw = ReferenceBonsaiSnrmapWeights(config, nfreq_bins=nfreq_bins) if (toy is None) else None
+    rw = ReferenceBonsaiSnrmapWeights(config, nfreq_bins=nfreq_bins, nbins=nbins) if (toy is None) else None
     G = (1, nfreq, nfreq_coarse, ntime, 0)
     cautious = isinstance(toy, ToyCautiousWeights)
     cd = ChimeDedisperser(make_params(*G[3:]), normalized_mean_square=cautious)
@@ -641,6 +648,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     tau = ntime * dt_sample * rng.uniform(0.2, tmax)
     nfreq = config.zone_nfreq[0]
     nfreq_bins = int(rng.integers(1, min(16, nfreq) + 1))
+    nbins = random_search_nbins(rng, config)
     save_rfimask = (rng.uniform() < 0.8)
     # Two thirds of the draws have a ToySnrmapWeights or a ToyCautiousWeights in place of BonsaiSnrmapWeights.
     toy = None
@@ -650,7 +658,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
                         toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
         PipelineContext(toy, make_plan(1, nfreq, config.zone_nfreq_coarse[0], ntime, config=config))        # for _by_hand()
     filenames_arg = [None, {}, {'pipeline': 'p.yml', 'dedispersion': '/a/d.yml'}][int(rng.integers(3))]
-    new = lambda chain, **kw: ChimeOfflineDedisperser(search_pipeline(chain, nfreq_bins, toy, **kw), config, filenames=filenames_arg, prelude=prelude,
+    new = lambda chain, **kw: ChimeOfflineDedisperser(search_pipeline(chain, nfreq_bins, nbins, toy, **kw), config, filenames=filenames_arg, prelude=prelude,
                                                       prescale=prescale, save_rfimask=save_rfimask, nthreads=int(rng.integers(1, 4)))
 
     no_filler = chain.clone()
@@ -701,7 +709,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
                 shutil.rmtree(rundir)
             m = _run_and_check_freed(s, filenames, rundir)
             _expect_raise(ValueError, s.run, filenames, rundir, match='not empty')
-            want = _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale, nfreq_bins, toy)
+            want = _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale, nfreq_bins, nbins, toy)
             acqdir = os.path.dirname(os.path.abspath(filenames[0]))
 
         run = ChimeRunReader(rundir)

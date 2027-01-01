@@ -37,9 +37,11 @@ class ChimeTreeAdapter:
       peak-finder's output at T reaches back up to ``2*Wmax - 1`` samples, where ``Wmax`` is
       the tree's ``max_width``. So ``t_pad = 4*Wmax``, the padding that
       ``DedispersionPlan.compute_steady_state_it0()`` uses. With it, a DM bin gets its first
-      prediction in the chunk in which its rows become steady. (The record is then evaluated
-      up to ``4*Wmax`` tree samples earlier than the outputs' own sweeps, which is negligible
-      next to its spacing of one chunk.)
+      prediction in the chunk in which the DM indices below its upper edge become steady. (Two
+      small errors are ignored. The bin's measured variance can include DM indices up to half a weight
+      cell above this edge, see :class:`ChimeTransferMatrix`, which become steady as many tree samples
+      later. And the record is evaluated up to ``4*Wmax`` tree samples earlier than the outputs'
+      own sweeps. Both are negligible next to a chunk.)
     - DM offset: a downsampled tree (``primary_tree_index > 0``) searches the upper half of a
       tree one rank larger, so its DM index ``d`` is a delay of ``ndm + d`` tree samples:
       ``dm_offset = ndm``.
@@ -47,8 +49,8 @@ class ChimeTreeAdapter:
       every bonsai tree does, and 0 in the downsampled trees, which have no low DMs to leave
       out.
     - Weights (:meth:`weights`): weight cell ``i`` covers the DM indices ``[i*k, (i+1)*k)``,
-      ``k = ndm // ndm_wt``. Its weight is the estimator's, interpolated at the cell's centre,
-      and 0 if any DM index of the cell would get 0 from
+      ``k = ndm // ndm_wt``. Its weight is the estimator's at the cell's centre, interpolated
+      between the centres of the DM bins, and 0 if any DM index of the cell would get 0 from
       :meth:`ChimeVarianceEstimator.interpolate`. Constant over a chunk, as bonsai's are over
       an iteration. One departure from bonsai: a negative weight is set to 0. Bonsai's
       extrapolation below the first bin's centre goes negative when the first bin's weight is

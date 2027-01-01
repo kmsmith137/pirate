@@ -23,22 +23,27 @@ right. Four checks, for every tree, DM bin, subband and profile:
      varfine()'s rows (_check_binning()), to float64 roundoff. Checks 1-3 cannot see the DM
      binning, which T and m share, and the bonsai spot check
      (misc/chimefrb/spot_checks/transfer_matrix/) sees it only to bonsai's float32 rounding.
+     Also: all rows of a weight cell go in the same DM bin (_check_weight_cells()), and the
+     constructor refuses a number of DM bins that leaves a bin without a weight cell.
 
-MEASURED, by mutating ChimeTransferMatrix by hand, over 20 iterations: reversing the frequency
-order fails check 1 in 20 of 20, and so does dropping the division by nsamples. Swapping the
-cells of subbands 0 and 1 fails check 2 in 3 of 20: it needs a tree with both a blanked and a
-live subband, which about 20% of draws have. Assigning each row the DM bin of the next row
-passes checks 1-3, as it must, and fails check 4 in every draw with two or more DM bins (in the
-others, one DM bin, it changes nothing).
+MEASURED, by mutating ChimeTransferMatrix by hand, with checks 1-3 alone or check 4 alone, over
+20 to 200 iterations: reversing the frequency order fails check 1 in 95% of the iterations (with one
+frequency bin, it changes nothing), and dropping the division by nsamples in all of them. Swapping the
+cells of subbands 0 and 1 fails check 2 in 22%: it needs a tree with both a blanked and a live
+subband. Checks 1-3 don't see a wrong DM bin, as expected. Check 4 fails in 76% of the iterations
+if each weight cell gets the DM bin of the next one (with one DM bin, this often changes nothing), and in
+95% if each row is assigned to a DM bin by its own fine DM, instead of its weight cell.
 """
 
 import numpy as np
 
-from ..pirate_pybind11 import DedispersionConfig
+from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
 from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
-from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
+from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim
+from .test_chime_dedisperser import _row_cells
+from .test_pipeline import _expect_raise
 from .testutils import default_rng as _default_rng
 
 
@@ -138,29 +143,66 @@ def _draw_config():
     raise RuntimeError('test_chime_transfer_matrix: no affordable config in 100 draws')
 
 
-def _draw_binning(rng, geom):
+def _minimal_trees(config):
+    """The trees of 'config', from a plan without ring buffer and kernels."""
+    return DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False).trees
+
+
+def _weight_cell_bins(tree, edges):
+    """The DM bin of each weight cell of 'tree', None for a cell that is in no bin.
+
+    This is the rule of ChimeTransferMatrix's docstring, with a linear scan over the bins: a weight cell is
+    in the bin that holds its center. 'edges' are the tree's ``dm_bin_edges``."""
+    k = int(tree.primary_tree.wt_dm_downsampling)            # fine DMs per weight cell
+    ret = []
+    for first in range(0, 1 << int(tree.tree_rank), k):
+        center = (first + (first + k - 1)) / 2
+        bins = [b for b in range(len(edges) - 1) if edges[b] <= center < edges[b+1]]
+        ret.append(bins[0] if bins else None)
+    return ret
+
+
+def usable_nbins(config, nclip, max_nbins=8):
+    """The numbers of DM bins, up to 'max_nbins', with which every DM bin of every tree holds a weight cell.
+
+    ChimeTransferMatrix accepts these, and no others. 'nclip' is a list with one element per tree. The
+    result is a list, which can be empty."""
+    trees = _minimal_trees(config)
+
+    def usable(nbins):
+        for (tree, n) in zip(trees, nclip):
+            ndm = 1 << int(tree.tree_rank)
+            if (ndm - n < nbins) or (set(range(nbins)) - set(_weight_cell_bins(tree, make_delim(n, ndm, nbins)))):
+                return False
+        return True
+
+    return [nbins for nbins in range(1, max_nbins + 1) if usable(nbins)]
+
+
+def random_nbins(rng, config, nclip, max_nbins=8):
+    """One of :func:`usable_nbins`, of which there must be at least one.
+
+    It is the largest one half of the time: many random configs have a tree with only a few weight cells."""
+    n = usable_nbins(config, nclip, max_nbins)
+    return int(n[-1] if (rng.uniform() < 0.5) else rng.choice(n))
+
+
+def _draw_binning(rng, config, geom):
     """(nfreq_bins, nbins, nclip) for ChimeTransferMatrix.
 
     nfreq_bins rarely divides the channel count, so that make_delim()'s unequal bins are the
-    usual case. Every (DM bin, subband) cell must hold a row, which is guaranteed if every bin
-    spans at least 2^R fine DMs (a subband's rows are at most 2^R fine DMs apart). nclip is one
-    value for every tree, or one per tree, each about half the time.
+    usual case. nclip is one value for every tree, or one per tree, each about half the time. It is at
+    most the center of the last weight cell, so that at least one DM bin is possible.
     """
-    nfreq = geom.nfreq
-    nfreq_bins = int(rng.integers(1, min(nfreq, 32) + 1))
+    nfreq_bins = int(rng.integers(1, min(geom.nfreq, 32) + 1))
 
-    D = [1 << (r - R) for (r, R) in zip(geom.tree_r, geom.tree_R)]
-    nbins = int(rng.integers(1, min(8, min(D)) + 1))
-
-    # The largest nclip each tree allows at this nbins.
-    nclip_max = [(1 << r) - nbins * (1 << R) for (r, R) in zip(geom.tree_r, geom.tree_R)]
-
+    nclip_max = [(1 << int(t.tree_rank)) - int(t.primary_tree.wt_dm_downsampling)//2 - 1 for t in geom.plan.trees]
     if rng.uniform() < 0.5:
-        nclip = int(rng.integers(0, min(min(nclip_max), 64) + 1))
+        nclip = [int(rng.integers(0, min(min(nclip_max), 64) + 1))] * geom.ntrees
+        return (nfreq_bins, random_nbins(rng, config, nclip), nclip[0])
     else:
         nclip = [int(rng.integers(0, min(n, 64) + 1)) for n in nclip_max]
-
-    return (nfreq_bins, nbins, nclip)
+        return (nfreq_bins, random_nbins(rng, config, nclip), nclip)
 
 
 def _draw_variances(rng, config, geom, ctm):
@@ -361,15 +403,15 @@ def _check_binning(config, ctm):
     """ChimeTransferMatrix.T against T recomputed by a plain loop over varfine()'s rows.
 
     The class bins with flattened row indices, searchsorted() and one scatter; this loops over
-    (coarse DM row c, multiplet mu) of varfine()'s (Dpf, M, P) output and finds each row's DM
-    bin by a linear scan. The rule is the class docstring's, so this checks the
-    implementation, not the rule: an off-by-one in a row's DM bin, the row flattening, the
+    (coarse DM row c, multiplet mu) of varfine()'s (Dpf, M, P) output. The weight cell of each row is
+    that of the test of the peak finder's weights (test_chime_dedisperser._row_cells()), and the DM bin of
+    each weight cell is found by a linear scan. The rule is the class docstring's, so this checks the
+    implementation, not the rule: an off-by-one in a row's weight cell or DM bin, the row flattening, the
     shift for lower-level subbands, nclip, and the cell means. It is the exact check of the DM
     binning, which neither check 1 (T and m share the binning) nor the bonsai spot check (whose
     tolerance on T is bonsai's float32 rounding, about 1e-3) can make.
     """
     from ..fast_varmap import compute_detrender_free_varfine
-    from ..pirate_pybind11 import DedispersionPlan
 
     plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
     trees = plan.trees
@@ -383,26 +425,21 @@ def _check_binning(config, ctm):
         varfine = compute_detrender_free_varfine(plan, v)
 
         for itree in range(ctm.ntrees):
-            fs = trees[itree].frequency_subbands
-            R = int(fs.pf_rank)
-            edges = ctm.dm_bin_edges[itree]
             y = np.asarray(varfine[itree])                   # (Dpf, M, P)
             (D, M, P) = y.shape
-            N = int(fs.N)
+            N = int(trees[itree].frequency_subbands.N)
+            (_, _, _, cells) = _row_cells(trees[itree])
+            bins = _weight_cell_bins(trees[itree], ctm.dm_bin_edges[itree])
 
             sums = np.zeros((ctm.nbins, N, P))
             counts = np.zeros((ctm.nbins, N))
 
             for c in range(D):
                 for mu in range(M):
-                    n = int(fs.m_to_n[mu])
-                    level = int(fs.n_to_level[n])
-                    d = c * (1 << R) + int(fs.m_to_d[mu]) * (1 << (R - level))
-                    for b in range(ctm.nbins):
-                        if edges[b] <= d < edges[b+1]:
-                            sums[b, n] += y[c, mu]
-                            counts[b, n] += 1
-                            break
+                    (i, n) = cells[c][mu]                    # weight cell, subband
+                    if bins[i] is not None:
+                        sums[bins[i], n] += y[c, mu]
+                        counts[bins[i], n] += 1
 
             want = sums / counts[:, :, None]
             got = ctm.T[itree][fbar]
@@ -410,6 +447,41 @@ def _check_binning(config, ctm):
                 i = np.unravel_index(np.argmax(np.abs(got - want)), want.shape)
                 raise AssertionError(f'test_chime_transfer_matrix: tree {itree}, frequency bin {fbar}: T{list(i)} ='
                                      f' {got[i]:.17g}, but the loop over rows gives {want[i]:.17g}')
+
+
+def _check_weight_cells(ctm):
+    """All rows of a weight cell go in the same DM bin, or in none.
+
+    For each weight cell, binned_mean_square() gets an accumulator that is 1 in the rows of that cell, and 0
+    elsewhere. All weight cells of a tree have the same number of rows of a subband. So the result is
+    1/(number of weight cells in the bin) in the cell's DM bin, for all subbands and profiles, and 0 in the
+    other bins."""
+    for (itree, tree) in enumerate(_minimal_trees(ctm.config)):
+        (Dpf, M, ndm_wt, cells) = _row_cells(tree)
+        row_cell = np.array([[i for (i, _) in x] for x in cells]).reshape(-1)               # (Dpf*M,)
+        bins = _weight_cell_bins(tree, ctm.dm_bin_edges[itree])
+        (_, nbins, N, P) = ctm.T[itree].shape
+
+        for i in range(ndm_wt):
+            acc = np.repeat((row_cell == i).astype(np.float64)[:, None], P, axis=1)
+            want = np.zeros((nbins, N, P))
+            if bins[i] is not None:
+                want[bins[i]] = 1.0 / bins.count(bins[i])
+            got = ctm.binned_mean_square(itree, acc, 1)
+            assert np.allclose(got, want, rtol=1e-12, atol=0.0), \
+                (f'test_chime_transfer_matrix: tree {itree}, weight cell {i} of {ndm_wt}: expected its rows in DM bin {bins[i]},'
+                 f' they are in {np.flatnonzero(got.any(axis=(1, 2)))}')
+
+
+def _check_empty_bin(rng, config, nclip):
+    """The constructor refuses a random number of DM bins with which some bin holds no weight cell.
+
+    'nclip' is a list with one element per tree. Does nothing if there is no such number up to 16."""
+    nmax = min([16] + [(1 << int(t.tree_rank)) - n for (t, n) in zip(_minimal_trees(config), nclip)])
+    bad = sorted(set(range(1, nmax + 1)) - set(usable_nbins(config, nclip, nmax)))
+    if bad:
+        _expect_raise(ValueError, ChimeTransferMatrix, config, nfreq_bins=1, nbins=int(rng.choice(bad)), nclip=nclip,
+                      match='does not hold the center of any weight cell')
 
 
 def _check_estimator_conventions(ctm):
@@ -449,10 +521,12 @@ def test_chime_transfer_matrix(iteration=0, rng=None):
     rng = _default_rng(rng)
 
     (config, geom, pipe, batch_chunks, settle_chunks) = _draw_config()
-    (nfreq_bins, nbins, nclip) = _draw_binning(rng, geom)
+    (nfreq_bins, nbins, nclip) = _draw_binning(rng, config, geom)
     ctm = ChimeTransferMatrix(config, nfreq_bins=nfreq_bins, nbins=nbins, nclip=nclip)
     V = _draw_variances(rng, config, geom, ctm)
     _check_binning(config, ctm)
+    _check_weight_cells(ctm)
+    _check_empty_bin(rng, config, ctm.nclip)
     _check_estimator_conventions(ctm)
 
     m = _run_noise(rng, geom, pipe, ctm, V, batch_chunks, settle_chunks)

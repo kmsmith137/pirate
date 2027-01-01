@@ -331,6 +331,8 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
 - **`nt_unpadded`** must be `time_samples_per_chunk` of the dedispersion file (this is checked). Each clipper works on one chunk (and its
   postpadding), so another value changes the RFI removal.
 - **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
+- **`nbins`** of `BonsaiSnrmapWeights` is limited by `wt_dm_downsampling` in the dedispersion file: each DM bin of each tree must hold at least
+  one cell of the peak finder's weights (this is checked).
 - **`detrender_nt_node` and `detrender_nfreq_intervals`** are given once, at the root of the pipeline file, and all transforms get them,
   also the detrender in the rfi file. So another value changes the RFI removal too.
   And `variance_correction` in `pipeline_cautious.yml` was measured for one choice of these numbers. With other values, it must be measured again.

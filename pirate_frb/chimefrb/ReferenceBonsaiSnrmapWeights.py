@@ -80,9 +80,9 @@ class ReferenceBonsaiSnrmapWeights:
         nfreq_bins : int, optional
             Frequency bins of the variance record, which ``update()``'s ``vbar`` must have.
         nbins : int, optional
-            DM bins per tree.
+            DM bins per tree. Each one must hold a weight cell (:class:`ChimeTransferMatrix`).
         nclip0 : int, optional
-            DM indices left out at the bottom of the tree that starts at DM 0 (see
+            The DM index at which the DM bins start, in the tree that starts at DM 0 (see
             :class:`ChimeTreeAdapter`).
 
         The defaults are bonsai's production values.

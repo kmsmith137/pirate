@@ -49,12 +49,15 @@ class ChimeTransferMatrix:
       pair, row ``c*M + mult``. A row belongs to subband ``n = fs.m_to_n[mult]``. For the
       full band its fine DM is ``c * 2^R + fs.m_to_d[mult]``. A subband at a lower level
       ``l`` has coarser DM resolution: one of its rows covers ``2^(R-l)`` fine DMs, starting
-      at ``c * 2^R + fs.m_to_d[mult] * 2^(R-l)``, and it goes in the DM bin that holds the
-      first of them.
-    - Rows whose first fine DM is below ``nclip`` belong to no bin. Every (DM bin, subband)
-      cell must hold at least one row, or the constructor raises.
-    - T and m are both MEANS OVER THE ROWS of a cell. For the full band that is bonsai's
-      mean over DM indices. For a lower subband it is a mean over fewer, coarser rows.
+      at ``c * 2^R + fs.m_to_d[mult] * 2^(R-l)``.
+    - A DM bin consists of whole weight cells. A weight cell is ``k = ndm // ndm_wt``
+      consecutive fine DMs, whose rows share their peak-finding weights: cell ``i`` starts at ``i*k``. (A row never extends over two weight cells.) A weight
+      cell, with all its rows, goes in the DM bin that holds its center, ``i*k + (k-1)/2``. So a bin
+      can have rows up to ``k/2`` fine DMs outside of its edges.
+    - A weight cell whose center is below ``nclip`` belongs to no bin. Every DM bin must hold at
+      least one weight cell, or the constructor raises.
+    - T and m are both MEANS OVER THE ROWS of a (DM bin, subband) pair. For the full band that is
+      bonsai's mean over DM indices. For a lower subband it is a mean over fewer, coarser rows.
 
     The DM bins are over each tree's own DM index, as bonsai's are. Pirate's downsampled
     trees keep only the upper half of their DM range, so index ``d`` of such a tree is a sweep
@@ -94,10 +97,11 @@ class ChimeTransferMatrix:
             Frequency bins (bonsai's ``variance_nfreq_bins``), ``1 <= nfreq_bins <= nfreq``.
             Must match the variance record's.
         nbins : int, optional
-            DM bins per tree (``variance_ndm_bins``).
+            DM bins per tree (``variance_ndm_bins``). In every tree, each bin must hold at least one
+            weight cell (class docstring), so a small tree or large weight cells need few bins.
         nclip : int or sequence of int, optional
-            The lowest ``nclip`` fine DMs of a tree are left out of the bins
-            (``variance_est_nclip``). One value for every tree, or one per tree. Each tree
+            The fine DM at which the DM bins of a tree start (``variance_est_nclip``). Weight cells whose
+            center is below it are in no bin. One value for every tree, or one per tree. Each tree
             needs ``ndm - nclip >= nbins``.
         """
         from ..fast_varmap import compute_detrender_free_varfine
@@ -132,10 +136,10 @@ class ChimeTransferMatrix:
         self.nrows = []
         self.dm_bin_edges = []
 
-        # Per tree: the shape (D, M, N, P) of its subband array and accumulator, the cell of
-        # every accumulator row, and the number of rows in each cell. Rows that belong to no
-        # cell are sent to one extra cell (index nbins*N), which _cell_means() discards; that
-        # keeps the host reduction a single scatter, with no gather of the rows to keep.
+        # Per tree: the shape (D, M, N, P) of its subband array and accumulator, the (DM bin b,
+        # subband n) cell of every accumulator row, as b*N + n, and the number of rows in each cell.
+        # Rows that belong to no cell are sent to one extra cell (index nbins*N), which _cell_means()
+        # discards; that keeps the host reduction a single scatter, with no gather of the rows to keep.
         self._shapes = []
         self._row_cell = []
         self._cell_count = []
@@ -160,16 +164,27 @@ class ChimeTransferMatrix:
             d_first = m_to_d << (R - n_to_level[m_to_n])                         # (M,)
             dm = (np.arange(D, dtype=np.int64)[:, None] << R) + d_first[None, :]  # (D, M)
 
-            dbin = np.searchsorted(edges, dm, side='right') - 1                   # (D, M)
-            cell = dbin * N + m_to_n[None, :]
-            cell = np.where(dm >= edges[0], cell, nbins * N).reshape(-1)          # (D*M,)
+            # A weight cell is k fine DMs, a multiple of 2^R. So it consists of all rows of one or more
+            # coarse DMs c, and has rows of every subband.
+            ndm_wt = int(tree.ndm_wt)
+            k = ndm // ndm_wt
+            assert (ndm == k * ndm_wt) and (k % (1 << R) == 0), (ndm, ndm_wt, R)
 
+            # The DM bin that holds the center of each weight cell, or -1 if it is below the first bin.
+            center = np.arange(ndm_wt) * k + 0.5 * (k - 1)
+            wt_bin = np.searchsorted(edges, center, side='right') - 1             # (ndm_wt,)
+
+            empty = np.setdiff1d(np.arange(nbins), wt_bin)
+            if len(empty) > 0:
+                b = int(empty[0])
+                raise ValueError(f'ChimeTransferMatrix: in tree {itree}, DM bin {b} of {nbins} (fine DMs {edges[b]} to'
+                                 f' {edges[b+1]}) does not hold the center of any weight cell. The tree has {ndm_wt} weight'
+                                 f' cells of {k} fine DMs, and nclip={nclip[itree]}. Use fewer DM bins (nbins), or a smaller'
+                                 f' wt_dm_downsampling in the dedispersion config.')
+
+            dbin = wt_bin[dm // k]                                                # (D, M)
+            cell = np.where(dbin >= 0, dbin * N + m_to_n[None, :], nbins * N).reshape(-1)     # (D*M,)
             count = np.bincount(cell, minlength=nbins*N + 1)[:nbins*N]
-            if np.any(count == 0):
-                (b, n) = divmod(int(np.argmin(count)), N)
-                raise ValueError(f'ChimeTransferMatrix: in tree {itree}, DM bin {b} (fine DMs {edges[b]} to'
-                                 f' {edges[b+1]}) holds no row of subband {n}, whose rows are'
-                                 f' {1 << (R - int(n_to_level[n]))} fine DMs apart. Use fewer DM bins.')
 
             self.ndm.append(ndm)
             self.nrows.append(D * M)

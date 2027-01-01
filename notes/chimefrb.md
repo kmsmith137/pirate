@@ -393,16 +393,21 @@ one binning, implemented once: frequency bins in the record's order (highest fre
 which is the opposite of pirate's), DM bins over each tree's own fine DM index, and subbands in
 place of bonsai's spectral indices. A subband below the top level has coarser DM resolution,
 so each of its rows covers several fine DMs; T and m are means over the rows of a (DM bin,
-subband) cell, and the class docstring states the row -> cell mapping. T is computed from
+subband) cell, and the class docstring states the row -> cell mapping. A DM bin consists of whole
+weight cells (the DM cells of the peak finder's weights, 64 fine DMs at CHIME's size): a weight cell
+goes into the bin that holds its center, with all its rows, and into none if its center is below
+`nclip`. So in tree 0, the lowest 64 fine DMs are left out, where bonsai leaves out 32. Every DM
+bin must hold at least one weight cell, or the constructor raises. T is computed from
 `nfreq_bins` calls to `fast_varmap.compute_detrender_free_varfine()`, one or two seconds at
 CHIME's size, and is exact with no detrender. Pirate's T is not bonsai's, even for the same
 tree: pirate's tree multiplies each merge by 1/sqrt(2), and its profiles peak at 1, so its
 variances are bonsai's divided by 2^r * (1, 1, 9, 4) for a tree with 2^r channels and the four
 ab4 profiles. The `transfer_matrix` spot check measures exactly that, on one tree with no
-spectral-index trials or subbands, and finds the per-DM variance and T otherwise equal to float32
-roundoff -- so the two trees round every channel's delay the same way. (Bonsai sums T in
-float32, about 16000 terms per element, which costs it 1e-4, so T agrees only to that level;
-the per-DM variance, a sum over the channels alone, agrees to 2e-6.) Subbands, the frequency
+spectral-index trials or subbands, and with DM bins whose edges are at edges of weight cells. It
+finds the per-DM variance and T otherwise equal to float32 roundoff -- so the two trees round
+every channel's delay the same way. (Bonsai sums T in float32, 18000 terms per element or more,
+which costs it 2e-4, so T agrees only to that level; the per-DM variance, a sum over the channels
+alone, agrees to 2e-6.) Subbands, the frequency
 order and m's normalization are beyond the spot check, and are covered by a noise test in
 `test --cfrb`: Gaussian noise with a different variance in each frequency bin, through
 `_GpuPipeline`, gives E[m] = T V, and a subband that sees only zero-variance bins gives m = 0
@@ -456,7 +461,7 @@ The conventions:
   - A downsampled tree searches the upper half of a tree one rank larger, so its DM index d is
     a delay of ndm + d tree samples (`dm_offset` = ndm), and it has nothing to clip (`nclip`
     = 0, against 32 in tree 0).
-  - A weight cell (64 DM indices at CHIME's size) gets the estimator's weight interpolated at
+  - A weight cell (64 DM indices at CHIME's size) gets the estimator's weight, interpolated between the DM bins at
     its centre, and 0 if any of its DM indices would get 0, which is bonsai's zero rule. A
     negative weight, which bonsai's extrapolation below the first bin's centre can give when
     the first bin's weight is under a third of the second's, becomes 0: the peak finder needs
@@ -475,7 +480,7 @@ checks the startup against `compute_steady_state_it0()`. The `pulse_localization
 puts the same 16 pulses through bonsai and through pirate (on its reference dedisperser, with
 the adapter's weights from converged estimators), on two trees that both codes can build: the
 argmax DM cells agree, the time cells agree up to the profiles' anchoring (bonsai anchors a
-profile at its leading edge, pirate at its trailing edge), and the largest SNRs agree to 0.3%,
+profile at its leading edge, pirate at its trailing edge), and the largest SNRs agree to 0.4%,
 inside the bound that pirate's coarser weights set.
 
 The per-chunk loop over these pieces is the transform `BonsaiSnrmapWeights`

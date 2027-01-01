@@ -15,6 +15,10 @@ spectral weighting on bonsai's side (the driver checks), no subbands on pirate's
 four ab4 profiles, which are pirate's bank at max_width = 2. The band is 400-800 MHz, highest
 frequency first in bonsai, with 1024 or 2048 channels and a 2048-channel tree.
 
+THE DM BINS have the same edges in both codes, but pirate's consist of whole weight cells (see
+ChimeTransferMatrix), and bonsai's of single DMs. The two are the same if all edges are at edges of
+weight cells. This is why there are 7 bins, and weight cells of 32 fine DMs: the edges are 32 + 288*b.
+
 WHAT IS COMPARED:
 
   1. The per-DM variance, for unit variance in every channel: bonsai's
@@ -23,7 +27,7 @@ WHAT IS COMPARED:
      an input channel feeds a few adjacent tree channels, whose contributions add only where
      they share a delay, so a single (channel, DM) pair routed differently moves that DM's
      variance by about 1/nfreq. Neighbouring DMs differ by about 2e-4.
-  2. T, shape (16, 8, 4): bonsai's get_transfer_matrix() against ChimeTransferMatrix.T[0].
+  2. T, shape (16, 7, 4): bonsai's get_transfer_matrix() against ChimeTransferMatrix.T[0].
   3. The bin edges: bonsai's make_delim() against ChimeTransferMatrix's.
 
 THE TWO NORMALIZATIONS DIFFER, by a factor that is measured per profile and asserted:
@@ -39,26 +43,25 @@ So bonsai's T is pirate's times 2^r * (1, 1, 9, 4). Pirate's 1/3 is a float32, w
 third factor 9 * (1 - 7e-8).
 
 BONSAI'S OWN ROUNDING SETS THE TOLERANCES. It sums both arrays in float32, one term at a time:
-nfreq terms per DM in the per-DM variance, and up to about 16000 per element in T (64 channels
-times 252 DM indices). Each comparison therefore allows the textbook bound for such a sum,
+nfreq terms per DM in the per-DM variance, and 18432 or 36864 per element in T (64 or 128 channels
+times 288 DM indices). Each comparison therefore allows the textbook bound for such a sum,
 (n-1) u for n terms, plus a small allowance for pirate's own rounding (RTOL_PIRATE).
 
 MEASURED: the per-DM variance agrees to 1.7e-6 (nfreq = 1024) and 2.2e-6 (2048) at every DM,
 inside tolerances of 6.2e-5 and 1.2e-4, where a channel routed differently at one DM would move
-that DM by about 1/nfreq (1e-3 and 5e-4). T agrees to 1.4e-4 and 1.9e-4, which is bonsai's own
-float32 rounding, inside bounds of 9.6e-4 and 1.9e-3. The factors are 2048 * (1, 1, 9, 4) to
+that DM by about 1/nfreq (1e-3 and 5e-4). T agrees to 2.1e-4 and 2.8e-4, which is bonsai's own
+float32 rounding, inside bounds of 1.1e-3 and 2.2e-3. The factors are 2048 * (1, 1, 9, 4) to
 1.6e-6. So the two trees take the same paths: every channel has the same delay at every DM.
 
 NEGATIVE CONTROL, run every time: pirate's T with its frequency bins taken in pirate's channel
 order (lowest first) instead of the record's, i.e. ChimeTransferMatrix with its one conversion
-left out. That T misses bonsai's by a factor 2.75 (nfreq = 1024) and 1.35 (2048), MEASURED,
+left out. That T misses bonsai's by a relative error of 2.7 (nfreq = 1024) and 1.3 (2048), MEASURED,
 far outside the tolerance on T.
 
-Also measured, by mutating ChimeTransferMatrix by hand: assigning each row the DM bin of the
-next row moves T by about 1.2e-3. That fails check 2 at nfreq = 1024 (tolerance 9.6e-4) but not
-at 2048 (1.9e-3), so this spot check guards ChimeTransferMatrix's DM binning only marginally.
-'pirate_frb test --cfrb' checks the binning exactly, against a plain loop over varfine()'s rows
-(pirate_frb/chimefrb/test_chime_transfer_matrix.py, check 4).
+Also measured, by mutating ChimeTransferMatrix by hand: assigning each weight cell the DM bin of the
+next one moves T by 3.9e-2 (nfreq = 1024) and 2.7e-2 (2048), which fails check 2. But the setup can't show
+whether a weight cell is ever split between DM bins. 'pirate_frb test --cfrb' checks the binning exactly,
+against a plain loop over varfine()'s rows (pirate_frb/chimefrb/test_chime_transfer_matrix.py, check 4).
 
 Needs a built oldpipe (misc/chimefrb/build_oldpipe.sh). No GPU. Run me directly, or through
 misc/chimefrb/spot_checks/run_spot_tests.py.
@@ -84,8 +87,10 @@ U = 2.0**-24     # float32 unit roundoff
 # two for each.
 SETUPS = [(1024, 2048), (2048, 2048)]
 
-# Bonsai's estimator tuning for CHIME: 16 frequency bins, 8 DM bins, the lowest 32 DMs left out.
-NFREQ_BINS, NBINS, NCLIP = 16, 8, 32
+# Bonsai's estimator tuning for CHIME, except for the number of DM bins, which is 8 there: 16 frequency
+# bins, 7 DM bins, the lowest 32 DMs left out. And WT_DM = 32 fine DMs per weight cell of pirate. See THE DM
+# BINS in the module docstring.
+NFREQ_BINS, NBINS, NCLIP, WT_DM = 16, 7, 32, 32
 
 # The profile part of the normalization (module docstring). The tree part is 2^r.
 PROFILE_FACTORS = np.array([1.0, 1.0, 9.0, 4.0])
@@ -111,7 +116,7 @@ time_samples_per_chunk: 1024
 dtype: float32
 frequency_subband_counts: [1]
 primary_trees:
-  - {{num_early_triggers: 0, max_width: 2, wt_dm_downsampling: 64, wt_time_downsampling: 64}}
+  - {{num_early_triggers: 0, max_width: 2, wt_dm_downsampling: {WT_DM}, wt_time_downsampling: 64}}
 beams_per_gpu: 1
 beams_per_batch: 1
 num_active_batches: 1
@@ -210,7 +215,7 @@ def check(t, nfreq, tree_size):
         report_dm_disagreement(t, avar_p, avar32, rtol_avar, ctm.dm_bin_edges[0])
 
     # 2. T.
-    Tp = ctm.T[0][:, :, 0, :]                                             # (16, 8, 4)
+    Tp = ctm.T[0][:, :, 0, :]                                             # (16, 7, 4)
     nterms = int(np.max(np.diff(ctm.freq_bin_edges))) * int(np.max(np.diff(ctm.dm_bin_edges[0])))
     rtol_T = (nterms - 1) * U + RTOL_PIRATE
     t.check_allclose(label + " T", Tp * factors, T32, rtol=rtol_T,

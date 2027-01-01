@@ -93,7 +93,7 @@ def _write_with_includes(rng, d, tmp):
 
 def _check_random_pipeline(rng, tmp):
     """One random pipeline (see the module docstring). Returns a summary string."""
-    from .test_chime_offline_dedisperser import random_search_config
+    from .test_chime_offline_dedisperser import random_search_config, random_search_nbins
     from .test_chime_pipeline_runner import append_filler, random_chain, random_filler, random_postpadding_files
 
     (dd, nfreq_coarse, nupfreq, nt_coarse, fpch) = random_search_config(rng)
@@ -110,7 +110,8 @@ def _check_random_pipeline(rng, tmp):
         transforms.insert(int(rng.integers(0, len(transforms) + 1)), {'class_name': 'ToyUsesDetrender'})
     search = (rng.uniform() < 0.5)
     if search:
-        transforms.append({'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': int(rng.integers(1, min(16, G[1]) + 1)), 'nbins': 8})
+        transforms.append({'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': int(rng.integers(1, min(16, G[1]) + 1)),
+                           'nbins': random_search_nbins(rng, dd)})
         flags = {k: bool(rng.uniform() < 0.5) for k in ('output_variance', 'normalized_mean_square')}
         flags['normalized_mean_square'] &= (dd.num_primary_trees <= 5)      # with more, ChimeDedisperser refuses it
         transforms.append({'class_name': 'ChimeDedisperser', **flags})

@@ -681,7 +681,7 @@ def test_end_to_end(iteration=0, rng=None):
     from .run_helpers import Grid, RunView, open_run
     from ..SnrMapFile import SnrMapFile
     from .test_msgpack_reader import TempMsgpackFiles
-    from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, search_pipeline, with_filler
+    from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, random_search_nbins, search_pipeline, with_filler
     from .testutils import ToyCautiousWeights
 
     rng = _default_rng(rng)
@@ -693,6 +693,7 @@ def test_end_to_end(iteration=0, rng=None):
     tau = ntime * config.time_sample_ms * 1e-3 * rng.uniform(0.5, 2.0)
     prelude = (rng.uniform() < 0.5)
     nfreq_bins = int(rng.integers(1, min(16, config.zone_nfreq[0]) + 1))
+    nbins = random_search_nbins(rng, config)
     # Run 'c' searches the first k chunks only (at least 2, which tau and postpadding need).
     k = int(rng.integers(2, nchunks_tot))
     tmp = _scratch_dir('compare_runs')
@@ -700,7 +701,7 @@ def test_end_to_end(iteration=0, rng=None):
         dirs = {}
         with TempMsgpackFiles(files, rng) as filenames:
             # One ChimeOfflineDedisperser for all runs, except for run 'b', which has another seed.
-            (s, s_b) = (ChimeOfflineDedisperser(search_pipeline(with_filler(chain, tau, x), nfreq_bins), config, prelude=prelude, prescale=prescale, nthreads=1)
+            (s, s_b) = (ChimeOfflineDedisperser(search_pipeline(with_filler(chain, tau, x), nfreq_bins, nbins), config, prelude=prelude, prescale=prescale, nthreads=1)
                         for x in (seed, seed + 1))
             for (name, nch) in (('a', nchunks_tot), ('a2', nchunks_tot), ('b', nchunks_tot), ('c', k)):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
@@ -710,7 +711,7 @@ def test_end_to_end(iteration=0, rng=None):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
                 toy = ToyCautiousWeights(make_params(ntime, chain.nt_postpadding),
                                          toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
-                pipeline = search_pipeline(with_filler(chain, tau, seed), nfreq_bins, toy)
+                pipeline = search_pipeline(with_filler(chain, tau, seed), nfreq_bins, nbins, toy)
                 ChimeOfflineDedisperser(pipeline, config, prelude=prelude, prescale=prescale, nthreads=1).run(filenames, dirs[name])
         # Run 'c' is the first chunks of run 'a', bit for bit, if both start from the same state: the
         # same prelude (the first chunks of the data, played backwards), or none. Everything after

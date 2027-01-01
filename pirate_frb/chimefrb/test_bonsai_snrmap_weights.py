@@ -53,7 +53,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
      so only the checks on vhat and m see the record.
 
 MEASURED, 20 iterations of test 2 after seed_rngs(137): with the record entry in the wrong frequency order (vbar
-reversed), 19 fail, by the exact check on vhat. Since the noise is stationary, a variance or a weight that is one chunk
+reversed), all fail, by the exact check on vhat. Since the noise is stationary, a variance or a weight that is one chunk
 late is invisible here. test_chime_offline_dedisperser.py detects that.
 """
 
@@ -67,18 +67,21 @@ from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim, variance_record
+from .test_chime_transfer_matrix import random_nbins
 from .test_pipeline import _expect_raise
 from .testutils import ToyGlobalSource, default_rng as _default_rng, make_params, make_plan, merge_zones, random_nt_postpadding
 
 
 def _random_rw_kwargs(rng, config):
-    """Random arguments of BonsaiSnrmapWeights for 'config'.
+    """Random arguments of BonsaiSnrmapWeights for 'config', which it accepts.
 
-    They are nfreq_bins up to 16, nbins up to 8, nclip0 up to 32 (bonsai's values are the maxima)."""
+    They are nfreq_bins up to 16, nbins up to 8, nclip0 up to 32 (bonsai's values are the maxima). nclip0
+    is at most the center of the last weight cell of tree 0, so that at least one DM bin is possible."""
     nfreq = int(config.get_total_nfreq())
     ndm0 = 1 << int(config.toplevel_tree_rank)
-    return dict(nfreq_bins=int(rng.integers(1, min(16, nfreq) + 1)), nbins=int(rng.integers(1, 9)),
-                nclip0=int(rng.integers(0, min(32, ndm0 - 1) + 1)))
+    nclip0 = int(rng.integers(0, min(32, ndm0 - int(config.primary_trees[0].wt_dm_downsampling)//2 - 1) + 1))
+    return dict(nfreq_bins=int(rng.integers(1, min(16, nfreq) + 1)),
+                nbins=random_nbins(rng, config, ChimeTreeAdapter(config, nclip0=nclip0).nclip), nclip0=nclip0)
 
 
 def _first_good(ad, nbins):
@@ -123,15 +126,8 @@ def random_config_and_kwargs(rng):
 
     for _ in range(500):
         config = _random_config(rng, gpu_valid=bool(rng.uniform() < 0.5))
-        kw = _random_rw_kwargs(rng, config)
-        if int(config.time_samples_per_chunk) % 32:
-            continue
-        try:
-            ad = ChimeTreeAdapter(config, nclip0=kw['nclip0'])
-            ChimeTransferMatrix(config, nfreq_bins=kw['nfreq_bins'], nbins=kw['nbins'], nclip=ad.nclip)
-        except ValueError:
-            continue     # a DM bin with no row of some subband, or too few DMs for the bins
-        return (config, kw)
+        if int(config.time_samples_per_chunk) % 32 == 0:
+            return (config, _random_rw_kwargs(rng, config))
     raise RuntimeError('test_bonsai_snrmap_weights: no usable config in 500 draws')
 
 
@@ -391,11 +387,7 @@ def _draw_noise_case(rng):
             continue
 
         kw = _random_rw_kwargs(rng, config)
-        try:
-            ad = ChimeTreeAdapter(config, nclip0=kw['nclip0'])
-            first_good = _first_good(ad, kw['nbins'])
-        except ValueError:
-            continue
+        first_good = _first_good(ChimeTreeAdapter(config, nclip0=kw['nclip0']), kw['nbins'])
         nt_max = 11
         c_conv = max(int(g.max()) for g in first_good) + nt_max - 1
         nsamples = int(config.get_total_nfreq()) * int(config.time_samples_per_chunk)

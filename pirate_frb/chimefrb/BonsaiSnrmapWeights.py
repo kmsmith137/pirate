@@ -86,9 +86,10 @@ class BonsaiSnrmapWeights(PythonTransform):
         params : PipelineTransformParams
             The dedispersion config must have one beam, and no early triggers (:class:`ChimeTreeAdapter`).
         nfreq_bins, nbins, nclip0 : int, optional
-            Frequency bins of the variance record, DM bins per tree, and the DM indices left out at the bottom of
+            Frequency bins of the variance record, DM bins per tree, and the DM index at which the DM bins start, in
             the tree that starts at DM 0. The defaults are bonsai's production values. (``nclip0`` is for tests: a
-            yaml file can't set it.)
+            yaml file can't set it.) Every DM bin must hold at least one weight cell, in every tree
+            (:class:`ChimeTransferMatrix`): otherwise, the initialization raises an exception.
         """
         super().__init__(params)
         self.uses_dedispersion_weights = True
