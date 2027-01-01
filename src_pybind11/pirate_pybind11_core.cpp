@@ -2206,6 +2206,7 @@ void register_core_bindings(pybind11::module &m)
             "FrbSnrMap\n"
             "    Its chunk and beam indices are zero.")
         // The Python injector wraps this method, so its docstring is there.
+        .def_property_readonly("nbytes", &FrbSnrMap::nbytes)
         .def("allocate", &FrbSnrMap::allocate,
             py::arg("gpu_allocator"),
             py::call_guard<py::gil_scoped_release>())   // can wait for the allocator's initialization

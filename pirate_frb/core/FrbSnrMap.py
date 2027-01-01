@@ -33,6 +33,7 @@ class FrbSnrMapInjections:
     - ``ibeam`` (int) -- beam index (NOT beam_id) of the first beam in this output.
     - ``coarse_snr`` (list) -- length-ntrees list of coarse SNR arrays.
     - ``argmax_token`` (list) -- length-ntrees list of argmax token arrays.
+    - ``nbytes`` (int) -- GPU memory that :meth:`allocate` takes from the allocator. Can be read before the allocation.
     """
     # This class docstring (above) is the FrbSnrMap docstring: the pybind11
     # binding deliberately sets none, and inject_methods copies this one onto the

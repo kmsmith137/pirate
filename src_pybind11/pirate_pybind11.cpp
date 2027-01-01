@@ -819,18 +819,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def_readonly("trees", &GpuDedisperser::trees)
           .def_readonly("resource_tracker", &GpuDedisperser::resource_tracker,
                "Resource usage per beam batch. Doesn't include the arrays which the caller passes\n"
-               "to ``launch()``, see ``input_nbytes``, ``weights_nbytes``, ``snrmap_nbytes`` and\n"
-               "``variance_nbytes``.")
-          .def_readonly("input_nbytes", &GpuDedisperser::input_nbytes,
-               "GPU memory (bytes) of the input array for one beam batch.")
-          .def_readonly("weights_nbytes", &GpuDedisperser::weights_nbytes,
-               "GPU memory (bytes) of the peak-finding weights for one beam batch.")
-          .def_readonly("snrmap_nbytes", &GpuDedisperser::snrmap_nbytes,
-               "GPU memory (bytes) of the output arrays (coarse_snr and argmax_token, all trees)\n"
-               "for one beam batch.")
-          .def_readonly("variance_nbytes", &GpuDedisperser::variance_nbytes,
-               "GPU memory (bytes) of the optional output arrays unweighted_dd_variance (all trees)\n"
-               "for one beam batch. 0, if the constructor argument ``unweighted_dd_variance`` is False.")
+               "to ``launch()``.")
           .def_readonly("Dcores", &GpuDedisperser::Dcores,
                "Per-tree internal time-downsampling factors of the GPU peak-finding kernels\n"
                "(length ntrees). Compiled into the cdd2 kernels, so they cannot be predicted\n"

@@ -225,14 +225,6 @@ struct GpuDedisperser
                 const std::vector<ksgpu::Array<float>> &unweighted_dd_variance,
                 long ichunk, long ibatch, cudaStream_t stream);
 
-    // GPU memory needed for the arrays which the caller passes to launch(), in bytes, for one beam
-    // batch. They are not included in 'resource_tracker'. Each array is rounded up to a multiple of
-    // BumpAllocator::nalign, so N slots fit into N times these numbers.
-    long input_nbytes = 0;     // 'input' (contiguous)
-    long weights_nbytes = 0;   // 'weights'
-    long snrmap_nbytes = 0;    // 'coarse_snr' and 'argmax_token', e.g. FrbSnrMap::make_unallocated() and allocate()
-    long variance_nbytes = 0;  // 'unweighted_dd_variance' (zero, if Params::unweighted_dd_variance is not set)
-
     // Thread-backed class pattern: stop the worker thread and put the object
     // into a "stopped" state. The first caller sets 'error'. If e is null,
     // represents normal termination; if non-null, represents an error.

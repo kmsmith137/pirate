@@ -47,6 +47,7 @@ is an S/N.
 Run via: python -m pirate_frb test --serv
 """
 
+import math
 import os
 import queue as _queue
 import random
@@ -64,6 +65,7 @@ from ..core import (
     BumpAllocator,
     FakeXEngine,
     FileWriter,
+    FrbSnrMap,
     Receiver,
     SimulatedFrameFactory,
     SlabAllocator,
@@ -81,7 +83,6 @@ from ..pirate_pybind11 import (
 )
 from ..Hardware import Hardware
 from ..kernels import PythonGrouper
-from ..make_grouper import make_grouper
 from ..rpc import FrbEventList, FrbGrouperClient, FrbSifterClient
 from ..utils import ThreadAffinity
 from .test_decode_argmax import check_batch_decode, check_frb_event_list
@@ -402,12 +403,11 @@ class ServerTester:
     def _compute_gpu_nbytes(self):
         """GPU BumpAllocator capacity for the FrbServer: just enough.
 
-        In external mode, the grouper handshake exports the gpu_allocator's base
+        Only in external mode: the grouper handshake exports the gpu_allocator's base
         over CUDA IPC, so (unlike test --net) the allocator must be real
         (capacity > 0). Since the test builds the DedispersionConfig first and
         derives the XMD from it, config_postfilled == config, and the memory can
-        be computed in advance. A throwaway unallocated GpuDedisperser (and in
-        bowtie mode, a throwaway unallocated GpuBowtieGrouper) gives the sizes.
+        be computed in advance. A throwaway unallocated GpuDedisperser gives its size.
         This is the same sum as in the server's processing thread (see 'gmem_needed'
         in FrbServer.cpp).
         """
@@ -420,20 +420,15 @@ class ServerTester:
         dd_tmp = GpuDedisperser(plan_tmp, dev)
 
         gmem = dd_tmp.resource_tracker.get_gmem_footprint()
-        gmem += S * dd_tmp.input_nbytes                 # dedispersion input
-        gmem += dd_tmp.weights_nbytes                   # one set of weights
-        gmem += 2*S * dd_tmp.snrmap_nbytes              # output ring
+        gmem += S * B * F * T * (plan_tmp.nbits // 8)   # dedispersion input
+        gmem += FrbSnrMap.make_unallocated(plan_tmp, 2*S*B).nbytes                      # output ring
+        gmem += sum(4 * math.prod(tree.wt_shape(B)) for tree in plan_tmp.trees)         # one set of weights
         gmem += S * B * F * (T // 2)                    # raw data (int4)
         gmem += S * B * F * (T // 256) * 2 * 2          # its scales and offsets (fp16)
 
-        if self.mode == 'bowtie':
-            grouper_tmp = make_grouper(config.grouper, plan_tmp, dev)
-            gmem += grouper_tmp.resource_tracker.get_gmem_footprint()
-            gmem += S * grouper_tmp.zeroed_scratch_nelts * 8
-
-        # BumpAllocator rounds up the size of each array to 128 bytes. This is already included,
-        # except for the raw data (2 arrays) and the scratch (S arrays).
-        return gmem + (S+2) * 128
+        # BumpAllocator rounds up the size of each array to 128 bytes. This is already included in
+        # the dedisperser's memory and in the output ring.
+        return gmem + (plan_tmp.ntrees + 3) * 128
 
     def _build_server(self):
         p = self.p
@@ -469,13 +464,14 @@ class ServerTester:
         ]
 
         # Host allocator: dummy mode (as in test --net); in bowtie mode, it also
-        # backs the bowtie's pinned host event ring. GPU allocator: real, just large
-        # enough (in external mode, the grouper handshake needs a real IPC-able
-        # base, and the FrbServer's output ring must be its first
-        # allocation -- hence a fresh, dedicated allocator).
+        # backs the bowtie's pinned host event ring. GPU allocator: also dummy mode,
+        # except in external mode: there, the grouper handshake needs a real IPC-able
+        # base (just large enough), and the FrbServer's output ring must be its first
+        # allocation -- hence a fresh, dedicated allocator.
         host_alloc = BumpAllocator(ksgpu.af_rhost | ksgpu.af_zero, -1)
         gpu_alloc  = BumpAllocator(ksgpu.af_gpu | ksgpu.af_zero,
-                                   self._compute_gpu_nbytes(), cuda_device=dev)
+                                   self._compute_gpu_nbytes() if (self.mode == 'external') else -1,
+                                   cuda_device=dev)
 
         # External mode: the producer-side grouper connection (constructed now,
         # pinged after the grouper child is spawned; see __enter__). FrbServer

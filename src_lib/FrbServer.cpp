@@ -1093,12 +1093,18 @@ void FrbServer::_processing_thread_main()
         hmem_grouper += grouper_p->resource_tracker.get_hmem_footprint();
     }
 
+    snrmap_ring = FrbSnrMap::make_unallocated(*plan_p, nout * B);   // allocated below
+
+    long gmem_weights = 0;
+    for (const DedispersionTree &t: plan_p->trees)
+        gmem_weights += aligned(B * t.ndm_wt * t.nt_wt * t.frequency_subbands.N * t.nprofiles * sizeof(float));
+
     const long gmem_needed = _print_memory_needed("GPU", {
         { "dedisperser", dedisperser_p->resource_tracker.get_gmem_footprint() },
         { "raw data", aligned(S*B*F*(T/2)) + aligned(S*B*F*(T/256) * 2 * sizeof(__half)) },
-        { "dedisperser input", S * dedisperser_p->input_nbytes },
-        { "weights", dedisperser_p->weights_nbytes },
-        { "dedisperser output", nout * dedisperser_p->snrmap_nbytes },
+        { "dedisperser input", aligned(S*B*F*T * xdiv(dtype.nbits,8)) },
+        { "weights", gmem_weights },
+        { "dedisperser output", snrmap_ring.nbytes() },
         { "grouper", gmem_grouper }
     }, params.gpu_allocator->capacity);
 
@@ -1119,7 +1125,6 @@ void FrbServer::_processing_thread_main()
 
     // The ring of output slots must be the first allocation, since a GpuExternalGrouper exports it
     // to another process (see GpuExternalGrouper::allocate()).
-    snrmap_ring = FrbSnrMap::make_unallocated(*plan_p, nout * B);
     snrmap_ring.allocate(*params.gpu_allocator);
 
     // This also spawns the dedisperser's worker thread.
@@ -1139,11 +1144,8 @@ void FrbServer::_processing_thread_main()
     int4_data_gpu      = params.gpu_allocator->allocate_array<void>  (dt_int4, {S, B, F, T});
     scales_offsets_gpu = params.gpu_allocator->allocate_array<__half>({S, B, F, T / 256, 2});
 
-    // Check 'gmem_needed'. It can be slightly too large, since 'snrmap_nbytes' is rounded up for
-    // every output slot, but the slots are adjacent in memory.
     const long gmem_allocated = params.gpu_allocator->get_nbytes_allocated() - gmem_before;
-    xassert_le(gmem_allocated, gmem_needed);
-    xassert_ge(gmem_allocated, gmem_needed - 2 * plan_p->ntrees * nout * BumpAllocator::nalign);
+    xassert_eq(gmem_allocated, gmem_needed);
 
     // Wait until the GPU has zeroed the arrays (the allocator doesn't wait for it).
     CUDA_CALL(cudaDeviceSynchronize());

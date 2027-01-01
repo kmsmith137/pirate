@@ -2,6 +2,7 @@ import os
 import re
 import sys
 import json
+import math
 import time
 import itertools
 import shlex
@@ -1482,9 +1483,10 @@ def show_dedisperser(args):
         rt.add_kernel('dequantizer',        raw_bytes + scoff_bytes + out_bytes)
         rt.add_memcpy_h2g('raw_data',       raw_bytes)
         rt.add_memcpy_h2g('scales_offsets', scoff_bytes)
-        rt.add_gmem_footprint('input_arrays', plan.num_active_batches * dedisperser.input_nbytes)
-        rt.add_gmem_footprint('pf_weights', dedisperser.weights_nbytes)    # shared by all batches
-        rt.add_gmem_footprint('snrmaps', plan.num_active_batches * dedisperser.snrmap_nbytes)
+        rt.add_gmem_footprint('input_arrays', plan.num_active_batches * out_bytes, align=True)
+        for tree in plan.trees:
+            rt.add_gmem_footprint('pf_weights', 4 * math.prod(tree.wt_shape(plan.beams_per_batch)), align=True)    # shared by all batches
+        rt.add_gmem_footprint('snrmaps', core.FrbSnrMap.make_unallocated(plan, plan.num_active_batches * plan.beams_per_batch).nbytes)
 
         multiplier = (config.beams_per_gpu / config.beams_per_batch) / (1.0e-3 * config.time_samples_per_chunk * config.time_sample_ms)
         fine_grained = args.fine_grained_resources
@@ -1602,44 +1604,26 @@ def time_dedisperser(args):
                                  dd_h2g_stream = stream_pool.low_priority_h2g_stream,
                                  et_h2g_stream = stream_pool.high_priority_h2g_stream)
     
-    # Calculate total memory needed. Dedisperser footprints come from
-    # resource tracking and already include BumpAllocator's 128-byte
-    # alignment. The timing loop (GpuDedisperser::time() or
-    # pirate_frb.utils.time_cupy_dedisperser()) additionally allocates:
-    #   the dedisperser's inputs (S copies), outputs (S copies) and weights (one copy)
-    #   multi_raw_{cpu,gpu}:   (S, B, F, T) int4   ->  S*B*F*T/2 bytes each
-    #   multi_scoff_{cpu,gpu}: (S, B, F, T//256, 2) fp16 -> S*B*F*T/64 bytes each
-    # Both raw and scoff are needed on each side (cpu_allocator and
-    # gpu_allocator) -- the timing loop copies them h2g.
-    S = plan.num_active_batches
-    B = plan.beams_per_batch
-    F = plan.nfreq
-    T = plan.nt_in
-    raw_nbytes   = S * B * F * (T // 2)
-    scoff_nbytes = S * B * F * (T // 256) * 2 * 2     # 2 fp16 entries per minichunk
-    alignment_margin = 256                            # 128 bytes per user-side allocation (raw + scoff)
-
-    dd_arrays_nbytes = S * (dedisperser.input_nbytes + dedisperser.snrmap_nbytes) + dedisperser.weights_nbytes
-
-    gpu_nbytes = dedisperser.resource_tracker.get_gmem_footprint() + dd_arrays_nbytes + raw_nbytes + scoff_nbytes + alignment_margin
+    # Host memory: the dedisperser's ring buffer, and the raw data of the timing loop (GpuDedisperser::time()
+    # or pirate_frb.utils.time_cupy_dedisperser()). One allocation of this size is fast, since it is done in
+    # parallel (async mode). nthreads uses the same formula as run_server.
+    (S, B, F, T) = (plan.num_active_batches, plan.beams_per_batch, plan.nfreq, plan.nt_in)
+    raw_nbytes   = S * B * F * (T // 2)               # int4, shape (S, B, F, T)
+    scoff_nbytes = S * B * F * (T // 256) * 2 * 2     # fp16, shape (S, B, F, T//256, 2)
+    alignment_margin = 256                            # 128 bytes per array
     cpu_nbytes = dedisperser.resource_tracker.get_hmem_footprint() + raw_nbytes + scoff_nbytes + alignment_margin
-    
-    # Create allocators with pre-computed capacities and allocate. The
-    # cpu allocator runs in async mode so its (slow) cudaHostRegister +
-    # zeroing overlaps with the gpu allocator's cudaMalloc + cudaMemset;
-    # nthreads uses the same formula as run_server. The gpu allocator
-    # stays sync (gpu init is fast enough that the async machinery
-    # isn't worth it here).
+
     nthreads = compute_async_bump_nthreads(vcpu_list, cpu_nbytes)
-    atomic_print(f'Allocating (gpu={gpu_nbytes/1e9:.3f} GB sync, '
-                 f'cpu={cpu_nbytes/1e9:.3f} GB async, nthreads={nthreads})...')
-    gpu_allocator = core.BumpAllocator(gpu_aflags, gpu_nbytes, cuda_device=0)
+    atomic_print(f'Allocating host memory ({cpu_nbytes/1e9:.3f} GB async, nthreads={nthreads}), and the dedisperser...')
     cpu_allocator = core.BumpAllocator(cpu_aflags, cpu_nbytes,
                                        is_async=True, nthreads=nthreads,
                                        cuda_device=0)
     cpu_allocator.wait_until_initialized()
+
+    # GPU memory: capacity -1, so each array is allocated separately.
+    gpu_allocator = core.BumpAllocator(gpu_aflags, -1)
     dedisperser.allocate(gpu_allocator, cpu_allocator)
-    
+
     # Run timing
     atomic_print(f'Running timing (niterations={niterations}, use_hugepages={use_hugepages}, python={use_python})...')
     if use_python:
@@ -1648,6 +1632,8 @@ def time_dedisperser(args):
     else:
         # C++ version of timing code: GpuDedisperser::time().
         dedisperser.time(stream_pool, gpu_allocator, cpu_allocator, niterations)
+
+    atomic_print(f'GPU memory allocated, including the arrays of the timing loop: {gpu_allocator.nbytes_allocated/1e9:.3f} GB')
     
     atomic_print('Timing complete!')
 

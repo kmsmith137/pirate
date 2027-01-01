@@ -229,24 +229,6 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
     if (params.unweighted_dd_variance)
         _init_variance();
 
-    // Memory footprint of the caller's arrays. (These aren't in the resource_tracker.)
-    const long nalign = BumpAllocator::nalign;
-    this->input_nbytes = align_up(beams_per_batch * nfreq * nt_in * bytes_per_elt, nalign);
-
-    for (long itree = 0; itree < ntrees; itree++) {
-        const DedispersionTree &tree = trees.at(itree);
-        const vector<long> wt_shape = tree.wt_shape(beams_per_batch);
-        const long wt_nelts = std::accumulate(wt_shape.begin(), wt_shape.end(), 1L, std::multiplies<long>());
-        this->weights_nbytes += align_up(wt_nelts * sizeof(float), nalign);
-
-        long out_nelts = beams_per_batch * tree.ndm_out * tree.nt_out;
-        this->snrmap_nbytes += align_up(out_nelts * bytes_per_elt, nalign);   // coarse_snr
-        this->snrmap_nbytes += align_up(out_nelts * 4, nalign);               // argmax_token (uint)
-
-        if (params.unweighted_dd_variance)
-            this->variance_nbytes += align_up(wt_nelts * sizeof(float), nalign);
-    }
-
     // The kernel-launching code makes assumptions about the MegaRingbuf buffer sizes.
     // List all of these assumptions in one place, and check them.
 

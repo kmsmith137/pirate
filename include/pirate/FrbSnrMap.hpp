@@ -61,6 +61,10 @@ struct FrbSnrMap
     // calling, e.g. with make_unallocated().
     void allocate(BumpAllocator &gpu_allocator);
 
+    // GPU memory in bytes that allocate() takes from the allocator. Can be called before allocate().
+    // (Includes the rounding of each array to a multiple of BumpAllocator::nalign.)
+    long nbytes() const;
+
     // Slice along beam axis and return a "view".
     FrbSnrMap slice(long start_beam_index, long end_beam_index) const;
 

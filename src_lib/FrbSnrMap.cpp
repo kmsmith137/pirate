@@ -1,5 +1,6 @@
 #include "../include/pirate/FrbSnrMap.hpp"
 #include "../include/pirate/BumpAllocator.hpp"
+#include "../include/pirate/inlines.hpp"   // align_up(), xdiv()
 #include "../include/pirate/DedispersionPlan.hpp"
 
 #include <ksgpu/xassert.hpp>
@@ -45,6 +46,21 @@ void FrbSnrMap::allocate(BumpAllocator &gpu_allocator)
         coarse_snr[itree]   = gpu_allocator.allocate_array<void>(dtype, shape);
         argmax_token[itree] = gpu_allocator.allocate_array<uint>(shape);
     }
+}
+
+
+long FrbSnrMap::nbytes() const
+{
+    const long nalign = BumpAllocator::nalign;
+    long ret = 0;
+
+    for (size_t itree = 0; itree < ndm_out.size(); itree++) {
+        long nelts = nbeams * ndm_out.at(itree) * nt_out.at(itree);
+        ret += align_up(nelts * xdiv(dtype.nbits,8), nalign);    // coarse_snr
+        ret += align_up(nelts * sizeof(uint), nalign);           // argmax_token
+    }
+
+    return ret;
 }
 
 

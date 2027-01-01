@@ -122,7 +122,6 @@ class GpuDedisperserInjections:
     - ``total_beams`` (int) -- number of beams, the plan's ``beams_per_gpu``.
     - ``nbatches`` (int) -- number of launches per time chunk, ``total_beams / beams_per_batch``.
     - ``nstreams`` (int) -- the number S above, the plan's ``num_active_batches``.
-    - ``variance_nbytes`` (int) -- GPU memory of the arrays ``unweighted_dd_variance`` for one batch, 0 without this output.
     """
     # This class docstring (above) is the GpuDedisperser docstring: the pybind11
     # binding deliberately sets none, and inject_methods copies this one onto the
