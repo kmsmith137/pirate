@@ -101,8 +101,9 @@
 % to it: the choice of N_out (cautious), and the weights W and the predicted snrmap weights (aspirational).
 % It defines the arrays I, M, V, W, x, w, S, and terms like "vbin".
 %
-% Code: configs/chimefrb/pipeline_*.yml; in pirate_frb/vibe_coded and include/pirate/vibe_coded: PipelineContext,
-% PipelineTransform, CautiousSnrmapWeights, IntensityVarianceEstimator, AspirationalDataWeights, AspirationalSnrmapWeights.
+% Code: configs/chimefrb/pipeline_*.yml; in pirate_frb/pipeline and include/pirate: Pipeline, PipelineContext, PipelineTransform; in
+% pirate_frb/vibe_coded and include/pirate/vibe_coded: CautiousSnrmapWeights, IntensityVarianceEstimator, AspirationalDataWeights,
+% AspirationalSnrmapWeights.
 % Read it if: you work on a CHIME pipeline or any of its transforms, or need to know how the parts of the
 % search fit together. For the latter, the first two subsections are enough.
 % Skip it if: your task is only about the dedisperser, the variance map without a detrender, the grouper, or

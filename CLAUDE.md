@@ -25,8 +25,9 @@
   each section contains and when to read it. Then read the sections that you need, in `notes/tex_sections/`.
   If you change a section, check that its comment in `notes/pirate.tex` is still right.
 - If a task mentions the old chime-frb code, or the programs that search saved CHIME data, then read `notes/chimefrb.md` into context.
-- If a task involves a pipeline or a transform (`PipelineTransform`, `PipelineContext`, anything in a directory `vibe_coded`), then
-  read `notes/vibe_coded.md` into context. It also says which code may use which: chimefrb -> vibe_coded -> the rest of pirate.
+- If a task involves a pipeline or a transform (`PipelineTransform`, `PipelineContext`, `pirate_frb.pipeline`), then read
+  `notes/pipeline.md` into context. For the transforms in the directories `vibe_coded`, also read `notes/vibe_coded.md`, which also says
+  which code may use which: chimefrb -> vibe_coded -> the rest of pirate.
 
 ### Style/coding Guidelines
 

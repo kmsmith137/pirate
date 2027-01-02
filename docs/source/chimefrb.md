@@ -8,19 +8,20 @@ readers for the run directories of pirate and of the old pipeline, which
 `pirate_frb cfrb show_run` reports on and `pirate_frb cfrb compare_runs` compares. See [notes/chimefrb](notes/chimefrb.md) for the
 porting rules that this code follows, and for how it is spot-checked against the original code.
 
-The code is in two subpackages. What is described above is in [`pirate_frb.chimefrb`](classes/chimefrb/index.md). It is built on
-[`pirate_frb.vibe_coded`](classes/vibe_coded/index.md), which has the pipelines themselves, and the transforms that are not ports. This page
-describes the classes of both, since a search uses both. The pipelines are
+The code is in three subpackages. What is described above is in [`pirate_frb.chimefrb`](classes/chimefrb/index.md). It is built on
+[`pirate_frb.pipeline`](classes/pipeline/index.md), which has the pipelines themselves, and
+[`pirate_frb.vibe_coded`](classes/vibe_coded/index.md), which has the transforms that are not ports. This page
+describes the classes of all three, since a search uses them all. The pipelines are
 described by yaml files in `configs/chimefrb/`, whose [README](configs/chimefrb/README.md) says what each file is.
 
 The classes are grouped by where they sit in the search, in the order the data flows through
 them: data files &rarr; pipeline driver &rarr; RFI removal and mask filling &rarr; dedisperser, with its normalization &rarr; run
 directory &rarr; analysis. A class indented under another is a subclass of it or a helper it uses
-inside, as its description says. (For alphabetical lists, see the two subpackages in the
+inside, as its description says. (For alphabetical lists, see the subpackages in the
 [Python class reference](python_class_reference.md).)
 
 % A new class goes in its category here, and in alphabetical order in the toctree of its subpackage:
-% classes/chimefrb/index.md or classes/vibe_coded/index.md.
+% classes/chimefrb/index.md, classes/pipeline/index.md or classes/vibe_coded/index.md.
 
 ## Input data files
 
@@ -61,11 +62,11 @@ A class that is a port of old code says so. The others are new. The numpy refere
 :width: 100%
 :class: class-tables
 
-* - [`PipelineContext`](classes/vibe_coded/PipelineContext.md)
+* - [`PipelineContext`](classes/pipeline/PipelineContext.md)
   - Owns the GPU arrays of a chain: the intensity and the RFI mask, and what the transforms declare, i.e. workspace, state that is kept from chunk to chunk, and named arrays that one transform passes to later ones.
-* - [`PipelineTransform`](classes/vibe_coded/PipelineTransform.md)
+* - [`PipelineTransform`](classes/pipeline/PipelineTransform.md)
   - Base class of every transform: the methods that declare arrays, a checked `launch()`, and reading/writing its yaml form.
-* - &emsp;&#8627;&nbsp;[`PipelineTransformParams`](classes/vibe_coded/PipelineTransformParams.md)
+* - &emsp;&#8627;&nbsp;[`PipelineTransformParams`](classes/pipeline/PipelineTransformParams.md)
   - *Helper.* The parameters that the transforms of a chain have in common: the length of a chunk, the splines of the detrender, and the random seed. The first constructor argument of every transform.
 * - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](classes/chimefrb/GpuBadChannelMask.md)
   - *Subclass.* Masks a fixed list of bad frequency ranges, in whole channels of the mask. Ranges outside the band are ignored. Port of `rf_pipelines::badchannel_mask`.
@@ -99,15 +100,15 @@ A class that is a port of old code says so. The others are new. The numpy refere
   - *Helper.* Downsamples the intensity by (Df, Dt), weighted by float32 weights or by an RFI mask, and sums the weights. Port of `rf_kernels::wi_downsampler`.
 * - &emsp;&#8627;&nbsp;[`GpuNestedBoxClipper`](classes/vibe_coded/GpuNestedBoxClipper.md)
   - *Subclass.* Masks boxes in the (frequency, time) plane with RFI too weak to be seen in single samples, such as digital TV: compares the sums of the smaller boxes inside each box with independent noise.
-* - &emsp;&#8627;&nbsp;[`Pipeline`](classes/vibe_coded/Pipeline.md)
+* - &emsp;&#8627;&nbsp;[`Pipeline`](classes/pipeline/Pipeline.md)
   - *Subclass.* Runs a list of transforms in order; the whole search is one. Constructed from a yaml file, which has the list, and the parameters that the transforms have in common.
-* - &emsp;&#8627;&nbsp;[`RfiMaskPipeline`](classes/vibe_coded/RfiMaskPipeline.md)
+* - &emsp;&#8627;&nbsp;[`RfiMaskPipeline`](classes/pipeline/RfiMaskPipeline.md)
   - *Subclass.* Runs a list of transforms at the resolution of the RFI mask: on a copy of the intensity downsampled to `nfreq_coarse` channels, and on the same mask. Port of `rf_pipelines::wi_sub_pipeline`.
-* - &emsp;&#8627;&nbsp;[`PythonTransform`](classes/vibe_coded/PythonTransform.md)
+* - &emsp;&#8627;&nbsp;[`PythonTransform`](classes/pipeline/PythonTransform.md)
   - *Subclass.* Base class of a transform written in python (cupy): define `launch_inner()` and the yaml methods.
-* - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](classes/vibe_coded/ExamplePythonTransform.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](classes/pipeline/ExamplePythonTransform.md)
   - *Subclass.* A worked example in fifty lines: a 3-sigma clip per channel.
-* - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](classes/vibe_coded/RfiMaskExtractor.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](classes/pipeline/RfiMaskExtractor.md)
   - *Subclass.* Placed in a pipeline, after the `RfiMaskPipeline`, to mark where the RFI mask is taken (the old mask_counter); copies the mask at that point to the global `extracted_rfi_mask`.
 * - &emsp;&emsp;&#8627;&nbsp;[`AspirationalDataWeights`](classes/vibe_coded/AspirationalDataWeights.md)
   - *Subclass.* Computes the global `W`, the weight of every channel in the search, from the global `V` of `IntensityVarianceEstimator`: 1/`V` times a power of the frequency, or 0 where `V` is 0.

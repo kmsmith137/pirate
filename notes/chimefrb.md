@@ -21,7 +21,7 @@ be available here (paths are relative to `pirate`):
 ```
 
 This note is about what we have ported from it (subpackage `pirate_frb.chimefrb`), and about the programs that search CHIME's saved data.
-[notes/vibe_coded.md](vibe_coded.md) has the interface of the transforms, and the transforms that are not ports.
+[notes/pipeline.md](pipeline.md) has the pipelines and the interface of the transforms, and [notes/vibe_coded.md](vibe_coded.md) the transforms that are not ports.
 
 ## CHIMEFRB "porting" tasks
 
@@ -43,11 +43,12 @@ Therefore, when doing chimefrb-porting tasks (e.g. the msgpack reader task menti
       pirate/src_lib/chimefrb/*.{cpp,cu}
       pirate/src_pybind11/pirate_pybind11_chimefrb.cpp
     ```
-    The base classes of the transforms (`PipelineTransform`, `PipelineContext`) are in namespace `pirate::vibe_coded`, and in directories
+    The base class of the transforms (`PipelineTransform`) and `PipelineContext` are in namespace `pirate`, like the rest of pirate's core. The
+    transforms that are not ports are in namespace `pirate::vibe_coded`, and in directories
     `vibe_coded` instead of `chimefrb`. Code in chimefrb may use vibe_coded and the rest of pirate, but neither of these may use chimefrb.
 
   - Put new python code in a subpackage `pirate_frb.chimefrb`, and import C++ code into this subpackage somewhere
-    (`pirate_frb/chimefrb/cpp_transforms.py` for a transform). The base class of python transforms (`PythonTransform`) is in `pirate_frb.vibe_coded`.
+    (`pirate_frb/chimefrb/cpp_transforms.py` for a transform). The base class of python transforms (`PythonTransform`) is in `pirate_frb.pipeline`.
 
   - Avoid modifying existing pirate code in order to accommodate chimefrb code.
 
@@ -76,7 +77,7 @@ explicitly), but if you're unsure, just ask.
 
 There are ports of the old RFI transforms and of bonsai's mask filler. `docs/source/chimefrb.md` lists all
 transforms, ported or new, and says what each one does.
-A newly ported transform should follow the interface in [notes/vibe_coded.md](vibe_coded.md)
+A newly ported transform should follow the interface in [notes/pipeline.md](pipeline.md)
 (constructor: `params` first, then the semantic
 parameters in the old code's order, then performance knobs; the class name passed to the
 base is what prefixes its error messages). The transforms know nothing about the json format of
@@ -84,8 +85,8 @@ the old search. `pirate_frb cfrb json2yaml` converts the RFI removal of an old j
 `pipeline_yaml_from_legacy_json()`, whose file has everything about the old format.
 
 The port of `rf_pipelines::wi_sub_pipeline` is `RfiMaskPipeline`, and the port of `rf_pipelines::mask_counter_transform`, in its
-mask-saving role, is `RfiMaskExtractor`. Both are in `pirate_frb.vibe_coded`, and described in [notes/vibe_coded.md](vibe_coded.md). One ported kernel is
-there too, since code in that subpackage uses it: `GpuWrmsKernel`.
+mask-saving role, is `RfiMaskExtractor`. Both are in `pirate_frb.pipeline`, and described in [notes/pipeline.md](pipeline.md). One ported kernel is
+in `pirate_frb.vibe_coded`, since code in that subpackage uses it: `GpuWrmsKernel`.
 
 ## The data files
 
@@ -113,7 +114,7 @@ A chain's RFI mask has the bytes of the mask that a data file carries
 chain. The format is the one that `rf_kernels::mask_counter_data` wrote: the code that
 `rf_pipelines::mask_counter_transform` pointed straight at a live `assembled_chunk`, so it
 packed every mask in every file we read. The spot check `rfi_mask_bitorder` compares
-`pack_rfi_mask()` (`pirate_frb/vibe_coded/utils.py`) with it. We do NOT port that kernel's other
+`pack_rfi_mask()` (`pirate_frb/pipeline/utils.py`) with it. We do NOT port that kernel's other
 output, the per-frequency and total counts of unmasked samples: their consumers were CHIME L1
 infrastructure (the mask_measurements ring buffer, the web viewer) that pirate has no
 counterpart for.
@@ -348,7 +349,7 @@ to a driver (the class docstring has the details):
     built.
   - *RFI masks.* `get_file_masks(ctx, files_per_chunk)`, to be called in `process_chunk()`, returns the extracted mask, in one array per file: a range of columns of the chunk's mask, which, seen as
     bytes, is what a data file stores as its `rfi_mask`.
-  - *Device.* The class runs on the chain's device (see "The GPU of a chain" in [notes/vibe_coded.md](vibe_coded.md)).
+  - *Device.* The class runs on the chain's device (see "The GPU of a chain" in [notes/pipeline.md](pipeline.md)).
 
 `pirate_frb cfrb reproduce_rfimask` runs the transforms of a pipeline file up to the `RfiMaskExtractor` over an acquisition, and compares
 against the saved masks (of the processed files: with postpadding, it lists the last chunk's

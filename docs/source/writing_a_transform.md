@@ -2,7 +2,7 @@
 # Writing your own transform
 
 Every transform is a subclass of `PipelineTransform` (the module docstring of
-`pirate_frb.vibe_coded.utils` states the whole interface): it processes one chunk of data after another (an intensity array of shape
+`pirate_frb.pipeline.utils` states the whole interface): it processes one chunk of data after another (an intensity array of shape
 `(nbeams, nfreq, nt_padded)`, and its RFI mask at `nfreq_coarse` channels), through
 `launch(ctx)`, which the base class supplies and which
 makes some checks before running the transform's `launch_inner()`, and it reads and
@@ -149,7 +149,7 @@ for (ichunk, (intensity, rfi_mask)) in enumerate(chunks):
 This is for one batch of beams. With several, the chain is launched once for each chunk and batch: see the docstring of `PipelineContext`.
 
 The mask is a cupy uint32 array of shape `(nbeams, nfreq_coarse, nt_padded//32)`, one bit per sample,
-a set bit meaning good data. `unpack_rfi_mask(rfi_mask, nfreq)` (in `pirate_frb.vibe_coded.utils`)
+a set bit meaning good data. `unpack_rfi_mask(rfi_mask, nfreq)` (in `pirate_frb.pipeline.utils`)
 turns it into a bool array of the intensity's shape, and `rfi_mask &= pack_rfi_mask(keep)` masks
 the samples where `keep` is False, with `keep` at the mask's resolution,
 `(nbeams, nfreq_coarse, nt_padded)`. The intensity at a masked sample can be NaN, so select it out
@@ -225,7 +225,7 @@ class RunScaled(PythonTransform):
         return cls(transforms_from_yaml_list('RunScaled', d['transforms'], params), d['factor'])
 ```
 
-(`register_transform` and `transforms_from_yaml_list` are in `pirate_frb.vibe_coded.utils`.) Don't forget to copy the two flags and `prelude_timescale` from
+(`register_transform` and `transforms_from_yaml_list` are in `pirate_frb.pipeline.utils`.) Don't forget to copy the two flags and `prelude_timescale` from
 the `Pipeline`: this can't be checked, and a driver would get wrong information. For example, `run_acq` would begin the search before the transforms have settled.
 
 Between `push_scope()` and `pop_scope()`, the transforms can't create or attach globals. A container that runs its transforms on the same intensity as its own

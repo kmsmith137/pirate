@@ -35,6 +35,7 @@ Pybind11 code is in the following source files:
    src_pybind11/pirate_pybind11_casm.cpp
    src_pybind11/pirate_pybind11_chime.cpp
    src_pybind11/pirate_pybind11_chimefrb.cpp
+   src_pybind11/pirate_pybind11_pipeline.cpp
    src_pybind11/pirate_pybind11_vibe_coded.cpp
    src_pybind11/pirate_pybind11_core.cpp
    src_pybind11/pirate_pybind11_kernels.cpp
@@ -177,7 +178,7 @@ The rules:
 
   The `PipelineTransform` hierarchy also has a trampoline (python subclasses `PythonTransform`), and C++ keeps its objects: a `Pipeline`
   has `shared_ptr`s to its transforms. But it has the default holder. The bindings make the `shared_ptr` from a python object with
-  `_keep_python_transform()` (`pirate_pybind11_vibe_coded.cpp`), whose deleter drops a reference to the python object. We prefer this to
+  `_keep_python_transform()` (`pirate_pybind11_pipeline.cpp`), whose deleter drops a reference to the python object. We prefer this to
   `py::smart_holder` here, since it also works for a python class that subclasses one of the C++ transforms. These have no trampoline, and
   with `py::smart_holder`, the python half of such an object is silently lost. So a new binding for C++ code that keeps a transform must
   take a `py::object` and call this function. (With a `shared_ptr` argument, pybind11 raises an exception when it is called.)

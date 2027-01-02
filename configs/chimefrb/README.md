@@ -1,7 +1,7 @@
 # configs/chimefrb/
 
 The CHIME pipelines: searches of saved CHIME data with pirate's code (`pirate_frb.chimefrb`, which has the ports of the
-old search, and `pirate_frb.vibe_coded`, which has the pipeline classes and the other transforms). All files here are written and
+old search, and `pirate_frb.vibe_coded`, which has the other transforms; both are built on `pirate_frb.pipeline`). All files here are written and
 edited by hand. Nothing generates them. This page says what each file is, how it was made, and what to do when something
 changes.
 
@@ -345,7 +345,7 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
 - **The three fake-bonsai pipelines** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
   three.
 - **If a transform depends on a parameter of another one,** then it should be a key at the root of the pipeline file, like the splines and the
-  seed, so that the two can't disagree. (This needs a new member of `PipelineTransform::Params`, see `notes/vibe_coded.md`.)
+  seed, so that the two can't disagree. (This needs a new member of `PipelineTransform::Params`, see `notes/pipeline.md`.)
 - **The sample length and the numbers of channels** are only in the dedispersion file (`time_sample_ms`, `zone_nfreq`, `zone_nfreq_coarse`).
   The RFI mask has one channel per coarse channel, so `zone_nfreq_coarse` must be the number of coarse channels in the data files (this is checked).
 - **The GPU memory** of the three fake-bonsai pipelines is in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_real_pipelines.py`. If a pipeline needs more

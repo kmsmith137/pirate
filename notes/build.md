@@ -35,7 +35,8 @@ pirate_frb/*.py                     - High-level python interface
 pirate_frb/rpc/                     - RPC client/server classes (FrbSearchClient, FrbSifterClient, FrbEventList, FileSubscriber, FrbGrouperServer)
 pirate_frb/rpc/grpc/                - Generated Python protobuf/gRPC stubs
 grpc/                               - gRPC .proto sources and generated C++ stubs (*.pb.{h,cc})
-pirate_frb/vibe_coded/              - Exploratory code: pipelines and new transforms (also in include/pirate/, src_lib/; see notes/vibe_coded.md)
+pirate_frb/pipeline/                - Pipelines: chains of transforms on the GPU (see notes/pipeline.md)
+pirate_frb/vibe_coded/              - Exploratory code: new transforms for pipelines (also in include/pirate/, src_lib/; see notes/vibe_coded.md)
 pirate_frb/chimefrb/                - Ports of the old CHIME search, and the programs that search saved CHIME data (same; see notes/chimefrb.md)
 configs/                            - YAML config files (frb_server, xengine, hwtest, dedispersion, grouper, chimefrb)
 notes/                              - Developer-facing markdown notes
