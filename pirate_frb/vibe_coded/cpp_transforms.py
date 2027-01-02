@@ -165,6 +165,11 @@ class PipelineTransformInjections:
       container has the maximum of its elements'. :class:`~pirate_frb.chimefrb.ChimeOfflineDedisperser` runs the chain for twice this time
       before it uses the output (the "prelude"). A real-time driver ignores it.
 
+    And one is set in its :meth:`initialize_inner`:
+
+    - ``resource_tracker`` (ResourceTracker) -- the memory that :meth:`allocate_inner` will allocate. Empty for most transforms. It doesn't count
+      the arrays that the transform declares in the context, the tables that it uploads in :meth:`initialize_inner`, or, in a container, the memory of the elements.
+
     """
 
     # Save reference to C++ method

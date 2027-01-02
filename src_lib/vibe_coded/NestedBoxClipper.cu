@@ -528,7 +528,7 @@ void GpuNestedBoxClipper::time_selected()
         for (const Setting &s: settings) {
             GpuNestedBoxClipper c(Params::make_for_timing(U, P), s.outer, s.inner, s.sigma, s.lags, s.memory);
             PipelineContext ctx(c, make_plan_for_timing(B, F, F, U), make_beam_ids_for_timing(B), 0);
-            ctx.allocate();
+            allocate_for_timing(ctx);
 
             KernelTimer kt(niter_timing, 1);
             fill_for_timing(ctx, kt.streams.at(0));      // on this noise, almost nothing is flagged, so the mask stays nearly the same

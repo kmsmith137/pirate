@@ -6,7 +6,6 @@ Also normalized_mean_square(), which checks the peak-finding weights. The test i
 import numpy as np
 
 from ..GpuDedisperser import GpuDedisperser
-from ..core import BumpAllocator
 from .PythonTransform import PythonTransform
 from .utils import register_transform
 
@@ -83,8 +82,8 @@ class ChimeDedisperser(PythonTransform):
 
     **The dedispersion config** must be float32, the dtype of the intensity.
 
-    **Memory.** 5 to 8 GB on the GPU for one beam at CHIME's size, nearly all of it in the ``GpuDedisperser``. This memory is not a part of the context: it is
-    allocated by the initialization, i.e. when the context is constructed, and freed with this transform. If ``max_gpu_clag`` in the
+    **Memory.** 5 to 8 GB on the GPU for one beam at CHIME's size, nearly all of it in the ``GpuDedisperser``. This memory does not belong to the context, and is
+    freed with this transform. But :meth:`PipelineContext.allocate` allocates it, from the same allocators as the arrays of the context. If ``max_gpu_clag`` in the
     config is small, then a part of the ring buffer is in host memory.
 
     **Batches of beams.** The ``GpuDedisperser`` keeps the batches apart, and orders all accesses to its own memory. Its rules for the order and the streams
@@ -142,7 +141,10 @@ class ChimeDedisperser(PythonTransform):
         self.trees = self.dedispersion_plan.trees     # builds a new list on each access
         self.ntrees = len(self.trees)
         self.wt_shapes = [t.wt_shape(self.nbeams) for t in self.trees]
-        self.dd = GpuDedisperser(self.dedispersion_plan, self.cuda_device_id, unweighted_dd_variance=self.unweighted_dd_variance)
+
+        # We don't know which host allocator allocate_inner() will get, so it could be a shared one.
+        self.dd = GpuDedisperser(self.dedispersion_plan, self.cuda_device_id, shared_host_allocator=True, unweighted_dd_variance=self.unweighted_dd_variance)
+        self.resource_tracker += self.dd.resource_tracker
 
         (self.pa_weights, self.pa_coarse_snr, self.pa_argmax_token, self.pa_unweighted_dd_variance) = ([], [], [], [])
 
@@ -157,8 +159,8 @@ class ChimeDedisperser(PythonTransform):
                 self.pa_unweighted_dd_variance.append(self.create_array(ctx, f'unweighted_dd_variance_{i}', wt_shape, 'float32',
                                                                         is_global=True, persistent=True))
 
-        # Capacity -1: the memory is not taken from a larger block that was allocated before.
-        self.dd.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))
+    def allocate_inner(self, gpu_allocator, host_allocator):
+        self.dd.allocate(gpu_allocator, host_allocator)
 
     def to_yaml_dict(self):
         return {'class_name': 'ChimeDedisperser', 'unweighted_dd_variance': self.unweighted_dd_variance}

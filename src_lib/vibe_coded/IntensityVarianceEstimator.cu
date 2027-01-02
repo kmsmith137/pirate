@@ -443,7 +443,7 @@ void IntensityVarianceEstimator::time_selected()
 
     IntensityVarianceEstimator t(Params::make_for_timing(U, P), 0.5, 0.15, 0.1, 3.0e-4);
     PipelineContext ctx(t, make_plan_for_timing(1, F, C, U), make_beam_ids_for_timing(1), 0);
-    ctx.allocate();
+    allocate_for_timing(ctx);
 
     KernelTimer kt(200, 1);
     fill_for_timing(ctx, kt.streams.at(0));      // every sample is good, so that no kernel can skip any work

@@ -132,7 +132,7 @@ needs a dedispersion plan, which also says what the data look like:
 chain = Pipeline.read_yaml_file('my_pipeline.yml')
 config = DedispersionConfig.from_yaml('dedisperser_nosb.yml')
 ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True), [beam_id], initial_t0)
-ctx.allocate()
+ctx.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))
 # In time order, and ichunk = 0, 1, 2, ... The arrays have nt_padded samples: a chunk and its postpadding.
 for (ichunk, (intensity, rfi_mask)) in enumerate(chunks):
     with ctx.batch(ichunk, 0):

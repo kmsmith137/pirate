@@ -10,6 +10,7 @@ RFI mask of a chain with the masks that the telescope saved. The test is test_ch
 
 import numpy as np
 
+from ..core import BumpAllocator
 from ..vibe_coded.cpp_transforms import PipelineTransform, PipelineContext
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from ..vibe_coded.RfiMaskExtractor import RfiMaskExtractor
@@ -205,7 +206,7 @@ class ChimePipelineRunner:
                 raise ValueError(f'ChimePipelineRunner: the stream is on device {stream.device_id},'
                                  f' and cuda_device_id is {self.cuda_device_id}')
             self.stream = stream
-            self.ctx.allocate()
+            self.ctx.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))
 
             # Blocking-sync events sleep a waiting thread instead of spinning it.
             self._h2d_event = cp.cuda.Event(block=True, disable_timing=True)

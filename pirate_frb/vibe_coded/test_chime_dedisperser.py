@@ -4,7 +4,7 @@ Dispatched from ``python -m pirate_frb test --vibe``. ChimeDedisperser is a thin
 test against ReferenceDedisperser (``test --dd``).
 
 test_chime_dedisperser_random() runs the wrapper in a pipeline, and compares it with a GpuDedisperser that is called directly, on a small
-random config, with random numbers of beams, batches and streams. The outputs must agree bit for bit. It also checks what the initialization
+random config, with random numbers of beams, batches and streams. The memory comes from pools of exactly the right size, or is allocated separately. The outputs must agree bit for bit. It also checks what the initialization
 refuses. The same body, test_chime_dedisperser(), can be run by hand on the CHIME configs::
 
     from pirate_frb.vibe_coded.test_chime_dedisperser import test_chime_configs
@@ -41,7 +41,7 @@ from ..core import BumpAllocator
 from ..tests.utils import SlowKernels, free_stream_memory, random_streams
 from ..utils import atomic_print
 from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
-from .testutils import (ToyGlobalSource, default_rng as _default_rng, draw_within_budget, init_context, make_context, make_params, make_plan,
+from .testutils import (ToyGlobalSource, allocate_context, default_rng as _default_rng, draw_within_budget, init_context, make_context, make_params, make_plan,
                         merge_zones, random_nt_postpadding, run_batch, weight_arrays)
 
 
@@ -103,7 +103,10 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     source = ToyGlobalSource(make_params(*G[3:]), weight_arrays(plan))
     cd = ChimeDedisperser(make_params(*G[3:]), unweighted_dd_variance=cd_has_variance)
     chain = Pipeline([source, cd])
-    ctx = make_context(chain, plan)
+    ctx = init_context(chain, plan)
+    assert ctx.resource_tracker.get_gmem_footprint() > cd.dd.resource_tracker.get_gmem_footprint() > 0
+    assert ctx.resource_tracker.get_hmem_footprint() == cd.dd.resource_tracker.get_hmem_footprint()
+    allocate_context(ctx, pool=bool(rng.uniform() < 0.5))
     assert source.arrays == {f'snrmap_weights_{i}': (shape[1:], 'float32') for (i, shape) in enumerate(cd.wt_shapes)}
     assert ctx.has_global('unweighted_dd_variance_0') == cd_has_variance
 

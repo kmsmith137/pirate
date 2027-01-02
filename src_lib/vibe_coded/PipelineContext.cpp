@@ -1,5 +1,6 @@
 #include "../../include/pirate/vibe_coded/PipelineContext.hpp"
 #include "../../include/pirate/vibe_coded/PipelineTransform.hpp"
+#include "../../include/pirate/BumpAllocator.hpp"
 #include "../../include/pirate/CudaEventRingbuf.hpp"
 #include "../../include/pirate/DedispersionPlan.hpp"
 #include "../../include/pirate/constants.hpp"
@@ -91,6 +92,11 @@ PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<Dedi
     _declaring = false;
 
     _check_none_waiting("PipelineContext");
+
+    resource_tracker.add_gmem_footprint("pipeline_input", _num_slots * _input_nbytes, /*align=*/true);
+    resource_tracker.add_gmem_footprint("pipeline_scratch", _num_slots * _scratch_nbytes, /*align=*/true);
+    resource_tracker.add_gmem_footprint("pipeline_persistent", _nbatches * _persistent_nbytes, /*align=*/true);
+    resource_tracker.add_gmem_footprint("pipeline_global", _num_slots * _global_nbytes, /*align=*/true);
 }
 
 
@@ -99,7 +105,7 @@ PipelineContext::~PipelineContext()
     // The destructor can run in any thread, for example when python cleans up. So the current device can be another one.
     // (No CUDA_CALL, since a destructor must not throw.)
     CudaSetDevice set_device(cuda_device_id);
-    if (_allocated)
+    if (_allocate_called)
         cudaDeviceSynchronize();
 }
 
@@ -330,10 +336,11 @@ const PipelineArray<void> &PipelineContext::_find_global(const string &caller, c
 }
 
 
-void PipelineContext::allocate()
+void PipelineContext::allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator)
 {
-    if (_allocated)
-        throw runtime_error("PipelineContext.allocate(): called twice");
+    if (_allocate_called)
+        throw runtime_error(string("PipelineContext.allocate(): called twice") + (_allocated ? "" : ". The first call has thrown an exception, so this PipelineContext"
+                            " can't be used any more (make a new pipeline and a new context)"));
 
     const int dev = _current_device();
     if (dev != cuda_device_id) {
@@ -344,17 +351,29 @@ void PipelineContext::allocate()
         throw runtime_error(ss.str());
     }
 
-    _input_mem = Array<char> ({_num_slots * _input_nbytes}, af_gpu);
-    _scratch_mem = Array<char> ({_num_slots * _scratch_nbytes}, af_gpu);
-    _persistent_mem = Array<char> ({_nbatches * _persistent_nbytes}, af_gpu | af_zero);
-    _global_mem = Array<char> ({_num_slots * _global_nbytes}, af_gpu);
+    if (!(gpu_allocator.aflags & af_gpu) || !(gpu_allocator.aflags & af_zero))
+        throw runtime_error("PipelineContext.allocate(): expected a gpu_allocator with flags 'af_gpu | af_zero', got " + aflag_str(gpu_allocator.aflags));
+    if (!(host_allocator.aflags & af_rhost) || !(host_allocator.aflags & af_zero))
+        throw runtime_error("PipelineContext.allocate(): expected a host_allocator with flags 'af_rhost | af_zero', got " + aflag_str(host_allocator.aflags));
+
+    _allocate_called = true;
+
+    // Keep in sync with the end of the constructor, which puts these sizes in 'resource_tracker'.
+    _input_mem = gpu_allocator.allocate_array<char> ({_num_slots * _input_nbytes});
+    _scratch_mem = gpu_allocator.allocate_array<char> ({_num_slots * _scratch_nbytes});
+    _persistent_mem = gpu_allocator.allocate_array<char> ({_nbatches * _persistent_nbytes});     // must be zeroed
+    _global_mem = gpu_allocator.allocate_array<char> ({_num_slots * _global_nbytes});
+
+    for (PipelineTransform *t: _transforms)
+        t->allocate(gpu_allocator, host_allocator);
+    _transforms.clear();
 
     // Each event is used once, by the next batch with the same beams.
     _batch_events = make_unique<CudaEventRingbuf> ("PipelineContext", /*nconsumers=*/1, /*max_size=*/_nbatches);
 
     // Without this line, the first batch could run too early, if it is on another stream:
     //
-    //   - before the memset of the 'af_zero' flag. This is asynchronous on the default stream, for which a stream created
+    //   - before the memsets of the GPU allocator. This is asynchronous on the default stream, for which a stream created
     //     with cudaStreamNonBlocking doesn't wait.
     //   - before the tables that a transform has uploaded in its initialize_inner() are on the GPU. For example, cupy.asarray()
     //     returns before its copy has finished. The copy can be on any stream, so we wait for the whole device.

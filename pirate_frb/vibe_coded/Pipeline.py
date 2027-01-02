@@ -23,7 +23,7 @@ class Pipeline(PipelineContainerBase):
         config = DedispersionConfig.from_yaml('configs/chimefrb/dedisperser_nosb.yml')
         plan = pipeline.make_plan(config, input_freq_descending=True)
         ctx = PipelineContext(pipeline, plan, beam_ids, initial_t0)
-        ctx.allocate()
+        ctx.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))
         for (ichunk, (intensity, rfi_mask)) in enumerate(chunks):
             with ctx.batch(ichunk, 0):
                 (ctx.intensity[...], ctx.rfi_mask[...]) = (intensity, rfi_mask)

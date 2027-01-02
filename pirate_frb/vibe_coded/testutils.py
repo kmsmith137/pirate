@@ -8,6 +8,7 @@ import types
 
 import numpy as np
 
+from ..core import BumpAllocator
 from .PythonTransform import PythonTransform
 from .cpp_transforms import PipelineTransformParams, PipelineContext
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, make_placeholder_plan, pack_rfi_mask, register_transform, unpack_rfi_mask
@@ -306,12 +307,24 @@ def init_context(t, plan, beam_ids=None, initial_t0=0):
     return PipelineContext(t, plan, list(range(plan.config.beams_per_gpu)) if (beam_ids is None) else beam_ids, initial_t0)
 
 
+def allocate_context(ctx, pool=False):
+    """Allocates a PipelineContext. Checks that it takes the memory from the allocators that its resource_tracker says.
+
+    If 'pool' is True, then the allocators are pools with exactly this capacity (rounded up to 4 KB on the host). Otherwise, each array is allocated separately."""
+    (gpu, host) = (ctx.resource_tracker.get_gmem_footprint(), ctx.resource_tracker.get_hmem_footprint())
+    gpu_allocator = BumpAllocator('af_gpu | af_zero', gpu if pool else -1, cuda_device=ctx.cuda_device_id)
+    host_allocator = BumpAllocator('af_rhost | af_zero', host if pool else -1)
+    ctx.allocate(gpu_allocator, host_allocator)
+    got = (gpu_allocator.nbytes_allocated, host_allocator.nbytes_allocated)
+    assert got == (gpu, host), f'PipelineContext.allocate() has allocated (gpu, host) = {got} bytes, but resource_tracker says {(gpu, host)}'
+
+
 def make_context(t, plan, beam_ids=None, initial_t0=0):
     """Same as init_context(), and allocates the context.
 
     Once per transform: a fresh start needs a new transform."""
     ctx = init_context(t, plan, beam_ids, initial_t0)
-    ctx.allocate()
+    allocate_context(ctx)
     return ctx
 
 

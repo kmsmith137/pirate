@@ -1,4 +1,5 @@
 #include "../../include/pirate/vibe_coded/PipelineTransform.hpp"
+#include "../../include/pirate/BumpAllocator.hpp"
 #include "../../include/pirate/DedispersionConfig.hpp"
 #include "../../include/pirate/DedispersionPlan.hpp"
 #include "../../include/pirate/utils.hpp"   // check_gpu_array()
@@ -214,11 +215,57 @@ void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pip
                             + to_string(prelude_timescale) + ". It must be set in the constructor, since the driver reads it before it makes the PipelineContext");
     if (ctx._intensities.size() != nscopes)
         throw runtime_error(class_name + ".initialize_inner() calls PipelineContext.push_scope() without pop_scope(), or the other way round");
+
+    ctx.resource_tracker += resource_tracker;
+    ctx._transforms.push_back(this);       // for PipelineContext::allocate()
     _initialized = true;
 }
 
 
 void PipelineTransform::initialize_inner(PipelineContext &ctx) { }
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// allocate()
+
+
+void PipelineTransform::allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator)
+{
+    if (!_initialized)
+        throw runtime_error(class_name + ".allocate(): the transform has not been initialized");
+    if (_allocate_called)
+        throw runtime_error(class_name + ".allocate(): called twice. (PipelineContext.allocate() calls it for every transform of the chain)");
+    _allocate_called = true;
+
+    const long gpu_nbytes0 = gpu_allocator.get_nbytes_allocated();
+    const long host_nbytes0 = host_allocator.get_nbytes_allocated();
+    allocate_inner(gpu_allocator, host_allocator);
+    const long gpu_nbytes = gpu_allocator.get_nbytes_allocated() - gpu_nbytes0;
+    const long host_nbytes = host_allocator.get_nbytes_allocated() - host_nbytes0;
+
+    // On the host, it can be more than expected, if other threads use the allocator at the same time. (In FrbServer, the ring buffer of the
+    // frames is in the same pool.)
+    const long gpu_expected = resource_tracker.get_gmem_footprint();
+    const long host_expected = resource_tracker.get_hmem_footprint();
+    if ((gpu_nbytes != gpu_expected) || (host_nbytes < host_expected)) {
+        stringstream ss;
+        ss << class_name << ".allocate_inner() has allocated " << gpu_nbytes << " bytes on the GPU and " << host_nbytes << " on the host, but according"
+           << " to the transform's resource_tracker, which initialize_inner() sets, it should be " << gpu_expected << " and " << host_expected;
+        throw runtime_error(ss.str());
+    }
+}
+
+
+void PipelineTransform::allocate_inner(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator) { }
+
+
+void PipelineTransform::allocate_for_timing(PipelineContext &ctx)
+{
+    BumpAllocator gpu_allocator(af_gpu | af_zero, -1);
+    BumpAllocator host_allocator(af_rhost | af_zero, -1);
+    ctx.allocate(gpu_allocator, host_allocator);
+}
 
 
 // -------------------------------------------------------------------------------------------------

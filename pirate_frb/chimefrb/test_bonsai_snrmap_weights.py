@@ -71,7 +71,7 @@ from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim, variance_record
 from .test_chime_transfer_matrix import random_nbins
-from ..vibe_coded.testutils import (default_rng as _default_rng, expect_raise, init_context, make_context, make_params, make_plan, merge_zones,
+from ..vibe_coded.testutils import (allocate_context, default_rng as _default_rng, expect_raise, init_context, make_context, make_params, make_plan, merge_zones,
                                     random_nt_postpadding, run_batch, ToyGlobalSource)
 
 
@@ -492,7 +492,7 @@ def _test_noise(rng):
 
     stream = cp.cuda.Stream(non_blocking=True)
     with stream:
-        ctx.allocate()
+        allocate_context(ctx)
         crng = cp.random.RandomState(int(rng.integers(1 << 31)))
         rms = cp.asarray(np.sqrt(sigma2), dtype=cp.float32)[None, :, None]
         rfi_mask = cp.zeros((1, 1, bsw.nt_unpadded//32), dtype=cp.uint32)

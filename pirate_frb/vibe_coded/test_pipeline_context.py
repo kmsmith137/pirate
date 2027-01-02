@@ -17,10 +17,13 @@ Then it launches the tree for a few chunks, with a random number of beam batches
     make a batch wait when it should, then another batch is still running, and a check fails.
   - The intensity and the RFI mask get random values from the driver, and from random transforms. A container with globals of its own gives its elements
     another intensity. Each transform checks that it sees what was written last.
+  - Some transforms have memory of their own. The memory comes from pools with the capacity that the context's resource_tracker says, or is allocated
+    separately.
   - Sometimes, the test first makes a mistake, such as a wrong stream, or a batch that is skipped, and checks that it is refused before any transform runs. In the end, there is sometimes an exception in a transform or in the driver. After
     that, the context must refuse everything.
 
 On iteration 0, also the errors: each mistake in declaring or using arrays, and the message that it should give. And
+_check_allocate() has allocators with wrong flags, and transforms that don't allocate what they have announced. And
 allocate() must wait for what the transforms have queued in their initialization, and the destructor for everything (_check_waits()).
 And _check_batch_rules() has a transform that only works with one batch, and everything that is only allowed inside or outside of a batch. And
 _check_scopes() has containers that make mistakes.
@@ -47,9 +50,10 @@ import gc
 import numpy as np
 
 from . import PythonTransform
+from ..core import BumpAllocator
 from ..utils import atomic_print
 from ..tests.utils import SlowKernels, free_stream_memory, random_streams
-from .testutils import default_rng as _default_rng, init_context, make_params, make_plan, random_batches
+from .testutils import allocate_context, default_rng as _default_rng, init_context, make_params, make_plan, random_batches
 
 
 # The geometry of every toy, without the number of beams. It doesn't matter, since the arrays have random shapes.
@@ -116,7 +120,9 @@ class _Toy(PythonTransform):
     'attach_global'. Keeps the PipelineArrays in 'pas', in the same order.
 
     A launch checks the values of all arrays that are defined at this point, and writes new values to those that the
-    toy may write. 'values' is a _Values. The test sets it before the first launch. If 'fails' is True, then a launch raises a _ToyError."""
+    toy may write. 'values' is a _Values. The test sets it before the first launch. If 'fails' is True, then a launch raises a _ToyError.
+
+    'own_gpu' and 'own_host' are the sizes of arrays that the toy allocates itself, in bytes."""
 
     def __init__(self, decls=()):
         super().__init__(make_params(*_GEOMETRY[2:]))
@@ -124,10 +130,24 @@ class _Toy(PythonTransform):
         self.pas = []
         self.values = None
         self.fails = False
+        (self.own_gpu, self.own_host) = ([], [])
 
     def initialize_inner(self, ctx):
+        for n in self.own_gpu:
+            self.resource_tracker.add_gmem_footprint('toy', n, align=True)
+        for n in self.own_host:
+            self.resource_tracker.add_hmem_footprint('toy', n, align=True)
         for (method, name, shape, dtype, kwargs) in self.decls:
             self.pas.append(getattr(self, method)(ctx, name, shape, dtype, **kwargs))
+
+    def allocate_inner(self, gpu_allocator, host_allocator):
+        self.own_arrays = []
+        for (allocator, sizes) in ((gpu_allocator, self.own_gpu), (host_allocator, self.own_host)):
+            for n in sizes:
+                a = allocator.allocate_array('uint8', (n,))
+                assert not a.any(), 'test_pipeline_context: the memory of a transform is not zeroed'
+                a[...] = 0xff         # if it overlaps with the context's persistent arrays, then these are not zero in the first chunk
+                self.own_arrays.append(a)
 
     def arrays(self):
         """Yields (PipelineArray, key in _Values, is this its creator?)."""
@@ -528,6 +548,11 @@ def _check_random_tree(cp, rng):
         root.expected = []
     assert not model.waiting[0]
 
+    # Some toys have memory of their own.
+    for t in _walk(root):
+        if rng.uniform() < 0.3:
+            (t.own_gpu, t.own_host) = ([int(n) for n in rng.integers(0, 1000, size=int(rng.integers(0, 3)))] for _ in range(2))
+
     (nbatches, S) = random_batches(rng)
     driver = _Driver(cp, rng, root, nbeams, nbatches, S)
     ctx = driver.ctx
@@ -550,6 +575,15 @@ def _check_random_tree(cp, rng):
     sizes = {'scratch': ctx.scratch_nbytes, 'persistent': ctx.persistent_nbytes, 'global': ctx.global_nbytes}
     assert sizes == model.nbytes, f'test_pipeline_context: sizes {sizes}, expected {model.nbytes}'
 
+    aligned = lambda sizes: sum(_ALIGNMENT * ((n + _ALIGNMENT - 1) // _ALIGNMENT) for n in sizes)
+    want = {'pipeline_input': S * ctx.input_nbytes, 'pipeline_scratch': S * model.nbytes['scratch'], 'pipeline_global': S * model.nbytes['global'],
+            'pipeline_persistent': nbatches * model.nbytes['persistent'], 'toy': sum(aligned(t.own_gpu) for t in driver.toys)}
+    rt = ctx.resource_tracker
+    for (key, n) in want.items():
+        assert (n == 0) or (rt.get_gmem_footprint(key) == n), f'test_pipeline_context: {key}: {rt.get_gmem_footprint(key)} bytes, expected {n}'
+    got = (rt.get_gmem_footprint(), rt.get_hmem_footprint())
+    assert got == (sum(want.values()), sum(aligned(t.own_host) for t in driver.toys)), f'test_pipeline_context: footprint {got}'
+
     # The driver sees the globals of the outermost pipeline only, exported ones included.
     names = {name for (method, name, _, _, kwargs) in decls if (method == 'create_array') and kwargs['is_global']}
     assert {n for n in names if ctx.has_global(n)} == set(model.globals[0])
@@ -558,7 +592,7 @@ def _check_random_tree(cp, rng):
         assert {k: getattr(pa, k) for k in e} == e
 
     assert not ctx.is_allocated
-    ctx.allocate()
+    allocate_context(ctx, pool=bool(rng.uniform() < 0.5))
     assert ctx.is_allocated and (ctx.cuda_device_id == cp.cuda.Device().id)
 
     try:
@@ -727,23 +761,24 @@ def _check_errors(cp):
     _new_context(other)
     _expect(lambda: ctx[a.pas[0]], '_A', "'V'", 'allocate()')
     _expect(lambda: ctx.get_global('V'), 'allocate()')
-    ctx.allocate()
+    allocate_context(ctx)
     with ctx.batch(0, 0):
         _expect(lambda: ctx[other.pas[0]], '_A', "'V'", 'another PipelineContext')
         _expect(lambda: ctx.get_global('W'), "'W'", "'V' (created by _A)")
     _expect(lambda: ctx.find_global('W'), "'W'", "'V' (created by _A)")
-    _expect(ctx.allocate, 'twice')
+    _expect(lambda: allocate_context(ctx), 'twice')
 
     # allocate() on another device.
     ndev = cp.cuda.runtime.getDeviceCount()
     if ndev > 1:
         ctx = _new_context(_A([create()]))
         with cp.cuda.Device((ctx.cuda_device_id + 1) % ndev):
-            _expect(ctx.allocate, f'device {ctx.cuda_device_id}')
+            _expect(lambda: allocate_context(ctx), f'device {ctx.cuda_device_id}')
+        allocate_context(ctx)       # the context can still be used
 
     # A transform that declares nothing, and a context without memory.
     ctx = _new_context(PythonTransform(make_params(*_GEOMETRY[2:])))
-    ctx.allocate()
+    allocate_context(ctx)
     with ctx.batch(0, 0):
         ctx.poison_for_test()
     assert (ctx.scratch_nbytes, ctx.persistent_nbytes, ctx.global_nbytes) == (0, 0, 0)
@@ -754,6 +789,49 @@ def _check_errors(cp):
         _expect(lambda: _new_context(_A(), 2, beam_ids, t0, nbatches=3), match)
     ctx = _new_context(_A(), 2, [7, 3, (1 << 32) - 1, 0, 1, 2], 1 << 60, nbatches=3)
     assert (ctx.beam_ids_per_gpu, ctx.initial_t0) == ([7, 3, (1 << 32) - 1, 0, 1, 2], 1 << 60)
+
+
+def _check_allocate(cp):
+    """What PipelineContext.allocate() refuses, besides the device and a second call (_check_errors())."""
+
+    (GPU, HOST) = ('af_gpu | af_zero', 'af_rhost | af_zero')
+    allocate = lambda ctx, gpu=GPU, host=HOST: ctx.allocate(BumpAllocator(gpu, -1), BumpAllocator(host, -1))
+
+    # The flags. Afterwards, the context can still be used.
+    ctx = _new_context(_A())
+    for (kw, match) in ((dict(gpu='af_gpu'), 'gpu_allocator'), (dict(gpu=HOST), 'gpu_allocator'), (dict(host='af_rhost'), 'host_allocator'),
+                        (dict(host='af_uhost | af_zero'), 'host_allocator')):
+        _expect(lambda: allocate(ctx, **kw), match)
+    allocate(ctx)
+
+    class _Wrong(_A):
+        """Announces 1000 bytes on the GPU and the host, and allocates (ngpu, nhost)."""
+        def __init__(self, ngpu, nhost):
+            super().__init__()
+            self.n = (ngpu, nhost)
+
+        def initialize_inner(self, ctx):
+            self.resource_tracker.add_gmem_footprint('x', 1000, align=True)
+            self.resource_tracker.add_hmem_footprint('x', 1000, align=True)
+
+        def allocate_inner(self, *allocators):
+            for (a, n) in zip(allocators, self.n):
+                a.allocate_array('uint8', (n,))
+
+    # On the host, more is allowed, since another thread can use the allocator at the same time.
+    allocate(_new_context(_Wrong(1000, 1000)))
+    allocate(_new_context(_Wrong(1000, 5000)))
+    for (ngpu, nhost) in ((0, 1000), (5000, 1000), (1000, 0)):
+        ctx = _new_context(_ToyContainer([], [_A(), _Wrong(ngpu, nhost)], own_globals=False))
+        _expect(lambda: allocate(ctx), '_Wrong.allocate_inner()', 'resource_tracker')
+        _expect(lambda: allocate(ctx), 'twice', "can't be used any more")
+        _expect(lambda: ctx._begin_batch(0, 0, 0), 'no memory')
+        assert not ctx.is_allocated
+
+    # A pool that is too small.
+    ctx = _new_context(_A())
+    _expect(lambda: ctx.allocate(BumpAllocator(GPU, 128, cuda_device=ctx.cuda_device_id), BumpAllocator(HOST, -1)), 'capacity')
+    _expect(lambda: allocate(ctx), 'twice')
 
 
 def _check_batch_rules(cp):
@@ -780,7 +858,7 @@ def _check_batch_rules(cp):
 
         for f in outside + [lambda: begin(0)]:
             _expect(f, 'allocate()')
-        ctx.allocate()
+        allocate_context(ctx)
 
         for n in range(2 * nbatches):
             for f in outside:
@@ -803,7 +881,7 @@ def _check_batch_rules(cp):
     # The default stream has two handles. They count as the same stream.
     t = _A()
     ctx = _new_context(t)
-    ctx.allocate()
+    allocate_context(ctx)
     with ctx.batch(0, 0, cp.cuda.ExternalStream(1)):
         with cp.cuda.ExternalStream(0):
             t.launch(ctx)
@@ -860,7 +938,7 @@ def _check_scopes(cp):
     # In a launch. Then the context can't be used any more.
     def launch(t):
         ctx = _new_context(t)
-        ctx.allocate()
+        allocate_context(ctx)
         with ctx.batch(0, 0):
             t.launch(ctx)
             assert ctx.intensity.shape == (2, _NFREQ, _NT_PADDED)
@@ -880,7 +958,7 @@ def _check_scopes(cp):
                              (dict(skip=('launch pop',)), '_Container.launch_inner()', 'push_scope() without pop_scope()')):
         t = _Container(**kwargs)
         ctx = _new_context(t)
-        ctx.allocate()
+        allocate_context(ctx)
         def one_batch():
             with ctx.batch(0, 0):
                 t.launch(ctx)
@@ -896,7 +974,7 @@ def _check_scopes(cp):
     # The driver forgets the pop.
     t = _Container()
     ctx = _new_context(t)
-    ctx.allocate()
+    allocate_context(ctx)
     def one_batch():
         with ctx.batch(0, 0):
             ctx.push_scope(t.pa)
@@ -928,7 +1006,7 @@ def _check_waits(cp):
 
     chain = _SlowUpload()
     ctx = _new_context(chain)
-    ctx.allocate()
+    allocate_context(ctx)
     assert stream.done, 'test_pipeline_context: allocate() has not waited for an upload'
 
     with stream:
@@ -953,6 +1031,7 @@ def test_pipeline_context(iteration=0, rng=None, verbose=False):
     rng = _default_rng(rng)
     if iteration == 0:
         _check_errors(cp)
+        _check_allocate(cp)
         _check_batch_rules(cp)
         _check_scopes(cp)
         _check_waits(cp)

@@ -13,9 +13,11 @@
 #include <ksgpu/Array.hpp>
 
 #include "PipelineContext.hpp"
+#include "../ResourceTracker.hpp"
 
 namespace pirate {
 
+struct BumpAllocator;        // defined in BumpAllocator.hpp
 struct DedispersionPlan;     // defined in DedispersionPlan.hpp
 
 namespace vibe_coded {
@@ -74,6 +76,9 @@ namespace vibe_coded {
 //      length of a time sample. It calls the virtual initialize_inner(), in which a transform computes what depends on these,
 //      and declares its arrays. The constructor of PipelineContext calls it, once.
 //
+// Nearly all GPU memory of a transform should be arrays of the context. PipelineContext::allocate() allocates it after the initialization. A
+// transform can also have memory of its own, for example if it has a GpuDedisperser: see allocate_inner().
+//
 // The transform looks its arrays up when it is launched:
 //
 //   struct VarianceEstimator : public PipelineTransform
@@ -105,9 +110,9 @@ namespace vibe_coded {
 // the start of the stream, and PipelineContext::ibatch the batches of a chunk.
 //
 // The base class owns the part of the interface that is the same for every transform: the array geometry, and the
-// methods initialize() and launch(). These are not virtual. They make checks, and then call the virtual
-// methods initialize_inner() and launch_inner(), which are the transform's own part. So the code that uses a transform calls initialize() and
-// launch(), and a subclass overrides the methods whose names end with _inner. A C++ subclass overrides them in
+// methods initialize(), allocate() and launch(). These are not virtual. They make checks, and then call the virtual
+// methods initialize_inner(), allocate_inner() and launch_inner(), which are the transform's own part. So the code that uses a transform calls
+// the first three, and a subclass overrides the methods whose names end with _inner. A C++ subclass overrides them in
 // C++; a python subclass overrides them in python, through a pybind11 trampoline in
 // src_pybind11/pirate_pybind11_vibe_coded.cpp (the two pipeline classes, ExamplePythonTransform, and whatever a user writes). Which of
 // the two arrays a transform modifies is the transform's business, stated in its docstring.
@@ -201,11 +206,23 @@ struct PipelineTransform
 
     // initialize_inner(): the subclass's part of the second stage. Computes what depends on the members below, and declares the
     // arrays that the transform needs in 'ctx', by calling create_array() and attach_global(), and keeps the PipelineArrays that they return.
-    // It can allocate GPU memory, on the current device. The transforms of a chain are initialized in the order in which they are
+    // It can upload small tables to the current device. Larger memory belongs in allocate_inner(). The transforms of a chain are initialized in the order in which they are
     // launched. A transform that needs none of this doesn't override it.
     virtual void initialize_inner(PipelineContext &ctx);
 
     bool is_initialized() const { return _initialized; }     // true after a successful initialize()
+
+    // The memory that allocate_inner() will allocate. Set by initialize_inner(). Empty for most transforms. It doesn't count the arrays
+    // that the transform declares in the context, the tables that it uploads in initialize_inner(), or, in a container, the memory of the elements.
+    ResourceTracker resource_tracker;
+
+    // allocate(): called by PipelineContext::allocate(), once for every transform of the chain. (So a container doesn't call it for its
+    // elements.) Calls allocate_inner(), and throws std::runtime_error if that doesn't allocate what 'resource_tracker' says.
+    void allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator);
+
+    // allocate_inner(): for a transform with memory that is not in the context. The current device is cuda_device_id. All memory from the two
+    // allocators is zeroed (on the GPU, asynchronously). The host memory is registered with CUDA. Other threads may use the host allocator at the same time.
+    virtual void allocate_inner(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator);
 
     // Known after initialize(), and in initialize_inner(). NOT IN THE CONSTRUCTOR, where they are zero. All but the first are from
     // the plan's config.
@@ -324,6 +341,9 @@ protected:
     // f() throws an exception, then 'ctx' can't be used any more.
     void launch_function(PipelineContext &ctx, cudaStream_t stream, const std::function<void()> &f) const;
 
+    // For the time_selected() functions: allocates the context, without a pool.
+    static void allocate_for_timing(PipelineContext &ctx);
+
     // For the time_selected() functions: runs a first batch without any launch, which fills the intensity with random numbers in [-1,1], and the
     // mask with good samples. All batches of these functions use the same memory (num_active_batches=1), so this is also what the later ones get, if nothing modifies it.
     static void fill_for_timing(PipelineContext &ctx, cudaStream_t stream);
@@ -333,6 +353,7 @@ private:
 
     bool _initialize_called = false;
     bool _initialized = false;       // true after a successful initialize()
+    bool _allocate_called = false;
     long _context_id = 0;            // the PipelineContext that the transform was initialized with
     PipelineArray<float> _pa_intensity;      // the intensity that it works on, see PipelineContext::push_scope(). Not set (context_id=0) if it is the chain's
 

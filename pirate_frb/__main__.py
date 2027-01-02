@@ -2118,7 +2118,7 @@ def cfrb_time_pipeline(args):
 
         intensity0 = cp.random.standard_normal(shape, dtype=cp.float32)
         rfi_mask0 = cp.full(mask_shape, 0xffffffff, dtype=cp.uint32)
-        ctx.allocate()
+        ctx.allocate(core.BumpAllocator('af_gpu | af_zero', -1), core.BumpAllocator('af_rhost | af_zero', -1))
 
         def one_chunk(ichunk):
             # The transforms keep their state from chunk to chunk, as in a stream of data. The chunks here

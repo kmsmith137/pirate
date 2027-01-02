@@ -790,6 +790,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                           const CudaStreamWrapper &g2h_stream,
                           const CudaStreamWrapper &dd_h2g_stream,
                           const CudaStreamWrapper &et_h2g_stream,
+                          bool shared_host_allocator,
                           bool unweighted_dd_variance) {
               GpuDedisperser::Params params;
               params.plan = plan;
@@ -797,6 +798,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
               params.g2h_stream = g2h_stream;
               params.dd_h2g_stream = dd_h2g_stream;
               params.et_h2g_stream = et_h2g_stream;
+              params.shared_host_allocator = shared_host_allocator;
               params.unweighted_dd_variance = unweighted_dd_variance;
               return GpuDedisperser::create(params);
           }),
@@ -805,6 +807,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           py::arg("g2h_stream") = CudaStreamWrapper(),
           py::arg("dd_h2g_stream") = CudaStreamWrapper(),
           py::arg("et_h2g_stream") = CudaStreamWrapper(),
+          py::arg("shared_host_allocator") = false,
           py::arg("unweighted_dd_variance") = false)
           .def_readonly("config", &GpuDedisperser::config)
           .def_readonly("plan", &GpuDedisperser::plan)

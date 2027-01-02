@@ -39,8 +39,8 @@ members `nbeams`, `nfreq`, `nfreq_coarse`, `nt_unpadded`, `nt_postpadding`, `nt_
 (see "Common parameters" below), and the non-virtual `launch(ctx, stream)`, which makes some
 checks and calls the virtual `launch_inner()` -- overridden in
 C++ by the C++ transforms, and in python by the others, and by anything a user writes (a pybind11
-trampoline in `src_pybind11/pirate_pybind11_vibe_coded.cpp` carries the call into python). The second
-virtual method is `initialize_inner()` (see "Two stages" below), which the non-virtual `initialize()` calls. The python side
+trampoline in `src_pybind11/pirate_pybind11_vibe_coded.cpp` carries the call into python). Two more
+virtual methods follow the same pattern: `initialize_inner()` (see "Two stages" below), and `allocate_inner()` (see "Memory" below). The python side
 shared by every transform is injected in `pirate_frb/vibe_coded/cpp_transforms.py`:
 `launch(ctx)`, on the current cupy stream; the `check_yaml_keys()` classmethod; and `__repr__`. A transform with a slow
 running average sets the member `prelude_timescale`
@@ -183,7 +183,7 @@ the chunk is `ctx.ichunk` (next paragraph). Everything else in a transform is co
 `BonsaiSnrmapWeights`, whose algorithm runs on the CPU, and `ChimeDedisperser`, whose `GpuDedisperser` has memory of its own.
 
 The context is constructed from the chain and a dedispersion plan: its constructor initializes every transform, in
-the order of the chain, and `ctx.allocate()` then allocates the memory. So a transform belongs to one
+the order of the chain, and `ctx.allocate(gpu_allocator, host_allocator)` then allocates the memory. In between, `ctx.resource_tracker` says how much this will be. So a transform belongs to one
 context, and a context to one stream of chunks, which are launched in order, by one thread at a time. To
 start again from "no history", e.g. for other beams, make a new chain and a new context. The context also
 tells the transforms which chunk and which beams it is: `ctx.beam_ids`, and `ctx.t0`, the absolute index (counted from FPGA
@@ -216,6 +216,20 @@ transform, the context can't be used any more. The tests are `pirate_frb/vibe_co
 In C++, the stream is an argument of `launch()` and `launch_inner()`. In python, it is the current cupy stream: `launch()` of a transform takes it from there, and the trampoline
 of a transform in python makes it current. So C++ and python transforms can be mixed in any way, and the driver can be in either language. `launch()` throws an exception if the stream is not the
 one of the batch.
+
+### Memory
+
+The context allocates its arrays in `ctx.allocate(gpu_allocator, host_allocator)`, from two `BumpAllocator`s. Nearly all transforms only have arrays in the context. The exception is
+`ChimeDedisperser`, whose `GpuDedisperser` has more memory than everything else (5 to 8 GB at CHIME's size). Such a transform
+
+  - sets its member `resource_tracker` in `initialize_inner()`: what it will allocate;
+  - overrides the virtual `allocate_inner(gpu_allocator, host_allocator)`. The non-virtual `allocate()` calls it, and checks that it has allocated what the tracker says.
+
+`PipelineContext` keeps a list of all transforms that were initialized, including those inside a container. So its constructor can add up the trackers, in `ctx.resource_tracker`, and `ctx.allocate()` calls
+`allocate()` of each transform. Containers have nothing to do here, and don't count the memory of their elements.
+
+Not counted are the tables that transforms upload in `initialize_inner()`, with `Array::to_gpu()` or cupy. The largest ones are those of `AspirationalSnrmapWeights`, 0.7 GB, most of it
+one table of `DetrenderLossTable`. They don't depend on the number of beams.
 
 ### The GPU of a chain
 

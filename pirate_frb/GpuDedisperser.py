@@ -132,7 +132,8 @@ class GpuDedisperserInjections:
     # Save original C++ constructor
     _cpp_init = GpuDedisperser.__init__
 
-    def __init__(self, plan, cuda_device_id, g2h_stream=None, dd_h2g_stream=None, et_h2g_stream=None, unweighted_dd_variance=False):
+    def __init__(self, plan, cuda_device_id, g2h_stream=None, dd_h2g_stream=None, et_h2g_stream=None, shared_host_allocator=False,
+                 unweighted_dd_variance=False):
         """Create a GpuDedisperser. To allocate its memory, call :meth:`allocate`.
 
         Parameters
@@ -150,6 +151,9 @@ class GpuDedisperserInjections:
             queued behind them. So nobody else should use this stream.
         et_h2g_stream : ksgpu.CudaStreamWrapper or None, optional
             For the early triggers' copies from the host to the GPU. Can be shared, e.g. with the caller's uploads.
+        shared_host_allocator : bool, optional
+            Must be True if other threads may use the ``host_allocator`` of :meth:`allocate` at the same time. (Then its check of
+            the memory that it has allocated is weaker.)
         unweighted_dd_variance : bool, optional
             If True, :meth:`launch` computes an extra output, the variance of the peak finder's trials. This is slow, and
             needs up to a few GB of GPU memory per beam in a batch, times ``nstreams``. Only for float32 plans in which
@@ -158,7 +162,8 @@ class GpuDedisperserInjections:
         """
         streams = dict(g2h_stream=g2h_stream, dd_h2g_stream=dd_h2g_stream, et_h2g_stream=et_h2g_stream)
         streams = {name: _raw_stream(name, s) for (name, s) in streams.items() if (s is not None)}
-        self._cpp_init(plan, cuda_device_id, unweighted_dd_variance=unweighted_dd_variance, **streams)
+        self._cpp_init(plan, cuda_device_id, shared_host_allocator=shared_host_allocator, unweighted_dd_variance=unweighted_dd_variance,
+                       **streams)
 
     def launch(self, input, weights, coarse_snr, argmax_token, unweighted_dd_variance, ichunk, ibatch, stream=None):
         """Dedisperse one batch of beams, for one time chunk. Asynchronous on ``stream``.

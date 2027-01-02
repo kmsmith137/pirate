@@ -243,7 +243,7 @@ void GpuBadChannelMask::time_selected()
         for (long W: warp_counts) {
             GpuBadChannelMask bcm(params, ranges, W);
             PipelineContext ctx(bcm, plan, make_beam_ids_for_timing(B), 0);
-            ctx.allocate();
+            allocate_for_timing(ctx);
 
             KernelTimer kt(niter_timing, 1);
             fill_for_timing(ctx, kt.streams.at(0));

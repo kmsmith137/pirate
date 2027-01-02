@@ -81,6 +81,9 @@ class PythonTransform(PipelineTransform):
     - cupy's memory pool makes temporary arrays cheap, so scratch arrays are only worth it if they are
       large, or if there are many.
 
+    **Memory of its own.** A transform that has large memory outside of the context, e.g. a :class:`~pirate_frb.GpuDedisperser`, also defines
+    :meth:`~PipelineTransform.allocate_inner`. Small tables can be uploaded in ``initialize_inner()``.
+
     **All state is in the context.** After the initialization, the attributes of a transform are constants. What it remembers from
     one chunk to the next must be in persistent arrays. To find the position in a ring buffer, use ``ctx.ichunk``, and don't count
     the launches: there is one for each batch of beams, and ``ctx[...]`` is the memory of this batch. (If there is a reason to keep state elsewhere,

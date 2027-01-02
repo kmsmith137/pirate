@@ -532,7 +532,7 @@ void GpuPolynomialDetrender::time_selected()
             GpuPolynomialDetrender det(Params::make_for_timing(T, /*nt_postpadding=*/0), polydeg, epsilon,
                                        nt_window, W);
             PipelineContext ctx(det, make_plan_for_timing(M, c.nfreq, nfreq_coarse, T), make_beam_ids_for_timing(M), 0);
-            ctx.allocate();
+            allocate_for_timing(ctx);
 
             KernelTimer kt(niter, 1);
             fill_for_timing(ctx, kt.streams.at(0));

@@ -231,7 +231,7 @@ void GpuIntensityClipper::time_selected()
             GpuIntensityClipper ic(params, c.axis, c.sigma, c.Df, c.Dt,
                                    c.niter, c.iter_sigma, two_pass, W);
             PipelineContext ctx(ic, plan, make_beam_ids_for_timing(B), 0);
-            ctx.allocate();
+            allocate_for_timing(ctx);
 
             KernelTimer kt(niter_timing, 1);
             fill_for_timing(ctx, kt.streams.at(0));

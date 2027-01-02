@@ -10,8 +10,11 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
+#include "../ResourceTracker.hpp"
+
 namespace pirate {
 
+struct BumpAllocator;        // defined in BumpAllocator.hpp
 struct CudaEventRingbuf;     // defined in CudaEventRingbuf.hpp
 struct DedispersionPlan;     // defined in DedispersionPlan.hpp
 
@@ -108,7 +111,7 @@ struct PipelineArray
 //
 //   Pipeline chain(...);                  // or any other PipelineTransform
 //   PipelineContext ctx(chain, plan, beam_ids, initial_t0);     // initializes all transforms, in order: PipelineTransform::initialize(plan)
-//   ctx.allocate();
+//   ctx.allocate(gpu_allocator, host_allocator);                // ctx.resource_tracker says how much memory this needs
 //
 //   for (long ichunk = 0; ichunk < nchunks; ichunk++) {
 //       for (long ibatch = 0; ibatch < nbatches; ibatch++) {
@@ -152,8 +155,8 @@ struct PipelineArray
 
 struct PipelineContext
 {
-    // Calls chain.initialize(plan), which declares the arrays. The context's own memory is not allocated yet. The context doesn't keep a
-    // reference to the chain. (In python, it does. In C++, the caller must not destroy the chain while the
+    // Calls chain.initialize(plan), which declares the arrays. Nothing large is allocated yet. The context doesn't own the
+    // chain. (In python, it keeps a reference. In C++, the caller must not destroy the chain before allocate(), or while the
     // GPU is using its memory.) Throws an exception if chain.initialize() does, or if a transform
     // attaches a persistent global, and nobody creates it.
     //
@@ -171,10 +174,21 @@ struct PipelineContext
 
     const int cuda_device_id;      // the CUDA device that was current when the context was constructed. The chain runs there
 
-    // Allocates the GPU memory, and zeroes the persistent arrays. To be called once, with 'cuda_device_id'
-    // as the current device. Waits for everything that is queued on the device, including what the transforms have
-    // uploaded in their initialization. So the first batch can be on any stream.
-    void allocate();
+    // What allocate() will allocate: the arrays of the context (keys "pipeline_..."), and the memory of the transforms, see
+    // PipelineTransform::resource_tracker. Valid after the constructor. (In PipelineTransform::initialize_inner(), it is incomplete.)
+    //
+    // Two things are missing. The tables that transforms upload in their initialization are not counted, since they don't come from the allocators: up to
+    // 0.7 GB in our CHIME pipelines. And most transforms don't report the bandwidths that they use.
+    ResourceTracker resource_tracker;
+
+    // Allocates the memory of the context and of its transforms. To be called once, with 'cuda_device_id' as the current device.
+    //
+    // The flags of the allocators must be (af_gpu | af_zero) and (af_rhost | af_zero). Without a pool, use capacity -1. Other threads can use the host
+    // allocator at the same time, but not the GPU allocator. The allocators can be destroyed afterwards.
+    //
+    // Waits for everything that is queued on the device, including what the transforms have uploaded in their initialization. So the first batch can be
+    // on any stream. After an exception, the context can't be used any more, unless it was about the device or the flags.
+    void allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator);
     bool is_allocated() const { return _allocated; }
 
     // begin_batch(): everything that is done with the arrays of a batch comes between begin_batch() and end_batch(). All of it is on 'stream', or
@@ -254,7 +268,9 @@ private:
     long _nfreq = 0;               // from the plan
     long _nfreq_coarse = 0;
     bool _declaring = false;       // true while the constructor calls PipelineTransform::initialize()
-    bool _allocated = false;
+    bool _allocate_called = false;
+    bool _allocated = false;       // true after a successful allocate()
+    std::vector<PipelineTransform *> _transforms;    // all transforms that were initialized, until allocate() has called their allocate()
 
     // State of the batches.
     long _nbegun = 0;              // number of begin_batch() calls so far. The current batch is number (_nbegun - 1)

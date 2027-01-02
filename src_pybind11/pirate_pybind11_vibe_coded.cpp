@@ -30,6 +30,7 @@
 #include "../include/pirate/vibe_coded/PipelineTransform.hpp"
 #include "../include/pirate/vibe_coded/WiDownsamplingKernel.hpp"
 #include "../include/pirate/vibe_coded/WrmsKernel.hpp"
+#include "../include/pirate/BumpAllocator.hpp"
 #include "../include/pirate/DedispersionConfig.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"
 
@@ -58,7 +59,7 @@ static auto _late(const std::string &name, T C::*member)
 
 // PyPipelineTransform: the python side of PipelineTransform (a pybind11 "trampoline"). When a
 // python class subclasses PipelineTransform, pybind11 constructs this class in its place, so
-// that the virtual methods launch_inner() and initialize_inner() reach the python subclass.
+// that the virtual methods launch_inner(), initialize_inner() and allocate_inner() reach the python subclass.
 struct PyPipelineTransform : public PipelineTransform
 {
     using PipelineTransform::PipelineTransform;
@@ -99,6 +100,19 @@ struct PyPipelineTransform : public PipelineTransform
             f(py::cast(&ctx, py::return_value_policy::reference));
         else
             PipelineTransform::initialize_inner(ctx);
+    }
+
+    // Called by PipelineTransform::allocate(). As above: most python classes don't define this method, and the allocators are passed
+    // by reference (they are noncopyable).
+    void allocate_inner(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator) override
+    {
+        py::gil_scoped_acquire gil;    // PipelineContext::allocate() is bound with the GIL released
+
+        py::function f = py::get_override(static_cast<const PipelineTransform *>(this), "allocate_inner");
+        if (f)
+            f(py::cast(&gpu_allocator, py::return_value_policy::reference), py::cast(&host_allocator, py::return_value_policy::reference));
+        else
+            PipelineTransform::allocate_inner(gpu_allocator, host_allocator);
     }
 };
 
@@ -415,7 +429,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "\n"
         "    chain = Pipeline(...)               # or any other PipelineTransform\n"
         "    ctx = PipelineContext(chain, plan, beam_ids, initial_t0)     # initializes all transforms, in order\n"
-        "    ctx.allocate()\n"
+        "    ctx.allocate(gpu_allocator, host_allocator)                  # ctx.resource_tracker says how much memory this needs\n"
         "\n"
         "    streams = [cp.cuda.Stream() for _ in range(S)]\n"
         "\n"
@@ -473,6 +487,10 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "- ``initial_t0``, ``beam_ids_per_gpu`` -- the constructor's arguments.\n"
         "- ``cuda_device_id`` (int) -- the CUDA device that was current at construction. The chain runs there.\n"
         "- ``is_allocated`` (bool).\n"
+        "- ``resource_tracker`` (ResourceTracker) -- what :meth:`allocate` will allocate, e.g. ``resource_tracker.get_gmem_footprint()``: the\n"
+        "  arrays of the context, and the memory of the transforms (see :meth:`PipelineTransform.allocate_inner`). Two things are missing. The\n"
+        "  tables that transforms upload in their initialization are not counted: up to 0.7 GB in our CHIME pipelines. And most transforms don't\n"
+        "  report the bandwidths that they use.\n"
         "- ``input_nbytes``, ``scratch_nbytes``, ``persistent_nbytes``, ``global_nbytes`` (int) -- sizes of the memory blocks for ONE batch: the\n"
         "  intensity and the RFI mask; the scratch arrays; all persistent arrays; and the globals that aren't persistent. :meth:`allocate` allocates\n"
         "  nbatches copies of the persistent arrays, and S of the others. The sizes can be used before.\n")
@@ -483,17 +501,26 @@ void register_vibe_coded_bindings(pybind11::module &m)
             py::arg("chain"), py::arg("plan").none(false), py::arg("beam_ids"), py::arg("initial_t0"),
             py::keep_alive<1, 2>(),
             "Initializes the chain (a :class:`PipelineTransform`) with a :class:`~pirate_frb.DedispersionPlan`, see\n"
-            ":meth:`PipelineTransform.initialize`. The chain runs on the CUDA device that is current now. The context's own memory is\n"
-            "not allocated yet.\n"
+            ":meth:`PipelineTransform.initialize`. The chain runs on the CUDA device that is current now. Nothing large is allocated\n"
+            "yet.\n"
             "\n"
             "``beam_ids`` has one id for each of the ``beams_per_gpu`` beams, all different, in [0, 2**32), and in any order. The first\n"
             "``beams_per_batch`` are batch 0, and so on. ``initial_t0`` is the absolute index (counted from FPGA count 0) of the first\n"
             "time sample of chunk 0. Then chunk k starts at ``t0 = initial_t0 + k * nt_unpadded``.")
 
-        .def("allocate", &PipelineContext::allocate, py::call_guard<py::gil_scoped_release>(),
-            "Allocates the GPU memory, and zeroes the persistent arrays. To be called once, with ``cuda_device_id`` as\n"
-            "the current device. Waits for everything that is queued on the device, including what the transforms have uploaded in\n"
-            "their initialization. So the first batch can be on any stream.")
+        .def("allocate", &PipelineContext::allocate, py::arg("gpu_allocator"), py::arg("host_allocator"), py::call_guard<py::gil_scoped_release>(),
+            "Allocates the memory of the context and of its transforms. To be called once, with ``cuda_device_id`` as the current device.\n"
+            "\n"
+            "The arguments are two :class:`~pirate_frb.core.BumpAllocator`. Without a pool::\n"
+            "\n"
+            "    ctx.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))\n"
+            "\n"
+            "A pool needs the same flags, and the capacities that ``resource_tracker`` says. Other threads can use the host allocator at the\n"
+            "same time, but not the GPU allocator.\n"
+            "\n"
+            "Waits for everything that is queued on the device, including what the transforms have uploaded in\n"
+            "their initialization. So the first batch can be on any stream. After an exception, the context can't be used any more, unless\n"
+            "it was about the device or the flags.")
 
         .def("__getitem__", [](const PipelineContext &self, const PipelineArray<void> &a) { return self[a]; }, py::arg("a"))
         .def("get_global", &PipelineContext::get_global<void>, py::arg("name"),
@@ -538,6 +565,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def_readonly("ibatch", &PipelineContext::ibatch)
         .def_readwrite("scratch_pos", &PipelineContext::scratch_pos)
         .def_readonly("cuda_device_id", &PipelineContext::cuda_device_id)
+        .def_readonly("resource_tracker", &PipelineContext::resource_tracker)
         .def_property_readonly("is_allocated", &PipelineContext::is_allocated)
         .def_property_readonly("input_nbytes", &PipelineContext::input_nbytes)
         .def_property_readonly("scratch_nbytes", &PipelineContext::scratch_nbytes)
@@ -634,6 +662,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def_readwrite("uses_dedispersion_weights", &PipelineTransform::uses_dedispersion_weights)
         .def_readwrite("uses_dedispersion_kernels", &PipelineTransform::uses_dedispersion_kernels)
         .def_readwrite("prelude_timescale", &PipelineTransform::prelude_timescale)
+        .def_readwrite("resource_tracker", &PipelineTransform::resource_tracker)
 
         .def("launch",
             [](const PipelineTransform &self, PipelineContext &ctx, uintptr_t stream_ptr) {
@@ -660,6 +689,21 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def("initialize_inner", &PipelineTransform::initialize_inner, py::arg("ctx"),
             "The transform's own part of :meth:`initialize`, which calls it: computes what depends on the data, and declares the\n"
             "arrays that the transform needs in ``ctx``, a :class:`PipelineContext`. By default, it does nothing.")
+
+        .def("allocate_inner", &PipelineTransform::allocate_inner, py::arg("gpu_allocator"), py::arg("host_allocator"),
+            "For a transform with memory that is not in the :class:`PipelineContext`, e.g. a :class:`~pirate_frb.GpuDedisperser`.\n"
+            ":meth:`PipelineContext.allocate` calls it, once for every transform of the chain. (So a container doesn't call it for its\n"
+            "elements.) By default, it does nothing.\n"
+            "\n"
+            "The arguments are two :class:`~pirate_frb.core.BumpAllocator`. Their memory is zeroed (on the GPU, asynchronously), and the host\n"
+            "memory is registered with CUDA. Must allocate what ``resource_tracker`` says, which :meth:`initialize_inner` sets. For example::\n"
+            "\n"
+            "    def initialize_inner(self, ctx):\n"
+            "        self.dd = GpuDedisperser(self.dedispersion_plan, self.cuda_device_id, shared_host_allocator=True)\n"
+            "        self.resource_tracker += self.dd.resource_tracker\n"
+            "\n"
+            "    def allocate_inner(self, gpu_allocator, host_allocator):\n"
+            "        self.dd.allocate(gpu_allocator, host_allocator)\n")
 
         // The two flags are keyword-only in python, so that one can see in the call what they are.
         .def("create_array",

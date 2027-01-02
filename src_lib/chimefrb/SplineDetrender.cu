@@ -627,7 +627,7 @@ void GpuSplineDetrender::time_selected()
     for (const TimingConfig &c: configs) {
         GpuSplineDetrender det(Params::make_for_timing(T, /*nt_postpadding=*/0), c.nbins, epsilon);
         PipelineContext ctx(det, make_plan_for_timing(M, c.nfreq, nfreq_coarse, T), make_beam_ids_for_timing(M), 0);
-        ctx.allocate();
+        allocate_for_timing(ctx);
 
         // Global memory traffic of an ideal implementation: kernel 1 reads the intensity, and
         // kernel 3 reads and writes it (12 bytes per sample). Everything else, the mask
