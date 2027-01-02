@@ -37,7 +37,8 @@ class ExamplePythonTransform(PythonTransform):
         self.sigma = float(sigma)
 
     def initialize_inner(self, ctx):
-        self.require_full_resolution_mask()
+        if self.nfreq != self.nfreq_coarse:
+            raise ValueError('ExamplePythonTransform: nfreq != nfreq_coarse. This transform must be inside an RfiMaskPipeline')
 
     def launch_inner(self, ctx):
         import cupy as cp

@@ -201,8 +201,8 @@ is batch `n % nbatches` of chunk `n // nbatches`. Everything that is done with t
 Up to S batches can be in progress on the GPU at the same time. `PipelineContext` keeps them apart:
 
   - It has one copy of every persistent array for each batch, and S copies ("slots") of all others. Batch number n uses slot `n % S`. Inside the batch, `ctx[...]` is
-    the right copy. So a transform doesn't see that there are batches, if all its state is in the context. One that has state elsewhere calls
-    `require_single_batch()` in its `initialize_inner()`.
+    the right copy. So a transform doesn't see that there are batches, if all its state is in the context. One that has state elsewhere must
+    throw an exception in its `initialize_inner()` if `nbatches > 1`.
   - Batch number n must be on the same CUDA stream as batch number n-S. The driver uses S streams in rotation, or one stream for everything. Then batch number n can't overwrite a slot
     before batch number n-S has finished, and the driver can use the arrays of a batch on its stream until batch number n+S begins. No other synchronization is needed for the slots.
   - Persistent arrays are protected by an event: batch number n waits for batch number n-nbatches, the last one with the same beams. So the driver can only use them

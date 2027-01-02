@@ -223,7 +223,8 @@ def _check_constructor_args():
 
         # A mask that is coarser than the intensity.
         if name in ('GpuIntensityClipper', 'GpuStdDevClipper', 'GpuNestedBoxClipper', 'ExamplePythonTransform'):
-            _expect_raise(RuntimeError, init_context, make(make_params(64, 0)), make_plan(B, C, C // 2, 64))
+            exc = ValueError if (name == 'ExamplePythonTransform') else RuntimeError
+            _expect_raise(exc, init_context, make(make_params(64, 0)), make_plan(B, C, C // 2, 64))
         else:
             init_context(make(make_params(64, 0)), make_plan(B, C, C // 2, 64))
 

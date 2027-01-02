@@ -761,10 +761,11 @@ def _check_batch_rules(cp):
 
     class _Single(_Toy):
         def initialize_inner(self, ctx):
-            self.require_single_batch()
+            if self.nbatches > 1:
+                raise ValueError(f'_Single: nbatches={self.nbatches}')
 
     _new_context(_Single())
-    _expect(lambda: _new_context(_Single(), nbatches=3), '_Single', 'nbatches=3', 'one batch of beams')
+    _expect(lambda: _new_context(_Single(), nbatches=3), '_Single: nbatches=3', exc=ValueError)
 
     for (nbatches, S) in ((1, 1), (2, 1), (3, 2)):
         decls = [('create_array', f'V{i}', (4,), 'float32', dict(is_global=True, persistent=p)) for (i, p) in enumerate((False, True))]

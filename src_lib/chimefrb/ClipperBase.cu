@@ -185,7 +185,9 @@ static void _launch_transpose(Array<float> &out_i, Array<uint> &out_mask,
 
 void GpuClipperBase::initialize_inner(PipelineContext &ctx)
 {
-    require_full_resolution_mask();
+    if (nfreq != nfreq_coarse)
+        throw runtime_error(class_name + ": nfreq != nfreq_coarse, but the transform needs an RFI mask with one channel per channel of the intensity."
+                            " Put it inside an RfiMaskPipeline, which runs its transforms at nfreq_coarse channels");
 
     if (nfreq % (32*Df)) {
         stringstream ss;

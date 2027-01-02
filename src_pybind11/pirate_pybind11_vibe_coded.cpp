@@ -599,11 +599,6 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def_readonly("detrender_nt_node", &PipelineTransform::Params::detrender_nt_node)
         .def_readonly("detrender_nfreq_intervals", &PipelineTransform::Params::detrender_nfreq_intervals)
         .def_readonly("seed", &PipelineTransform::Params::seed)
-
-        .def("get_seed", &PipelineTransform::Params::get_seed, py::arg("class_name"),
-            "The seed. Raises RuntimeError if there is none.")
-        .def("require_detrender", &PipelineTransform::Params::require_detrender, py::arg("class_name"),
-            "Raises RuntimeError if the two ``detrender_*`` parameters are not given.")
         ;
 
     // PipelineTransform: the base class of every transform. Python injections in
@@ -665,12 +660,6 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def("initialize_inner", &PipelineTransform::initialize_inner, py::arg("ctx"),
             "The transform's own part of :meth:`initialize`, which calls it: computes what depends on the data, and declares the\n"
             "arrays that the transform needs in ``ctx``, a :class:`PipelineContext`. By default, it does nothing.")
-
-        .def("require_full_resolution_mask", &PipelineTransform::require_full_resolution_mask,
-            "For ``initialize_inner()``: raises RuntimeError if ``nfreq != nfreq_coarse``.")
-        .def("require_single_batch", &PipelineTransform::require_single_batch,
-            "For ``initialize_inner()`` of a transform that can't keep several batches of beams apart, e.g. since it has state outside\n"
-            "of the :class:`PipelineContext`: raises RuntimeError if ``nbatches > 1``.")
 
         // The two flags are keyword-only in python, so that one can see in the call what they are.
         .def("create_array",

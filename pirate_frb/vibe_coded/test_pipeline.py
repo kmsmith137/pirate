@@ -131,7 +131,7 @@ class _ToyThreshold(PythonTransform):
         self.cutoff = float(cutoff)
 
     def initialize_inner(self, ctx):
-        self.require_full_resolution_mask()
+        assert self.nfreq == self.nfreq_coarse
 
     def launch_inner(self, ctx):
         (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
@@ -990,7 +990,7 @@ def _check_example_transform(rng):
     (_, gg1) = _run(ex, ctx, poisoned, good, ichunk=2)
     assert np.array_equal(gg0, gg1), 'a NaN at a masked sample changed the result'
 
-    expect_raise(RuntimeError, init_context, ExamplePythonTransform(make_params(T, 0)), make_plan(B, F, F // 2, T))    # nfreq_coarse != nfreq
+    expect_raise(ValueError, init_context, ExamplePythonTransform(make_params(T, 0)), make_plan(B, F, F // 2, T), match='nfreq_coarse')
 
     d = ex.to_yaml_dict()
     assert transform_from_yaml_dict(d, make_params(T, 0)).to_yaml_dict() == d

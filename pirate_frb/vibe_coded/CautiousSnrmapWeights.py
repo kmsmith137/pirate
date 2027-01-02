@@ -133,7 +133,8 @@ class CautiousSnrmapWeights(PythonTransform):
         super().__init__(params)
 
         self.uses_dedispersion_weights = True
-        params.require_detrender('CautiousSnrmapWeights')
+        if params.detrender_nt_node == 0:
+            raise ValueError("CautiousSnrmapWeights: the parameters 'detrender_nt_node' and 'detrender_nfreq_intervals' are missing. In a pipeline file, they are keys at the root")
         if self.nt_unpadded % NT_STEP:
             raise ValueError(f'CautiousSnrmapWeights: expected nt_unpadded to be a multiple of {NT_STEP}, got {self.nt_unpadded}')
         if not isinstance(guard, bool):

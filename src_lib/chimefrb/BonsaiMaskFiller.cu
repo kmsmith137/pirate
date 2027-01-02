@@ -76,8 +76,11 @@ BonsaiMaskFiller::BonsaiMaskFiller(const Params &params_, double variance_timesc
     PipelineTransform("BonsaiMaskFiller", params_),
     variance_timescale(variance_timescale_),
     reweighting_timescale(reweighting_timescale_),
-    seed(params_.get_seed(class_name))
+    seed(params_.seed)
 {
+    if (seed == 0)
+        throw runtime_error(class_name + ": the parameter 'seed' is missing. It must be nonzero, and in a pipeline file, it is a key at the root");
+
     check_timescales(class_name, params_, variance_timescale_, reweighting_timescale_);
     prelude_timescale = reweighting_timescale;
 }
@@ -90,7 +93,10 @@ BonsaiMaskFiller::BonsaiMaskFiller(const Params &params_, double variance_timesc
 
 void BonsaiMaskFiller::initialize_inner(PipelineContext &ctx)
 {
-    require_aligned_t0(ctx);
+    // The first time sample of every chunk must be a multiple of 128, since 128 samples share one call of the random number generator.
+    // (The constructor has checked nt_unpadded.)
+    if (ctx.initial_t0 % 128)
+        throw runtime_error(class_name + ": expected initial_t0 of the PipelineContext to be a multiple of 128, got initial_t0=" + to_string(ctx.initial_t0));
 
     // The rates are checked before the kernel is constructed, so that a bad rate is reported in terms of the timescales.
     var_weight = checked_var_weight(class_name, dt_sample, variance_timescale);

@@ -98,7 +98,9 @@ class BonsaiSnrmapWeights(PythonTransform):
         (self.nfreq_bins, self.nbins, self._nclip0) = (int(nfreq_bins), int(nbins), nclip0)
 
     def initialize_inner(self, ctx):
-        self.require_single_batch()
+        if self.nbatches > 1:
+            raise ValueError('BonsaiSnrmapWeights: this transform has state outside of the PipelineContext, so it can only be used with one batch of beams.'
+                             f' Expected a dedispersion config with beams_per_gpu == beams_per_batch, got nbatches={self.nbatches}')
         config = get_search_config(self)
         ad = ChimeTreeAdapter(config, nclip0=self._nclip0)
         ctm = ChimeTransferMatrix(config, nfreq_bins=self.nfreq_bins, nbins=self.nbins, nclip=ad.nclip)

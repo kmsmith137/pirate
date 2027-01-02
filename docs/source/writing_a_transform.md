@@ -115,7 +115,7 @@ docstring has more.) Shapes are per beam.
 
 What a transform remembers from one chunk to the next must be in persistent arrays, not in python attributes. Then the transform also works if
 there are several batches of beams: one chain processes all of them, and the context keeps their arrays apart. (If you have a reason to keep state
-elsewhere, call `self.require_single_batch()` in `initialize_inner()`.)
+elsewhere, then `initialize_inner()` must raise an exception if `self.nbatches > 1`.)
 
 `attach_global()` gives a transform access to a global that another transform creates. Two special cases:
 
@@ -159,8 +159,8 @@ Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 
 The first constructor argument of every transform, `params`, is a `PipelineTransformParams`: what the transforms of a chain have in
 common. The reader makes it from the keys at the root of the pipeline file. It has the length of a chunk, the splines of the detrenders and the random seed.
-The last two are optional, so a transform that needs them must check: `params.require_detrender('ChannelNormalizer')`
-and `params.get_seed('ChannelNormalizer')` raise an exception with a clear message.
+The last two are optional, and zero if they are missing. So the constructor of a transform that needs them must raise an
+exception if `params.detrender_nt_node == 0` or `params.seed == 0`.
 
 A transform is initialized in two stages. The constructor only knows what is in the pipeline file. It should check everything that can be checked with this, so that
 a mistake in the file is found immediately, and it shouldn't use the GPU. What depends on the data belongs in `initialize_inner(ctx)`, which is called when the context is constructed: there, the numbers of

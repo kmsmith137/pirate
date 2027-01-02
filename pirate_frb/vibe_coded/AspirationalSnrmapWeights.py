@@ -190,7 +190,8 @@ class AspirationalSnrmapWeights(PythonTransform):
         name = type(self).__name__
 
         self.uses_dedispersion_weights = True
-        params.require_detrender(name)
+        if params.detrender_nt_node == 0:
+            raise ValueError(f"{name}: the parameters 'detrender_nt_node' and 'detrender_nfreq_intervals' are missing. In a pipeline file, they are keys at the root")
         (nt_unpadded, nt_postpadding) = (params.nt_unpadded, params.nt_postpadding)
         (nt_node, nfreq_intervals) = (params.detrender_nt_node, params.detrender_nfreq_intervals)
         if nt_unpadded % NT_CELL:

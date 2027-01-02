@@ -50,8 +50,8 @@ class PythonTransform(PipelineTransform):
 
     **Parameters.** The first constructor argument of every transform, ``params``, is a :class:`PipelineTransformParams`. It has
     what the transforms of a chain have in common: the length of a chunk, the splines
-    of the detrender, and the random seed. It is afterwards available as ``self.params``. The splines and the seed can be missing, so a transform that needs them checks that, for
-    example with ``params.get_seed('MyTransform')``. Its other parameters are its own constructor arguments, and
+    of the detrender, and the random seed. It is afterwards available as ``self.params``. The splines and the seed can be missing, i.e. zero. So the constructor of a transform that needs them raises an
+    exception if ``params.detrender_nt_node == 0`` or ``params.seed == 0``. Its other parameters are its own constructor arguments, and
     the keys of its yaml form.
 
     **Two stages.** The constructor only knows what is in the yaml file. It should check everything that can be checked with this, so
@@ -84,7 +84,7 @@ class PythonTransform(PipelineTransform):
     **All state is in the context.** After the initialization, the attributes of a transform are constants. What it remembers from
     one chunk to the next must be in persistent arrays. To find the position in a ring buffer, use ``ctx.ichunk``, and don't count
     the launches: there is one for each batch of beams, and ``ctx[...]`` is the memory of this batch. (If there is a reason to keep state elsewhere,
-    call ``self.require_single_batch()`` in ``initialize_inner()``. Then the transform can only be used with one batch.)
+    then ``initialize_inner()`` must raise an exception if ``self.nbatches > 1``.)
 
     **What launch_inner() may assume, and must respect:**
 

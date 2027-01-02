@@ -25,23 +25,6 @@ namespace vibe_coded {
 // Params
 
 
-uint64_t PipelineTransform::Params::get_seed(const string &class_name) const
-{
-    if (seed == 0)
-        throw runtime_error(class_name + ": the parameter 'seed' is missing (or zero). The transform draws random numbers, and needs a"
-                            " nonzero seed. In a pipeline file, 'seed' is a key at the root");
-    return seed;
-}
-
-
-void PipelineTransform::Params::require_detrender(const string &class_name) const
-{
-    if ((detrender_nt_node == 0) || (detrender_nfreq_intervals == 0))
-        throw runtime_error(class_name + ": the parameters 'detrender_nt_node' and 'detrender_nfreq_intervals' (the splines of the"
-                            " joint detrender) are missing. In a pipeline file, they are keys at the root");
-}
-
-
 PipelineTransform::Params PipelineTransform::Params::make_for_timing(long nt_unpadded, long nt_postpadding)
 {
     Params ret;
@@ -236,34 +219,6 @@ void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pip
 
 
 void PipelineTransform::initialize_inner(PipelineContext &ctx) { }
-
-
-void PipelineTransform::require_full_resolution_mask() const
-{
-    if (nfreq != nfreq_coarse) {
-        stringstream ss;
-        ss << class_name << ": the transform needs an RFI mask with one channel per channel of the intensity, got nfreq=" << nfreq
-           << " and nfreq_coarse=" << nfreq_coarse << ". Put it inside an RfiMaskPipeline, which runs its transforms at nfreq_coarse channels";
-        throw runtime_error(ss.str());
-    }
-}
-
-
-void PipelineTransform::require_single_batch() const
-{
-    if (nbatches > 1)
-        throw runtime_error(class_name + ": the transform has state that is not in the PipelineContext, so it can only be used with one batch of beams."
-                            " Expected a dedispersion config with beams_per_gpu == beams_per_batch, got nbatches=" + to_string(nbatches));
-}
-
-
-void PipelineTransform::require_aligned_t0(const PipelineContext &ctx) const
-{
-    if ((ctx.initial_t0 % 128) || (nt_unpadded % 128))
-        throw runtime_error(class_name + ": the first time sample of every chunk must be a multiple of 128 (the samples that share one call of the"
-                            " random number generator). So initial_t0 of the PipelineContext and nt_unpadded must be multiples of 128, got initial_t0="
-                            + to_string(ctx.initial_t0) + ", nt_unpadded=" + to_string(nt_unpadded));
-}
 
 
 // -------------------------------------------------------------------------------------------------

@@ -17,7 +17,8 @@ namespace vibe_coded {
 // Throws if the splines are missing in 'params', or not allowed.
 static long _checked_nt_node(const string &class_name, const PipelineTransform::Params &params)
 {
-    params.require_detrender(class_name);
+    if (params.detrender_nt_node == 0)
+        throw runtime_error(class_name + ": the parameters 'detrender_nt_node' and 'detrender_nfreq_intervals' are missing. In a pipeline file, they are keys at the root");
     JointSplineFit::check_splines(class_name, params.nt_unpadded, params.nt_postpadding, params.detrender_nt_node, params.detrender_nfreq_intervals);
     return params.detrender_nt_node;
 }
@@ -32,7 +33,9 @@ static optional<uint64_t> _checked_seed(const string &class_name, const Pipeline
         ss << class_name << ": expected nt_unpadded to be a multiple of 128 (as PipelineContext.t0 must be), got nt_unpadded=" << params.nt_unpadded;
         throw runtime_error(ss.str());
     }
-    return params.get_seed(class_name);
+    if (params.seed == 0)
+        throw runtime_error(class_name + ": the parameter 'seed' is missing. It must be nonzero, and in a pipeline file, it is a key at the root");
+    return params.seed;
 }
 
 
@@ -56,8 +59,10 @@ void JointFitTransform::initialize_inner(PipelineContext &ctx)
         throw runtime_error(ss.str());
     }
 
-    if (seed)
-        require_aligned_t0(ctx);
+    // The first time sample of every chunk must be a multiple of 128, since 128 samples share one call of the random number generator.
+    // (The constructor has checked nt_unpadded.)
+    if (seed && (ctx.initial_t0 % 128))
+        throw runtime_error(class_name + ": expected initial_t0 of the PipelineContext to be a multiple of 128, got initial_t0=" + to_string(ctx.initial_t0));
 
     _fit = make_unique<const JointSplineFit> (class_name, nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
                                               settings, settings.max_iterations);

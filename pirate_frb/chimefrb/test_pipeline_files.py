@@ -37,7 +37,8 @@ class ToyUsesDetrender(PythonTransform):
 
     def __init__(self, params):
         super().__init__(params)
-        params.require_detrender('ToyUsesDetrender')
+        if params.detrender_nt_node == 0:
+            raise ValueError("ToyUsesDetrender: 'detrender_nt_node' is missing")
 
     def launch_inner(self, ctx):
         pass

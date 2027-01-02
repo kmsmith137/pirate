@@ -118,7 +118,7 @@ class PipelineTransformInjections:
     2. Shapes are per beam, when an array is declared.
     3. ``launch_inner()`` doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
 
-    A transform that can't follow them calls :meth:`require_single_batch` in its ``initialize_inner()``. For example, the algorithm of
+    A transform that can't follow them must refuse ``nbatches > 1`` in its ``initialize_inner()``. For example, the algorithm of
     :class:`~pirate_frb.chimefrb.BonsaiSnrmapWeights` runs on the CPU, and its state is there. :class:`ChimeDedisperser` has state outside
     of the context, too, but this is in a :class:`~pirate_frb.GpuDedisperser`, which keeps the batches apart itself.
 

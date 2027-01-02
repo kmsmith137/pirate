@@ -493,7 +493,7 @@ def _test_refusals():
     refused_later(RuntimeError, 'nt_postpadding', nt_node=2048)                  # nor of the postpadding
     refused(RuntimeError, 'nfreq_intervals', nfreq_intervals=0)
     refused(ValueError, 'correlation', channel_correlation=[0.1] * 8)
-    expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
+    expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
 
     # No transform before it that creates N_out. A chunk that is left out.
     refused_later(RuntimeError, 'N_out')

@@ -510,7 +510,7 @@ def _test_refusals(rng):
     d = t.to_yaml_dict()
     expect_raise(RuntimeError, make_context, Pipeline([source, t]), plan, match='V')
     refused_later('V')
-    expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
+    expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry[3:]), match='detrender_nt_node')
     chunk = (np.ones((32, 1024), dtype=bool), np.ones((512, 32)), np.ones((512, 32)))
     stream = _Stream(geometry, config, **kwargs)
     stream.launch(*chunk, 0)

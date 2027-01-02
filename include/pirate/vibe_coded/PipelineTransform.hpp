@@ -61,7 +61,7 @@ namespace vibe_coded {
 //
 //   3. launch_inner() doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
 //
-// A transform that can't follow them calls require_single_batch() in its initialize_inner(). For example, the algorithm of
+// A transform that can't follow them must refuse nbatches > 1 in its initialize_inner(). For example, the algorithm of
 // BonsaiSnrmapWeights (python, in pirate_frb.chimefrb) runs on the CPU, and its state is there. ChimeDedisperser (python, in
 // pirate_frb.vibe_coded) has state outside of the context, too, but this is in a GpuDedisperser, which keeps the batches apart itself.
 //
@@ -145,11 +145,6 @@ struct PipelineTransform
         // Selects the random numbers that replace masked samples.
         uint64_t seed = 0;
 
-        // For the constructor of a transform that needs an optional parameter: these throw std::runtime_error if it is
-        // missing. The transform's 'class_name' is for the message.
-        uint64_t get_seed(const std::string &class_name) const;
-        void require_detrender(const std::string &class_name) const;
-
         // For the time_selected() functions: these lengths, and CHIME's values for everything else.
         static Params make_for_timing(long nt_unpadded, long nt_postpadding);
     };
@@ -229,19 +224,6 @@ struct PipelineTransform
 
     // Same, the other arguments of the constructor of PipelineContext: beam ids 0, 1, ..., nbeams-1. (For initial_t0, use 0.)
     static std::vector<long> make_beam_ids_for_timing(long nbeams);
-
-    // For the initialize_inner() of a transform whose mask must have the resolution of the intensity: throws
-    // std::runtime_error if nfreq != nfreq_coarse.
-    void require_full_resolution_mask() const;
-
-    // For the initialize_inner() of a transform that can't keep several batches apart (see "batches" above): throws
-    // std::runtime_error if nbatches > 1.
-    void require_single_batch() const;
-
-    // For the initialize_inner() of a transform that draws random numbers, which are a function of the beam id and the absolute time
-    // sample. 128 samples share one call of the random number generator. So this throws std::runtime_error unless the first sample of every
-    // chunk is a multiple of 128, i.e. both PipelineContext::initial_t0 and nt_unpadded are.
-    void require_aligned_t0(const PipelineContext &ctx) const;
 
     // How long the transform needs to settle, in seconds, if it starts with all persistent arrays zero. For example, the time constant
     // of its slowest running average. 0 if it settles within a chunk. A driver of saved data runs the chain for twice this time
