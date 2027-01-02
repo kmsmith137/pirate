@@ -182,10 +182,10 @@ struct PipelineTransform
     //                               frequency first (input_freq_descending). Implies uses_dedispersion_weights.
     //
     // A placeholder can't be recognized. So code that makes one must check that the chain doesn't have these flags.
-    
+
     bool uses_dedispersion_weights = false;
     bool uses_dedispersion_kernels = false;
-    
+
     // How long the transform needs to settle, in seconds, if it starts with all persistent arrays zero. For example, the time constant
     // of its slowest running average. 0 if it settles within a chunk. A driver of saved data runs the chain for twice this time
     // before it uses the output, on a "prelude". (For the transforms, the prelude is data like any other, and its first chunk is
@@ -193,11 +193,11 @@ struct PipelineTransform
     //
     // Set by the constructor of the subclass, so that a driver knows the length of the prelude, and the time of its first sample, before
     // it makes the context. (initialize() throws an exception if it changes later.) A container has the maximum of its elements'.
-    
+
     double prelude_timescale = 0.0;
 
-    // -------------- The following members are ininitialize in initialize(), not in the constructor! -------------
-    
+    // -------------- The following members are initialized in initialize() or initialize_inner(), not in the constructor! -------------
+
     std::shared_ptr<DedispersionPlan> dedispersion_plan;     // empty before initialize()
     long nbeams = 0;                 // beams in one launch (beams_per_batch)
     long nbatches = 0;               // launches per chunk (beams_per_gpu / beams_per_batch)
@@ -206,7 +206,7 @@ struct PipelineTransform
     long nfreq_coarse = 0;           // channels of the RFI mask, a divisor of nfreq: the coarse channels of the telescope (zone_nfreq_coarse)
     double dt_sample = 0.0;          // length of a time sample, in seconds (time_sample_ms)
     std::pair<double,double> freq_range = {0.0, 0.0};      // (lowest, highest), in MHz (zone_freq_edges). Channel 0 has the HIGHEST frequency.
-    
+
     // The memory that allocate_inner() will allocate. Set by initialize_inner(). Empty for most transforms. It doesn't count the arrays
     // that the transform declares in the context, the tables that it uploads in initialize_inner(), or, in a container, the memory of the elements.
     ResourceTracker resource_tracker;
@@ -217,7 +217,9 @@ struct PipelineTransform
     // starts on device 0. (-1 before initialize().)
     int cuda_device_id = -1;
 
-    // initialize(): the second stage, see above. Checks 'plan', sets the members below, then calls initialize_inner(). To be
+    // -------------- End of the members that are initialized after construction --------------
+
+    // initialize(): the second stage, see above. Checks 'plan', sets the members above, then calls initialize_inner(). To be
     // called once, by the constructor of PipelineContext for the outermost transform, and by a container's initialize_inner() for its
     // elements.
     //
@@ -236,11 +238,11 @@ struct PipelineTransform
     // Throws std::runtime_error if there is no plan; if its config breaks one of these rules, or has other numbers of beams and batches than the
     // plan of the context; if the plan doesn't have what the two flags say; or if the transform was initialized before. If it throws, then the transform can't be used any more.
     //
-    // initialize_inner(): the subclass's part of the second stage. Computes what depends on the members below, and declares the
+    // initialize_inner(): the subclass's part of the second stage. Computes what depends on the members above, and declares the
     // arrays that the transform needs in 'ctx', by calling create_array() and attach_global(), and keeps the PipelineArrays that they return.
     // It can upload small tables to the current device. Larger memory belongs in allocate_inner(). The transforms of a chain are initialized in the order in which they are
     // launched. A transform that needs none of this doesn't override it.
-    
+
     void initialize(const std::shared_ptr<DedispersionPlan> &plan, PipelineContext &ctx);
 
     virtual void initialize_inner(PipelineContext &ctx);
@@ -350,7 +352,7 @@ struct PipelineTransform
     std::vector<PipelineArray<T>> attach_tree_arrays(PipelineContext &ctx, const std::string &name)
     { return _convert<T> (_tree_arrays(ctx, name, false)); }
 
-    
+
     // For the time_selected() functions: a minimal plan for data with these numbers of beams and channels, and this chunk length,
     // with CHIME's values for everything else.
     static std::shared_ptr<DedispersionPlan> make_plan_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded);
