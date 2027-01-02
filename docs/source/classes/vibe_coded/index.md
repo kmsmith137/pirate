@@ -17,7 +17,6 @@ AspirationalDataWeights
 AspirationalSnrmapWeights
 CautiousDetrender
 CautiousSnrmapWeights
-ChimeDedisperser
 GpuNestedBoxClipper
 GpuWrmsKernel
 IntensityVarianceEstimator

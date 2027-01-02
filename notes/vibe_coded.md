@@ -37,10 +37,10 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 | `N_out` (cautious) | (1, nfreq, nt_padded/32) | `CautiousDetrender` | `CautiousSnrmapWeights`, `ChimeRunWriter` |
 | `V` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `IntensityVarianceEstimator` | `AspirationalDataWeights`, `AspirationalSnrmapWeights` |
 | `W` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalDataWeights` | `JointDetrender`, `AspirationalSnrmapWeights` |
-| `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights`, `CautiousSnrmapWeights` or `AspirationalSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` |
+| `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights`, `CautiousSnrmapWeights` or `AspirationalSnrmapWeights` | `PipelineDedisperser`, `ChimeRunWriter` |
 | `trigger_mask_{i}` | (1, ndm_out) | `BonsaiSnrmapWeights` | `ChimeRunWriter` |
-| `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `ChimeDedisperser` | `ChimeRunWriter` |
-| `unweighted_dd_variance_{i}` (persistent) | (1, ndm_wt, nt_wt, N, P) | `ChimeDedisperser`, if asked | `BonsaiSnrmapWeights`, in the next chunk; `ChimeRunWriter` |
+| `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `PipelineDedisperser` | `ChimeRunWriter` |
+| `unweighted_dd_variance_{i}` (persistent) | (1, ndm_wt, nt_wt, N, P) | `PipelineDedisperser`, if asked | `BonsaiSnrmapWeights`, in the next chunk; `ChimeRunWriter` |
 
 For four of them, `create_tree_arrays()` and `attach_tree_arrays()` know the shape, the dtype and the persistence for all trees: `snrmap_weights`, `coarse_snr`, `argmax_token` and
 `unweighted_dd_variance`. A driver gets the arrays of all trees from `ctx.get_tree_arrays(name)`.
@@ -96,30 +96,9 @@ A C++ transform makes its fits with the helper class `FitWindow` (`include/pirat
 rule for failed fits. The numpy version of all this is in `pirate_frb/vibe_coded/ReferenceJointSplineFit.py`. To try the fit on any
 array, use `joint_spline_fit()`. `pirate_frb cfrb fit_cases` shows its errors, for RFI masks that cause numerical problems.
 
-## The dedisperser
+## The variance of the dedisperser's output
 
-The dedisperser is `ChimeDedisperser` (`pirate_frb/vibe_coded/ChimeDedisperser.py`,
-python), the last transform of a chain. It is a thin wrapper around `GpuDedisperser`, the dedisperser of the real-time
-server. What the wrapper does:
-
-  - It makes the `GpuDedisperser` when the context is constructed, and allocates its memory in `ctx.allocate()` (see "Memory" in [notes/pipeline.md](pipeline.md)). This memory (5 to 8 GB at CHIME's size) belongs to the
-    transform, and is not a part of the context.
-  - It passes the chunk to `GpuDedisperser.launch()`, without the postpadding, in place (`GpuTreeGriddingKernel` takes a frequency stride).
-    The input is highest frequency first, as the mask filler writes it. Neither the intensity nor the mask is changed.
-  - It takes the peak-finding weights from the globals `snrmap_weights_{i}`, and doesn't care which transform has created them: another
-    way to compute weights is another transform.
-  - The outputs are the globals `coarse_snr_{i}` and `argmax_token_{i}`, and optionally the variance of the output (see "The variance of the output" below).
-
-The config must be float32, like the pipeline's intensity. A part of the ring buffer can be on the host (a small `max_gpu_clag`), but one
-beam doesn't need this, so the files `configs/chimefrb/dedisperser_*.yml` keep all of it on the GPU. With several batches of beams, the `GpuDedisperser` has one
-ring buffer for all of them, and orders the access to its own memory. Its rules for the order and the streams of the launches are the same as the chain's, and it gets the same
-launches. So the wrapper only has to pass on the numbers of the chunk and the batch. The test, in `test --vibe` and by hand at CHIME size, runs the wrapper in a chain, with
-postpadding, several batches and streams, and weights that change from launch to launch, and compares it with a `GpuDedisperser` that is called directly. The outputs agree bit for
-bit. `GpuDedisperser` has its own test against `ReferenceDedisperser` (`test --dd`).
-
-### The variance of the output
-
-With `unweighted_dd_variance: true`, `ChimeDedisperser` also creates the globals
+The dedisperser of a pipeline is `PipelineDedisperser`, see [notes/pipeline.md](pipeline.md). With `unweighted_dd_variance: true`, it also creates the globals
 `unweighted_dd_variance_{i}`. They have the shape of the weights, and each element belongs to one weight. It is the mean of
 x^2 over all trials that are multiplied by this weight, where x is the peak finder's output before it is
 multiplied. For noise, x has mean zero, so this is its variance. All our pipelines measure it, for two reasons:

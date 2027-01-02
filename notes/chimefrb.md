@@ -228,7 +228,7 @@ loop).
 The estimator's two inputs from the dedisperser side come from `ChimeTransferMatrix`
 (`pirate_frb/chimefrb/ChimeTransferMatrix.py`, host-side python): the transfer matrix T of
 every tree of a `DedispersionConfig`, and `binned_mean_square()`, which averages the measured variance of a tree's
-output (the global `unweighted_dd_variance_{i}`, see "The dedisperser" in [notes/vibe_coded.md](vibe_coded.md)) over time and over DM bins. The
+output (the global `unweighted_dd_variance_{i}`, see "The variance of the dedisperser's output" in [notes/vibe_coded.md](vibe_coded.md)) over time and over DM bins. The
 result is the binned mean square m that T predicts. Both use one binning, implemented once: frequency bins in the record's order (highest frequency first,
 which is the opposite of pirate's), DM bins over each tree's own fine DM index, and subbands in
 place of bonsai's spectral indices. A subband below the top level has coarser DM resolution,
@@ -318,7 +318,7 @@ m is exactly 0.
 The weights depend on m, so all averages that lead to m are plain sums on the GPU. (With the atomic adds of
 `cupyx.scatter_add`, the result would have different bits on every call.) So a run's weights are reproducible bit for bit, if its
 pipeline has no joint spline fit. `test --cfrb` checks `BonsaiSnrmapWeights` against
-the four pieces run by hand, and on Gaussian noise, followed by `ChimeDedisperser`. On noise at
+the four pieces run by hand, and on Gaussian noise, followed by `PipelineDedisperser`. On noise at
 CHIME's size with a real beam's channel variances sigma_f^2 (measured once, by hand), the
 converged Omega is the exact E[m]^(-1/2) to better than 1% and scatters by 0.04-0.9% (no subbands; up to
 1.1% with half-bands) from chunk to chunk, nmsq agrees with its expectation, and each DM bin
@@ -404,7 +404,7 @@ file, see [`notes/snrmap_format.md`](snrmap_format.md)), the trigger mask, if th
 default), and the RFI mask of every data file (`rfimask.npy`, unless `save_rfimask=False`). The manifest has the texts of the three yaml
 files, and per chunk the number of mask samples that differ from the saved masks (in the prelude, both reversed). If the
 dedisperser measures the variance of its output, there is also `nmsq`, the check of the weights that is described in [notes/vibe_coded.md](vibe_coded.md) (computed by
-`normalized_mean_square()` in `pirate_frb/vibe_coded/ChimeDedisperser.py`). If the
+`normalized_mean_square()` in `pirate_frb/chimefrb/normalized_mean_square.py`). If the
 chain has a `BonsaiSnrmapWeights`, there are also its diagnostics: the weights, Omega, m and vhat, the filler's V and W, and the variance record. If it has a
 `CautiousSnrmapWeights`, whose weights change within a chunk, there are other files: V and
 `N_out` at the end of each chunk, and the sums over groups of channels from which the weights are computed. The weights themselves are not

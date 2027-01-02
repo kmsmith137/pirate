@@ -90,7 +90,7 @@ transforms:
   reweighting_timescale: 400.0
   mask_fill_variance_floor: 0.02
 - {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}
-- {class_name: ChimeDedisperser, unweighted_dd_variance: true}
+- {class_name: PipelineDedisperser, unweighted_dd_variance: true}
 ```
 
 Then give both files to `run_acq` (or to `time_pipeline`, to see how fast it is). Nothing in pirate has to be changed:
@@ -102,7 +102,7 @@ pirate_frb cfrb run_acq my_pipeline.yml ACQDIR --module my_transforms.py --outdi
 
 `--max-chunks 20 --no-prelude` makes a first test short. The other parts of the search can be replaced in the same way. For example,
 a transform that computes the peak finder's weights in a new way takes the place of `BonsaiSnrmapWeights`, and creates the globals
-`snrmap_weights_{i}`, which `ChimeDedisperser` reads. The run directory then has no diagnostics of `BonsaiSnrmapWeights`, but
+`snrmap_weights_{i}`, which `PipelineDedisperser` reads. The run directory then has no diagnostics of `BonsaiSnrmapWeights`, but
 its files `nmsq_tree<i>.npy` still say whether the weights are right (see `ChimeRunReader`). The table of globals in
 [notes/vibe_coded](notes/vibe_coded.md) says who creates and who reads what.
 

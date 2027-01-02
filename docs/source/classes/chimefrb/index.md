@@ -32,6 +32,7 @@ GpuWiDownsamplingKernel
 MaskFillingJointDetrender
 MsgpackFile
 MsgpackReader
+normalized_mean_square
 ReferenceBonsaiSnrmapWeights
 TreeGeometry
 ```

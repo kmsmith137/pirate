@@ -30,7 +30,7 @@ pipeline file                          rfi file
   RfiMaskExtractor
   variance estimation, detrender
   weights                <-----------  dedispersion file (--dedispersion)
-  ChimeDedisperser       <-----------
+  PipelineDedisperser    <-----------
 ```
 
 A **chunk** is the pipeline's unit of time: `nt_unpadded` new samples, which must be the same number as `time_samples_per_chunk` in the
@@ -169,7 +169,7 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 | `MaskFillingJointDetrender` | `variance_timescale: 200.0`, `reweighting_timescale: 400.0` | bonsai's production config (`bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015.txt` in `misc/chimefrb/configs/`), in seconds |
 | | `mask_fill_variance_floor: 0.02` | keeps a nearly dead channel from dominating a fit. Below about 0.003, some fits don't converge |
 | `BonsaiSnrmapWeights` | `nfreq_bins: 16`, `nbins: 8` | bonsai's defaults, which the production config uses |
-| `ChimeDedisperser` | `unweighted_dd_variance: true` | required by `BonsaiSnrmapWeights` |
+| `PipelineDedisperser` | `unweighted_dd_variance: true` | required by `BonsaiSnrmapWeights` |
 
 With `unweighted_dd_variance: true`, the dedisperser also measures the variance of its output, before the weights are applied. All our
 pipelines do this, for two reasons. `BonsaiSnrmapWeights` computes the weights from it. And in every pipeline, `run_acq` uses it to check the
@@ -249,7 +249,7 @@ following places.
 | `CautiousSnrmapWeights` | `guard: true` | raises the predicted variance if few channels have most of the noise, since the approximation could then be too low |
 | | `dm_min: 13.0` | at lower DMs, the prediction is inaccurate, and most of what is found is RFI |
 | | `channel_correlation` | measured in one beam. A property of CHIME's channelizer: neighboring coarse channels overlap |
-| `ChimeDedisperser` | `unweighted_dd_variance: true` | only for the check in the run directory. `false` saves time and GPU memory |
+| `PipelineDedisperser` | `unweighted_dd_variance: true` | only for the check in the run directory. `false` saves time and GPU memory |
 
 ### `pipeline_aspirational.yml`
 
@@ -281,7 +281,7 @@ by three others. The numbers come from the following places.
 | `AspirationalSnrmapWeights` | `min_neff: 0.1` | our choice. If the noise of an output comes from very few channels, then it is not searched |
 | | `channel_correlation` | as in `pipeline_cautious.yml` |
 | | `typical_noise` | a file in `pirate_frb/vibe_coded/data/`. Its array `description` says how it was made |
-| `ChimeDedisperser` | `unweighted_dd_variance: true` | as in `pipeline_cautious.yml` |
+| `PipelineDedisperser` | `unweighted_dd_variance: true` | as in `pipeline_cautious.yml` |
 
 ### `dedisperser_nosb.yml` and `dedisperser_sb.yml`
 
@@ -350,9 +350,9 @@ time from its other parameters (`PipelineTransform.prelude_timescale`). The slow
   The RFI mask has one channel per coarse channel, so `zone_nfreq_coarse` must be the number of coarse channels in the data files (this is checked).
 - **The GPU memory** of the three fake-bonsai pipelines is in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_real_pipelines.py`. If a pipeline needs more
   after a change, and this is intended, change the numbers there. A new pipeline file can have an entry too, if it also ends in
-  `BonsaiSnrmapWeights` and `ChimeDedisperser`. It doesn't need one.
+  `BonsaiSnrmapWeights` and `PipelineDedisperser`. It doesn't need one.
 - **A new dedispersion file, or new trees,** can need GPU kernels that are not compiled yet. The error message says which, and
-  `makefile_helper.py` has the list. `pirate_frb/vibe_coded/test_chime_dedisperser_kernels.py` has a copy of the four files.
+  `makefile_helper.py` has the list. `pirate_frb/vibe_coded/test_chime_dedispersion_configs.py` has a copy of the four files.
 
 If a transform gets a new parameter, all files with this transform need it. The test below names them. If the transform is from the old
 search, then `pipeline_yaml_from_legacy_json.py` needs it too.

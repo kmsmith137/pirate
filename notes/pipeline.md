@@ -1,7 +1,7 @@
 # The pipeline subpackage
 
 A pipeline is a chain of transforms, launched on one chunk of GPU data after another. It can be anything from RFI removal to a whole search. This
-note is about the classes that run a pipeline, and about the interface that every transform follows. The transforms themselves are in two other
+note is about the classes that run a pipeline, and about the interface that every transform follows. Nearly all transforms are in two other
 subpackages: [notes/vibe_coded.md](vibe_coded.md) is about the new ones, and [notes/chimefrb.md](chimefrb.md) about the ports of the old
 CHIME search, and the programs that search CHIME's saved data.
 
@@ -11,12 +11,12 @@ other way: [notes/vibe_coded.md](vibe_coded.md) has the rule and its exceptions.
 **Where the files are.** The C++ code is in namespace `pirate`.
 
 ```
-  include/pirate/{PipelineTransform,PipelineArray,PipelineContext,Pipeline,RfiMaskPipeline}.hpp
+  include/pirate/{PipelineTransform,PipelineArray,PipelineContext,Pipeline,RfiMaskPipeline,PipelineDedisperser}.hpp
   include/pirate/rfi_mask_inlines.hpp               format of the RFI mask, and device functions
-  src_lib/{PipelineTransform,PipelineContext,Pipeline}.cpp, src_lib/RfiMaskPipeline.cu
+  src_lib/{PipelineTransform,PipelineContext,Pipeline,PipelineDedisperser}.cpp, src_lib/RfiMaskPipeline.cu
   src_pybind11/pirate_pybind11_pipeline.cpp
   pirate_frb/pipeline/*.py
-  pirate_frb/tests/test_{pipeline,pipeline_context,rfi_mask,rfi_mask_extractor,rfi_mask_pipeline}.py
+  pirate_frb/tests/test_{pipeline,pipeline_context,pipeline_dedisperser,rfi_mask,rfi_mask_extractor,rfi_mask_pipeline}.py
   pirate_frb/tests/pipeline_testutils.py            helpers for tests of any transform
 ```
 
@@ -88,7 +88,7 @@ batches (see "Batches of beams" below).
 For RFI removal without a search, `DedispersionConfig::make_placeholder_for_rfi()` makes a config whose trees are made up.
 
 **What a transform needs from the plan** is in two flags, members of `PipelineTransform` that its constructor sets. The transforms that compute the weights
-of the search have `uses_dedispersion_weights`: they need the real config, and not a placeholder. `ChimeDedisperser` also has `uses_dedispersion_kernels`: it
+of the search have `uses_dedispersion_weights`: they need the real config, and not a placeholder. `PipelineDedisperser` also has `uses_dedispersion_kernels`: it
 needs a complete plan, with the ring buffer and the kernels' parameters, and with `input_freq_descending=true`. All others work with a
 minimal plan, which takes no time to construct (a complete one takes a second). A container has the logical "or" of its elements' flags. They are known before the
 plan is made, and a complete plan is always good enough. `PipelineTransform::initialize()` compares the flags with the plan.
@@ -154,7 +154,7 @@ All arrays of a chain belong to a `PipelineContext`
 driver (the code that runs the chain) fills them, and every transform can modify them in place.
 
 A transform declares the other arrays that it needs in `initialize_inner(ctx)`, and gets a `PipelineArray` for each.
-(An exception is the memory of the `GpuDedisperser` inside `ChimeDedisperser`, see "The dedisperser" in [notes/vibe_coded.md](vibe_coded.md).)
+(An exception is the memory of the `GpuDedisperser` inside `PipelineDedisperser`, see "Memory" below.)
 At launch time, `ctx[...]` turns a `PipelineArray` into an array. In the declaration, the shape is per beam. The array has the
 beam axis, so its shape is `(nbeams, *shape_per_beam)`.
 
@@ -176,7 +176,7 @@ create or attach globals, since they work at another frequency resolution.
 
 **All state is in the context.** What a transform remembers from one chunk to the next is in persistent arrays, and the number of
 the chunk is `ctx.ichunk` (next paragraph). Everything else in a transform is constant after the initialization. There are two exceptions:
-`BonsaiSnrmapWeights`, whose algorithm runs on the CPU, and `ChimeDedisperser`, whose `GpuDedisperser` has memory of its own.
+`BonsaiSnrmapWeights`, whose algorithm runs on the CPU, and `PipelineDedisperser`, whose `GpuDedisperser` has memory of its own.
 
 The context is constructed from the chain and a dedispersion plan: its constructor initializes every transform, in
 the order of the chain, and `ctx.allocate(gpu_allocator, host_allocator)` then allocates the memory. In between, `ctx.resource_tracker` says how much this will be. So a transform belongs to one
@@ -213,10 +213,18 @@ In C++, the stream is an argument of `launch()` and `launch_inner()`. In python,
 of a transform in python makes it current. So C++ and python transforms can be mixed in any way, and the driver can be in either language. `launch()` throws an exception if the stream is not the
 one of the batch.
 
+**Copy streams.** All streams belong to the driver, and the context only uses them. Besides the stream of each batch, there can be streams for copies between GPU and host. The
+driver passes a `CudaStreamPool` to the constructor of `PipelineContext`, and transforms use `ctx.pool_for_copy_streams`. They only use the three copy streams of this pool, and never
+its compute streams. The driver can use them too: in a real-time search, the uploads of the raw data should be on the pool's `high_priority_h2g_stream` (the comments in
+`include/pirate/CudaStreamPool.hpp` say why). The docstring of `PipelineContext` has an example.
+
+The pool is optional, since most transforms don't copy data on streams of their own. `PipelineDedisperser` needs it. A transform that needs the pool and doesn't get it must throw an exception. If
+it used another stream instead, then the results would be correct, but it could be slow for no visible reason.
+
 ## Memory
 
 The context allocates its arrays in `ctx.allocate(gpu_allocator, host_allocator)`, from two `BumpAllocator`s. Nearly all transforms only have arrays in the context. The exception is
-`ChimeDedisperser`, whose `GpuDedisperser` has more memory than everything else (5 to 8 GB at CHIME's size). Such a transform
+`PipelineDedisperser`, whose `GpuDedisperser` has more memory than everything else (5 to 8 GB at CHIME's size). Such a transform
 
   - sets its member `resource_tracker` in `initialize_inner()`: what it will allocate;
   - overrides the virtual `allocate_inner(gpu_allocator, host_allocator)`. The non-virtual `allocate()` calls it, and checks that it has allocated what the tracker says.
@@ -246,6 +254,30 @@ class has none of the old `wi_sub_pipeline`'s parameters: it always downsamples 
 resolution, never in time, and has no weight cutoff. `cfrb json2yaml` refuses an old chain with a
 `wi_sub_pipeline` that does anything else, or with a clipper outside one (unless `nfreq ==
 nfreq_coarse`); the production chain is not affected.
+
+## PipelineDedisperser
+
+The dedisperser is the last transform of a chain. `PipelineDedisperser` (`include/pirate/PipelineDedisperser.hpp`) is a thin wrapper around `GpuDedisperser`, the
+dedisperser of the real-time server:
+
+  - It makes the `GpuDedisperser` when the context is constructed, and allocates its memory in `ctx.allocate()` (see "Memory" above). This memory (5 to 8 GB at
+    CHIME's size) belongs to the transform, and is not a part of the context.
+  - Its copies between GPU and host are on the copy streams of `ctx.pool_for_copy_streams`. If the driver didn't pass a pool, then the initialization throws an exception.
+  - It passes the chunk to `GpuDedisperser::launch()`, without the postpadding, in place (`GpuTreeGriddingKernel` takes a frequency stride).
+    The input is highest frequency first, as everywhere in a chain. Neither the intensity nor the mask is changed.
+  - It takes the peak-finding weights from the globals `snrmap_weights_{i}`, and doesn't care which transform has created them: another
+    way to compute weights is another transform.
+  - The outputs are the globals `coarse_snr_{i}` and `argmax_token_{i}`, and optionally `unweighted_dd_variance_{i}`, the variance of the output before weighting (see
+    [notes/vibe_coded.md](vibe_coded.md)).
+
+The config must be float32, like the pipeline's intensity. A part of the ring buffer can be on the host (a small `max_gpu_clag`), but one
+beam doesn't need this, so the files `configs/chimefrb/dedisperser_*.yml` keep all of it on the GPU. With several batches of beams, the `GpuDedisperser` has one
+ring buffer for all of them, and orders the access to its own memory. Its rules for the order and the streams of the launches are the same as the chain's, and it gets the same
+launches. So the wrapper only has to pass on the numbers of the chunk and the batch.
+
+The test is `pirate_frb/tests/test_pipeline_dedisperser.py`. It runs the wrapper in a chain, with postpadding, several batches and streams, and weights that change from launch to
+launch, and compares it with a `GpuDedisperser` that is called directly. The outputs agree bit for bit. `test_chime_configs()` in
+`pirate_frb/vibe_coded/test_chime_dedispersion_configs.py` does this at CHIME size, by hand. `GpuDedisperser` has its own test against `ReferenceDedisperser` (`test --dd`).
 
 ## RfiMaskExtractor
 

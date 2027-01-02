@@ -89,6 +89,8 @@ from .ReferenceBonsaiSnrmapWeights import ReferenceBonsaiSnrmapWeights
 # directories, pirate's and the old pipeline's (misc/chimefrb/02-run-oldpipe.py), with the
 # accessors they share (TreeGeometry describes one tree in those shared terms). The readers
 # need no GPU, and BonsaiRunReader not even the old pipeline built.
+# (normalized_mean_square(), with which the writer checks the weights, is not re-exported: import it from
+# pirate_frb.chimefrb.normalized_mean_square.)
 from .ChimeOfflineDedisperser import ChimeOfflineDedisperser
 from .ChimeRunWriter import ChimeRunWriter
 from .ChimeRunReader import ChimeRunReader

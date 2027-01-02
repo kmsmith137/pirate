@@ -833,7 +833,7 @@ Bonsai can also search for pulses broadened by scattering, but the production co
 
 \subsection{Pirate notes}
 
-Pirate dedisperses with {\tt ChimeDedisperser}, a thin wrapper around {\tt GpuDedisperser}
+Pirate dedisperses with {\tt PipelineDedisperser}, a thin wrapper around {\tt GpuDedisperser}
 (\prnotes{Tree dedispersion}) with one of two configs in {\tt configs/chimefrb}: {\tt
 dedisperser\_nosb.yml} or {\tt dedisperser\_sb.yml}. Its gridding uses bonsai's rule (a flag, {\tt input\_freq\_descending}, accepts CHIME's
 frequency order), and its tree rounds every delay the same way. The differences:
@@ -1119,7 +1119,7 @@ float32 roundoff, step by step and over long simulated runs. Its inputs come fro
 pieces: {\tt ChimeTransferMatrix} computes $T$ for pirate's trees (on a tree that both codes can
 build, it agrees with bonsai's to the roundoff of bonsai's float32 sums, apart from pirate's
 normalization of the tree and the profiles), and $m$ is the variance of the peak finder's unweighted
-output, which {\tt ChimeDedisperser} measures, binned the same way. The differences:
+output, which {\tt PipelineDedisperser} measures, binned the same way. The differences:
 \begin{itemize}
 \item {\bf One iteration per chunk.} The estimator is updated once per 4096-sample chunk (4.03 s)
 in every tree, where bonsai's iterations last 1--4 s (Table~\ref{tab:cf_trees}). The weights from
@@ -1314,7 +1314,7 @@ file, an array, or a constant.
 
 {\tt ChimeOfflineDedisperser} searches saved data ({\tt pirate\_frb
 cfrb run\_acq}) with one chain of transforms: the RFI removal, the mask filler, bonsai's running normalization
-(\S\ref{sec:cf_normalization}), and {\tt ChimeDedisperser}. The results are a
+(\S\ref{sec:cf_normalization}), and {\tt PipelineDedisperser}. The results are a
 run directory of triggers per beam (Fig.~\ref{fig:cf_pirate}). It shortens the startup with a variant of the
 two-pass idea. Before
 the data, the chain is fed a {\em prelude}: the first $\min(T, 2\tau_{\rm p})$ of the data
@@ -1377,7 +1377,7 @@ configs/chimefrb/README.md}. The work falls into three parts, shown in Fig.~\ref
 \item the {\em pre-dedisperser} (on the GPU): decoding, and the RFI
 removal and detrending at 1K and 16K, up to the mask filler (\S\ref{sec:cf_decode}--\S\ref{sec:cf_mask_filler}),
 with the RFI mask at 1K throughout, one bit per coarse channel and sample;
-\item the {\em dedisperser} ({\tt ChimeDedisperser}, on the GPU): the trees, peak finding with the
+\item the {\em dedisperser} ({\tt PipelineDedisperser}, on the GPU): the trees, peak finding with the
 weights $\omega_{dsp}$, and coarse-graining (\S\ref{sec:cf_dedispersion}--\S\ref{sec:cf_peak_finding});
 \item the {\em normalization} ({\tt BonsaiSnrmapWeights}, on the CPU): the variance record, the
 running estimator and the trigger mask (\S\ref{sec:cf_normalization}--\S\ref{sec:cf_trigger_mask}).
