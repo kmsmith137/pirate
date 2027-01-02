@@ -349,7 +349,7 @@ def _by_hand(cp, config, chain, filenames, nchunks_tot, nprelude, fpch, prescale
         with run_batch(ctx, x, rfi_mask, ichunk=g) as b:
             dd_chain.launch(ctx)
             names = ('snrmap_weights', 'coarse_snr', 'argmax_token') + ('unweighted_dd_variance',) * has_variance
-            out = {name: [ctx.get_global(f'{name}_{i}').copy() for i in range(cd.ntrees)] for name in names}
+            out = {name: [x.copy() for x in ctx.get_tree_arrays(name)] for name in names}
         if toy is None:
             vbar = variance_record(state_h[0], state_h[2], nfreq_bins)
             rw.update(vbar, out['unweighted_dd_variance'])

@@ -256,6 +256,9 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 | `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `ChimeDedisperser` | `ChimeRunWriter` |
 | `unweighted_dd_variance_{i}` (persistent) | (1, ndm_wt, nt_wt, N, P) | `ChimeDedisperser`, if asked | `BonsaiSnrmapWeights`, in the next chunk; `ChimeRunWriter` |
 
+For four of them, `create_tree_arrays()` and `attach_tree_arrays()` know the shape, the dtype and the persistence for all trees: `snrmap_weights`, `coarse_snr`, `argmax_token` and
+`unweighted_dd_variance`. A driver gets the arrays of all trees from `ctx.get_tree_arrays(name)`.
+
 ## RFI removal
 
 ### RfiMaskPipeline

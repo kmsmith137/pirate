@@ -109,8 +109,7 @@ class ToySnrmapWeights(PythonTransform):
         adapter = ChimeTreeAdapter(self.dedispersion_plan.config)
         (self.wt_shapes, self.ndm_out) = (adapter.wt_shapes, adapter.ndm_out)
         ntrees = len(self.wt_shapes)
-        self.pa_weights = [self.create_array(ctx, f'snrmap_weights_{i}', self.wt_shapes[i][1:], 'float32', is_global=True, persistent=False)
-                           for i in range(ntrees)]
+        self.pa_weights = self.create_tree_arrays(ctx, 'snrmap_weights')
         self.pa_masks = [self.create_array(ctx, f'trigger_mask_{i}', (self.ndm_out[i],), 'uint8', is_global=True, persistent=False)
                          for i in range(ntrees if self.trigger_mask else 0)]
 

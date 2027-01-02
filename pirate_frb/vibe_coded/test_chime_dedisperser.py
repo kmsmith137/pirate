@@ -440,8 +440,8 @@ def test_unweighted_dd_variance(iteration=0, rng=None):
         x = rng.normal(size=(1, G[1], nt)).astype(np.float32)
         with run_batch(ctx, x, np.zeros((1, 1, nt // 32), dtype=np.uint32), ichunk=k) as b:
             chain.launch(ctx)
-            snrs = [cp.asnumpy(ctx.get_global(f'coarse_snr_{i}')) for i in range(cd.ntrees)]
-            variances = [cp.asnumpy(ctx.get_global(f'unweighted_dd_variance_{i}')) for i in range(cd.ntrees)]
+            snrs = [cp.asnumpy(x) for x in ctx.get_tree_arrays('coarse_snr')]
+            variances = [cp.asnumpy(x) for x in ctx.get_tree_arrays('unweighted_dd_variance')]
         np.asarray(rdd.input_array)[...] = x
         rdd.dedisperse(k, 0)
 

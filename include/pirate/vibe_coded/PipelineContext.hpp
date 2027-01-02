@@ -216,7 +216,17 @@ struct PipelineContext
     ksgpu::Array<T> get_global(const std::string &name) const
     { _check_no_scope("PipelineContext.get_global()"); return (*this)[PipelineArray<T>(find_global(name))]; }
 
-    // Same, the description of a global, with its shape and dtype. These two can be used at any time. find_global() throws an exception if there is no such global.
+    // Same, for globals with one array per dedispersion tree: returns name_0, name_1, ... For example, name = "coarse_snr" (PipelineTransform::create_tree_arrays()).
+    template<typename T>
+    std::vector<ksgpu::Array<T>> get_tree_arrays(const std::string &name) const
+    {
+        std::vector<ksgpu::Array<T>> ret;
+        for (long i = 0; i < _ntrees; i++)
+            ret.push_back(get_global<T> (name + "_" + std::to_string(i)));
+        return ret;
+    }
+
+    // The description of a global, with its shape and dtype. These two can be used at any time. find_global() throws an exception if there is no such global.
     const PipelineArray<void> &find_global(const std::string &name) const { return _find_global("PipelineContext", name); }
     bool has_global(const std::string &name) const;
 
@@ -267,6 +277,7 @@ private:
     const long _nt_padded;
     long _nfreq = 0;               // from the plan
     long _nfreq_coarse = 0;
+    long _ntrees = 0;
     bool _declaring = false;       // true while the constructor calls PipelineTransform::initialize()
     bool _allocate_called = false;
     bool _allocated = false;       // true after a successful allocate()

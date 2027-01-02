@@ -82,6 +82,7 @@ PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<Dedi
         // (If there is more than one frequency zone, then initialize() throws an exception.)
         _nfreq = plan->config.zone_nfreq.at(0);
         _nfreq_coarse = plan->config.zone_nfreq_coarse.at(0);
+        _ntrees = plan->ntrees;
         _input_nbytes = _intensity_nbytes() + align_up(_nbeams * _nfreq_coarse * (_nt_padded/32) * long(sizeof(uint)), nalign);
     }
     if (initial_t0 < 0)

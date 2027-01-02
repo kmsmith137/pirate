@@ -146,18 +146,10 @@ class ChimeDedisperser(PythonTransform):
         self.dd = GpuDedisperser(self.dedispersion_plan, self.cuda_device_id, shared_host_allocator=True, unweighted_dd_variance=self.unweighted_dd_variance)
         self.resource_tracker += self.dd.resource_tracker
 
-        (self.pa_weights, self.pa_coarse_snr, self.pa_argmax_token, self.pa_unweighted_dd_variance) = ([], [], [], [])
-
-        for (i, tree) in enumerate(self.trees):
-            (wt_shape, out_shape) = (self.wt_shapes[i][1:], (int(tree.ndm_out), int(tree.nt_out)))      # per beam
-            self.pa_weights.append(self.attach_global(ctx, f'snrmap_weights_{i}', wt_shape, 'float32'))
-            self.pa_coarse_snr.append(self.create_array(ctx, f'coarse_snr_{i}', out_shape, 'float32', is_global=True, persistent=False))
-            self.pa_argmax_token.append(self.create_array(ctx, f'argmax_token_{i}', out_shape, 'uint32', is_global=True, persistent=False))
-
-            if self.unweighted_dd_variance:
-                # Persistent, since BonsaiSnrmapWeights, an earlier transform, reads it in the next chunk.
-                self.pa_unweighted_dd_variance.append(self.create_array(ctx, f'unweighted_dd_variance_{i}', wt_shape, 'float32',
-                                                                        is_global=True, persistent=True))
+        self.pa_weights = self.attach_tree_arrays(ctx, 'snrmap_weights')
+        self.pa_coarse_snr = self.create_tree_arrays(ctx, 'coarse_snr')
+        self.pa_argmax_token = self.create_tree_arrays(ctx, 'argmax_token')
+        self.pa_unweighted_dd_variance = self.create_tree_arrays(ctx, 'unweighted_dd_variance') if self.unweighted_dd_variance else []
 
     def allocate_inner(self, gpu_allocator, host_allocator):
         self.dd.allocate(gpu_allocator, host_allocator)

@@ -528,6 +528,9 @@ void register_vibe_coded_bindings(pybind11::module &m)
             "\n"
             "A global that is created inside an :class:`RfiMaskPipeline` is not visible, unless its creator exports\n"
             "it (:meth:`PipelineTransform.create_array`).")
+        .def("get_tree_arrays", &PipelineContext::get_tree_arrays<void>, py::arg("name"),
+            "Same, for globals with one array per dedispersion tree: a list with ``name_0``, ``name_1``, ... For example,\n"
+            "``ctx.get_tree_arrays('coarse_snr')``, see :meth:`PipelineTransform.create_tree_arrays`.")
         .def("has_global", &PipelineContext::has_global, py::arg("name"),
             "Whether there is a global with this name. Can be used at any time.")
         .def("find_global", &PipelineContext::find_global, py::arg("name"),
@@ -746,6 +749,24 @@ void register_vibe_coded_bindings(pybind11::module &m)
             "\n"
             "With ``persistent=True``, the creator can be an earlier or a later transform, and this transform can read and write the\n"
             "array. The shape and the dtype can't be omitted.")
+
+        .def("create_tree_arrays", &PipelineTransform::create_tree_arrays<void>, py::arg("ctx"), py::arg("name"),
+            "A shortcut for the globals that the transforms of a search have in common. Each of these names stands for one global\n"
+            "per dedispersion tree, e.g. ``snrmap_weights_0``, ``snrmap_weights_1``, ... Returns a list of :class:`PipelineArray`, one for each\n"
+            "tree ``t`` of ``dedispersion_plan.trees``.\n"
+            "\n"
+            "- ``'snrmap_weights'``: shape per beam ``(t.ndm_wt, t.nt_wt, N, P)`` (``t.wt_shape()`` without the beam axis), float32, not persistent.\n"
+            "- ``'coarse_snr'``: ``(t.ndm_out, t.nt_out)``, the dtype of the dedispersion plan, not persistent.\n"
+            "- ``'argmax_token'``: ``(t.ndm_out, t.nt_out)``, uint32, not persistent.\n"
+            "- ``'unweighted_dd_variance'``: same shape as ``'snrmap_weights'``, float32, PERSISTENT, so that a transform that computes weights\n"
+            "  can read it in the next chunk. This needs a lot of memory if there are many beams, since the context has a copy of\n"
+            "  persistent arrays for every batch.\n"
+            "\n"
+            "To be called from ``initialize_inner()``. Raises RuntimeError if the name is another one, or if the transform doesn't have the\n"
+            "flag ``uses_dedispersion_weights``. (Then the plan could be a placeholder.)")
+        .def("attach_tree_arrays", &PipelineTransform::attach_tree_arrays<void>, py::arg("ctx"), py::arg("name"),
+            "Same, for a transform that uses these globals, see :meth:`attach_global`. The creator of ``'unweighted_dd_variance'`` can be a later\n"
+            "transform. That of the others must be an earlier one.")
         ;
 
     const JointSplineFitSettings dflt;

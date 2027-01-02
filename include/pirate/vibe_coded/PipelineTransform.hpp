@@ -174,7 +174,7 @@ struct PipelineTransform
     // What the transform needs from the dedispersion plan. Set by the constructor of the subclass, so that the caller can look at them
     // before it makes the plan. A container has the logical "or" of its elements.
     //
-    //   uses_dedispersion_weights   it computes or uses the weights of the search. So the dedispersion config must be the one of the
+    //   uses_dedispersion_weights   it computes or uses the weights of the search, or another array with the shape of a dedispersion tree. So the dedispersion config must be the one of the
     //                               search, not a placeholder.
     //   uses_dedispersion_kernels   it runs dedispersion kernels. So the plan must have the ring buffer and the parameters of the
     //                               kernels (DedispersionPlan::Params::mega_ringbuf, gpu_kernels), for data with the highest
@@ -336,6 +336,31 @@ struct PipelineTransform
     PipelineArray<void> attach_global(PipelineContext &ctx, const std::string &name, const std::optional<std::vector<long>> &shape_per_beam,
                                       ksgpu::Dtype dtype, bool persistent = false);
 
+    // create_tree_arrays(), attach_tree_arrays(): shortcuts for the globals that the transforms of a search have in common. Each of these names stands for
+    // one global per dedispersion tree, with names such as "snrmap_weights_0", "snrmap_weights_1", ... Tree i is dedispersion_plan->trees[i].
+    // The return value has length ntrees.
+    //
+    //   name                      shape per beam, for tree t                                      dtype           persistent
+    //
+    //   snrmap_weights            (t.ndm_wt, t.nt_wt, N, P), see DedispersionTree::wt_shape()     float32         no
+    //   coarse_snr                (t.ndm_out, t.nt_out)                                           the plan's      no
+    //   argmax_token              (t.ndm_out, t.nt_out)                                           uint32          no
+    //   unweighted_dd_variance    same as snrmap_weights                                          float32         yes
+    //
+    // The last one is persistent, so that a transform that computes weights can read it in the next chunk. But this needs a lot of memory if there are many
+    // beams, since the context has a copy of persistent arrays for every batch.
+    //
+    // For coarse_snr, use T=void, unless the plan's dtype is known. Throws std::runtime_error if the name is another one, if T is wrong, or if the transform
+    // doesn't have the flag uses_dedispersion_weights. (Then the plan could be a placeholder.)
+
+    template<typename T>
+    std::vector<PipelineArray<T>> create_tree_arrays(PipelineContext &ctx, const std::string &name)
+    { return _convert<T> (_tree_arrays(ctx, name, true)); }
+
+    template<typename T>
+    std::vector<PipelineArray<T>> attach_tree_arrays(PipelineContext &ctx, const std::string &name)
+    { return _convert<T> (_tree_arrays(ctx, name, false)); }
+
 protected:
     // This is launch(), with f() instead of launch_inner(), for a subclass with another entry point. It makes all checks, then calls f(). If
     // f() throws an exception, then 'ctx' can't be used any more.
@@ -362,6 +387,12 @@ private:
     std::set<std::string> _private_names;
     std::set<std::string> _global_names;
     void _record_name(bool is_global, const std::string &name);
+
+    std::vector<PipelineArray<void>> _tree_arrays(PipelineContext &ctx, const std::string &name, bool create);
+
+    template<typename T>
+    static std::vector<PipelineArray<T>> _convert(const std::vector<PipelineArray<void>> &v)
+    { return std::vector<PipelineArray<T>> (v.begin(), v.end()); }
 };
 
 

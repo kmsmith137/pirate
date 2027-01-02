@@ -117,7 +117,8 @@ What a transform remembers from one chunk to the next must be in persistent arra
 there are several batches of beams: one chain processes all of them, and the context keeps their arrays apart. (If you have a reason to keep state
 elsewhere, then `initialize_inner()` must raise an exception if `self.nbatches > 1`.)
 
-`attach_global()` gives a transform access to a global that another transform creates. Two special cases:
+`attach_global()` gives a transform access to a global that another transform creates. For the weights and the results of
+the search, which have one array per dedispersion tree, `create_tree_arrays(ctx, 'snrmap_weights')` and `attach_tree_arrays()` know the shapes. Two special cases:
 
 - `create_array(..., is_global=True, export=True)`: a transform inside an `RfiMaskPipeline` creates the global in the outermost
   pipeline. The driver and later transforms outside can then read it. (Otherwise the elements of an

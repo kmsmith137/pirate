@@ -265,12 +265,11 @@ class AspirationalSnrmapWeights(PythonTransform):
         trees = self.tables.trees
         self._output_times = [self._find_output_times(t) for t in trees]
 
-        # This class is for one beam, and wt_shapes has the beam axis. The shapes of arrays are per beam.
+        # This class is for one beam. The shapes of arrays are per beam.
         shape = (self.nfreq, (self.nt_node + self.nt_padded) // 32)
         self.pa_V = self.attach_global(ctx, 'V', shape, 'float32')
         self.pa_W = self.attach_global(ctx, 'W', shape, 'float32')
-        self.pa_weights = [self.create_array(ctx, f'snrmap_weights_{i}', shape[1:], 'float32', is_global=True, persistent=False)
-                           for (i, shape) in enumerate(self.wt_shapes)]
+        self.pa_weights = self.create_tree_arrays(ctx, 'snrmap_weights')
 
         # The ring buffers must reach back to the earliest time that launch_sweep_sums() reads. The present chunk is stored too.
         self.pa_rings = {}

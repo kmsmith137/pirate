@@ -22,6 +22,8 @@ Then it launches the tree for a few chunks, with a random number of beam batches
   - Sometimes, the test first makes a mistake, such as a wrong stream, or a batch that is skipped, and checks that it is refused before any transform runs. In the end, there is sometimes an exception in a transform or in the driver. After
     that, the context must refuse everything.
 
+_check_tree_arrays() tests the shortcuts for globals with one array per dedispersion tree.
+
 On iteration 0, also the errors: each mistake in declaring or using arrays, and the message that it should give. And
 _check_allocate() has allocators with wrong flags, and transforms that don't allocate what they have announced. And
 allocate() must wait for what the transforms have queued in their initialization, and the destructor for everything (_check_waits()).
@@ -49,11 +51,11 @@ import gc
 
 import numpy as np
 
-from . import PythonTransform
+from . import Pipeline, PythonTransform
 from ..core import BumpAllocator
 from ..utils import atomic_print
 from ..tests.utils import SlowKernels, free_stream_memory, random_streams
-from .testutils import allocate_context, default_rng as _default_rng, init_context, make_params, make_plan, random_batches
+from .testutils import allocate_context, default_rng as _default_rng, init_context, make_params, make_plan, merge_zones, random_batches
 
 
 # The geometry of every toy, without the number of beams. It doesn't matter, since the arrays have random shapes.
@@ -1018,6 +1020,68 @@ def _check_waits(cp):
     assert (chain() is None) and stream.done, 'test_pipeline_context: the destructor of PipelineContext has not waited for the GPU'
 
 
+class _TreeArrays(_Toy):
+    """Calls create_tree_arrays() or attach_tree_arrays(), which is 'method', for the given names."""
+
+    def __init__(self, params, method, names, flag=True):
+        PythonTransform.__init__(self, params)
+        (self.method, self.names, self.uses_dedispersion_weights) = (method, names, flag)
+
+    def initialize_inner(self, ctx):
+        self.pas = {name: getattr(self, self.method)(ctx, name) for name in self.names}
+
+    def allocate_inner(self, gpu_allocator, host_allocator):
+        pass
+
+    def launch_inner(self, ctx):
+        if self.method == 'create_tree_arrays':
+            for (k, pas) in enumerate(self.pas.values()):
+                for (i, pa) in enumerate(pas):
+                    ctx[pa][...] = 10*k + i
+
+
+def _check_tree_arrays(rng):
+    """create_tree_arrays(), attach_tree_arrays() and get_tree_arrays(), for a random dedispersion config (also float16)."""
+    from ..pirate_pybind11 import DedispersionConfig
+
+    config = merge_zones(DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=3))
+    (B, nfreq, nt) = (int(rng.integers(1, 4)), int(config.zone_nfreq[0]), int(config.time_samples_per_chunk))
+    plan = make_plan(B, nfreq, nfreq, nt, config=config)
+    params = make_params(nt, 0)
+    names = ('snrmap_weights', 'coarse_snr', 'argmax_token', 'unweighted_dd_variance')
+
+    # Only the persistent globals can be attached before they are created.
+    (early, creator, late) = (_TreeArrays(params, 'attach_tree_arrays', names[3:]), _TreeArrays(params, 'create_tree_arrays', names),
+                              _TreeArrays(params, 'attach_tree_arrays', names))
+    ctx = init_context(Pipeline([early, creator, late]), plan)
+
+    for t in (early, creator, late):
+        for (name, pas) in t.pas.items():
+            assert len(pas) == len(plan.trees)
+            for (i, (pa, tree)) in enumerate(zip(pas, plan.trees)):
+                wt = (tree.ndm_wt, tree.nt_wt, tree.frequency_subbands.N, tree.nprofiles)
+                out = (tree.ndm_out, tree.nt_out)
+                (shape, dtype, persistent) = {'snrmap_weights': (wt, 'float32', False), 'coarse_snr': (out, config.dtype, False),
+                                              'argmax_token': (out, 'uint32', False), 'unweighted_dd_variance': (wt, 'float32', True)}[name]
+                got = (pa.array_name, pa.shape_per_beam, pa.dtype, pa.is_global, pa.persistent)
+                assert got == (f'{name}_{i}', shape, np.dtype(dtype), True, persistent), f'test_pipeline_context: {got} for the config\n{config.to_yaml_string()}'
+
+    allocate_context(ctx)
+    with ctx.batch(0, 0):
+        creator.launch(ctx)
+        for (k, name) in enumerate(names):
+            arrays = ctx.get_tree_arrays(name)
+            assert len(arrays) == len(plan.trees)
+            for (i, (a, pa)) in enumerate(zip(arrays, creator.pas[name])):
+                assert (a.shape, a.dtype) == ((B,) + pa.shape_per_beam, pa.dtype) and bool((a == 10*k + i).all())
+        _expect(lambda: ctx.get_tree_arrays('V'), "'V_0'")
+
+    # An unknown name, and a transform without the flag.
+    _expect(lambda: init_context(_TreeArrays(params, 'create_tree_arrays', ['V']), plan), '_TreeArrays.create_tree_arrays()', "got 'V'")
+    _expect(lambda: init_context(_TreeArrays(params, 'create_tree_arrays', names, flag=False), plan), 'uses_dedispersion_weights=false')
+    _expect(lambda: init_context(_TreeArrays(params, 'attach_tree_arrays', names[:1]), plan), "'snrmap_weights_0'")
+
+
 def test_pipeline_context(iteration=0, rng=None, verbose=False):
     """A few random trees of toy transforms, and on iteration 0 the errors (see the module docstring)."""
 
@@ -1037,4 +1101,5 @@ def test_pipeline_context(iteration=0, rng=None, verbose=False):
         _check_waits(cp)
     for _ in range(5):
         _check_random_tree(cp, rng)
+    _check_tree_arrays(rng)
     free_stream_memory()

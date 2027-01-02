@@ -116,19 +116,15 @@ class BonsaiSnrmapWeights(PythonTransform):
         self.m = [np.zeros(est.omega.shape) for est in self.estimators]
         self._unfinished = False        # the last chunk's launch was not followed by finish_chunk() yet
 
-        (self.pa_unweighted_dd_variance, self.pa_weights, self.pa_trigger_mask) = ([], [], [])
-
         # This class is for one beam. The shapes of arrays are per beam.
         shape = (self.nfreq, self.nt_padded // 32)
         self.pa_V = self.attach_global(ctx, 'V', shape, 'float32')
         self.pa_W = self.attach_global(ctx, 'W', shape, 'float32')
 
-        for i in range(self.ntrees):
-            wt_shape = self.adapter.wt_shapes[i][1:]    # (ndm_wt, nt_wt, N, P)
-            self.pa_unweighted_dd_variance.append(self.attach_global(ctx, f'unweighted_dd_variance_{i}', wt_shape, 'float32',
-                                                                     persistent=True))
-            self.pa_weights.append(self.create_array(ctx, f'snrmap_weights_{i}', wt_shape, 'float32', is_global=True, persistent=False))
-            self.pa_trigger_mask.append(self.create_array(ctx, f'trigger_mask_{i}', (self.adapter.ndm_out[i],), 'uint8', is_global=True, persistent=False))
+        self.pa_unweighted_dd_variance = self.attach_tree_arrays(ctx, 'unweighted_dd_variance')
+        self.pa_weights = self.create_tree_arrays(ctx, 'snrmap_weights')
+        self.pa_trigger_mask = [self.create_array(ctx, f'trigger_mask_{i}', (self.adapter.ndm_out[i],), 'uint8', is_global=True, persistent=False)
+                                for i in range(self.ntrees)]
 
     def to_yaml_dict(self):
         return {'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': self.nfreq_bins, 'nbins': self.nbins}

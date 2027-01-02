@@ -103,7 +103,7 @@ class _Stream:
         with run_batch(ctx, *self.arrays, ichunk=ichunk) as b:
             self.chain.launch(ctx)
             self.group_sums = self.weights.group_sums(ctx).get()
-            return [ctx.get_global(f'snrmap_weights_{i}')[0].get() for i in range(self.weights.ntrees)]
+            return [x[0].get() for x in ctx.get_tree_arrays('snrmap_weights')]
 
 
 ####################################   1. against plain loops   ####################################

@@ -235,8 +235,8 @@ def _test_against_pieces(rng):
             if k == 0:
                 expect_raise(RuntimeError, t.finish_chunk, ctx, match='finish_chunk')
             chain.launch(ctx)
-            weights = [cp.asnumpy(ctx.get_global(f'snrmap_weights_{i}')) for i in range(ad.ntrees)]
-            trigger_masks = [cp.asnumpy(ctx.get_global(f'trigger_mask_{i}'))[0] for i in range(ad.ntrees)]
+            weights = [cp.asnumpy(x) for x in ctx.get_tree_arrays('snrmap_weights')]
+            trigger_masks = [cp.asnumpy(x)[0] for x in ctx.get_tree_arrays('trigger_mask')]
             if k > 0:
                 check_finished(k - 1)
             if k == nchunks - 1:

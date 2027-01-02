@@ -52,11 +52,8 @@ class _ToyWeights(PythonTransform):
         self.uses_dedispersion_weights = True
 
     def initialize_inner(self, ctx):
-        (self.pa_weights, self.pa_variance) = ([], [])
-        for (i, t) in enumerate(self.dedispersion_plan.trees):
-            shape = t.wt_shape(1)[1:]
-            self.pa_weights.append(self.create_array(ctx, f'snrmap_weights_{i}', shape, 'float32', is_global=True, persistent=False))
-            self.pa_variance.append(self.attach_global(ctx, f'unweighted_dd_variance_{i}', shape, 'float32', persistent=True))
+        self.pa_weights = self.create_tree_arrays(ctx, 'snrmap_weights')
+        self.pa_variance = self.attach_tree_arrays(ctx, 'unweighted_dd_variance')
 
     def launch_inner(self, ctx):
         intensity = ctx.intensity

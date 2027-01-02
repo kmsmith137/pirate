@@ -382,4 +382,39 @@ PipelineArray<void> PipelineTransform::attach_global(PipelineContext &ctx, const
 }
 
 
+vector<PipelineArray<void>> PipelineTransform::_tree_arrays(PipelineContext &ctx, const string &name, bool create)
+{
+    const string what = class_name + (create ? ".create_tree_arrays()" : ".attach_tree_arrays()");
+    ctx._check_declaring(what);
+
+    if (!uses_dedispersion_weights)
+        throw runtime_error(what + ": the transform has uses_dedispersion_weights=false, so the dedispersion plan could be a placeholder. The constructor must set this flag");
+
+    const bool has_wt_shape = (name == "snrmap_weights") || (name == "unweighted_dd_variance");
+    const bool has_out_shape = (name == "coarse_snr") || (name == "argmax_token");
+    if (!has_wt_shape && !has_out_shape)
+        throw runtime_error(what + ": expected 'snrmap_weights', 'coarse_snr', 'argmax_token' or 'unweighted_dd_variance', got '" + name + "'");
+
+    const bool persistent = (name == "unweighted_dd_variance");
+    Dtype dtype = Dtype::native<float>();
+    if (name == "coarse_snr")
+        dtype = dedispersion_plan->dtype;
+    if (name == "argmax_token")
+        dtype = Dtype::native<uint>();
+
+    vector<PipelineArray<void>> ret;
+    for (const DedispersionTree &t: dedispersion_plan->trees) {
+        const string tree_name = name + "_" + to_string(ret.size());
+        vector<long> shape = { t.ndm_out, t.nt_out };
+        if (has_wt_shape) {
+            shape = t.wt_shape(1);
+            shape.erase(shape.begin());     // the beam axis
+        }
+        ret.push_back(create ? create_array(ctx, tree_name, shape, dtype, /*is_global=*/true, persistent)
+                             : attach_global(ctx, tree_name, shape, dtype, persistent));
+    }
+    return ret;
+}
+
+
 }}  // namespace pirate::vibe_coded

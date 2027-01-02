@@ -179,10 +179,9 @@ class CautiousSnrmapWeights(PythonTransform):
         longest = int(np.ceil(max(delay.max() for delays in self._delays for delay in delays)))
         self.ring_length = self.nsteps * int(np.ceil((longest + self.nsteps) / self.nsteps))
 
-        # This class is for one beam, and wt_shapes has the beam axis. The shapes of arrays are per beam.
+        # This class is for one beam. The shapes of arrays are per beam.
         self.pa_N_out = self.attach_global(ctx, 'N_out', (self.nfreq, self.nt_padded // 32), 'float32')
-        self.pa_weights = [self.create_array(ctx, f'snrmap_weights_{i}', shape[1:], 'float32', is_global=True, persistent=False)
-                           for (i, shape) in enumerate(self.wt_shapes)]
+        self.pa_weights = self.create_tree_arrays(ctx, 'snrmap_weights')
 
         # A ring buffer of noise states, see DetrendedVarianceMap.noise_state(). The last axis is the step, modulo
         # ring_length.

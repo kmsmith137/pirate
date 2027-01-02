@@ -195,11 +195,10 @@ class ChimeRunWriter:
         import cupy as cp
 
         a = self._arrays
-        get = lambda name: [ctx.get_global(f'{name}_{itree}') for itree in range(len(self.trees))]
-        self._snrmap.write_chunk(get('coarse_snr'), get('argmax_token'), ichunk=self._snrmap.ichunk_first + ichunk)
+        self._snrmap.write_chunk(ctx.get_tree_arrays('coarse_snr'), ctx.get_tree_arrays('argmax_token'), ichunk=self._snrmap.ichunk_first + ichunk)
 
         if self._has_trigger_mask:
-            for (itree, mask) in enumerate(get('trigger_mask')):
+            for (itree, mask) in enumerate(ctx.get_tree_arrays('trigger_mask')):
                 a[f'mask_tree{itree}'][ichunk] = mask[0].get()
 
         # The last vbin of the chunk, in the globals with a value for every vbin (32 samples). We count from the end, where all of them have the
@@ -214,7 +213,7 @@ class ChimeRunWriter:
             a['group_sums'][ichunk] = sums
 
         if self.has_nmsq:
-            for (itree, (v, w)) in enumerate(zip(get('unweighted_dd_variance'), get('snrmap_weights'))):
+            for (itree, (v, w)) in enumerate(zip(ctx.get_tree_arrays('unweighted_dd_variance'), ctx.get_tree_arrays('snrmap_weights'))):
                 x = normalized_mean_square(v, w).astype(cp.float32).get()
                 if not np.all(np.isfinite(x)):
                     (d, n, p) = np.argwhere(~np.isfinite(x))[0]
@@ -226,7 +225,7 @@ class ChimeRunWriter:
         if self.bonsai is not None:
             a['filler'][ichunk] = cp.stack([ctx.get_global('W')[0, :, s], ctx.get_global('V')[0, :, s]]).get()
             a['record'][ichunk] = self.bonsai.record
-            for (itree, w) in enumerate(get('snrmap_weights')):
+            for (itree, w) in enumerate(ctx.get_tree_arrays('snrmap_weights')):
                 # BonsaiSnrmapWeights gives all times of the chunk the same weights.
                 a[f'weights_tree{itree}'][ichunk] = w[0, :, 0].get()
 
