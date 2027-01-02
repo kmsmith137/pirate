@@ -107,11 +107,9 @@ A class that is a port of old code says so. The others are new. The numpy refere
   - *Subclass.* Placed in a pipeline, after the `RfiMaskPipeline`, to mark where the RFI mask is taken (the old mask_counter); copies the mask at that point to the global `extracted_rfi_mask`.
 * - &emsp;&emsp;&#8627;&nbsp;[`AspirationalDataWeights`](classes/vibe_coded/AspirationalDataWeights.md)
   - *Subclass.* Computes the global `W`, the weight of every channel in the search, from the global `V` of `IntensityVarianceEstimator`: 1/`V` times a power of the frequency, or 0 where `V` is 0.
-* - &emsp;&emsp;&#8627;&nbsp;[`PipelineContainerBase`](classes/vibe_coded/PipelineContainerBase.md)
-  - *Subclass.* Base class of a transform that runs other transforms.
-* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](classes/vibe_coded/Pipeline.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`Pipeline`](classes/vibe_coded/Pipeline.md)
   - *Subclass.* Runs a list of transforms in order; the whole search is one. Constructed from a yaml file, which has the list, and the parameters that the transforms have in common.
-* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](classes/vibe_coded/RfiMaskPipeline.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](classes/vibe_coded/RfiMaskPipeline.md)
   - *Subclass.* Runs a list of transforms at the resolution of the RFI mask: on a copy of the intensity downsampled to `nfreq_coarse` channels, and on the same mask. Port of `rf_pipelines::wi_sub_pipeline`.
 * - [`joint_spline_fit()`](classes/vibe_coded/joint_spline_fit.md)
   - *Function, not a transform.* The spline fit of `JointDetrender`, with optional weights, for any array and without a pipeline. It says how well the solver has converged, and the solver's settings can be changed. For tests and studies. The page also has the masks for which the fit has numerical problems (`pirate_frb cfrb fit_cases`).

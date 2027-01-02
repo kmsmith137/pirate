@@ -183,5 +183,50 @@ Large GPU memory should be arrays of the context, and then there is nothing more
 allocates it in the method `allocate_inner()`, from the allocators that it gets, and not in `initialize_inner()`. The docstring of
 `PipelineTransform.allocate_inner()` has an example.
 
-A transform that RUNS other transforms subclasses `PipelineContainerBase` instead, one level
-further down. It supplies what containers share.
+## A transform that runs other transforms
+
+Such a "container" is also a `PythonTransform`. It has a `Pipeline` inside, which checks the transforms and runs them one after another. This one runs them on a copy
+of the intensity, multiplied by a constant:
+
+```python
+@register_transform
+class RunScaled(PythonTransform):
+    def __init__(self, transforms, factor):
+        pipeline = Pipeline(transforms)
+        super().__init__(pipeline.params)            # the parameters that the transforms have in common
+        self.pipeline = pipeline
+        self.transforms = pipeline.transforms        # Pipeline.clone() needs this
+        self.factor = float(factor)
+
+        # A driver looks at these three.
+        self.uses_dedispersion_weights = pipeline.uses_dedispersion_weights
+        self.uses_dedispersion_kernels = pipeline.uses_dedispersion_kernels
+        self.prelude_timescale = pipeline.prelude_timescale
+
+    def initialize_inner(self, ctx):
+        # The container's own arrays come first.
+        self.pa_copy = self.create_array(ctx, 'copy', (self.nfreq, self.nt_padded), 'float32', is_global=False, persistent=False)
+        ctx.push_scope(self.pa_copy)                 # from here on, ctx.intensity is the copy
+        self.pipeline.initialize(self.dedispersion_plan, ctx)
+        ctx.pop_scope()
+
+    def launch_inner(self, ctx):
+        ctx[self.pa_copy][...] = self.factor * ctx.intensity
+        ctx.push_scope(self.pa_copy)
+        self.pipeline.launch(ctx)
+        ctx.pop_scope()
+
+    def to_yaml_dict(self):
+        return {'class_name': 'RunScaled', 'factor': self.factor, 'transforms': [t.to_yaml_dict() for t in self.transforms]}
+
+    @classmethod
+    def from_yaml_dict(cls, d, params):
+        cls.check_yaml_keys(d, ['factor', 'transforms'])
+        return cls(transforms_from_yaml_list('RunScaled', d['transforms'], params), d['factor'])
+```
+
+(`register_transform` and `transforms_from_yaml_list` are in `pirate_frb.vibe_coded.utils`.) Don't forget to copy the two flags and `prelude_timescale` from
+the `Pipeline`: this can't be checked, and a driver would get wrong information. For example, `run_acq` would begin the search before the transforms have settled.
+
+Between `push_scope()` and `pop_scope()`, the transforms can't create or attach globals. A container that runs its transforms on the same intensity as its own
+doesn't need the two calls, and then there is no such restriction.

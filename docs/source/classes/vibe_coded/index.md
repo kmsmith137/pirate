@@ -26,7 +26,6 @@ joint_spline_fit
 JointDetrender
 JointFitTransform
 Pipeline
-PipelineContainerBase
 PipelineContext
 PipelineTransform
 PipelineTransformParams

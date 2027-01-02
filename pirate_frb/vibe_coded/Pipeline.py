@@ -1,20 +1,48 @@
 """Pipeline: a list of transforms and the parameters that they have in common, usually read from a yaml file.
 
-A transform that runs other transforms is a container (PipelineContainerBase). A Pipeline runs them on its own arrays. The other
-container in this package is RfiMaskPipeline, which is normally an element of a Pipeline.
+A transform that runs other transforms is called a container. A Pipeline runs them on its own arrays. The other
+container in this package is RfiMaskPipeline, which is normally an element of a Pipeline, and has a Pipeline inside.
 
 The pipeline files that we use are in configs/chimefrb/, and the README.md there says how they fit together. The tests are
 test_pipeline.py and, for the files, chimefrb/test_pipeline_files.py and chimefrb/test_real_pipelines.py.
 """
 
 from ..pirate_pybind11 import DedispersionPlan
-from .PipelineContainerBase import PipelineContainerBase
-from .cpp_transforms import PipelineTransformParams
-from .utils import _checked_int, _checked_seed, check_registered, read_transform_yaml, register_transform, write_yaml
+from .PythonTransform import PythonTransform
+from .cpp_transforms import PipelineTransform, PipelineTransformParams
+from .utils import (_checked_int, _checked_seed, check_registered, read_transform_yaml, register_transform, transforms_from_yaml_list,
+                    write_yaml)
+
+
+def _check_transforms(transforms):
+    """The checks of the constructor of a Pipeline. Returns the parameters that the transforms have in common.
+
+    An optional parameter can be missing in some of the transforms. In the return value, it is only missing if it is missing in all of them."""
+
+    if len(transforms) == 0:
+        raise ValueError('Pipeline: expected at least one transform')
+
+    required = ('nt_unpadded', 'nt_postpadding')
+    params = {}                                    # name -> value, for the parameters that are given
+    for (i, t) in enumerate(transforms):
+        what = f'Pipeline: transforms[{i}] ({type(t).__name__})'
+        if not isinstance(t, PipelineTransform):
+            raise TypeError(f"{what} is not a transform: it does not subclass PipelineTransform; see"
+                            f" pirate_frb.vibe_coded.utils for what a transform is")
+
+        for k in PipelineTransformParams.names:
+            v = getattr(t.params, k)
+            if (k not in required) and not v:
+                continue           # an optional parameter that is missing
+            if params.setdefault(k, v) != v:
+                raise ValueError(f'{what} has the parameter {k}={v}, but an earlier transform has {params[k]}; all transforms'
+                                 f' of a pipeline have the same PipelineTransformParams')
+
+    return PipelineTransformParams(**params)
 
 
 @register_transform
-class Pipeline(PipelineContainerBase):
+class Pipeline(PythonTransform):
     """An ordered list of transforms, run one after another on the same chunk of data.
 
     Each transform sees the output of the one before it. The pipeline can be anything from RFI removal to a whole search. Usage::
@@ -65,8 +93,12 @@ class Pipeline(PipelineContainerBase):
 
     - ``transforms`` (tuple) -- the transforms, in launch order.
     - ``params`` (PipelineTransformParams) -- the parameters that they have in common.
-    - ``uses_dedispersion_weights``, ``uses_dedispersion_kernels``, ``prelude_timescale``, ``nfreq`` etc. -- as for any transform.
+    - ``uses_dedispersion_weights``, ``uses_dedispersion_kernels`` -- True if it is for one of the transforms.
+    - ``prelude_timescale`` -- the largest one of the transforms.
+    - ``nbeams``, ``nfreq`` etc. -- as for any transform.
 
+    A Pipeline can be an element of another one, although not in a yaml file. Its transforms then see the same arrays and globals as
+    if they were elements of the outer pipeline.
     """
 
     def __init__(self, transforms):
@@ -79,11 +111,16 @@ class Pipeline(PipelineContainerBase):
             :class:`PipelineTransformParams`, and not initialized. E.g. ``Pipeline(p.transforms[:3])`` is the beginning of the
             pipeline ``p``.
         """
-        (transforms, params) = self.check_transforms(transforms)
-        super().__init__(params, transforms)
+        transforms = tuple(transforms)
+        super().__init__(_check_transforms(transforms))
+        self.transforms = transforms
+        self.uses_dedispersion_weights = any(t.uses_dedispersion_weights for t in transforms)
+        self.uses_dedispersion_kernels = any(t.uses_dedispersion_kernels for t in transforms)
+        self.prelude_timescale = max(t.prelude_timescale for t in transforms)
 
     def initialize_inner(self, ctx):
-        self.initialize_transforms(self.dedispersion_plan, ctx)
+        for t in self.transforms:
+            t.initialize(self.dedispersion_plan, ctx)
 
     def launch_inner(self, ctx):
         for t in self.transforms:
@@ -166,7 +203,7 @@ class Pipeline(PipelineContainerBase):
         p = self.params
         d = {'class_name': 'Pipeline', 'nt_unpadded': p.nt_unpadded, 'nt_postpadding': p.nt_postpadding}
         d.update({k: getattr(p, k) for k in self._optional_keys if getattr(p, k)})
-        return {**d, 'transforms': self.transforms_yaml_list()}
+        return {**d, 'transforms': [t.to_yaml_dict() for t in self.transforms]}
 
     # Keys at the root of the file, and members of PipelineTransformParams, where 0 means that they are not given.
     _optional_keys = ('detrender_nt_node', 'detrender_nfreq_intervals', 'seed')
@@ -192,7 +229,7 @@ class Pipeline(PipelineContainerBase):
         params.update({k: _checked_int(d[k], k, 1) for k in ('detrender_nt_node', 'detrender_nfreq_intervals') if k in d})
         if 'seed' in d:
             params['seed'] = _checked_seed(d['seed'], 'seed')
-        return cls(cls.transforms_from_yaml_list(d, PipelineTransformParams(**params)))
+        return cls(transforms_from_yaml_list('Pipeline', d['transforms'], PipelineTransformParams(**params)))
 
     def __repr__(self):
         return f'Pipeline({self._repr_geometry()}, {len(self.transforms)} transform(s))'

@@ -33,7 +33,7 @@ seed, and a seed key in a container or in the filler's element.
 import numpy as np
 
 from . import BonsaiMaskFiller, BonsaiMaskFillingKernel
-from ..vibe_coded import PipelineContainerBase, PythonTransform, Pipeline
+from ..vibe_coded import PythonTransform, Pipeline
 from ..utils import atomic_print
 from .test_bonsai_mask_filling_kernel import random_intensity, random_state
 from ..vibe_coded.test_pipeline import _ToyContainer     # noqa: F401  (the yaml dicts below name it)
@@ -200,7 +200,7 @@ def random_layout(rng, depth=0, in_rfi=False):
 
 def _leaves(t):
     """The leaves of a built chain, at any depth."""
-    if isinstance(t, PipelineContainerBase):
+    if hasattr(t, 'transforms'):
         return [x for e in t.transforms for x in _leaves(e)]
     return [t]
 

@@ -19,8 +19,7 @@ They are here since pipelines or new transforms need them.
 
 Every transform is a subclass of ``PipelineTransform`` (the interface is stated in
 ``utils.py``); one written in python subclasses ``PythonTransform``, and the
-worked example ``ExamplePythonTransform`` shows how. One that RUNS other transforms
-subclasses ``PipelineContainerBase``. Its GPU arrays belong to a ``PipelineContext``.
+worked example ``ExamplePythonTransform`` shows how. Its GPU arrays belong to a ``PipelineContext``.
 
 Where things live: the C++ classes are bound with pybind11, and
 their python side (the method injections) is in ``cpp_transforms.py``; each has a numpy reference in its own
@@ -43,7 +42,6 @@ from .PythonTransform import PythonTransform
 from .ExamplePythonTransform import ExamplePythonTransform
 
 # The pipeline classes, which run transforms. A Pipeline is constructed from a yaml file.
-from .PipelineContainerBase import PipelineContainerBase
 from .Pipeline import Pipeline
 from .RfiMaskPipeline import RfiMaskPipeline
 

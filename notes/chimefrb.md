@@ -47,7 +47,7 @@ Therefore, when doing chimefrb-porting tasks (e.g. the msgpack reader task menti
     `vibe_coded` instead of `chimefrb`. Code in chimefrb may use vibe_coded and the rest of pirate, but neither of these may use chimefrb.
 
   - Put new python code in a subpackage `pirate_frb.chimefrb`, and import C++ code into this subpackage somewhere
-    (`pirate_frb/chimefrb/cpp_transforms.py` for a transform). The python base classes (`PythonTransform`, `PipelineContainerBase`) are in `pirate_frb.vibe_coded`.
+    (`pirate_frb/chimefrb/cpp_transforms.py` for a transform). The base class of python transforms (`PythonTransform`) is in `pirate_frb.vibe_coded`.
 
   - Avoid modifying existing pirate code in order to accommodate chimefrb code.
 

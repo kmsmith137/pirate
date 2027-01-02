@@ -48,8 +48,8 @@ running average sets the member `prelude_timescale`
 `PythonTransform` (`pirate_frb/vibe_coded/PythonTransform.py`), a plain python class on
 top of the base that holds the constructor, the `launch_inner()` and yaml stubs a
 subclass replaces, the hook the trampoline calls, and the docstring a python author reads.
-One that RUNS other transforms subclasses `PipelineContainerBase` one level further down (the
-two pipeline classes are those): it supplies what they share. A transform that a yaml file can name has the decorator
+One that RUNS other transforms (a "container") has a `Pipeline` inside, which checks them and runs them one after another. `RfiMaskPipeline`
+is an example, and `docs/source/writing_a_transform.md` has another one in python. A transform that a yaml file can name has the decorator
 `@register_transform`, which is in `pirate_frb/vibe_coded/utils.py`. That file
 states the whole interface. A newly
 ported transform should follow it (constructor: `params` first, then the semantic

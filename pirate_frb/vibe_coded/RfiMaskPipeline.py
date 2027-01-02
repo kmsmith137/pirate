@@ -4,17 +4,18 @@ They run on a copy of the intensity downsampled to the frequency resolution of t
 the pipeline's mask.
 
 A python port of rf_pipelines::wi_sub_pipeline. See the class docstring, and Pipeline.py
-for the plain (undownsampled) container.
+for the container without downsampling, which this one has inside.
 """
 
 from ..pirate_pybind11 import DedispersionPlan
-from .PipelineContainerBase import PipelineContainerBase
+from .Pipeline import Pipeline
+from .PythonTransform import PythonTransform
 from .cpp_transforms import GpuWiDownsamplingKernel
-from .utils import register_transform
+from .utils import register_transform, transforms_from_yaml_list
 
 
 @register_transform
-class RfiMaskPipeline(PipelineContainerBase):
+class RfiMaskPipeline(PythonTransform):
     """An ordered list of transforms, run at the frequency resolution of the RFI mask.
 
     They run on a downsampled copy of the intensity and on the pipeline's mask.
@@ -41,7 +42,7 @@ class RfiMaskPipeline(PipelineContainerBase):
     :class:`PipelineContext`). So a transform that does, such as a variance estimator, or the :class:`RfiMaskExtractor`, must come after the
     RfiMaskPipeline, not inside.
 
-    An RfiMaskPipeline is itself a transform (a :class:`PipelineContainerBase`), so it is normally
+    An RfiMaskPipeline is itself a transform, so it is normally
     one element of a :class:`Pipeline`.
 
     Attributes (read-only):
@@ -66,13 +67,16 @@ class RfiMaskPipeline(PipelineContainerBase):
             If the params disagree, or if a transform has ``uses_dedispersion_weights=True``: the search needs the data at
             full resolution. The initialization raises it if ``nfreq == nfreq_coarse``, or if ``nfreq_coarse`` is not a multiple of 32.
         """
-        (transforms, params) = self.check_transforms(transforms)
+        pipeline = Pipeline(transforms)        # checks the transforms
 
-        for t in transforms:
+        for t in pipeline.transforms:
             if t.uses_dedispersion_weights:
                 raise ValueError(f'RfiMaskPipeline: {type(t).__name__} is a part of the search (it has uses_dedispersion_weights=True), which needs'
                                  f' the data at full resolution, so it must come after the RfiMaskPipeline, not inside')
-        super().__init__(params, transforms)
+        super().__init__(pipeline.params)
+        self._pipeline = pipeline
+        self.transforms = pipeline.transforms
+        self.prelude_timescale = pipeline.prelude_timescale
 
     def initialize_inner(self, ctx):
         (nfreq, nfreq_coarse) = (self.nfreq, self.nfreq_coarse)
@@ -97,7 +101,7 @@ class RfiMaskPipeline(PipelineContainerBase):
         plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
 
         ctx.push_scope(self.pa_i_ds)        # the transforms get another intensity
-        self.initialize_transforms(plan, ctx)
+        self._pipeline.initialize(plan, ctx)
         ctx.pop_scope()
 
     def launch_inner(self, ctx):
@@ -106,8 +110,7 @@ class RfiMaskPipeline(PipelineContainerBase):
 
         # Step 2. Between push_scope() and pop_scope(), ctx.intensity is the downsampled array.
         ctx.push_scope(self.pa_i_ds)
-        for t in self.transforms:
-            t.launch(ctx)
+        self._pipeline.launch(ctx)
         ctx.pop_scope()
 
     def to_yaml_dict(self):
@@ -130,7 +133,7 @@ class RfiMaskPipeline(PipelineContainerBase):
                              f' Df = nfreq/nfreq_coarse, Dt = 1 and w_cutoff = 0; otherwise it cannot be expressed')
 
         cls.check_yaml_keys(d, ['transforms'])
-        return cls(cls.transforms_from_yaml_list(d, params))
+        return cls(transforms_from_yaml_list('RfiMaskPipeline', d['transforms'], params))
 
     def __repr__(self):
         return f'RfiMaskPipeline({self._repr_geometry()}, {len(self.transforms)} transform(s))'

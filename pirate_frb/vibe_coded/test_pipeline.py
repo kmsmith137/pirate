@@ -37,9 +37,9 @@ chimefrb/test_real_pipelines.py, since they need the transforms of pirate_frb.ch
 import numpy as np
 import yaml
 
-from . import (AspirationalDataWeights, CautiousDetrender, ExamplePythonTransform, IntensityVarianceEstimator, PipelineContainerBase, PythonTransform,
+from . import (AspirationalDataWeights, CautiousDetrender, ExamplePythonTransform, IntensityVarianceEstimator, PythonTransform,
                GpuNestedBoxClipper, PipelineTransform, JointDetrender, RfiMaskPipeline, Pipeline, PipelineContext)
-from .utils import _registered_transforms, pack_rfi_mask, register_transform, transform_from_yaml_dict, unpack_rfi_mask
+from .utils import _registered_transforms, pack_rfi_mask, register_transform, transform_from_yaml_dict, transforms_from_yaml_list, unpack_rfi_mask
 from ..utils import atomic_print
 from .cpp_transforms import GpuWiDownsamplingKernel
 from .testutils import (ToyGlobalSource, ToyStatefulTransform, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_context,
@@ -147,30 +147,33 @@ class _ToyThreshold(PythonTransform):
 
 
 @register_transform
-class _ToyContainer(PipelineContainerBase):
-    """The smallest possible container: runs its elements in order, at its own geometry.
+class _ToyContainer(PythonTransform):
+    """The smallest possible container: runs its elements in order, on its own intensity.
 
-    It exercises PipelineContainerBase's helpers, and it stands in for a container written
-    OUTSIDE pirate_frb."""
+    It stands in for a container written OUTSIDE pirate_frb, and is made as docs/source/writing_a_transform.md says."""
 
     def __init__(self, transforms):
-        (transforms, params) = self.check_transforms(transforms)
-        super().__init__(params, transforms)
+        pipeline = Pipeline(transforms)
+        super().__init__(pipeline.params)
+        self.pipeline = pipeline
+        self.transforms = pipeline.transforms
+        self.uses_dedispersion_weights = pipeline.uses_dedispersion_weights
+        self.uses_dedispersion_kernels = pipeline.uses_dedispersion_kernels
+        self.prelude_timescale = pipeline.prelude_timescale
 
     def initialize_inner(self, ctx):
-        self.initialize_transforms(self.dedispersion_plan, ctx)
+        self.pipeline.initialize(self.dedispersion_plan, ctx)
 
     def launch_inner(self, ctx):
-        for t in self.transforms:
-            t.launch(ctx)
+        self.pipeline.launch(ctx)
 
     def to_yaml_dict(self):
-        return {'class_name': '_ToyContainer', 'transforms': self.transforms_yaml_list()}
+        return {'class_name': '_ToyContainer', 'transforms': [t.to_yaml_dict() for t in self.transforms]}
 
     @classmethod
     def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, ['transforms'])
-        return cls(cls.transforms_from_yaml_list(d, params))
+        return cls(transforms_from_yaml_list('_ToyContainer', d['transforms'], params))
 
 
 class _DuckTransform:
@@ -671,15 +674,13 @@ def _check_devices(cp):
         assert (ctx[t.pa_count] == 2).all()
 
 
-def _check_container_base():
-    """PipelineContainerBase: the base class of a transform that runs other transforms.
-
-    With a container that is not one of the two in pirate_frb.vibe_coded."""
+def _check_outside_container():
+    """A container that is not one of the two in pirate_frb.vibe_coded: a yaml round trip, and a launch."""
 
     (B, F, C, U, P) = (1, 64, 32, 64, 32)
     T = U + P
-    G = (B, F, C, U, P)
-    p = Pipeline([_ToyContainer([_ToyAdd(make_params(*G[3:]), 2.0), _ToyScale(make_params(*G[3:]), 3.0)])])
+    params = make_params(U, P)
+    p = Pipeline([_ToyContainer([_ToyAdd(params, 2.0), _ToyScale(params, 3.0)])])
     d = p.to_yaml_dict()
     assert d['transforms'][0]['class_name'] == '_ToyContainer'
     assert _count_transforms(d) == 1 + 1 + 2
@@ -688,26 +689,15 @@ def _check_container_base():
     assert back.to_yaml_dict() == d, "a caller's own container did not round-trip through yaml"
 
     # It runs: (i + 2) * 3, through the container.
-    (gi, _) = _run(back, make_context(back, make_plan(*G)), np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
+    (gi, _) = _run(back, make_context(back, make_plan(B, F, C, U, P)), np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
     _assert_equal(gi, 9.0 * np.ones((B, F, T), dtype=np.float32), 'intensity through _ToyContainer')
 
-    # Containers are PipelineContainerBase; leaf transforms are not.
-    assert isinstance(p, PipelineContainerBase) and isinstance(back.transforms[0], PipelineContainerBase)
-    assert isinstance(RfiMaskPipeline([_ToyAdd(make_params(U, P), 1.0)]), PipelineContainerBase)
-    assert not isinstance(_ToyAdd(make_params(*G[3:]), 1.0), PipelineContainerBase)
-    assert not isinstance(GpuNestedBoxClipper(make_params(*G[3:]), (16, 16), (16, 1), 4.5, None, None), PipelineContainerBase)
-
-    # check_transforms(), called by name: it reports the class it was called on.
-    (ts, params) = _ToyContainer.check_transforms([_ToyAdd(make_params(*G[3:]), 1.0)])
-    assert (repr(params) == repr(make_params(*G[3:]))) and (len(ts) == 1) and isinstance(ts, tuple)
-    expect_raise(ValueError, _ToyContainer.check_transforms, [])
-    expect_raise(TypeError, _ToyContainer.check_transforms, [_DuckTransform(make_params(*G[3:]))])
-    try:
-        _ToyContainer.check_transforms([_ToyAdd(make_params(*G[3:]), 1.0), _ToyAdd(make_params(U + 32, P), 1.0)])
-    except ValueError as e:
-        assert str(e).startswith('_ToyContainer:'), str(e)
-    else:
-        raise AssertionError('check_transforms accepted a mixed geometry')
+    # Its yaml list, and the message for a mistake in it.
+    for bad in ([], None, {'class_name': '_ToyAdd', 'c': 1.0}):
+        expect_raise(ValueError, transform_from_yaml_dict, {'class_name': '_ToyContainer', 'transforms': bad}, params,
+                     match="_ToyContainer.from_yaml_dict: 'transforms' must be a non-empty list")
+    d['transforms'][0]['transforms'][1]['c'] = 5
+    expect_raise(ValueError, Pipeline.from_yaml_dict, d, match='transforms[0] (_ToyContainer): transforms[1]: _ToyScale.from_yaml_dict: unexpected key(s)')
 
 
 def _check_register_transform():
@@ -738,7 +728,7 @@ def _check_register_transform():
         expect_raise(ValueError, register_transform, define(name), match=f'two transforms with the name {name!r}')
     for x in (_DuckTransform, int, None, t):
         expect_raise(TypeError, register_transform, x, match='expected a subclass of PipelineTransform')
-    for name in ('PythonTransform', 'PipelineContainerBase', 'JointFitTransform', 'utils'):        # not registered
+    for name in ('PythonTransform', 'JointFitTransform', 'utils'):        # not registered
         expect_raise(ValueError, transform_from_yaml_dict, {'class_name': name}, params, match='unknown transform class_name')
 
 
@@ -1030,7 +1020,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
         _check_arguments()
         _check_base_class(cp)
         _check_globals()
-        _check_container_base()
+        _check_outside_container()
         _check_register_transform()
         _check_devices(cp)
         _check_params(rng)

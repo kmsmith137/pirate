@@ -471,7 +471,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "\n"
         "One thread at a time may use the context.\n"
         "\n"
-        "For a container, i.e. a transform that runs others (:class:`PipelineContainerBase`): :meth:`push_scope` and :meth:`pop_scope`.\n"
+        "For a container, i.e. a transform that runs others: :meth:`push_scope` and :meth:`pop_scope`.\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"

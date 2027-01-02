@@ -7,8 +7,8 @@ WHAT A TRANSFORM IS. A subclass of :class:`PipelineTransform`, which is anything
 :class:`Pipeline` or :class:`RfiMaskPipeline` can run. Most are C++. A transform written in python subclasses
 :class:`PythonTransform`, which is plain python on top of it -- ``ExamplePythonTransform`` (the
 worked example) and anything a user writes. ``PythonTransform``'s docstring says how. A transform that RUNS other
-transforms subclasses :class:`PipelineContainerBase` one level further down: the two pipeline
-classes are those. (The ``from_yaml_dict()`` of a Pipeline takes no ``params``.) Every
+transforms is called a container, and has them in its attribute ``transforms``. The two pipeline
+classes are containers. (The ``from_yaml_dict()`` of a Pipeline takes no ``params``.) Every
 transform has::
 
     params                   PipelineTransformParams: the parameters that the transforms of a
@@ -405,6 +405,40 @@ def transform_from_yaml_dict(d, params):
     if issubclass(cls, Pipeline):
         raise ValueError("a Pipeline can only be at the root of a yaml file. Put its transforms in this list instead")
     return cls.from_yaml_dict(d, params)
+
+
+def transforms_from_yaml_list(class_name, transforms, params):
+    """Builds the transforms of a container, for its ``from_yaml_dict()``.
+
+    If one can't be built, then the message of the exception starts with its position and its class, e.g.
+    ``transforms[12] (GpuStdDevClipper): ...``
+
+    Parameters
+    ----------
+    class_name : str
+        The container's, for messages.
+    transforms : list
+        The value of ``transforms`` in the container's yaml form: a non-empty list, with the dict of one transform in each element.
+    params : PipelineTransformParams
+        For all transforms.
+
+    Returns
+    -------
+    list of PipelineTransform
+    """
+    if not (isinstance(transforms, list) and (len(transforms) > 0)):
+        raise ValueError(f"{class_name}.from_yaml_dict: 'transforms' must be a non-empty list")
+
+    out = []
+    for (i, e) in enumerate(transforms):
+        try:
+            out.append(transform_from_yaml_dict(e, params))
+        except (ValueError, RuntimeError, TypeError) as exc:
+            name = e.get('class_name') if isinstance(e, dict) else None
+            name = '' if ((name is None) or str(exc).startswith(str(name))) else f' ({name})'
+            exc_type = next(t for t in (ValueError, RuntimeError, TypeError) if isinstance(exc, t))
+            raise exc_type(f'transforms[{i}]{name}: {exc}') from exc
+    return out
 
 
 # CHIME's sample length: 384 FPGA counts of 2.56 us (bonsai's dt_sample). In milliseconds, as in a DedispersionConfig, and in seconds, as

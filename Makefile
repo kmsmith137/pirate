@@ -517,7 +517,6 @@ PYFILES = \
   pirate_frb/vibe_coded/ReferenceWiDownsamplingKernel.py \
   pirate_frb/vibe_coded/ReferenceWrmsKernel.py \
   pirate_frb/vibe_coded/reference_inlines.py \
-  pirate_frb/vibe_coded/PipelineContainerBase.py \
   pirate_frb/vibe_coded/PythonTransform.py \
   pirate_frb/vibe_coded/cpp_transforms.py \
   pirate_frb/vibe_coded/ExamplePythonTransform.py \
