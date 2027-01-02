@@ -377,7 +377,7 @@ def chime_configs():
 
     (ChimeTreeAdapter refuses early triggers.) They are from the in-code copy (the files are not
     packaged)."""
-    from ..vibe_coded.test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
+    from ..vibe_coded.test_chime_dedispersion_configs import CHIME_CONFIG_YAML
     return {name: DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML[f'dedisperser_{name}.yml']) for name in ('nosb', 'sb')}
 
 

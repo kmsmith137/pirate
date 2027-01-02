@@ -107,13 +107,13 @@ class ChimeRunReader:
       was not stable for long enough, up to and including this chunk. (It doesn't depend on the measured variance.) Not
       in runs of a pipeline that doesn't create the globals ``trigger_mask_{i}``.
 
-    The rest depends on the pipeline. First, whether the weights are right, if its :class:`~pirate_frb.vibe_coded.ChimeDedisperser` has
+    The rest depends on the pipeline. First, whether the weights are right, if its :class:`~pirate_frb.pipeline.PipelineDedisperser` has
     ``unweighted_dd_variance: true`` (``has_nmsq``):
 
     - ``nmsq_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the variance of the SNR in each
       chunk, per weight element, with the weights in force. 1 is a perfect normalization. 0 means that the weight is
       0 in the whole chunk, or that the output is (at the start of a run). See
-      :func:`~pirate_frb.vibe_coded.ChimeDedisperser.normalized_mean_square`.
+      :func:`~pirate_frb.chimefrb.normalized_mean_square.normalized_mean_square`.
 
     With a :class:`~pirate_frb.vibe_coded.CautiousSnrmapWeights` (``has_group_sums``), whose weights change within a chunk, and are not saved:
 
@@ -180,7 +180,7 @@ class ChimeRunReader:
       if there was none.
     - ``has_bonsai_diagnostics``, ``has_group_sums``, ``has_nmsq`` (bool) -- which files there are, see above.
     - ``config`` -- the DedispersionConfig, and ``plan`` -- its minimal DedispersionPlan (built
-      with ``input_freq_descending=True``, as ChimeDedisperser's).
+      with ``input_freq_descending=True``, as PipelineDedisperser's).
     - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees`` (int), ``dt_sample``, ``t0`` (float).
       ``nchunks`` is the run's, or fewer in a reader made by :meth:`first_chunks`.
     - ``nt_postpadding`` (int) -- the samples after each chunk that the RFI chain saw (0 if
@@ -578,7 +578,7 @@ class ChimeRunReader:
 
         ``(nchunks, ndm_wt, N, P)`` float32, memory-mapped. It is 1 if the weights are right. Leave out the
         zeros in averages: there, the weight or the output is 0."""
-        return self._load_or_raise(f'nmsq_tree{itree}.npy', self.has_nmsq, 'ChimeDedisperser with unweighted_dd_variance: true')
+        return self._load_or_raise(f'nmsq_tree{itree}.npy', self.has_nmsq, 'PipelineDedisperser with unweighted_dd_variance: true')
 
     def v_nout(self):
         """The noise variances V [:, 0] and N_out [:, 1] at the end of each chunk.

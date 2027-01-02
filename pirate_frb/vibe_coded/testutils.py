@@ -22,30 +22,6 @@ def make_transform(cls, geometry, **kwargs):
     return (cls(params, **kwargs), make_plan(*geometry, **plan_args))
 
 
-def draw_within_budget(rng, candidates, cost, budget):
-    """Draw one of 'candidates' uniformly, among those whose 'cost' fits in 'budget'.
-
-    Several shape draws here have a cost that is a PRODUCT of things drawn separately: the
-    spline detrender costs nfreq*M*T, with nfreq from random_config() and (M, T) from
-    random_geometry(). Drawing the factors independently lets a rare expensive corner run
-    away with the whole suite's runtime, which is what notes/unit_tests.md item 4 means by
-    bounding a machine-independent proxy for running time.
-
-    The candidate shapes are ENUMERATED and filtered rather than drawn and retried: the set
-    is small, a filter cannot loop, and a budget that excludes everything still yields the
-    CHEAPEST candidate instead of raising. That last part is what keeps the degenerate
-    shapes -- one beam, the shortest chunk -- reachable at every size, and those are the
-    ones that break loop bounds.
-
-    'cost' is called on each candidate and compared against 'budget', both in whatever
-    units the caller finds natural.
-    """
-    affordable = [c for c in candidates if cost(c) <= budget]
-    if not affordable:
-        return min(candidates, key=cost)
-    return affordable[int(rng.integers(len(affordable)))]
-
-
 WiDraw = collections.namedtuple('WiDraw', 'intensity weights offset scale')
 
 
@@ -117,12 +93,6 @@ def random_seed_beam_time(rng):
     beam_id = int(rng.integers(1 << 32)) if (rng.uniform() < 0.3) else int(rng.integers(2000))
     t0 = 128 * int(rng.integers(1 << 40 if (rng.uniform() < 0.5) else 1 << 24))
     return (seed, beam_id, t0)
-
-
-def weight_arrays(plan):
-    """The globals ``snrmap_weights_{i}`` that a ChimeDedisperser reads, for a :class:`ToyGlobalSource`."""
-    shapes = [t.wt_shape(1)[1:] for t in plan.trees]
-    return {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(shapes)}
 
 
 @register_transform

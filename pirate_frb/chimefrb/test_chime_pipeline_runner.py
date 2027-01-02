@@ -40,8 +40,7 @@ import weakref
 import numpy as np
 
 from . import MsgpackFile, MsgpackReader, BonsaiMaskFiller, ChimePipelineRunner, get_file_masks
-from ..pipeline import ExamplePythonTransform, PythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline
-from ..vibe_coded import ChimeDedisperser
+from ..pipeline import ExamplePythonTransform, PythonTransform, Pipeline, PipelineDedisperser, RfiMaskExtractor, RfiMaskPipeline
 from ..tests.pipeline_testutils import ToyStatefulTransform, make_context, make_params, make_plan, run_batch, default_rng as _default_rng
 from ..vibe_coded.testutils import ToyClockTransform
 from ..core import SlabAllocator
@@ -615,7 +614,7 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
             # The transforms before the extractor are run, and those after it are not: a search would be refused.
             path = os.path.join(d, 'p.yml')
             Pipeline([RfiMaskPipeline([ExamplePythonTransform(params, sigma=5.0)]), *chain,
-                      ChimeDedisperser(params, unweighted_dd_variance=False)]).write_yaml_file(path)
+                      PipelineDedisperser(params, unweighted_dd_variance=False)]).write_yaml_file(path)
             out = []
 
             def target():

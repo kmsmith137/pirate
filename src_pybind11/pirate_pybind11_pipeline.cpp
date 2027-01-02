@@ -18,10 +18,12 @@
 #include "../include/pirate/BumpAllocator.hpp"
 #include "../include/pirate/DedispersionConfig.hpp"
 #include "../include/pirate/CudaStreamPool.hpp"
+#include "../include/pirate/Dedisperser.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"
 #include "../include/pirate/Pipeline.hpp"
 #include "../include/pirate/PipelineArray.hpp"
 #include "../include/pirate/PipelineContext.hpp"
+#include "../include/pirate/PipelineDedisperser.hpp"
 #include "../include/pirate/PipelineTransform.hpp"
 #include "../include/pirate/RfiMaskPipeline.hpp"
 #include "pipeline_bindings.hpp"     // _late()
@@ -664,6 +666,81 @@ void register_pipeline_bindings(pybind11::module &m)
         .def_static("time_selected", &RfiMaskPipeline::time_selected,
             py::call_guard<py::gil_scoped_release>(),
             "Run timing benchmarks of the downsampling (called via 'python -m pirate_frb time --pipe')")
+        ;
+
+    // PipelineDedisperser: Python injections in PipelineDedisperser.py: the yaml methods.
+    //
+    // The destructor waits for the GPU and for the dedisperser's worker thread, so it releases the GIL, like the one of GpuDedisperser.
+    py::class_<PipelineDedisperser, PipelineTransform>(m, "PipelineDedisperser", py::release_gil_before_calling_cpp_dtor(),
+        "The dedisperser, as the last transform of a chain. It uses peak-finding weights from an earlier transform.\n"
+        "\n"
+        "A thin wrapper around :class:`~pirate_frb.GpuDedisperser`, which does all the computation. It reads the chunk, but not its postpadding, and\n"
+        "changes neither the intensity nor the RFI mask. It doesn't look at the mask: an earlier transform must have replaced the masked samples, by\n"
+        "noise (a mask filler) or by 0 (e.g. :class:`~pirate_frb.vibe_coded.JointDetrender`). As everywhere in a chain, frequency channel 0 has the HIGHEST\n"
+        "frequency.\n"
+        "\n"
+        "**It needs streams** for copies between GPU and host: pass a :class:`~pirate_frb.core.CudaStreamPool` to the constructor of the\n"
+        ":class:`PipelineContext` (``pool_for_copy_streams``).\n"
+        "\n"
+        "**Globals** (see :class:`PipelineContext`), where ``i`` is the tree. The shapes are attributes of the tree, ``plan.trees[i]``, with ``N`` frequency\n"
+        "subbands and ``P`` peak-finding profiles:\n"
+        "\n"
+        "- Reads ``snrmap_weights_{i}``, shape (nbeams, ndm_wt, nt_wt, N, P), float32: the chunk's peak-finding weights. They must be finite and\n"
+        "  nonnegative, which is not checked.\n"
+        "- Creates ``coarse_snr_{i}``, shape (nbeams, ndm_out, nt_out), float32: the SNR map, i.e. the weighted peak-finder output, maximized over each\n"
+        "  coarse cell's trials.\n"
+        "- Creates ``argmax_token_{i}``, shape (nbeams, ndm_out, nt_out), uint32: which trial that was; see ``plan.decode_argmax()``.\n"
+        "- Creates ``unweighted_dd_variance_{i}``, shape (nbeams, ndm_wt, nt_wt, N, P), float32, persistent, if the constructor's\n"
+        "  ``unweighted_dd_variance`` is True: the measured variance of the peak finder's output BEFORE weights are applied, with one element for\n"
+        "  each weight. See below.\n"
+        "\n"
+        "**unweighted_dd_variance_{i}.** The peak finder convolves the dedispersed data with each profile, multiplies the result x by a weight, and\n"
+        "takes the maximum. Each element of this global is the mean of x^2 over everything that is multiplied by the same weight. So for noise, weight^2\n"
+        "times variance should be 1. An earlier transform can read it in the next chunk, and compute the next weights from it (e.g.\n"
+        ":class:`~pirate_frb.chimefrb.BonsaiSnrmapWeights`). The driver can use it to check the weights (e.g. :class:`~pirate_frb.chimefrb.ChimeRunWriter`).\n"
+        "\n"
+        "- The mean is over ALL time samples, but the peak finder evaluates a wide profile only at every 2nd, 4th or 8th sample. For noise, the\n"
+        "  expected value is the same.\n"
+        "- One time cell of the weights must have a multiple of 32 time samples of the tree. That is, all ``wt_time_downsampling`` in the\n"
+        "  dedispersion config must be at least 32. Otherwise the initialization raises an exception.\n"
+        "- At CHIME's size, it makes the dedisperser 2 to 3 times slower, and costs 1 to 3 GB of GPU memory. (A table with the numbers for our\n"
+        "  dedispersion files is in notes/vibe_coded.md.)\n"
+        "- It is persistent, so there is one copy for each batch of beams. With many beams, this is a lot of memory (up to 36 MB per beam at CHIME's\n"
+        "  size). Then it's best to leave it out, if no transform reads it.\n"
+        "\n"
+        "**The dedispersion plan** must have the kernels, for data with the highest frequency first: ``DedispersionPlan(config,\n"
+        "input_freq_descending=True)``. The config must be float32, the dtype of the intensity.\n"
+        "\n"
+        "**Memory.** 5 to 8 GB on the GPU for one beam at CHIME's size, nearly all of it in the ``GpuDedisperser``. This memory does not belong to the\n"
+        "context, and is freed with this transform. But :meth:`PipelineContext.allocate` allocates it, from the same allocators as the arrays of the\n"
+        "context. If ``max_gpu_clag`` in the config is small, then a part of the ring buffer is in host memory.\n"
+        "\n"
+        "**Batches of beams.** The ``GpuDedisperser`` keeps the batches apart, and orders all accesses to its own memory. Its rules for the order and\n"
+        "the streams of the launches are those of :class:`PipelineContext`.\n"
+        "\n"
+        "In a yaml file::\n"
+        "\n"
+        "    {class_name: PipelineDedisperser, unweighted_dd_variance: true}\n"
+        "\n"
+        "Attributes (read-only):\n"
+        "\n"
+        "- ``unweighted_dd_variance`` (bool) -- the constructor's argument.\n"
+        "- ``dd`` -- the :class:`~pirate_frb.GpuDedisperser`, or None before the initialization.\n")
+        // noconvert(): otherwise, any object would be accepted as a bool.
+        .def(py::init<const PipelineTransform::Params &, bool>(), py::arg("params"), py::kw_only(), py::arg("unweighted_dd_variance").noconvert(),
+            "Create a PipelineDedisperser. The initialization makes the GpuDedisperser.\n"
+            "\n"
+            "Args:\n"
+            "    params: a :class:`PipelineTransformParams`.\n"
+            "    unweighted_dd_variance (bool): whether to compute and create the globals ``unweighted_dd_variance_{i}``.\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: by the initialization, if the context has no ``pool_for_copy_streams``, if the plan has no kernels, if the config\n"
+            "        is not float32, if the weights have too few time samples per cell for ``unweighted_dd_variance``, or if a kernel is not\n"
+            "        compiled (the kernel registry's message).")
+
+        .def_readonly("unweighted_dd_variance", &PipelineDedisperser::unweighted_dd_variance)
+        .def_readonly("dd", &PipelineDedisperser::dd)
         ;
 }
 

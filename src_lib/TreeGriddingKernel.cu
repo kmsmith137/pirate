@@ -396,7 +396,7 @@ void GpuTreeGriddingKernel::test_random()
 
     // The gpu input's frequency stride: half the time T (contiguous rows), otherwise larger, as
     // when the input is a view of the first T samples of a longer array. Then half the time the
-    // rows stay on cache lines (T plus whole cache lines, as for ChimeDedisperser's view of a
+    // rows stay on cache lines (T plus whole cache lines, as for PipelineDedisperser's view of a
     // block with postpadding), and half the time they do not. For fp16 it is even, since the
     // kernel reads pairs of fp16 values.
     long fs_align = (params.dtype.nbits == 16) ? 2 : 1;
@@ -515,7 +515,7 @@ void GpuTreeGriddingKernel::time_selected()
 
     // Time both float32 and float16, with and without input_freq_descending, and each with a
     // contiguous input and a strided one: a view of the first ntime samples of rows of ntime+1024
-    // (as ChimeDedisperser reads a block with 1024 samples of postpadding). The strided rows
+    // (as PipelineDedisperser reads a block with 1024 samples of postpadding). The strided rows
     // still start on cache lines, so no difference is expected.
     for (int pass = 0; pass < 8; pass++) {
         Dtype dtype = (pass < 4) ? fp32 : fp16;

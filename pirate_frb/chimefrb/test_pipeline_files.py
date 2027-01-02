@@ -3,7 +3,7 @@
 Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
 
 Every iteration draws a random pipeline (test_chime_pipeline_runner.random_chain(), sometimes with a mask filler, and sometimes
-with BonsaiSnrmapWeights and ChimeDedisperser at the end), and writes it to a pipeline file. Random transforms, at any depth, go to files of their
+with BonsaiSnrmapWeights and PipelineDedisperser at the end), and writes it to a pipeline file. Random transforms, at any depth, go to files of their
 own, in random directories, which are included. Then:
 
   - the pipeline that is read has the transforms and the parameters that were written, and so does its clone();
@@ -24,8 +24,7 @@ import textwrap
 import numpy as np
 
 from . import MsgpackFile, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimePipelineRunner
-from ..pipeline import Pipeline, PythonTransform
-from ..vibe_coded import ChimeDedisperser
+from ..pipeline import Pipeline, PipelineDedisperser, PythonTransform
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
 from ..tests.pipeline_testutils import default_rng as _default_rng, expect_raise, init_context
@@ -112,7 +111,7 @@ def _check_random_pipeline(rng, tmp):
         transforms.append({'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': int(rng.integers(1, min(16, G[1]) + 1)),
                            'nbins': random_search_nbins(rng, dd)})
         has_variance = bool(rng.uniform() < 0.5)
-        transforms.append({'class_name': 'ChimeDedisperser', 'unweighted_dd_variance': has_variance})
+        transforms.append({'class_name': 'PipelineDedisperser', 'unweighted_dd_variance': has_variance})
 
     d = {'class_name': 'Pipeline', 'nt_unpadded': G[3], 'nt_postpadding': G[4]}
     if splines != (0, 0):
@@ -160,9 +159,9 @@ def _check_random_pipeline(rng, tmp):
     for t in p.transforms:
         if isinstance(t, BonsaiMaskFiller):
             assert (t.dt_sample, t.seed) == (float(dd.time_sample_ms) * 1e-3, seed), tag
-        if isinstance(t, (BonsaiSnrmapWeights, ChimeDedisperser)):
+        if isinstance(t, (BonsaiSnrmapWeights, PipelineDedisperser)):
             assert t.dedispersion_plan.config.to_yaml_string() == dd.to_yaml_string(), tag
-        if isinstance(t, ChimeDedisperser):
+        if isinstance(t, PipelineDedisperser):
             assert t.unweighted_dd_variance is has_variance, tag
 
     return f'{[t["class_name"] for t in transforms]}, {nfiles} files'
@@ -170,7 +169,7 @@ def _check_random_pipeline(rng, tmp):
 
 def _check_errors(tmp):
     """Every error in a pipeline file and in the files that it includes, by its message."""
-    from ..vibe_coded.test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
+    from ..vibe_coded.test_chime_dedispersion_configs import CHIME_CONFIG_YAML
 
     def write(name, text):
         with open(os.path.join(tmp, name), 'w') as f:
@@ -242,7 +241,7 @@ def _check_errors(tmp):
     expect_raise(ValueError, read, rfi=good_rfi + '- {class_name: GpuBadChannelMask, mask_range: []}\n',
                   match='p.yml: transforms[0] (RfiMaskPipeline): transforms[1]: GpuBadChannelMask.from_yaml_dict: missing key(s)')
     expect_raise(ValueError, read, rfi=good_rfi + 'nt_unpadded: 4096\n', match='belong at the root of a pipeline file')
-    ext = '- {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}\n- {class_name: ChimeDedisperser%s}\n'
+    ext = '- {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}\n- {class_name: PipelineDedisperser%s}\n'
     for value in ('"false"', '1', 'null'):
         expect_raise(ValueError, read, good + ext % f', unweighted_dd_variance: {value}', match='unweighted_dd_variance must be true or false')
     expect_raise(ValueError, read, good + ext % '', match="missing key(s) ['unweighted_dd_variance']")

@@ -17,9 +17,9 @@ import yaml
 from ..utils import atomic_print
 from . import GpuNestedBoxClipper
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper, box_significance
-from ..tests.pipeline_testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, init_context, make_context,
+from ..tests.pipeline_testutils import (assert_same_bits, default_rng as _default_rng, draw_within_budget, fill_masked_samples, init_context, make_context,
                                         random_good_samples, make_params, run_batch)
-from .testutils import draw_within_budget, make_transform
+from .testutils import make_transform
 from ..pipeline.utils import pack_rfi_mask, unpack_rfi_mask
 from .utils import CHIME_DT_SAMPLE
 

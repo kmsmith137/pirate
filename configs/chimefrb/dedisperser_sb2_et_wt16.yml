@@ -1,4 +1,4 @@
-# Dedispersion config for ChimeDedisperser (pirate_frb.vibe_coded), with 16 frequency subbands and
+# Dedispersion config for PipelineDedisperser (pirate_frb.pipeline), with 16 frequency subbands and
 # early triggers. For the aspirational pipeline (pipeline_aspirational.yml).
 #
 # The trees and subbands are those of configs/dedispersion/chime_sb2_et.yml. Each field that
@@ -15,7 +15,7 @@ zone_freq_edges: [400, 800]
 # CHIME's real sample (chime_sb2_et.yml rounds it to 1.0), so that the trees' DM ranges are right.
 time_sample_ms: 0.98304
 
-# ChimeDedisperser needs float32, the dtype of the pipeline's intensity (chime_sb2_et.yml: float16).
+# PipelineDedisperser needs float32, the dtype of the pipeline's intensity (chime_sb2_et.yml: float16).
 dtype: float32
 
 # The chunk of the RFI removal, 4096 samples (4.03 s) (chime_sb2_et.yml: 2048).
@@ -23,7 +23,7 @@ time_samples_per_chunk: 4096
 
 frequency_subband_counts: [0,5,7,3,1]
 
-# One beam per ChimeDedisperser (chime_sb2_et.yml: 200 beams, in batches of 2).
+# One beam per PipelineDedisperser (chime_sb2_et.yml: 200 beams, in batches of 2).
 beams_per_gpu: 1
 beams_per_batch: 1
 num_active_batches: 1
@@ -44,5 +44,5 @@ primary_trees:
   - {num_early_triggers: 2, max_width:  8, wt_dm_downsampling: 16, wt_time_downsampling: 128}
   - {num_early_triggers: 3, max_width:  4, wt_dm_downsampling: 16, wt_time_downsampling: 64}
 
-# ChimeDedisperser serves no WriteFiles requests, which this bounds (chime_sb2_et.yml: 235000).
+# PipelineDedisperser serves no WriteFiles requests, which this bounds (chime_sb2_et.yml: 235000).
 future_write_max_samples: 0

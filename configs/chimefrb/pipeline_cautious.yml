@@ -55,5 +55,5 @@ transforms:
   channel_correlation: [0.187, 0.115, 0.048, 0.015, 0.003, 0.001, 0, 0, 0, 0, 0.001, 0.003, 0.012, 0.042, 0.105, 0.181]
 
 # Dedispersion and peak finding, as described by the dedispersion file.
-- class_name: ChimeDedisperser
+- class_name: PipelineDedisperser
   unweighted_dd_variance: true          # measure the variance of the output. Only used to check the weights (nmsq in the run directory)

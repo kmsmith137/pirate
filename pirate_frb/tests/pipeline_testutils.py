@@ -202,6 +202,30 @@ def assert_same_bits(got, want, what):
                              f' got {got[i]!r}, want {want[i]!r}')
 
 
+def draw_within_budget(rng, candidates, cost, budget):
+    """Draw one of 'candidates' uniformly, among those whose 'cost' fits in 'budget'.
+
+    Several shape draws here have a cost that is a PRODUCT of things drawn separately: the
+    spline detrender costs nfreq*M*T, with nfreq from random_config() and (M, T) from
+    random_geometry(). Drawing the factors independently lets a rare expensive corner run
+    away with the whole suite's runtime, which is what notes/unit_tests.md item 4 means by
+    bounding a machine-independent proxy for running time.
+
+    The candidate shapes are ENUMERATED and filtered rather than drawn and retried: the set
+    is small, a filter cannot loop, and a budget that excludes everything still yields the
+    CHEAPEST candidate instead of raising. That last part is what keeps the degenerate
+    shapes -- one beam, the shortest chunk -- reachable at every size, and those are the
+    ones that break loop bounds.
+
+    'cost' is called on each candidate and compared against 'budget', both in whatever
+    units the caller finds natural.
+    """
+    affordable = [c for c in candidates if cost(c) <= budget]
+    if not affordable:
+        return min(candidates, key=cost)
+    return affordable[int(rng.integers(len(affordable)))]
+
+
 def init_context(t, plan, beam_ids=None, initial_t0=0, *, pool_for_copy_streams=None):
     """A PipelineContext for the transform t and a DedispersionPlan, not allocated. This initializes t. The beam ids are 0, 1, 2, ... by default.
 
@@ -255,6 +279,12 @@ def run_batch(ctx, intensity, rfi_mask, *, ichunk, ibatch=0, stream=None):
             assert (dst.shape, dst.dtype) == (src.shape, src.dtype)
             dst[...] = cp.asarray(src)
         yield b
+
+
+def weight_arrays(plan):
+    """The globals ``snrmap_weights_{i}`` that a PipelineDedisperser reads, for a :class:`ToyGlobalSource`."""
+    shapes = [t.wt_shape(1)[1:] for t in plan.trees]
+    return {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(shapes)}
 
 
 class ToyGlobalSource(PythonTransform):

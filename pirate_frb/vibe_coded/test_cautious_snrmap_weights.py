@@ -18,7 +18,7 @@ run, so it would be easy to miss.
 
   3. Against the real dedisperser (_test_dedisperser_times), in two iterations: at CHIME's size, with and without
      early triggers. The input is a burst of noise in 1/32 of the band, half a second long. In every tree, DM cell and
-     subband, the noise comes out of ChimeDedisperser at the time when the weights expect it.
+     subband, the noise comes out of PipelineDedisperser at the time when the weights expect it.
 
   4. The yaml form, the refusals, and the map that is kept from one instance to the next (_test_yaml, _test_refusals).
 
@@ -31,13 +31,12 @@ channels in the wrong order: 0, 1 and 1. A ring buffer that is one chunk too sho
 import numpy as np
 import yaml
 
-from ..pipeline import Pipeline
-from . import ChimeDedisperser
+from ..pipeline import Pipeline, PipelineDedisperser
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, PrimaryTree
 from ..utils import atomic_print
 from .test_detrended_varmap import _map_config, _random_map_config, _random_noise, _variance_by_loops
 from .CautiousSnrmapWeights import CautiousSnrmapWeights
-from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
+from .test_chime_dedispersion_configs import CHIME_CONFIG_YAML
 from ..tests.pipeline_testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, init_context, make_context, make_params,
                                         make_plan, run_batch)
 from .testutils import make_transform
@@ -354,7 +353,7 @@ def _test_dedisperser_times(rng, config_name):
 
         (time of the burst) + (delay between the channels of the burst and the lowest frequency of the tree's band).
 
-    Two such times are compared. The first is the mean time of the power that comes out. It is in ChimeDedisperser's global
+    Two such times are compared. The first is the mean time of the power that comes out. It is in PipelineDedisperser's global
     unweighted_dd_variance_{i}, for the first peak-finding profile, which is a single time sample. The second is the mean time of the
     excess of 1/weight^2, if N_out has a peak where the burst is. The weights include the average delay of 16 samples of the kernels, which
     is subtracted.
@@ -372,7 +371,7 @@ def _test_dedisperser_times(rng, config_name):
     # The guard is not linear in N_out, and would move the mean time a little.
     t = CautiousSnrmapWeights(make_params(*geometry[3:], nt_node=512, nfreq_intervals=6), guard=False, dm_min=0.0,
                               channel_correlation=None)
-    dd = ChimeDedisperser(make_params(*geometry[3:]), unweighted_dd_variance=True)
+    dd = PipelineDedisperser(make_params(*geometry[3:]), unweighted_dd_variance=True)
     chain = Pipeline([source, t, dd])
     ctx = make_context(chain, make_plan(*geometry, config=config, complete=True))
     trees = t.map.response.plan.trees

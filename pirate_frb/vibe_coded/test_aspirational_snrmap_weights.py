@@ -39,7 +39,7 @@ from ..varmap.PfVarianceConvolver import PfVarianceConvolver
 from .test_detrended_varmap import _map_config, _random_map_config, _random_noise
 from .AspirationalSnrmapWeights import AspirationalSnrmapWeights
 from .ReferenceAspirationalSnrmapWeights import ReferenceAspirationalSnrmapWeights
-from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
+from .test_chime_dedispersion_configs import CHIME_CONFIG_YAML
 from ..tests.pipeline_testutils import ToyGlobalSource, default_rng as _default_rng, expect_raise, make_context, make_params, make_plan, run_batch
 from .testutils import make_transform
 from ..pipeline.utils import pack_rfi_mask, transform_from_yaml_dict

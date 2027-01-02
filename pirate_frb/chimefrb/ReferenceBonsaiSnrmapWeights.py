@@ -17,7 +17,7 @@ class ReferenceBonsaiSnrmapWeights:
     """The reference for :class:`BonsaiSnrmapWeights`, for tests.
 
     Bonsai's running normalization for one beam of
-    :class:`~pirate_frb.vibe_coded.ChimeDedisperser` (notes/chimefrb.tex, sections 8 and 9): once per chunk, from the variance record and the
+    :class:`~pirate_frb.pipeline.PipelineDedisperser` (notes/chimefrb.tex, sections 8 and 9): once per chunk, from the variance record and the
     measured variance of the dedisperser's output, the peak-finding weights for the NEXT chunk, and the rows of THIS
     chunk's ``coarse_snr`` to zero (the trigger mask). Usage::
 
@@ -119,7 +119,7 @@ class ReferenceBonsaiSnrmapWeights:
             :func:`variance_record` of the mask filler's V and W after it.
         unweighted_dd_variance : list of numpy.ndarray or cupy.ndarray
             One per tree: the measured variance of the unweighted peak-finder output, shape ``(1, ndm_wt, nt_wt, N, P)``
-            (the global ``unweighted_dd_variance_{i}`` of :class:`~pirate_frb.vibe_coded.ChimeDedisperser`).
+            (the global ``unweighted_dd_variance_{i}`` of :class:`~pirate_frb.pipeline.PipelineDedisperser`).
 
         """
         vbar = np.asarray(vbar, dtype=np.float64)

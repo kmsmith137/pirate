@@ -1,14 +1,12 @@
-"""Tests of ChimeDedisperser, and of normalized_mean_square(), which the run directory gets from its global unweighted_dd_variance_{i}.
+"""Tests of PipelineDedisperser, the dedisperser as a transform.
 
-Dispatched from ``python -m pirate_frb test --vibe``. ChimeDedisperser is a thin wrapper around GpuDedisperser, which has its own
+Dispatched from ``python -m pirate_frb test --pipe``. PipelineDedisperser is a thin wrapper around GpuDedisperser, which has its own
 test against ReferenceDedisperser (``test --dd``).
 
-test_chime_dedisperser_random() runs the wrapper in a pipeline, and compares it with a GpuDedisperser that is called directly, on a small
+test_pipeline_dedisperser_random() runs the wrapper in a pipeline, and compares it with a GpuDedisperser that is called directly, on a small
 random config, with random numbers of beams, batches and streams. The memory comes from pools of exactly the right size, or is allocated separately. The outputs must agree bit for bit. It also checks what the initialization
-refuses. The same body, test_chime_dedisperser(), can be run by hand on the CHIME configs::
-
-    from pirate_frb.vibe_coded.test_chime_dedisperser import test_chime_configs
-    test_chime_configs('configs/chimefrb', nchunks=8)
+refuses. The same body, test_pipeline_dedisperser(), can be run on any config. For those of CHIME, there is
+pirate_frb.vibe_coded.test_chime_dedispersion_configs.test_chime_configs(), which is run by hand.
 
 test_unweighted_dd_variance() checks the globals ``unweighted_dd_variance_{i}`` on a few chunks of noise against their definition, in
 plain numpy: the kernels h_p applied to the dedispersed array ``sb_out`` of ReferenceDedisperser (on the CPU), and a loop over the rows and
@@ -17,33 +15,27 @@ time, which must have no effect. A weight cell is between 32 samples and the who
 of them. Then the SNR map must come from the rows and times that belong to this weight (_check_single_weight()). So the weight that the
 peak finder uses for a row, sample and profile is the one in whose element unweighted_dd_variance counts them.
 
-test_normalized_mean_square() checks normalized_mean_square() (ChimeDedisperser.py) against a plain loop over its elements. The weights change
-with time, and some are 0, in some of the time cells or in all of them. Some elements are inf or NaN. Also wrong shapes.
-
 MEASURED, by mutating the code: the iterations out of 20 (seed 137) that fail.
 
-  - In ChimeDedisperser, test_chime_dedisperser_random(): the weights of the last launch: 18; the weights of the last launch of the same batch: 16; the
-    weights of the first beam for all beams: 10; the last samples of the array passed on, with the postpadding, instead of the first ones: 12.
+  - In PipelineDedisperser, test_pipeline_dedisperser_random(): the weights of the last launch of the same batch: 14; the array with the weights of the
+    last launch (the same array if num_active_batches = 1): 8; the weights of the first beam for all beams: 10; the last samples of the
+    intensity, with the postpadding, instead of the first ones: 9; the number of the next batch: 19.
   - In the global unweighted_dd_variance_{i}, test_unweighted_dd_variance(): the time cells shifted by one, or in reverse order: 17 each (in the
     other draws, a chunk is one cell); the DM cells shifted by one: 18; the subbands in reverse order: 13; 0 where the weight is 0: 19.
   - The same wrong order in the global and in _row_cells(), test_unweighted_dd_variance(), by the SNR maps with a single weight: DM cells: 13;
     subbands: 9.
-  - In normalized_mean_square(), test_normalized_mean_square(): the weights not squared: 20; the mean of weights^2 times the mean of
-    the variance: 18; time cells with weight 0 counted in the mean: 10.
 """
 
 import numpy as np
 
-from ..pipeline import Pipeline, PipelineContext
+from ..pipeline import Pipeline, PipelineContext, PipelineDedisperser
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, ReferenceDedisperser
 from ..GpuDedisperser import GpuDedisperser
 from ..core import BumpAllocator, CudaStreamPool
-from ..tests.utils import SlowKernels, free_stream_memory, random_streams
+from .utils import SlowKernels, free_stream_memory, random_streams
 from ..utils import atomic_print
-from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
-from ..tests.pipeline_testutils import (ToyGlobalSource, allocate_context, default_rng as _default_rng, init_context, make_context, make_params,
-                                        make_plan, merge_zones, random_nt_postpadding, run_batch)
-from .testutils import draw_within_budget, weight_arrays
+from .pipeline_testutils import (ToyGlobalSource, allocate_context, default_rng as _default_rng, draw_within_budget, expect_raise, init_context,
+                                 make_context, make_params, make_plan, merge_zones, random_nt_postpadding, run_batch, weight_arrays)
 
 
 # Tolerance of unweighted_dd_variance_{i}, relative, against a float64 computation from the sb_out of ReferenceDedisperser, which is float32, and
@@ -54,7 +46,7 @@ VAR_EPS = 1.0e-5
 MAX_INPUT_SAMPLES = 1 << 23
 
 
-def _random_weights(rng, shape):
+def random_weights(rng, shape):
     """Random weights in [0,1), of which a random fraction is zero.
 
     The fraction is sometimes all, sometimes none: the probability p of keeping a weight is drawn
@@ -65,24 +57,24 @@ def _random_weights(rng, shape):
     return wt.astype(np.float32)
 
 
-def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verbose=True):
-    """ChimeDedisperser in a pipeline, against a GpuDedisperser that is called directly: the outputs must agree bit for bit.
+def test_pipeline_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verbose=True):
+    """PipelineDedisperser in a pipeline, against a GpuDedisperser that is called directly: the outputs must agree bit for bit.
 
-    - The pipeline is a toy transform, which creates the weights, and the ChimeDedisperser. It has a random postpadding, whose samples are
+    - The pipeline is a toy transform, which creates the weights, and the PipelineDedisperser. It has a random postpadding, whose samples are
       NaN. Before every launch, all arrays of the context that the launch uses, except persistent ones, are filled with NaNs.
     - Both dedispersers get the same launches, on the same random streams (tests/utils.py: random_streams()). There are slow kernels at random
       places, and the test doesn't wait for the GPU before the end. So if the wrapper used the arrays of another launch, then the results would be wrong.
     - In half of the runs, the data come from the host, and are uploaded on the pool's high_priority_h2g_stream, which the dedisperser also uses. This is the
       example in the docstring of PipelineContext. Sometimes, the pool's compute streams are the streams of the launches.
     - There are a few random sets of weights, and every launch uses a random one. So a weight change must take effect in exactly this launch.
-    - If the config can have the output unweighted_dd_variance, then the GpuDedisperser computes it, and the ChimeDedisperser in most runs. The
+    - If the config can have the output unweighted_dd_variance, then the GpuDedisperser computes it, and the PipelineDedisperser in most runs. The
       other outputs must not depend on this.
     - Sometimes, a batch with a wrong ``ichunk`` comes first. It must be refused, and change nothing.
 
     Parameters
     ----------
     config : DedispersionConfig
-        A config that ChimeDedisperser accepts, whose kernels are compiled. Its numbers of beams are ignored.
+        A config that PipelineDedisperser accepts, whose kernels are compiled. Its numbers of beams are ignored.
     nchunks : int
         Chunks to process.
     batches : tuple, optional
@@ -100,25 +92,27 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     G = (B, int(config.get_total_nfreq()), 1, int(config.time_samples_per_chunk), random_nt_postpadding(rng))
     (_, nfreq, _, nt_in, nt_postpadding) = G
     gdd_has_variance = not small_weight_cells(config)
-    cd_has_variance = gdd_has_variance and (rng.uniform() < 0.8)
+    has_variance = gdd_has_variance and (rng.uniform() < 0.8)
 
     plan = make_plan(*G, nbatches=nbatches, num_active_batches=S, config=config, complete=True)
     source = ToyGlobalSource(make_params(*G[3:]), weight_arrays(plan))
-    cd = ChimeDedisperser(make_params(*G[3:]), unweighted_dd_variance=cd_has_variance)
-    chain = Pipeline([source, cd])
+    transform = PipelineDedisperser(make_params(*G[3:]), unweighted_dd_variance=has_variance)
+    chain = Pipeline([source, transform])
+    (trees, wt_shapes) = (plan.trees, [t.wt_shape(B) for t in plan.trees])
+    assert transform.dd is None
     copy_pool = CudaStreamPool(num_compute_streams=S)
     ctx = init_context(chain, plan, pool_for_copy_streams=copy_pool)
-    assert ctx.resource_tracker.get_gmem_footprint() > cd.dd.resource_tracker.get_gmem_footprint() > 0
-    assert ctx.resource_tracker.get_hmem_footprint() == cd.dd.resource_tracker.get_hmem_footprint()
+    dd = transform.dd
+    assert ctx.resource_tracker.get_gmem_footprint() > dd.resource_tracker.get_gmem_footprint() > 0
+    assert ctx.resource_tracker.get_hmem_footprint() == dd.resource_tracker.get_hmem_footprint()
     allocate_context(ctx, pool=bool(rng.uniform() < 0.5))
-    assert source.arrays == {f'snrmap_weights_{i}': (shape[1:], 'float32') for (i, shape) in enumerate(cd.wt_shapes)}
-    assert ctx.has_global('unweighted_dd_variance_0') == cd_has_variance
+    assert ctx.has_global('unweighted_dd_variance_0') == has_variance
 
     gdd = GpuDedisperser(plan, cuda_device_id=cp.cuda.Device().id, unweighted_dd_variance=gdd_has_variance)
     gdd.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))
 
     nsets = int(rng.integers(1, 6))
-    wt_sets = [[cp.asarray(_random_weights(rng, shape)) for shape in cd.wt_shapes] for _ in range(nsets)]
+    wt_sets = [[cp.asarray(random_weights(rng, shape)) for shape in wt_shapes] for _ in range(nsets)]
 
     nlaunches = nchunks * nbatches
     (streams, stream_names) = (copy_pool.compute_streams, "the pool's") if (rng.uniform() < 0.2) else random_streams(rng, S)
@@ -126,12 +120,11 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     slow = SlowKernels(rng, 2 * nlaunches, 0.1)
     noise = cp.random.RandomState(int(rng.integers(1 << 31)))
     rfi_mask = cp.zeros((B, 1, (nt_in + nt_postpadding) // 32), dtype=cp.uint32)
-    trees = plan.trees
-    tag = (f'r={int(config.toplevel_tree_rank)}, npri={int(plan.num_primary_trees)}, ntrees={cd.ntrees},'
+    tag = (f'r={int(config.toplevel_tree_rank)}, npri={int(plan.num_primary_trees)}, ntrees={len(trees)},'
            f' subbands={list(config.frequency_subband_counts)}, host ringbuf segments={int(plan.mega_ringbuf.host_global_nseg)},'
            f' nfreq={nfreq}, nt_in={nt_in}, nt_postpadding={nt_postpadding}, nbeams={B}, nbatches={nbatches}, num_active_batches={S},'
            f' streams: {stream_names}, upload={upload}, nchunks={nchunks}, {nsets} sets of weights,'
-           f' unweighted_dd_variance: {cd_has_variance} (GpuDedisperser: {gdd_has_variance})')
+           f' unweighted_dd_variance: {has_variance} (GpuDedisperser: {gdd_has_variance})')
 
     # The input of all launches, or of the first few, if it is large. It is computed before the loop, since cupy's random numbers would make the streams wait.
     ninputs = min(nlaunches, max(1, 4 * MAX_INPUT_SAMPLES // (B * nfreq * nt_in)))
@@ -171,7 +164,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
             slow.maybe()
             if rng.uniform() < 0.1:
                 wrong = ichunk + int(rng.choice([-1, 1]))
-                _expect_raise(RuntimeError, launch_wrong_chunk, x, wrong, ibatch, match='expected (ichunk, ibatch) =')
+                expect_raise(RuntimeError, launch_wrong_chunk, x, wrong, ibatch, match='expected (ichunk, ibatch) =')
 
             with run_batch(ctx, x, rfi_mask, ichunk=ichunk, ibatch=ibatch) as b:
                 if upload:
@@ -181,10 +174,10 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
                 slow.maybe()
                 want = {'coarse_snr': [cp.empty((B, t.ndm_out, t.nt_out), dtype=cp.float32) for t in trees],
                         'argmax_token': [cp.empty((B, t.ndm_out, t.nt_out), dtype=cp.uint32) for t in trees]}
-                variance = [cp.empty(shape, dtype=cp.float32) for shape in cd.wt_shapes] if gdd_has_variance else None
+                variance = [cp.empty(shape, dtype=cp.float32) for shape in wt_shapes] if gdd_has_variance else None
                 gdd.launch(b.intensity[:, :, :nt_in], wt_sets[k], want['coarse_snr'], want['argmax_token'], variance, ichunk, ibatch)
 
-                if cd_has_variance:
+                if has_variance:
                     want['unweighted_dd_variance'] = variance
                 for (name, arrays) in want.items():
                     for (itree, a) in enumerate(arrays):
@@ -194,15 +187,15 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
 
     cp.cuda.Device().synchronize()
     for (ndiff, what) in checks:
-        assert int(ndiff) == 0, (f'test_chime_dedisperser: {what} that differ from GpuDedisperser: {int(ndiff)} ({tag}), for the'
+        assert int(ndiff) == 0, (f'test_pipeline_dedisperser: {what} that differ from GpuDedisperser: {int(ndiff)} ({tag}), for the'
                                  f' config\n{config.to_yaml_string()}')
     if verbose:
-        atomic_print(f'test_chime_dedisperser: {tag}')
+        atomic_print(f'test_pipeline_dedisperser: {tag}')
     free_stream_memory()
 
 
 def _random_num_beams(rng, config, nchunks):
-    """Random numbers of beams for test_chime_dedisperser(): (beams_per_batch, number of batches, num_active_batches). Fewer if the chunks are large."""
+    """Random numbers of beams for test_pipeline_dedisperser(): (beams_per_batch, number of batches, num_active_batches). Fewer if the chunks are large."""
     candidates = [(B, nbatches, S) for B in range(1, 4) for nbatches in range(1, 6) for S in range(1, min(nbatches, 3) + 1)]
     cost = int(config.get_total_nfreq()) * int(config.time_samples_per_chunk) * nchunks
     return draw_within_budget(rng, candidates, lambda c: c[0] * c[1] * cost, 4 * MAX_INPUT_SAMPLES)
@@ -211,19 +204,10 @@ def _random_num_beams(rng, config, nchunks):
 def small_weight_cells(config):
     """True if 'config' has a tree in which one weight covers a number of time samples that is not a multiple of 32.
 
-    Then the ChimeDedisperser needs unweighted_dd_variance=False."""
+    Then the PipelineDedisperser needs unweighted_dd_variance=False."""
 
     trees = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False).trees
     return any((int(t.nt_ds) // int(t.nt_wt)) % 32 for t in trees)
-
-
-def _expect_raise(exc, f, *args, match, **kwds):
-    try:
-        f(*args, **kwds)
-    except exc as e:
-        assert match in str(e), f'expected the {exc.__name__} from {f.__name__}() to mention {match!r}, got: {e}'
-        return
-    raise AssertionError(f'expected {exc.__name__} from {f.__name__}()')
 
 
 ####################################   the wired test   ####################################
@@ -262,15 +246,17 @@ def _test_rejects(config, rng):
     # The flag has no default, and must be given by name.
     G = _geometry(config)
     params = make_params(*G[3:])
-    _expect_raise(TypeError, ChimeDedisperser, params, match='unweighted_dd_variance')
-    _expect_raise(TypeError, ChimeDedisperser, params, True, match='positional')
-    _expect_raise(ValueError, ChimeDedisperser, params, unweighted_dd_variance=1, match='must be true or false')
+    expect_raise(TypeError, PipelineDedisperser, params, match='unweighted_dd_variance')
+    expect_raise(TypeError, PipelineDedisperser, params, True, match='incompatible')
+    expect_raise(TypeError, PipelineDedisperser, params, unweighted_dd_variance=1, match='unweighted_dd_variance')
+    yaml_dict = {'class_name': 'PipelineDedisperser', 'unweighted_dd_variance': 1}
+    expect_raise(ValueError, PipelineDedisperser.from_yaml_dict, yaml_dict, params, match='must be true or false')
 
     def refused(exc, match, G, config, flag):
         plan = make_plan(*G[:3], int(config.time_samples_per_chunk), config=config, complete=True)
         params = make_params(*G[3:])
-        chain = Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params, unweighted_dd_variance=flag)])
-        _expect_raise(exc, init_context, chain, plan, match=match)
+        chain = Pipeline([ToyGlobalSource(params, weight_arrays(plan)), PipelineDedisperser(params, unweighted_dd_variance=flag)])
+        expect_raise(exc, init_context, chain, plan, match=match)
 
     # Chunks of another length than in the config.
     flag = bool(rng.integers(2))
@@ -283,25 +269,25 @@ def _test_rejects(config, rng):
     except RuntimeError:
         pass
     else:
-        refused(ValueError, 'float32', G, fp16, flag)
+        refused(RuntimeError, 'float32', G, fp16, flag)
 
     # No streams for copies between GPU and host.
     plan = make_plan(*G, config=config, complete=True)
-    chain = Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params, unweighted_dd_variance=False)])
-    _expect_raise(RuntimeError, PipelineContext, chain, plan, [0], 0, match='pool_for_copy_streams')
+    chain = Pipeline([ToyGlobalSource(params, weight_arrays(plan)), PipelineDedisperser(params, unweighted_dd_variance=False)])
+    expect_raise(RuntimeError, PipelineContext, chain, plan, [0], 0, match='pool_for_copy_streams')
 
-    # Weight cells that are not multiples of 32 samples. (Without the flag, test_chime_dedisperser() runs on such configs.)
+    # Weight cells that are not multiples of 32 samples. (Without the flag, test_pipeline_dedisperser() runs on such configs.)
     if small_weight_cells(config):
         refused(RuntimeError, 'wt_time_downsampling', G, config, True)
 
 
-def test_chime_dedisperser_random(iteration=0, rng=None):
-    """The wired test: test_chime_dedisperser() on a random small config. Also checks what the constructor and the initialization refuse."""
+def test_pipeline_dedisperser_random(iteration=0, rng=None):
+    """The wired test: test_pipeline_dedisperser() on a random small config. Also checks what the constructor and the initialization refuse."""
 
     rng = _default_rng(rng)
     (config, nchunks) = _draw_config(rng)
     _test_rejects(config, rng)
-    test_chime_dedisperser(config, nchunks, batches=_random_num_beams(rng, config, nchunks), rng=rng)
+    test_pipeline_dedisperser(config, nchunks, batches=_random_num_beams(rng, config, nchunks), rng=rng)
 
 
 ####################################   unweighted_dd_variance   ####################################
@@ -320,24 +306,6 @@ def _row_cells(tree):
     m_to_n = np.asarray(fs.m_to_n)
     cells = [[(c >> shift, int(m_to_n[m])) for m in range(M)] for c in range(Dpf)]
     return (Dpf, M, Dpf >> shift, cells)
-
-
-def _average_rows_by_hand(tree, x):
-    """average_rows() (chimefrb/ChimeTransferMatrix.py), by a plain loop over the rows.
-
-    'x' is a numpy array of shape (nrows, ..., P), whose rows are those of sb_out: row c*M + m is sb_out[0, c, m].
-    Returns shape (ndm_wt, ..., N, P)."""
-
-    (Dpf, M, ndm_wt, cells) = _row_cells(tree)
-    N = int(tree.frequency_subbands.N)
-    assert x.shape[0] == Dpf * M
-    sums = np.zeros((ndm_wt, N) + x.shape[1:])
-    count = np.zeros((ndm_wt, N) + (1,) * (x.ndim - 1))
-    for c in range(Dpf):
-        for m in range(M):
-            sums[cells[c][m]] += x[c*M + m]
-            count[cells[c][m]] += 1
-    return np.moveaxis(sums / count, 1, -2)
 
 
 def _draw_variance_config(rng):
@@ -446,21 +414,22 @@ def test_unweighted_dd_variance(iteration=0, rng=None):
 
     G = _geometry(config)
     plan = make_plan(*G, config=config, complete=True)
-    cd = ChimeDedisperser(make_params(*G[3:]), unweighted_dd_variance=True)
+    transform = PipelineDedisperser(make_params(*G[3:]), unweighted_dd_variance=True)
     source = ToyGlobalSource(make_params(*G[3:]), weight_arrays(plan))
-    chain = Pipeline([source, cd])
+    chain = Pipeline([source, transform])
+    trees = plan.trees
     ctx = make_context(chain, plan)
     rdd = ReferenceDedisperser(plan, sophistication=1)
 
     # The end of the dedispersed array of the chunks before, long enough for the longest kernel.
-    history = [np.zeros(sb.shape[1:3] + (2 * int(tree.primary_tree.max_width),)) for (sb, tree) in zip(rdd.out_sb, cd.trees)]
+    history = [np.zeros(sb.shape[1:3] + (2 * int(tree.primary_tree.max_width),)) for (sb, tree) in zip(rdd.out_sb, trees)]
     (nelts, nsingle, maxdiff) = (0, 0, 0.0)
 
     for k in range(nchunks):
         (weights, single) = ([], {})
-        for (i, tree) in enumerate(cd.trees):
+        for (i, tree) in enumerate(trees):
             shape = tree.wt_shape(1)[1:]
-            w = _random_weights(rng, shape)
+            w = random_weights(rng, shape)
             if rng.uniform() < 0.3:
                 single[i] = tuple(int(rng.integers(n)) for n in shape)
                 w[:] = 0
@@ -475,13 +444,13 @@ def test_unweighted_dd_variance(iteration=0, rng=None):
         np.asarray(rdd.input_array)[...] = x
         rdd.dedisperse(k, 0)
 
-        for (i, tree) in enumerate(cd.trees):
+        for (i, tree) in enumerate(trees):
             (ndm_wt, nt_wt, N, P) = weights[i].shape
             where = f'chunk {k}, tree {i}'
             sb = np.concatenate([history[i], np.asarray(rdd.out_sb[i])[0]], axis=2)
             history[i] = sb[:, :, -history[i].shape[2]:]
             if i in single:
-                _check_single_weight(tree, int(cd.dd.Dcores[i]), sb, snrs[i][0], single[i], where)
+                _check_single_weight(tree, int(transform.dd.Dcores[i]), sb, snrs[i][0], single[i], where)
                 nsingle += 1
 
             got = variances[i]
@@ -489,7 +458,7 @@ def test_unweighted_dd_variance(iteration=0, rng=None):
 
             # Some of the DM cells, since numpy is slow. The kernels have 9 * max_width samples in total.
             cost = 9 * int(tree.primary_tree.max_width) * sb.size / ndm_wt
-            ncells = int(np.clip(MAX_CONVOLUTION / (nchunks * cd.ntrees) / cost, 1, ndm_wt))
+            ncells = int(np.clip(MAX_CONVOLUTION / (nchunks * len(trees)) / cost, 1, ndm_wt))
             for d in rng.choice(ndm_wt, size=ncells, replace=False):
                 diff = _max_rel(got[0, d], _variance_from_definition(tree, sb, d))       # NaN if 'got' has one
                 assert diff <= VAR_EPS, (f'{where}: unweighted_dd_variance_{i}, DM cell {d} of {ndm_wt}: relative difference'
@@ -497,72 +466,5 @@ def test_unweighted_dd_variance(iteration=0, rng=None):
                 maxdiff = max(maxdiff, diff)
                 nelts += nt_wt * N * P
 
-    atomic_print(f'test_unweighted_dd_variance: {cd.ntrees} tree(s), nt_in={nt}, nt_wt={[int(t.nt_wt) for t in cd.trees]}, {nchunks} chunks,'
+    atomic_print(f'test_unweighted_dd_variance: {len(trees)} tree(s), nt_in={nt}, nt_wt={[int(t.nt_wt) for t in trees]}, {nchunks} chunks,'
                  f' {nelts} elements: max rel diff {maxdiff:.2g}; {nsingle} SNR maps with a single weight')
-
-
-####################################   normalized_mean_square   ####################################
-
-
-def test_normalized_mean_square(iteration=0, rng=None):
-    """One random case of the test of normalized_mean_square() (module docstring)."""
-
-    import cupy as cp
-
-    rng = _default_rng(rng)
-    shape = (1,) + tuple(int(rng.integers(1, n + 1)) for n in (12, 16, 6, 8))        # (1, ndm_wt, nt_wt, N, P)
-    (_, ndm_wt, nt_wt, N, P) = shape
-
-    # Some weights are 0, and in some elements all of them.
-    w = _random_weights(rng, shape) * (rng.uniform(size=(1, ndm_wt, 1, N, P)) < 0.8)
-    v = rng.uniform(size=shape) * (rng.uniform(size=shape) < 0.9) * 10.0**rng.uniform(-3, 3)
-
-    # Sometimes, a few elements are inf or NaN.
-    for a in (w, v):
-        if rng.uniform() < 0.5:
-            some = (rng.uniform(size=shape) < rng.choice([0.002, 0.05]))
-            a[some] = rng.choice([np.inf, np.nan], size=int(some.sum()))
-    (w, v) = (w.astype(np.float32), v.astype(np.float32))
-
-    want = np.zeros((ndm_wt, N, P))
-    for (d, n, p) in np.ndindex(want.shape):
-        x = [float(w[0, d, k, n, p])**2 * float(v[0, d, k, n, p]) for k in range(nt_wt) if (w[0, d, k, n, p] != 0)]
-        want[d, n, p] = (sum(x) / len(x)) if x else 0
-
-    got = normalized_mean_square(cp.asarray(v), cp.asarray(w))
-    assert isinstance(got, cp.ndarray) and (got.shape, got.dtype) == (want.shape, np.float64), (type(got), got.shape, got.dtype)
-    assert np.allclose(got.get(), want, rtol=1e-12, atol=0, equal_nan=True), \
-        f'normalized_mean_square(): not the mean of weights^2 * variance over the times when the weight is not 0, for shape {shape}'
-
-    # A wrong shape, of one of the arguments or of both.
-    (g_v, g_w) = (cp.asarray(v), cp.asarray(w))
-    axis = int(rng.integers(5))
-    longer = lambda a: cp.concatenate([a, a], axis=axis)
-    _expect_raise(ValueError, normalized_mean_square, longer(g_v), g_w, match='shape')
-    _expect_raise(ValueError, normalized_mean_square, g_v, longer(g_w), match='shape')
-    _expect_raise(ValueError, normalized_mean_square, g_v[0], g_w[0], match='shape')
-
-
-####################################   by hand, CHIME size   ####################################
-
-
-def test_chime_configs(config_dir, nchunks=8, batches=(1, 1, 1)):
-    """test_chime_dedisperser() on the committed CHIME configs, by hand.
-
-    'config_dir' is the directory with the dedispersion files (configs/chimefrb/ in the source tree,
-    which is not packaged). First asserts that each file loads to the same config as the in-code
-    copy in test_chime_dedisperser_kernels.py, so that the two cannot drift apart.
-
-    Needs up to 18 GB of GPU memory with one beam, and 34 GB with batches=(1, 2, 2)."""
-
-    import os
-    from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
-
-    for (name, text) in CHIME_CONFIG_YAML.items():
-        config = DedispersionConfig.from_yaml(os.path.join(config_dir, name))
-        ref = DedispersionConfig.from_yaml_string(text)
-        assert config.to_yaml_string() == ref.to_yaml_string(), \
-            f'{name} differs from the in-code copy in test_chime_dedisperser_kernels.py'
-
-        test_chime_dedisperser(config, nchunks, batches=batches)
-        atomic_print(f'test_chime_configs: {name} passed')

@@ -9,7 +9,7 @@ import numpy as np
 
 from ..SnrMapFile import SnrMapWriter
 from .BonsaiSnrmapWeights import BonsaiSnrmapWeights
-from ..vibe_coded.ChimeDedisperser import normalized_mean_square
+from .normalized_mean_square import normalized_mean_square
 from ..pipeline.utils import yaml_string
 
 
@@ -22,7 +22,7 @@ class ChimeRunWriter:
     - ``snrmap.asdf``: every tree's ``coarse_snr`` and ``argmax_token``, from the chain's globals with these names.
     - ``mask_tree<i>.npy``, if the chain creates the globals ``trigger_mask_{i}``.
     - ``nmsq_tree<i>.npy``, if the chain creates the globals ``unweighted_dd_variance_{i}``: a check of the
-      weights, see :func:`~pirate_frb.vibe_coded.ChimeDedisperser.normalized_mean_square`.
+      weights, see :func:`~pirate_frb.chimefrb.normalized_mean_square.normalized_mean_square`.
     - If the chain has a :class:`BonsaiSnrmapWeights`, its other diagnostics: ``filler.npy``, ``record.npy`` and
       ``weights_tree<i>.npy``; and ``omega_tree<i>.npy``, ``m_tree<i>.npy`` and ``vhat_tree<i>.npy``, which are known one
       chunk later (:meth:`write_estimator`).
@@ -139,9 +139,9 @@ class ChimeRunWriter:
 
         'ctx' is the chain's PipelineContext. The globals must include
         ``coarse_snr_{i}`` and ``argmax_token_{i}`` for every tree of the dedispersion config, as
-        :class:`~pirate_frb.vibe_coded.ChimeDedisperser` creates them. For every tree or for none: ``trigger_mask_{i}``, as
+        :class:`~pirate_frb.pipeline.PipelineDedisperser` creates them. For every tree or for none: ``trigger_mask_{i}``, as
         :class:`BonsaiSnrmapWeights` creates it, and ``unweighted_dd_variance_{i}``
-        (ChimeDedisperser), which also needs ``snrmap_weights_{i}``. And ``V`` and ``N_out``, if a
+        (PipelineDedisperser), which also needs ``snrmap_weights_{i}``. And ``V`` and ``N_out``, if a
         transform has a method ``group_sums()``. These two end with the postpadding, and ``V`` can start before the chunk."""
         def check(want):
             for (name, (shape, dtype)) in want.items():
@@ -188,7 +188,7 @@ class ChimeRunWriter:
         Raises
         ------
         RuntimeError
-            If the result of :func:`~pirate_frb.vibe_coded.ChimeDedisperser.normalized_mean_square` has an element that is
+            If the result of :func:`~pirate_frb.chimefrb.normalized_mean_square.normalized_mean_square` has an element that is
             inf or NaN. Then a peak-finding weight or the dedispersed data are inf or NaN.
 
         """

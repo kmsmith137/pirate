@@ -55,5 +55,5 @@ transforms:
   typical_noise: chime_typical_noise.npz                # the noise of an ordinary beam: a file in pirate_frb/vibe_coded/data/
 
 # Dedispersion and peak finding, as described by the dedispersion file.
-- class_name: ChimeDedisperser
+- class_name: PipelineDedisperser
   unweighted_dd_variance: true          # measure the variance of the output. Only used to check the weights (nmsq in the run directory)

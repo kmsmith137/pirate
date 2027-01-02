@@ -4,7 +4,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
 
 Gaussian noise, with variance V[fbar] in every channel of frequency bin fbar, goes through
 pirate's dedisperser and GpuPfSquare (varmap's _GpuPipeline). The mean squares of the rows, averaged over the rows
-of each weight, are what ChimeTransferMatrix.binned_mean_square() gets from a ChimeDedisperser. The V are all
+of each weight, are what ChimeTransferMatrix.binned_mean_square() gets from a PipelineDedisperser. The V are all
 different and spread over a factor 10, so T V depends strongly on getting the frequency bins
 right. Four checks, for every tree, DM bin, subband and profile:
 
@@ -25,7 +25,7 @@ right. Four checks, for every tree, DM bin, subband and profile:
      Also: which weight cells binned_mean_square() averages, and that it averages over time (_check_weight_cells()),
      and the constructor refuses a number of DM bins that leaves a bin without a weight cell.
 
-T gets its means over rows from average_rows(), and m from a plain loop (test_chime_dedisperser._average_rows_by_hand()). So check 1 also
+T gets its means over rows from average_rows(), and m from a plain loop (_average_rows_by_hand()). So check 1 also
 sees if average_rows() takes the wrong rows.
 
 MEASURED, by mutating the code: the iterations out of 40 (seed 137) that fail, with checks 1-3 alone. The frequency order reversed: 38 (with
@@ -42,7 +42,7 @@ from ..utils import atomic_print
 from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim
-from ..vibe_coded.test_chime_dedisperser import _average_rows_by_hand, _row_cells
+from ..tests.test_pipeline_dedisperser import _row_cells
 from ..tests.pipeline_testutils import default_rng as _default_rng, expect_raise
 
 
@@ -294,7 +294,7 @@ def _run_noise(rng, geom, pipe, ctm, V, batch_chunks, settle_chunks):
             acc[itree].append(cp.asnumpy(pipe.acc[itree])[0])
             pipe.acc[itree].fill(0.0)
 
-    # The mean squares as a ChimeDedisperser gives them, shape (1, ndm_wt, nt_wt, N, P), but with a single time cell for each batch.
+    # The mean squares as a PipelineDedisperser gives them, shape (1, ndm_wt, nt_wt, N, P), but with a single time cell for each batch.
     m = []
     for (itree, tree) in enumerate(geom.plan.trees):
         var = _average_rows_by_hand(tree, np.stack(acc[itree], axis=1)) / (batch_chunks * geom.tree_nt_ds[itree])      # (ndm_wt, NBATCHES, N, P)
@@ -403,11 +403,29 @@ def _check_expectation(geom, ctm, V, m):
     return worst_sigma
 
 
+def _average_rows_by_hand(tree, x):
+    """average_rows() (ChimeTransferMatrix.py), by a plain loop over the rows.
+
+    'x' is a numpy array of shape (nrows, ..., P), whose rows are those of sb_out: row c*M + m is sb_out[0, c, m].
+    Returns shape (ndm_wt, ..., N, P)."""
+
+    (Dpf, M, ndm_wt, cells) = _row_cells(tree)
+    N = int(tree.frequency_subbands.N)
+    assert x.shape[0] == Dpf * M
+    sums = np.zeros((ndm_wt, N) + x.shape[1:])
+    count = np.zeros((ndm_wt, N) + (1,) * (x.ndim - 1))
+    for c in range(Dpf):
+        for m in range(M):
+            sums[cells[c][m]] += x[c*M + m]
+            count[cells[c][m]] += 1
+    return np.moveaxis(sums / count, 1, -2)
+
+
 def _check_binning(config, ctm):
     """ChimeTransferMatrix.T against T recomputed by a plain loop over varfine()'s rows.
 
     The loop is over the rows (coarse DM c, multiplet mu) of varfine()'s (Dpf, M, P) output. The weight cell of each row is
-    that of the test of the peak finder's weights (test_chime_dedisperser._row_cells()), and the DM bin of
+    that of the test of the peak finder's weights (test_pipeline_dedisperser._row_cells()), and the DM bin of
     each weight cell is found by a linear scan. The rule is the class docstring's, so this checks the
     implementation, not the rule: an off-by-one in a row's weight cell or DM bin, the row flattening,
     nclip, and the means. It is the exact check of the DM
@@ -455,7 +473,7 @@ def _check_binning(config, ctm):
 def _check_weight_cells(rng, ctm):
     """binned_mean_square() of a random array is the mean over the weight cells of each DM bin, and over time.
 
-    The array is float32, as the one from a ChimeDedisperser. A factor that depends on the weight cell makes them all very
+    The array is float32, as the one from a PipelineDedisperser. A factor that depends on the weight cell makes them all very
     different, so that the result tells which cells were used."""
     for (itree, tree) in enumerate(_minimal_trees(ctm.config)):
         (ndm_wt, nt_wt) = (int(tree.ndm_wt), int(tree.nt_wt))

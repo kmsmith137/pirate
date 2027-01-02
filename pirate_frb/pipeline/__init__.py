@@ -9,6 +9,7 @@ and modifies them in place, or computes something from them. Transforms can also
 - ``PipelineContext`` owns the GPU arrays, and keeps the batches of beams apart. Its docstring shows how to run a pipeline.
 - ``PipelineTransform`` is the base class of every transform. One written in python subclasses ``PythonTransform``, and the worked
   example ``ExamplePythonTransform`` shows how.
+- ``PipelineDedisperser`` is a transform that runs pirate's ``GpuDedisperser``, at the end of a search.
 - ``RfiMaskExtractor`` is a transform that marks where in a pipeline the RFI mask is taken.
 
 Nearly all transforms are in two other subpackages: ``pirate_frb.vibe_coded`` and ``pirate_frb.chimefrb``. They are built on this one.
@@ -22,6 +23,7 @@ from .PipelineTransform import PipelineTransform, PipelineTransformParams
 from .PipelineContext import PipelineContext
 from .Pipeline import Pipeline
 from .RfiMaskPipeline import RfiMaskPipeline
+from .PipelineDedisperser import PipelineDedisperser
 from .PythonTransform import PythonTransform
 from .ExamplePythonTransform import ExamplePythonTransform
 from .RfiMaskExtractor import RfiMaskExtractor

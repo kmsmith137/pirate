@@ -60,7 +60,7 @@ class ChimeTransferMatrix:
     T relates the noise in the dedisperser's input to the noise in its output. If the input is
     independent noise, with variance ``V[fbar]`` in every channel of frequency bin ``fbar``,
     then the mean square m that :meth:`binned_mean_square` computes from the measured variance
-    (the global ``unweighted_dd_variance_{i}`` of :class:`~pirate_frb.vibe_coded.ChimeDedisperser`) has expectation::
+    (the global ``unweighted_dd_variance_{i}`` of :class:`~pirate_frb.pipeline.PipelineDedisperser`) has expectation::
 
         E[m[dbar, n, p]] = sum_fbar T[itree][fbar, dbar, n, p] * V[fbar]
 
@@ -227,7 +227,7 @@ class ChimeTransferMatrix:
         itree : int
             The tree.
         variance : numpy.ndarray or cupy.ndarray
-            The global ``unweighted_dd_variance_{i}`` of :class:`~pirate_frb.vibe_coded.ChimeDedisperser`, shape ``(1, ndm_wt, nt_wt, N, P)``.
+            The global ``unweighted_dd_variance_{i}`` of :class:`~pirate_frb.pipeline.PipelineDedisperser`, shape ``(1, ndm_wt, nt_wt, N, P)``.
             Its time axis can have any length.
 
         Returns

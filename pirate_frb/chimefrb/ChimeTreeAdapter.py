@@ -19,7 +19,7 @@ class ChimeTreeAdapter:
 
     The estimator's conventions are bonsai's. The adapter maps each tree of a pirate DedispersionConfig
     onto them, and maps the estimator's results back onto the tree: the peak-finding weights of
-    :class:`~pirate_frb.vibe_coded.ChimeDedisperser`, and the rows of ``coarse_snr`` to zero.
+    :class:`~pirate_frb.pipeline.PipelineDedisperser`, and the rows of ``coarse_snr`` to zero.
 
     Constructed from the config, ``ChimeTreeAdapter(config)``. A :class:`BonsaiSnrmapWeights` holds one,
     as ``adapter``.
@@ -77,7 +77,7 @@ class ChimeTreeAdapter:
     - ``max_delay`` (int) -- the longest sweep the estimators evaluate, in data samples, the
       largest ``(t_pad + dm_offset + ndm) * dsfac``: the record's ``max_delay``.
     - ``wt_shapes`` -- list of ``ntrees`` tuples, ``(1, ndm_wt, nt_wt, N, P)``: the shape of
-      :meth:`weights`, which is ``ChimeDedisperser.wt_shapes``.
+      :meth:`weights`, and of the global ``snrmap_weights_{i}``.
     - ``ndm_out`` -- list of ``ntrees`` ints: the rows of ``coarse_snr``, and of :meth:`mask_rows`.
 
 

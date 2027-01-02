@@ -11,7 +11,7 @@ The transforms, by the steps of a search:
 - *Detrending*: ``JointDetrender``, and ``CautiousDetrender``, which also fills the RFI mask with noise.
 - *The peak finder's weights*, which normalize the dedisperser's output, predicted from the noise of the channels: ``CautiousSnrmapWeights``,
   ``AspirationalSnrmapWeights``.
-- *Dedispersion and peak finding*: ``ChimeDedisperser``.
+- *Dedispersion and peak finding*: ``PipelineDedisperser``, which is in ``pirate_frb.pipeline``.
 
 A yaml file describes a pipeline, and a second one, a ``DedispersionConfig``, says which search it is for. Our pipelines are in
 ``configs/chimefrb/``. They also use transforms from ``pirate_frb.chimefrb``.
@@ -30,11 +30,6 @@ from .cpp_transforms import GpuNestedBoxClipper, GpuWrmsKernel, JointFitTransfor
 
 # The fit that the subclasses of JointFitTransform make, as a function of one array.
 from .JointSplineFit import JointSplineFitSettings, joint_spline_fit
-
-# The dedisperser, as a transform: runs pirate's GpuDedisperser, with peak-finding weights from an
-# earlier transform. It also measures the variance of its output. The function in its
-# file, normalized_mean_square(), is not re-exported: import it from pirate_frb.vibe_coded.ChimeDedisperser.
-from .ChimeDedisperser import ChimeDedisperser
 
 # The weights of the data in the search, from the noise variance of every channel.
 from .AspirationalDataWeights import AspirationalDataWeights

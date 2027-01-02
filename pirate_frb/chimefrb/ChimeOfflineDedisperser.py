@@ -113,7 +113,7 @@ class ChimeOfflineDedisperser:
     files, and both choose them with :func:`select_files`.
 
     THE CHAIN of transforms is whatever the pipeline has. It must create the globals ``coarse_snr_{i}`` and ``argmax_token_{i}``
-    for every tree of the dedispersion config, as :class:`~pirate_frb.vibe_coded.ChimeDedisperser` does. If the ChimeDedisperser has
+    for every tree of the dedispersion config, as :class:`~pirate_frb.pipeline.PipelineDedisperser` does. If the PipelineDedisperser has
     ``unweighted_dd_variance: true``, then the run directory also gets data that show whether the weights are right
     (``nmsq_tree<i>.npy``, see :class:`ChimeRunReader`). :meth:`run` makes a new copy of the pipeline for each beam's data, since the transforms keep state from chunk to chunk.
 
@@ -174,7 +174,7 @@ class ChimeOfflineDedisperser:
     THE TRIGGER MASK of a :class:`BonsaiSnrmapWeights` is not applied. The run directory keeps ``coarse_snr`` unmasked,
     and saves the trigger mask beside it (:meth:`ChimeRunReader.trigger_mask`).
 
-    A run takes 7 to 11 GB of GPU memory, mostly for the :class:`~pirate_frb.vibe_coded.ChimeDedisperser`, which is
+    A run takes 7 to 11 GB of GPU memory, mostly for the :class:`~pirate_frb.pipeline.PipelineDedisperser`, which is
     freed afterwards. Everything runs on one
     non-blocking stream of the run's own. A 13-minute beam takes about 20 s, and its run
     directory 1.3 GB (3 GB with early triggers), almost all of it triggers, and 100 MB the RFI masks (see

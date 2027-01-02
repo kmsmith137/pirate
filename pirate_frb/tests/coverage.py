@@ -222,7 +222,7 @@ def _plan(config):
 #                         only through max_stage2_rank = (cap+1)/2 while the toplevel rank was
 #                         drawn up to 2*dd_rank. Must be 0 everywhere.
 #   variance possible     The optional output unweighted_dd_variance of GpuDedisperser, which test_one()
-#                         and test_chime_dedisperser test in part of the draws where it is possible:
+#                         and test_pipeline_dedisperser test in part of the draws where it is possible:
 #                         float32, and every peak-finding weight covers a multiple of 32 samples.
 #   dense map MiB         Cost tripwire. nalpha * nfreq * 8 bytes for the parent tree, the
 #                         array the varmap tests actually allocate.
@@ -816,6 +816,27 @@ def _sec_pipeline(rep, ndraw):
     rep.rate('test_rfi_mask_extractor: P > 0', ndraw - ext_p0, ndraw, (35, 65),
              'the extractor must copy the chunk only')
 
+    # ---- The random configs for PipelineDedisperser. Its unweighted_dd_variance needs weight cells of multiples of 32 samples
+
+    from . import test_pipeline_dedisperser as pdt
+    from ..pirate_pybind11 import DedispersionPlan
+
+    rep.section('test_pipeline_dedisperser: _draw_config(), _draw_variance_config()', subtitle=f'{ndraw} draws each',
+                consumer='test --pipe: test_pipeline_dedisperser_random(); test_unweighted_dd_variance()')
+    configs = [pdt._draw_config(rng)[0] for _ in range(ndraw)]
+    small = [pdt.small_weight_cells(c) for c in configs]
+    rep.rate('_draw_config: a weight cell that is not a multiple of 32 samples', sum(small), ndraw, (6, 30), 'a PipelineDedisperser without unweighted_dd_variance')
+    nhost = sum(int(DedispersionPlan(c).mega_ringbuf.host_global_nseg) > 0 for c in configs)
+    rep.rate('_draw_config: a part of the ring buffer is on the host', nhost, ndraw, (20, 70), 'copies between GPU and host')
+    draws = [DedispersionPlan(pdt._draw_variance_config(rng)[0], mega_ringbuf=False, gpu_kernels=False).trees for _ in range(ndraw)]
+    cells = [[(int(t.nt_ds) // int(t.nt_wt), t) for t in trees] for trees in draws]
+    for (label, f, band, why) in (('a cell of 32 samples', lambda n, t: n == 32, (25, 75), 'the shortest that is possible'),
+                                  ('a cell shorter than the longest profile', lambda n, t: n < 2 * t.primary_tree.max_width, (4, 35), 'it reaches back over more than one cell'),
+                                  ('a cell of the whole chunk', lambda n, t: t.nt_wt == 1, (5, 40), 'no time dependence'),
+                                  ('5 or more cells per chunk', lambda n, t: t.nt_wt >= 5, (45, 95), 'the order of the cells'),
+                                  ('subbands, and several DM cells', lambda n, t: (t.frequency_subbands.N > 1) and (t.ndm_wt > 1), (25, 80), 'the map from rows to weights')):
+        rep.rate(f'_draw_variance_config: in some tree, {label}', sum(any(f(n, t) for (n, t) in x) for x in cells), ndraw, band, why)
+
 
 def _sec_vibe_coded(rep, ndraw):
     from .pipeline_testutils import default_rng
@@ -934,27 +955,6 @@ def _sec_vibe_coded(rep, ndraw):
              'an inner box is then two cells, since outer boxes overlap by half')
     rep.rate('outer box shorter than 64 samples', small_boxes, ndraw, (15, 65), 'several half boxes in a mask word')
     rep.rate('samples after the last half box', leftover, ndraw, (5, 50), 'they are not masked')
-
-    # ---- The random configs for ChimeDedisperser. Its unweighted_dd_variance needs weight cells of multiples of 32 samples
-
-    from ..vibe_coded import test_chime_dedisperser as cddt
-    from ..pirate_pybind11 import DedispersionPlan
-
-    rep.section('vibe_coded.test_chime_dedisperser: _draw_config(), _draw_variance_config()', subtitle=f'{ndraw} draws each',
-                consumer='test --vibe: test_chime_dedisperser_random(); test_unweighted_dd_variance()')
-    configs = [cddt._draw_config(rng)[0] for _ in range(ndraw)]
-    small = [cddt.small_weight_cells(c) for c in configs]
-    rep.rate('_draw_config: a weight cell that is not a multiple of 32 samples', sum(small), ndraw, (6, 30), 'a ChimeDedisperser without unweighted_dd_variance')
-    nhost = sum(int(DedispersionPlan(c).mega_ringbuf.host_global_nseg) > 0 for c in configs)
-    rep.rate('_draw_config: a part of the ring buffer is on the host', nhost, ndraw, (20, 70), 'copies between GPU and host')
-    draws = [DedispersionPlan(cddt._draw_variance_config(rng)[0], mega_ringbuf=False, gpu_kernels=False).trees for _ in range(ndraw)]
-    cells = [[(int(t.nt_ds) // int(t.nt_wt), t) for t in trees] for trees in draws]
-    for (label, f, band, why) in (('a cell of 32 samples', lambda n, t: n == 32, (25, 75), 'the shortest that is possible'),
-                                  ('a cell shorter than the longest profile', lambda n, t: n < 2 * t.primary_tree.max_width, (4, 35), 'it reaches back over more than one cell'),
-                                  ('a cell of the whole chunk', lambda n, t: t.nt_wt == 1, (5, 40), 'no time dependence'),
-                                  ('5 or more cells per chunk', lambda n, t: t.nt_wt >= 5, (45, 95), 'the order of the cells'),
-                                  ('subbands, and several DM cells', lambda n, t: (t.frequency_subbands.N > 1) and (t.ndm_wt > 1), (25, 80), 'the map from rows to weights')):
-        rep.rate(f'_draw_variance_config: in some tree, {label}', sum(any(f(n, t) for (n, t) in x) for x in cells), ndraw, band, why)
 
     # ---- The joint spline fit, and the transforms that use it. Many rows need the kernels on the GPU, and a fit in float64: the tests'
     # own check functions make a record of every comparison.

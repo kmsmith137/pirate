@@ -51,7 +51,7 @@ class PipelineTransformInjections:
     - If there is no search, use the config from
       :meth:`DedispersionConfig.make_placeholder_for_rfi() <pirate_frb.DedispersionConfig.make_placeholder_for_rfi>`.
     - Most transforms only need a "minimal" plan, ``DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)``.
-      One that runs dedispersion kernels (:class:`~pirate_frb.vibe_coded.ChimeDedisperser`) needs ``DedispersionPlan(config,
+      One that runs dedispersion kernels (:class:`~pirate_frb.pipeline.PipelineDedisperser`) needs ``DedispersionPlan(config,
       input_freq_descending=True)``, which takes a second to construct. The attribute ``uses_dedispersion_kernels`` says which.
 
     Rules for the dedispersion config:
@@ -92,7 +92,7 @@ class PipelineTransformInjections:
     3. ``launch_inner()`` doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
 
     A transform that can't follow them must refuse ``nbatches > 1`` in its ``initialize_inner()``. For example, the algorithm of
-    :class:`~pirate_frb.chimefrb.BonsaiSnrmapWeights` runs on the CPU, and its state is there. :class:`~pirate_frb.vibe_coded.ChimeDedisperser` has state outside
+    :class:`~pirate_frb.chimefrb.BonsaiSnrmapWeights` runs on the CPU, and its state is there. :class:`~pirate_frb.pipeline.PipelineDedisperser` has state outside
     of the context, too, but this is in a :class:`~pirate_frb.GpuDedisperser`, which keeps the batches apart itself.
 
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good

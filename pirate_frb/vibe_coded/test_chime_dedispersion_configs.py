@@ -1,11 +1,14 @@
-"""Check that every GPU kernel that ChimeDedisperser needs for the CHIME configs is compiled.
+"""Check that every GPU kernel that the dedisperser needs for the CHIME configs is compiled.
 
 Dispatched from ``python -m pirate_frb test --vibe``.
 
 The configs are the dedispersion files in configs/chimefrb/: 4096-sample chunks of
 CHIME's 0.98304 ms samples, float32, one beam, the ring buffer entirely on the GPU. They are
 written out below (CHIME_CONFIG_YAML) rather than read from configs/, which is not packaged with
-pirate_frb. test_chime_dedisperser.test_chime_configs() checks that the two agree.
+pirate_frb. test_chime_configs() checks that the two agree. It is run by hand, and runs the test of PipelineDedisperser at CHIME size::
+
+    from pirate_frb.vibe_coded.test_chime_dedispersion_configs import test_chime_configs
+    test_chime_configs('configs/chimefrb', nchunks=8)
 
 Nothing is allocated or launched: the check constructs a GpuDedisperser, which is enough to
 fail, with the kernel registry's message, if a row is missing from makefile_helper.py.
@@ -53,7 +56,7 @@ CHIME_CONFIG_YAML = {
 }
 
 
-def test_chime_dedisperser_kernels(iteration=0):
+def test_chime_dedispersion_kernels(iteration=0):
     """Deterministic, so it runs on iteration 0 only (see notes/unit_tests.md)."""
 
     import cupy as cp
@@ -67,6 +70,28 @@ def test_chime_dedisperser_kernels(iteration=0):
         try:
             GpuDedisperser(plan, cp.cuda.Device().id, unweighted_dd_variance=True)
         except Exception as e:
-            raise RuntimeError(f'test_chime_dedisperser_kernels: {name}: {e}') from e
+            raise RuntimeError(f'test_chime_dedispersion_kernels: {name}: {e}') from e
 
-    atomic_print(f'test_chime_dedisperser_kernels: all kernels are compiled for {", ".join(CHIME_CONFIG_YAML)}')
+    atomic_print(f'test_chime_dedispersion_kernels: all kernels are compiled for {", ".join(CHIME_CONFIG_YAML)}')
+
+
+def test_chime_configs(config_dir, nchunks=8, batches=(1, 1, 1)):
+    """test_pipeline_dedisperser() (pirate_frb/tests/) on the committed CHIME configs, by hand.
+
+    'config_dir' is the directory with the dedispersion files (configs/chimefrb/ in the source tree,
+    which is not packaged). First asserts that each file loads to the same config as the
+    copy in CHIME_CONFIG_YAML, so that the two cannot drift apart.
+
+    Needs up to 18 GB of GPU memory with one beam, and 34 GB with batches=(1, 2, 2)."""
+
+    import os
+    from ..tests.test_pipeline_dedisperser import test_pipeline_dedisperser
+
+    for (name, text) in CHIME_CONFIG_YAML.items():
+        config = DedispersionConfig.from_yaml(os.path.join(config_dir, name))
+        ref = DedispersionConfig.from_yaml_string(text)
+        assert config.to_yaml_string() == ref.to_yaml_string(), \
+            f'{name} differs from the copy in test_chime_dedispersion_configs.py'
+
+        test_pipeline_dedisperser(config, nchunks, batches=batches)
+        atomic_print(f'test_chime_configs: {name} passed')

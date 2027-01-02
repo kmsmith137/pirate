@@ -53,7 +53,7 @@ class PipelineInjections:
         - include: my_rfi_file.yml     # relative to this file's directory
         - {class_name: MaskFillingJointDetrender, variance_timescale: 200.0, ...}
         - {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}
-        - {class_name: ChimeDedisperser, unweighted_dd_variance: true}
+        - {class_name: PipelineDedisperser, unweighted_dd_variance: true}
 
     ``include`` stands for the contents of another file, which has one transform (``class_name`` etc. at the root). The dedispersion
     config is not in the file. It belongs to the data, like the number of beams.

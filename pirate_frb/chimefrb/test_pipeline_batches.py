@@ -31,8 +31,8 @@ import tempfile
 import numpy as np
 
 from . import (BonsaiMaskFiller, GpuIntensityClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper, MaskFillingJointDetrender)
-from ..pipeline import Pipeline, PythonTransform, RfiMaskExtractor, RfiMaskPipeline
-from ..vibe_coded import (AspirationalDataWeights, AspirationalSnrmapWeights, CautiousDetrender, CautiousSnrmapWeights, ChimeDedisperser,
+from ..pipeline import Pipeline, PipelineDedisperser, PythonTransform, RfiMaskExtractor, RfiMaskPipeline
+from ..vibe_coded import (AspirationalDataWeights, AspirationalSnrmapWeights, CautiousDetrender, CautiousSnrmapWeights,
                           GpuNestedBoxClipper, IntensityVarianceEstimator, JointDetrender)
 from ..GpuDedisperser import GpuDedisperser
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, PrimaryTree
@@ -46,7 +46,7 @@ from ..tests.pipeline_testutils import (default_rng as _default_rng, make_contex
 class _ToyWeights(PythonTransform):
     """Takes the place of BonsaiSnrmapWeights, which only takes one batch.
 
-    Like there, the weights depend on the variance that the ChimeDedisperser has measured in the previous chunk of the same beams (a
+    Like there, the weights depend on the variance that the PipelineDedisperser has measured in the previous chunk of the same beams (a
     persistent global). They also depend on the data of this chunk."""
 
     def __init__(self, params):
@@ -193,7 +193,7 @@ class _Case:
         else:
             transforms += [IntensityVarianceEstimator(p, 2.0, 0.3, 0.1, 0.0003), AspirationalDataWeights(p, -1.0), JointDetrender(p, weights='W'),
                            AspirationalSnrmapWeights(p, min_neff=0.1, channel_correlation=None, typical_noise=self.noise_file)]
-        transforms.append(ChimeDedisperser(p, unweighted_dd_variance=True))
+        transforms.append(PipelineDedisperser(p, unweighted_dd_variance=True))
         for k in self.slow_positions:
             transforms.insert(min(k, len(transforms)), _ToySlow(p))
         for t in transforms:

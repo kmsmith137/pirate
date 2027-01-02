@@ -56,7 +56,7 @@ class CautiousSnrmapWeights(PythonTransform):
 
     - Reads ``N_out``, shape (1, nfreq, nt_padded/32), float32: the noise variance per sample of every channel, for
       every 32 samples. Channel 0 has the HIGHEST frequency, as in the dedisperser's input
-      (:class:`ChimeDedisperser`).
+      (:class:`~pirate_frb.pipeline.PipelineDedisperser`).
     - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the chunk's peak-finding weights. They
       are finite and nonnegative.
 
@@ -161,7 +161,7 @@ class CautiousSnrmapWeights(PythonTransform):
         self.config = get_search_config(self)
 
         # input_freq_descending: channel 0 has the highest frequency, a convention that this class shares with
-        # ChimeDedisperser.
+        # PipelineDedisperser.
         self.map = _get_map(self.config, nt_node=self.nt_node, nfreq_intervals=self.nfreq_intervals,
                             nt_unpadded=self.nt_unpadded, nt_postpadding=self.nt_postpadding, guard=self.guard,
                             input_freq_descending=True, channel_correlation=self.channel_correlation)

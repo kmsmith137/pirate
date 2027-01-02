@@ -46,5 +46,5 @@ transforms:
   nbins: 8                              # DM bins per tree
 
 # Dedispersion and peak finding, as described by the dedispersion file.
-- class_name: ChimeDedisperser
+- class_name: PipelineDedisperser
   unweighted_dd_variance: true          # measure the variance of the output, which BonsaiSnrmapWeights needs

@@ -18,11 +18,10 @@ import numpy as np
 
 from ..pirate_pybind11 import DedispersionPlan
 from ..utils import atomic_print
-from ..pipeline import ExamplePythonTransform, Pipeline, RfiMaskPipeline
+from ..pipeline import ExamplePythonTransform, Pipeline, PipelineDedisperser, RfiMaskPipeline
 from ..tests.pipeline_testutils import (NO_SEED, NO_SPLINES, ToyFlags, count_transforms, flags, check_late_attributes, check_missing_params,
                                         ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_params,
-                                        make_plan)
-from ..vibe_coded.testutils import weight_arrays
+                                        make_plan, weight_arrays)
 from ..pipeline.utils import transform_from_yaml_dict
 from . import (BonsaiMaskFiller, ChimePipelineRunner, GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
                GpuSplineDetrender, GpuStdDevClipper, MaskFillingJointDetrender)
@@ -179,15 +178,15 @@ def _check_fail_fast():
     refused(aspirational, 'max_drift: 0.5', 'max_drift: 0.0', 'max_drift')
     refused(original, 'include: rfi_21_03_07_original.yml', 'include: rfi_21_03_07_original.yaml', 'no such file')
     refused(original, 'variance_timescale: ', 'variance_timescale: -', 'variance_timescale')
-    refused(original, 'class_name: ChimeDedisperser', 'class_name: ChimeDedispenser', 'ChimeDedispenser')
+    refused(original, 'class_name: PipelineDedisperser', 'class_name: PipelineDedispenser', 'PipelineDedispenser')
     refused(original, 'mask_ranges:', 'mask_range:', 'mask_range', role='rfi')
     refused(original, '- [440.2099609375, 440.4052734375]', '- [440.4052734375, 440.2099609375]', 'lo < hi', role='rfi')
-    refused(cautious, '-   class_name: GpuBadChannelMask', '-   {class_name: ChimeDedisperser, unweighted_dd_variance: true}\n-   class_name: GpuBadChannelMask',
-            'ChimeDedisperser is a part of the search', role='rfi')
+    refused(cautious, '-   class_name: GpuBadChannelMask', '-   {class_name: PipelineDedisperser, unweighted_dd_variance: true}\n-   class_name: GpuBadChannelMask',
+            'PipelineDedisperser is a part of the search', role='rfi')
 
 
 # GPU memory of three pipelines in configs/chimefrb/ with their default rfi files, in bytes: (scratch, pstate), without
-# the last two transforms (BonsaiSnrmapWeights and ChimeDedisperser, whose arrays are larger than all others).
+# the last two transforms (BonsaiSnrmapWeights and PipelineDedisperser, whose arrays are larger than all others).
 # _check_config_files() checks that these pipelines need no more than this. If a change of a transform makes a pipeline larger
 # on purpose, then update the numbers.
 _CHAIN_NBYTES = {'pipeline_fake_bonsai_original.yml': (34111488, 196608),
@@ -208,7 +207,7 @@ _PRELUDE_TIMESCALES = {'pipeline_fake_bonsai_original.yml': 400.0,
 _SEARCH_TRANSFORMS = {'BonsaiSnrmapWeights': (True, False),
                       'CautiousSnrmapWeights': (True, False),
                       'AspirationalSnrmapWeights': (True, False),
-                      'ChimeDedisperser': (True, True)}
+                      'PipelineDedisperser': (True, True)}
 
 
 def _check_config_files(verbose=False):
@@ -220,14 +219,14 @@ def _check_config_files(verbose=False):
         value per 512 samples.
       - An rfi file (class_name RfiMaskPipeline) is read, for chunks of 4096 samples with a postpadding of 1024, and its
         yaml form is the dict in the file.
-      - Any other file is a dedispersion config, which ChimeDedisperser accepts (with unweighted_dd_variance=True, as in our pipelines).
+      - Any other file is a dedispersion config, which PipelineDedisperser accepts (with unweighted_dd_variance=True, as in our pipelines).
 
     Some files are checked further:
 
       - The transforms of a pipeline have the right flags uses_dedispersion_{weights,kernels} (_SEARCH_TRANSFORMS).
       - The prelude_timescale of our pipelines is that of the slowest transform (_PRELUDE_TIMESCALES).
       - The last two transforms of the pipelines in _CHAIN_NBYTES are BonsaiSnrmapWeights and
-        ChimeDedisperser. The others need no more GPU memory than in _CHAIN_NBYTES.
+        PipelineDedisperser. The others need no more GPU memory than in _CHAIN_NBYTES.
       - The files rfi_21_03_07_*.yml have the same bad channels and the same clippers, apart from GpuNestedBoxClippers.
 
     The directory is in the source tree, which a non-editable install does not have: then this
@@ -235,7 +234,6 @@ def _check_config_files(verbose=False):
 
     import glob
     from . import BonsaiSnrmapWeights
-    from ..vibe_coded import ChimeDedisperser
     from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
     from ..pipeline.utils import read_yaml
     from ..vibe_coded.utils import source_configs_dir
@@ -270,7 +268,7 @@ def _check_config_files(verbose=False):
         plan = DedispersionPlan(DedispersionConfig.from_yaml(path), input_freq_descending=True)
         plans.append(plan)
         params = make_params(4096, 0)
-        init_context(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params, unweighted_dd_variance=True)]), plan)
+        init_context(Pipeline([ToyGlobalSource(params, weight_arrays(plan)), PipelineDedisperser(params, unweighted_dd_variance=True)]), plan)
 
     for path in pipelines:
         pipeline = Pipeline.read_yaml_file(path)
@@ -306,7 +304,7 @@ def _check_config_files(verbose=False):
         if os.path.basename(path) not in _CHAIN_NBYTES:
             continue
 
-        assert [type(t) for t in pipeline.transforms[-2:]] == [BonsaiSnrmapWeights, ChimeDedisperser], path
+        assert [type(t) for t in pipeline.transforms[-2:]] == [BonsaiSnrmapWeights, PipelineDedisperser], path
         chain = Pipeline(pipeline.clone().transforms[:-2])
         ctx = init_context(chain, good[-1])
         assert ctx.has_global('V') and ctx.has_global('W'), path

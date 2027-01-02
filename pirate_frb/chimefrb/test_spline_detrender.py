@@ -30,8 +30,7 @@ import numpy as np
 from . import GpuSplineDetrender, ReferenceSplineDetrender
 from .ReferenceSplineDetrender import bin_edges, hermite_basis
 from ..utils import atomic_print, random_nfreq
-from ..tests.pipeline_testutils import default_rng as _default_rng, fill_masked_samples, random_good_samples, make_params, make_plan
-from ..vibe_coded.testutils import draw_within_budget
+from ..tests.pipeline_testutils import default_rng as _default_rng, draw_within_budget, fill_masked_samples, random_good_samples, make_params, make_plan
 from .testutils import TransformRunner, random_weight_base
 
 

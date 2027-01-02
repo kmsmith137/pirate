@@ -64,8 +64,8 @@ struct DedispersionPlan;     // defined in DedispersionPlan.hpp
 //   3. launch_inner() doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
 //
 // A transform that can't follow them must refuse nbatches > 1 in its initialize_inner(). For example, the algorithm of
-// BonsaiSnrmapWeights (python, in pirate_frb.chimefrb) runs on the CPU, and its state is there. ChimeDedisperser (python, in
-// pirate_frb.vibe_coded) has state outside of the context, too, but this is in a GpuDedisperser, which keeps the batches apart itself.
+// BonsaiSnrmapWeights (python, in pirate_frb.chimefrb) runs on the CPU, and its state is there. PipelineDedisperser has
+// state outside of the context, too, but this is in a GpuDedisperser, which keeps the batches apart itself.
 //
 // A TRANSFORM IS INITIALIZED IN TWO STAGES. The reason is that a real-time server reads its yaml files when it starts, but learns
 // the shape of the data much later.
@@ -114,7 +114,7 @@ struct DedispersionPlan;     // defined in DedispersionPlan.hpp
 // methods initialize_inner(), allocate_inner() and launch_inner(), which are the transform's own part. So the code that uses a transform calls
 // the first three, and a subclass overrides the methods whose names end with _inner. A C++ subclass overrides them in
 // C++; a python subclass overrides them in python, through a pybind11 trampoline in
-// src_pybind11/pirate_pybind11_pipeline.cpp (for example ExamplePythonTransform, ChimeDedisperser, and whatever a user writes). Which of
+// src_pybind11/pirate_pybind11_pipeline.cpp (for example ExamplePythonTransform, RfiMaskExtractor, and whatever a user writes). Which of
 // the two arrays a transform modifies is the transform's business, stated in its docstring.
 //
 // The python side of the interface is in two python files: what every transform shares

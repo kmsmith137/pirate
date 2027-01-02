@@ -1,4 +1,4 @@
-# Dedispersion config for ChimeDedisperser (pirate_frb.vibe_coded), with no
+# Dedispersion config for PipelineDedisperser (pirate_frb.pipeline), with no
 # frequency subbands. dedisperser_sb.yml is the same config with half-band subbands.
 #
 # The trees are those of configs/dedispersion/chime.yml. Each field that differs from chime.yml
@@ -12,7 +12,7 @@ zone_freq_edges: [400, 800]
 # CHIME's real sample (chime.yml rounds it to 1.0), so that the trees' DM ranges are right.
 time_sample_ms: 0.98304
 
-# ChimeDedisperser needs float32, the dtype of the pipeline's intensity (chime.yml: float16).
+# PipelineDedisperser needs float32, the dtype of the pipeline's intensity (chime.yml: float16).
 dtype: float32
 
 # Bonsai's chunk, 4096 samples (4.03 s). The variance estimator updates once per chunk, so its
@@ -22,7 +22,7 @@ time_samples_per_chunk: 4096
 # No frequency subbands.
 frequency_subband_counts: [0,0,0,0,1]
 
-# One beam per ChimeDedisperser (chime.yml: 250 beams, in batches of 2).
+# One beam per PipelineDedisperser (chime.yml: 250 beams, in batches of 2).
 beams_per_gpu: 1
 beams_per_batch: 1
 num_active_batches: 1
@@ -39,5 +39,5 @@ primary_trees:
   - {num_early_triggers: 0, max_width:  8, wt_dm_downsampling: 64, wt_time_downsampling: 64}
   - {num_early_triggers: 0, max_width:  4, wt_dm_downsampling: 64, wt_time_downsampling: 64}
 
-# ChimeDedisperser serves no WriteFiles requests, which this bounds (chime.yml: 5000).
+# PipelineDedisperser serves no WriteFiles requests, which this bounds (chime.yml: 5000).
 future_write_max_samples: 0

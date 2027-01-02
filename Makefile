@@ -342,6 +342,7 @@ LIB_SRCFILES = \
   src_lib/PeakFindingKernel.cu \
   src_lib/Pipeline.cpp \
   src_lib/PipelineContext.cpp \
+  src_lib/PipelineDedisperser.cpp \
   src_lib/PipelineTransform.cpp \
   src_lib/PythonGrouper.cpp \
   src_lib/Receiver.cpp \
@@ -482,6 +483,7 @@ PYFILES = \
   pirate_frb/chimefrb/compare_runs.py \
   pirate_frb/chimefrb/show_run.py \
   pirate_frb/chimefrb/run_helpers.py \
+  pirate_frb/chimefrb/normalized_mean_square.py \
   pirate_frb/chimefrb/pipeline_yaml_from_legacy_json.py \
   pirate_frb/chimefrb/reproduce_rfimask.py \
   pirate_frb/chimefrb/acquisition.py \
@@ -500,6 +502,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_mask_filling_joint_detrender.py \
   pirate_frb/chimefrb/test_msgpack_file.py \
   pirate_frb/chimefrb/test_msgpack_reader.py \
+  pirate_frb/chimefrb/test_normalized_mean_square.py \
   pirate_frb/chimefrb/test_pipeline_batches.py \
   pirate_frb/chimefrb/test_chime_pipeline_runner.py \
   pirate_frb/chimefrb/test_pipeline_files.py \
@@ -514,6 +517,7 @@ PYFILES = \
   pirate_frb/pipeline/ExamplePythonTransform.py \
   pirate_frb/pipeline/Pipeline.py \
   pirate_frb/pipeline/PipelineContext.py \
+  pirate_frb/pipeline/PipelineDedisperser.py \
   pirate_frb/pipeline/PipelineTransform.py \
   pirate_frb/pipeline/PythonTransform.py \
   pirate_frb/pipeline/RfiMaskExtractor.py \
@@ -532,7 +536,6 @@ PYFILES = \
   pirate_frb/vibe_coded/ReferenceWrmsKernel.py \
   pirate_frb/vibe_coded/reference_inlines.py \
   pirate_frb/vibe_coded/cpp_transforms.py \
-  pirate_frb/vibe_coded/ChimeDedisperser.py \
   pirate_frb/vibe_coded/CautiousSnrmapWeights.py \
   pirate_frb/vibe_coded/AspirationalDataWeights.py \
   pirate_frb/vibe_coded/AspirationalSnrmapWeights.py \
@@ -548,8 +551,7 @@ PYFILES = \
   pirate_frb/vibe_coded/test_aspirational_snrmap_weights.py \
   pirate_frb/vibe_coded/test_cautious_snrmap_weights.py \
   pirate_frb/vibe_coded/test_cautious_detrender.py \
-  pirate_frb/vibe_coded/test_chime_dedisperser.py \
-  pirate_frb/vibe_coded/test_chime_dedisperser_kernels.py \
+  pirate_frb/vibe_coded/test_chime_dedispersion_configs.py \
   pirate_frb/vibe_coded/test_fit_cases.py \
   pirate_frb/vibe_coded/test_intensity_variance_estimator.py \
   pirate_frb/vibe_coded/test_joint_detrender.py \
@@ -606,6 +608,7 @@ PYFILES = \
   pirate_frb/tests/pipeline_testutils.py \
   pirate_frb/tests/test_pipeline.py \
   pirate_frb/tests/test_pipeline_context.py \
+  pirate_frb/tests/test_pipeline_dedisperser.py \
   pirate_frb/tests/test_rfi_mask.py \
   pirate_frb/tests/test_rfi_mask_extractor.py \
   pirate_frb/tests/test_rfi_mask_pipeline.py \
@@ -693,6 +696,7 @@ HFILES = \
   include/pirate/Pipeline.hpp \
   include/pirate/PipelineArray.hpp \
   include/pirate/PipelineContext.hpp \
+  include/pirate/PipelineDedisperser.hpp \
   include/pirate/PipelineTransform.hpp \
   include/pirate/PythonGrouper.hpp \
   include/pirate/Receiver.hpp \

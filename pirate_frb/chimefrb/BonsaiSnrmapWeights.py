@@ -35,9 +35,9 @@ class BonsaiSnrmapWeights(PythonTransform):
     - Reads ``V`` and ``W``, the mask filler's variance and weight per channel, at the end of the chunk.
     - Reads ``unweighted_dd_variance_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32, of the PREVIOUS chunk: the
       measured variance of the peak finder's unweighted output. It is a persistent global, which a later transform
-      creates: a :class:`~pirate_frb.vibe_coded.ChimeDedisperser` with ``unweighted_dd_variance: true``.
+      creates: a :class:`~pirate_frb.pipeline.PipelineDedisperser` with ``unweighted_dd_variance: true``.
     - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the chunk's peak-finding weights, which
-      :class:`~pirate_frb.vibe_coded.ChimeDedisperser` reads. They are finite and nonnegative.
+      :class:`~pirate_frb.pipeline.PipelineDedisperser` reads. They are finite and nonnegative.
     - Creates ``trigger_mask_{i}``, shape (1, ndm_out), uint8: 1 where the weights of the chunk are not
       reliable, so that the row of ``coarse_snr`` should be ignored.
 

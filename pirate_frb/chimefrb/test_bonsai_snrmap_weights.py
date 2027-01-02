@@ -20,7 +20,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
      Also: the last chunk is finished with finish_chunk(); and the errors.
 
   2. On noise (_test_noise): the whole feedback loop, as in a real chain. The chain is a toy transform that
-     creates the globals V and W, then BonsaiSnrmapWeights, then ChimeDedisperser, whose unweighted_dd_variance_{i}
+     creates the globals V and W, then BonsaiSnrmapWeights, then PipelineDedisperser, whose unweighted_dd_variance_{i}
      BonsaiSnrmapWeights reads in the next chunk. A random small config (no early
      triggers, one zone, every tree's chunk at least MIN_NT_PER_WMAX times its widest
      profile), Gaussian noise with variance vbar[fbar] in every channel of the record's
@@ -62,10 +62,10 @@ does test_chime_offline_dedisperser.py.
 import numpy as np
 
 from . import BonsaiSnrmapWeights
-from ..pipeline import Pipeline
+from ..pipeline import Pipeline, PipelineDedisperser
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
-from ..vibe_coded.ChimeDedisperser import ChimeDedisperser, normalized_mean_square
+from .normalized_mean_square import normalized_mean_square
 from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
@@ -112,7 +112,7 @@ def toy_variance_source(params, nfreq):
 
 
 def toy_measured_variances(t):
-    """In the place of a ChimeDedisperser: a ToyGlobalSource for the globals unweighted_dd_variance_{i} that 't' reads.
+    """In the place of a PipelineDedisperser: a ToyGlobalSource for the globals unweighted_dd_variance_{i} that 't' reads.
 
     't' is a BonsaiSnrmapWeights. It must come before the ToyGlobalSource in the chain, since its trees are only known after it was
     initialized."""
@@ -287,7 +287,7 @@ def _check_errors(rng):
 
     plan = make_plan(*G, config=config)
 
-    # No mask filler; nobody creates the measured variances (a ChimeDedisperser without them: test_pipeline_files.py);
+    # No mask filler; nobody creates the measured variances (a PipelineDedisperser without them: test_pipeline_files.py);
     # and they have a wrong shape or dtype.
     expect_raise(RuntimeError, init_context, Pipeline([new()]), plan, match="'V'")
     source = toy_variance_source(make_params(*G[3:]), G[1])
@@ -381,9 +381,9 @@ MIN_NT_PER_WMAX = 16
 def _draw_noise_case(rng):
     """A random case for _test_noise(): a small config, and the transforms built from it.
 
-    Returns a config that ChimeDedisperser and BonsaiSnrmapWeights both accept, the arguments of
+    Returns a config that PipelineDedisperser and BonsaiSnrmapWeights both accept, the arguments of
     BonsaiSnrmapWeights, the toy transform that creates V and W, the BonsaiSnrmapWeights, the chain of these two and a
-    ChimeDedisperser, its context, and the convergence chunk c_conv: the first update
+    PipelineDedisperser, its context, and the convergence chunk c_conv: the first update
     after which every Omega is a median over nt_max chunks whose sweeps see only the constant
     record. Redrawn if the run is over budget."""
 
@@ -405,7 +405,7 @@ def _draw_noise_case(rng):
         try:
             source = toy_variance_source(make_params(*G[3:]), G[1])
             bsw = BonsaiSnrmapWeights(source.params, **kw)
-            cd = ChimeDedisperser(source.params, unweighted_dd_variance=True)
+            cd = PipelineDedisperser(source.params, unweighted_dd_variance=True)
             chain = Pipeline([source, bsw, cd])
             ctx = init_context(chain, make_plan(*G, config=config, complete=True))
         except (RuntimeError, ValueError):
@@ -433,7 +433,7 @@ def _draw_record(rng, nfreq_bins):
 def _expected(config, bsw, sigma2):
     """The exact expectations on noise with a given variance per channel.
 
-    The variance is sigma2[f] in channel f (highest frequency first, as ChimeDedisperser's input). 'bsw'
+    The variance is sigma2[f] in channel f (highest frequency first, as PipelineDedisperser's input). 'bsw'
     is the BonsaiSnrmapWeights. Per tree: (m_exp, w_exact, nmsq_exp), where
 
     - m_exp, (nbins, N, P): E[m], the variance of each row from compute_detrender_free_varfine(),
@@ -449,7 +449,7 @@ def _expected(config, bsw, sigma2):
 
     """
     from ..fast_varmap import compute_detrender_free_varfine
-    from ..vibe_coded.test_chime_dedisperser import _average_rows_by_hand
+    from .test_chime_transfer_matrix import _average_rows_by_hand
 
     ctm = bsw.transfer_matrix
     plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
@@ -472,7 +472,7 @@ def _expected(config, bsw, sigma2):
 
 
 def _test_noise(rng):
-    """Test 2 (module docstring): Gaussian noise through BonsaiSnrmapWeights and ChimeDedisperser.
+    """Test 2 (module docstring): Gaussian noise through BonsaiSnrmapWeights and PipelineDedisperser.
 
     Returns a summary string."""
     import cupy as cp

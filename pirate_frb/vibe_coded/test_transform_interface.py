@@ -6,9 +6,9 @@ The tests of the base classes and of the pipelines, in pirate_frb/tests/test_pip
 ones: which parameters they need, and which attributes are only known after the initialization. Nothing is launched.
 """
 
-from . import (AspirationalDataWeights, CautiousDetrender, ChimeDedisperser, GpuNestedBoxClipper, IntensityVarianceEstimator, JointDetrender)
+from . import (AspirationalDataWeights, CautiousDetrender, GpuNestedBoxClipper, IntensityVarianceEstimator, JointDetrender)
 from .utils import check_no_search
-from ..pipeline import Pipeline, RfiMaskPipeline
+from ..pipeline import Pipeline, PipelineDedisperser, RfiMaskPipeline
 from ..tests.pipeline_testutils import (NO_SEED, NO_SPLINES, ToyFlags, check_late_attributes, check_missing_params, default_rng, expect_raise,
                                         init_context, make_params, make_plan)
 
@@ -39,15 +39,15 @@ def _check_late_attributes():
 
 
 def _check_search_plans(rng):
-    """ChimeDedisperser refuses a plan without the ring buffer or the kernels, or for the other order of the channels. And check_no_search()."""
+    """PipelineDedisperser refuses a plan without the ring buffer or the kernels, or for the other order of the channels. And check_no_search()."""
 
     from ..pirate_pybind11 import DedispersionPlan
 
     params = make_params(256, 0)
     config = make_plan(1, 128, 64, 256).config
     for kwargs in (dict(mega_ringbuf=False, gpu_kernels=False), dict(), dict(gpu_kernels=False, input_freq_descending=True)):
-        t = ChimeDedisperser(params, unweighted_dd_variance=bool(rng.integers(2)))
-        expect_raise(RuntimeError, init_context, t, DedispersionPlan(config, **kwargs), match='ChimeDedisperser: expected a dedispersion plan with')
+        t = PipelineDedisperser(params, unweighted_dd_variance=bool(rng.integers(2)))
+        expect_raise(RuntimeError, init_context, t, DedispersionPlan(config, **kwargs), match='PipelineDedisperser: expected a dedispersion plan with')
 
     clipper = lambda: GpuNestedBoxClipper(params, (16, 16), (16, 1), 4.5, None, None)
     check_no_search(Pipeline([RfiMaskPipeline([clipper()]), clipper()]), 'my_file.yml')

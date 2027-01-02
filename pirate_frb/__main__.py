@@ -144,7 +144,7 @@ def parse_test(subparsers):
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (VarianceMap's index arithmetic, row tables and factorization, the SparseTile and PfVarianceConvolver primitives, and the C++ ports against the python), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--pipe', action='store_true',
-                        help='Runs the tests of pirate_frb.pipeline: the classes that run pipelines (Pipeline, RfiMaskPipeline, PipelineContext), and the base classes of transforms, with toy transforms. pirate_frb.vibe_coded and pirate_frb.chimefrb are built on this, so after a change there, use --pipe --vibe --cfrb')
+                        help='Runs the tests of pirate_frb.pipeline: the classes that run pipelines (Pipeline, RfiMaskPipeline, PipelineContext), PipelineDedisperser, and the base classes of transforms, with toy transforms. pirate_frb.vibe_coded and pirate_frb.chimefrb are built on this, so after a change there, use --pipe --vibe --cfrb')
     parser.add_argument('--vibe', action='store_true',
                         help='Runs the tests of pirate_frb.vibe_coded, with the transforms that are not ports of old CHIME code: the GPU transforms and kernels, most of them against a numpy reference; the spline fits of the detrenders, also against the theory, and for RFI masks that cause numerical problems; the dedisperser, and the transforms that compute its weights from the noise; and the variance map for a dedisperser with a detrender in front of it')
     parser.add_argument('--cfrb', action='store_true',
@@ -185,6 +185,7 @@ def test(args):
     from .tests import test_pipeline as pipe_tests
     from .tests import test_rfi_mask_pipeline as pipe_rmp_tests
     from .tests import test_rfi_mask_extractor as pipe_rme_tests
+    from .tests import test_pipeline_dedisperser as pipe_dd_tests
     from .vibe_coded import test_transform_interface as vibe_ti_tests
     from .vibe_coded import test_detrended_varmap as vibe_dvm_tests
     from .vibe_coded import test_detrender_loss_table as vibe_dlt_tests
@@ -197,8 +198,7 @@ def test(args):
     from .vibe_coded import test_cautious_detrender as vibe_caud_tests
     from .vibe_coded import test_intensity_variance_estimator as vibe_ive_tests
     from .vibe_coded import test_aspirational_data_weights as vibe_adw_tests
-    from .vibe_coded import test_chime_dedisperser_kernels as vibe_cdk_tests
-    from .vibe_coded import test_chime_dedisperser as vibe_cdd_tests
+    from .vibe_coded import test_chime_dedispersion_configs as vibe_cdc_tests
     from .vibe_coded import test_cautious_snrmap_weights as vibe_csw_tests
     from .vibe_coded import test_aspirational_snrmap_weights as vibe_asw_tests
     from .chimefrb import test_msgpack_file as chimefrb_tests
@@ -222,6 +222,7 @@ def test(args):
     from .chimefrb import test_chime_transfer_matrix as chimefrb_ctm_tests
     from .chimefrb import test_pipeline_batches as chimefrb_pb_tests
     from .chimefrb import test_chime_tree_adapter as chimefrb_cta_tests
+    from .chimefrb import test_normalized_mean_square as chimefrb_nms_tests
     from .chimefrb import test_chime_offline_dedisperser as chimefrb_cod_tests
     from .chimefrb import test_bonsai_snrmap_weights as chimefrb_bsw_tests
     from .chimefrb import test_compare_runs as chimefrb_cmp_tests
@@ -371,6 +372,8 @@ def test(args):
             pipe_tests.test_pipeline(i)
             pipe_rmp_tests.test_rfi_mask_pipeline(i)
             pipe_rme_tests.test_rfi_mask_extractor(i)
+            pipe_dd_tests.test_pipeline_dedisperser_random(i)
+            pipe_dd_tests.test_unweighted_dd_variance(i)
 
         if run_all_tests or args.vibe:
             vibe_ti_tests.test_transform_interface(i)
@@ -387,10 +390,7 @@ def test(args):
             vibe_ive_tests.test_intensity_variance_estimator(i)
             vibe_ive_tests.test_intensity_variance_estimator_yaml(i)
             vibe_adw_tests.test_aspirational_data_weights(i)
-            vibe_cdk_tests.test_chime_dedisperser_kernels(i)
-            vibe_cdd_tests.test_chime_dedisperser_random(i)
-            vibe_cdd_tests.test_unweighted_dd_variance(i)
-            vibe_cdd_tests.test_normalized_mean_square(i)
+            vibe_cdc_tests.test_chime_dedispersion_kernels(i)
             vibe_csw_tests.test_cautious_snrmap_weights(i)
             vibe_asw_tests.test_aspirational_snrmap_weights(i)
             vibe_dvm_tests.test_detrended_varmap(i)
@@ -420,6 +420,7 @@ def test(args):
             chimefrb_ctm_tests.test_chime_transfer_matrix(i)
             chimefrb_pb_tests.test_pipeline_batches(i)
             chimefrb_cta_tests.test_chime_tree_adapter(i)
+            chimefrb_nms_tests.test_normalized_mean_square(i)
             chimefrb_bsw_tests.test_bonsai_snrmap_weights(i)
             chimefrb_cod_tests.test_chime_offline_dedisperser(i)
             chimefrb_cmp_tests.test_compare_runs(i)
@@ -2052,7 +2053,7 @@ def parse_cfrb_time_pipeline(subparsers):
     _add_pipeline_args(parser)
     parser.add_argument('--ntransforms', type=int, default=None, metavar='N',
                         help="time only the first N transforms of the pipeline file (default: all). E.g. to leave out the last two"
-                             " (BonsaiSnrmapWeights, ChimeDedisperser): the first one only accepts one beam")
+                             " (BonsaiSnrmapWeights, PipelineDedisperser): the first one only accepts one beam")
     parser.add_argument('--nbeams', type=int, nargs='+', default=[1], metavar='N',
                         help='numbers of beams in one batch to time, one run each (default: 1)')
     parser.add_argument('--nbatches', type=int, default=1, metavar='N', help='batches of beams (default: 1)')
