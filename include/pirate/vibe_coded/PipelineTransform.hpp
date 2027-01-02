@@ -12,6 +12,7 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
+#include "PipelineArray.hpp"
 #include "PipelineContext.hpp"
 #include "../ResourceTracker.hpp"
 

@@ -718,6 +718,7 @@ HFILES = \
   include/pirate/vibe_coded/JointSplineFit.hpp \
   include/pirate/vibe_coded/MaskFillKernels.hpp \
   include/pirate/vibe_coded/NestedBoxClipper.hpp \
+  include/pirate/vibe_coded/PipelineArray.hpp \
   include/pirate/vibe_coded/PipelineContext.hpp \
   include/pirate/vibe_coded/PipelineTransform.hpp \
   include/pirate/vibe_coded/SweepWeightKernels.hpp \

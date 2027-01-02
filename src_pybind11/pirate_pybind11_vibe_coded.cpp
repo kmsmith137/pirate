@@ -25,6 +25,7 @@
 #include "../include/pirate/vibe_coded/JointFitTransform.hpp"
 #include "../include/pirate/vibe_coded/JointSplineFit.hpp"
 #include "../include/pirate/vibe_coded/NestedBoxClipper.hpp"
+#include "../include/pirate/vibe_coded/PipelineArray.hpp"
 #include "../include/pirate/vibe_coded/PipelineContext.hpp"
 #include "../include/pirate/vibe_coded/SweepWeightKernels.hpp"
 #include "../include/pirate/vibe_coded/PipelineTransform.hpp"
