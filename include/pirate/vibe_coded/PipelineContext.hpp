@@ -36,7 +36,8 @@ struct PipelineTransform;   // defined in PipelineTransform.hpp
 //
 //   is_global    If false, then the array is private: only the transform that creates it can use it. If true,
 //                then other transforms can attach it by its name (PipelineTransform::attach_global()), and the
-//                driver can read it.
+//                driver can read it. The transforms inside an RfiMaskPipeline can't create or attach globals, since
+//                they work at another frequency resolution.
 //
 //   persistent   If false, then the contents are undefined at the start of a batch. If true, then the array is
 //                zero before the first chunk, and keeps its contents from one chunk to the next.
@@ -175,9 +176,7 @@ struct PipelineContext
     ksgpu::Array<T> operator[](const PipelineArray<T> &a) const
     { return _view(a).template cast<T> ("PipelineContext::operator[]"); }
 
-    // For the driver: the globals by name, inside a batch. (A transform attaches the globals that it needs.) A global that is created inside an
-    // RfiMaskPipeline (more generally, between push_scope() and pop_scope()) is not visible, unless its
-    // creator exports it (PipelineTransform::create_array()).
+    // For the driver: the globals by name, inside a batch. (A transform attaches the globals that it needs.)
     template<typename T>
     ksgpu::Array<T> get_global(const std::string &name) const
     { _check_no_scope("PipelineContext.get_global()"); return (*this)[PipelineArray<T>(find_global(name))]; }
@@ -210,8 +209,7 @@ struct PipelineContext
     // push_scope(): until pop_scope(), the transforms work on another intensity, which is usually a scratch array of the container. Its shape
     // is (nbeams, number of channels, nt_padded). To be called twice, with the same array:
     //
-    //   - In initialize_inner(), before the elements are initialized. Then they also have globals of their own. They can't see
-    //     those that were created before, and what they create can't be seen afterwards (unless it is exported).
+    //   - In initialize_inner(), before the elements are initialized. They can't create or attach globals.
     //   - In launch_inner(), before the elements are launched.
     void push_scope(const PipelineArray<float> &intensity);
     void pop_scope();
@@ -266,15 +264,10 @@ private:
     ksgpu::Array<char> _persistent_mem;    // _nbatches copies
     ksgpu::Array<char> _global_mem;        // _num_slots copies
 
-    // The globals of one pipeline. A global in 'waiting' is persistent, and was attached by a transform that comes
-    // before its creator. It moves to 'created' when the creator declares it.
-    struct GlobalMaps {
-        std::map<std::string, PipelineArray<void>> created;
-        std::map<std::string, PipelineArray<void>> waiting;
-    };
-
-    // A stack, see push_scope(). The last element is in use, and the first is the outermost pipeline's. Only the constructor pushes, so later it has one element.
-    std::vector<GlobalMaps> _globals;
+    // The globals, by name. One in '_waiting_globals' is persistent, and was attached by a transform that comes
+    // before its creator. It moves to '_globals' when the creator declares it.
+    std::map<std::string, PipelineArray<void>> _globals;
+    std::map<std::string, PipelineArray<void>> _waiting_globals;
 
     // The arguments of push_scope() until pop_scope(), in the constructor and later.
     std::vector<PipelineArray<float>> _intensities;
@@ -285,10 +278,9 @@ private:
     PipelineArray<void> _new_array(const std::string &class_name, const std::string &name, const std::vector<long> &shape_per_beam,
                                    ksgpu::Dtype dtype, bool is_global, bool persistent);
 
-    // Creates a global: with new memory, or that of a transform that waits for it. If 'do_export', then it belongs
-    // to the outermost pipeline. 'class_name' is for messages.
+    // Creates a global: with new memory, or that of a transform that waits for it. 'class_name' is for messages.
     PipelineArray<void> _create_global(const std::string &class_name, const std::string &name, const std::vector<long> &shape_per_beam,
-                                       ksgpu::Dtype dtype, bool persistent, bool do_export);
+                                       ksgpu::Dtype dtype, bool persistent);
 
     // See PipelineTransform::attach_global().
     PipelineArray<void> _attach_global(const std::string &class_name, const std::string &name,
@@ -297,8 +289,8 @@ private:
     // Throws an exception if nobody has created such a global. The message starts with 'caller'.
     const PipelineArray<void> &_find_global(const std::string &caller, const std::string &name) const;
 
-    // Throws an exception if the innermost pipeline has globals that are still waiting for their creator.
-    void _check_none_waiting(const std::string &caller) const;
+    // Throws an exception between push_scope() and pop_scope().
+    void _check_global_allowed(const std::string &class_name, const std::string &name) const;
 
     // For PipelineTransform::launch(): throws an exception unless 'stream' is the stream of a batch that is in progress.
     void _check_launch(const std::string &caller, cudaStream_t stream) const;

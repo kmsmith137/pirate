@@ -543,48 +543,31 @@ def _check_launch_arguments(cp, rng):
 def _check_globals():
     """Which transforms share globals: those of a Pipeline, including a Pipeline inside it.
 
-    The transforms of an RfiMaskPipeline have their own, so the same name is another array there, unless
-    it is exported. And a global that is read before it is created, in the previous launch's
-    version."""
+    The transforms of an RfiMaskPipeline can't have globals. And a persistent global that is read before it is
+    written, in the previous launch's version."""
 
     (B, F, C, T) = (1, 64, 32, 32)
     params = make_params(T, 0)
     plan = make_plan(B, F, C, T)
     zeros = (np.zeros((B, F, T), dtype=np.float32), np.zeros((B, C, T // 32), dtype=np.uint32))
 
-    (r1, r2, r3) = (_ToyGlobal(params), _ToyGlobal(params), _ToyGlobal(params))
-    chain = Pipeline([Pipeline([_ToyGlobal(params, value=1)]),
-                      RfiMaskPipeline([_ToyGlobal(params, value=2), Pipeline([r1])]),
-                      Pipeline([r2]), r3])
+    (r1, r2) = (_ToyGlobal(params), _ToyGlobal(params))
+    chain = Pipeline([Pipeline([_ToyGlobal(params, value=1)]), RfiMaskPipeline([_ToyAdd(params, 1.0)]), Pipeline([r1]), r2])
     ctx = make_context(chain, plan)
     with run_batch(ctx, *zeros, ichunk=0) as b:
         chain.launch(ctx)
         assert ctx.get_global('x').get().tolist() == [[1]*3]
-    assert (r1.seen, r2.seen, r3.seen) == ([2]*3, [1]*3, [1]*3), (r1.seen, r2.seen, r3.seen)
+    assert r1.seen == r2.seen == [1]*3, (r1.seen, r2.seen)
 
-    # A global doesn't pass from a pipeline to an RfiMaskPipeline inside it, or the other way.
-    expect_raise(RuntimeError, init_context, Pipeline([_ToyGlobal(params, value=1), RfiMaskPipeline([_ToyGlobal(params)])]), plan,
-                  match="no global 'x'")
-    expect_raise(RuntimeError, init_context, Pipeline([RfiMaskPipeline([_ToyGlobal(params, value=1)]), _ToyGlobal(params)]), plan,
-                  match="no global 'x'")
+    # Inside an RfiMaskPipeline, creating and attaching are refused.
+    for inner in ([_ToyGlobal(params, value=2)], [_ToyGlobal(params)], [_ToyAdd(params, 1.0), Pipeline([_ToyGlobal(params)])]):
+        expect_raise(RuntimeError, init_context, Pipeline([_ToyGlobal(params, value=1), RfiMaskPipeline(inner)]), plan,
+                      match="_ToyGlobal: can't create or attach global 'x' inside an RfiMaskPipeline")
 
-    # An exported global does pass from an RfiMaskPipeline to later transforms outside, and to the caller. The
-    # transforms inside don't see it: there, 'x' is another array.
-    (r1, r2) = (_ToyGlobal(params), _ToyGlobal(params))
-    inner = [_ToyGlobal(params, value=1), Pipeline([_ToyGlobal(params, value=2, export=True)]), r1]
-    chain = Pipeline([Pipeline([RfiMaskPipeline(inner)]), r2])
-    ctx = make_context(chain, plan)
-    with run_batch(ctx, *zeros, ichunk=0) as b:
-        chain.launch(ctx)
-        assert ctx.get_global('x').get().tolist() == [[2]*3]
-    assert (r1.seen, r2.seen) == ([1]*3, [2]*3), (r1.seen, r2.seen)
-    expect_raise(RuntimeError, init_context, RfiMaskPipeline([_ToyGlobal(params, value=1, export=True), _ToyGlobal(params)]), plan,
-                  match="no global 'x'")
-
-    # A persistent global inside an RfiMaskPipeline. A reader before the creator sees zeros, then what the creator wrote in the
+    # A persistent global. A reader before the creator sees zeros, then what the creator wrote in the
     # previous launch. One after the creator sees this launch's value.
     (r1, w1, r2) = (_ToyGlobal(params, persistent=True), _ToyGlobal(params, value=5, persistent=True), _ToyGlobal(params, persistent=True))
-    chain = Pipeline([RfiMaskPipeline([r1, w1, r2])])
+    chain = Pipeline([r1, Pipeline([w1]), r2])
     ctx = make_context(chain, plan)
     for (k, want) in enumerate((0, 5, 6)):
         _launch(chain, ctx, *zeros, ichunk=k)

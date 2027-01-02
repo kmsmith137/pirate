@@ -119,11 +119,10 @@ there are several batches of beams: one chain processes all of them, and the con
 elsewhere, then `initialize_inner()` must raise an exception if `self.nbatches > 1`.)
 
 `attach_global()` gives a transform access to a global that another transform creates. For the weights and the results of
-the search, which have one array per dedispersion tree, `create_tree_arrays(ctx, 'snrmap_weights')` and `attach_tree_arrays()` know the shapes. Two special cases:
+the search, which have one array per dedispersion tree, `create_tree_arrays(ctx, 'snrmap_weights')` and `attach_tree_arrays()` know the shapes. Two things to know about globals:
 
-- `create_array(..., is_global=True, export=True)`: a transform inside an `RfiMaskPipeline` creates the global in the outermost
-  pipeline. The driver and later transforms outside can then read it. (Otherwise the elements of an
-  `RfiMaskPipeline` have globals of their own.)
+- Inside an `RfiMaskPipeline`, a transform can't create or attach globals, since it works at another frequency resolution.
+  A transform that needs them goes after the `RfiMaskPipeline`.
 - `attach_global(..., persistent=True)`: for a global that was created with `persistent=True`. Its creator can be a *later* transform. Then
   the transform sees the values of the previous chunk, or zeros in the first chunk.
 

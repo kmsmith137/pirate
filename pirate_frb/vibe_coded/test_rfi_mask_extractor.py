@@ -193,11 +193,14 @@ def _check_after_rfi_mask_pipeline(rng, verbose):
         atomic_print(f'    test_rfi_mask_extractor: {tag}: ok')
 
 
-def _check_two():
-    """A pipeline can't have two extractors."""
+def _check_wrong_place():
+    """A pipeline can't have two extractors, or one inside an RfiMaskPipeline."""
     params = make_params(192, 64)
-    expect_raise(RuntimeError, init_context, Pipeline([RfiMaskExtractor(params), RfiMaskExtractor(params)]), make_plan(1, 64, 32, 192),
+    plan = make_plan(1, 64, 32, 192)
+    expect_raise(RuntimeError, init_context, Pipeline([RfiMaskExtractor(params), RfiMaskExtractor(params)]), plan,
                  match="can't create global 'extracted_rfi_mask'")
+    expect_raise(RuntimeError, init_context, Pipeline([RfiMaskPipeline([ToyClipper(params), RfiMaskExtractor(params)])]), plan,
+                 match="'extracted_rfi_mask' inside an RfiMaskPipeline")
 
 
 def _check_yaml():
@@ -221,7 +224,7 @@ def test_rfi_mask_extractor(iteration=0, rng=None, verbose=False):
     """Tests extractors at random geometry, against the known mask at their position.
 
     The extractor comes after a toy, or after an RfiMaskPipeline. On iteration 0, also
-    two extractors in one pipeline, and the yaml form."""
+    extractors in the wrong place, and the yaml form."""
 
     try:
         import cupy  # noqa: F401
@@ -237,5 +240,5 @@ def test_rfi_mask_extractor(iteration=0, rng=None, verbose=False):
     _check_after_rfi_mask_pipeline(rng, verbose)
 
     if iteration == 0:
-        _check_two()
+        _check_wrong_place()
         _check_yaml()

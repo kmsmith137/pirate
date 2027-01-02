@@ -174,9 +174,8 @@ keep their input at the end of the chunk (a "lookback", which their next fit nee
 
 A global that isn't persistent is written by its creator in every batch, and read by later transforms, and by the
 driver. A persistent global is for feedback to an earlier transform: this one also attaches it, with
-`persistent=True`, and sees what the creator has written in the previous chunk. The elements of an `RfiMaskPipeline` work at another
-frequency resolution, so they have globals of their own, and another intensity (see "RfiMaskPipeline" below). With `export=True`, such an element creates a global of the
-outermost pipeline instead.
+`persistent=True`, and sees what the creator has written in the previous chunk. The elements of an `RfiMaskPipeline` can't
+create or attach globals, since they work at another frequency resolution.
 
 **All state is in the context.** What a transform remembers from one chunk to the next is in persistent arrays, and the number of
 the chunk is `ctx.ichunk` (next paragraph). Everything else in a transform is constant after the initialization. There are two exceptions:

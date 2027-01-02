@@ -3,8 +3,8 @@
 Dispatched from ``python -m pirate_frb test --vibe``.
 
 The random test builds a tree of toy transforms, which declare random arrays, and predicts where each
-array is with a python model of the context (_Model). Some globals are exported from a sub-pipeline, and some
-are persistent, and are attached by transforms before and after their creator.
+array is with a python model of the context (_Model). Some globals are persistent, and are attached by transforms before and after their
+creator. Some containers give their elements another intensity, as an RfiMaskPipeline does. These elements only have private arrays.
 
 Then it launches the tree for a few chunks, with a random number of beam batches, and a random choice of streams (_Driver).
 
@@ -15,7 +15,7 @@ Then it launches the tree for a few chunks, with a random number of beam batches
     again. So arrays that overlap are found, and so is a later batch that overwrites them too early.
   - All of this is queued on the GPU, without waiting for results, and there are slow kernels at random places. So if the context doesn't
     make a batch wait when it should, then another batch is still running, and a check fails.
-  - The intensity and the RFI mask get random values from the driver, and from random transforms. A container with globals of its own gives its elements
+  - The intensity and the RFI mask get random values from the driver, and from random transforms. Some containers give their elements
     another intensity. Each transform checks that it sees what was written last.
   - Some transforms have memory of their own. The memory comes from pools with the capacity that the context's resource_tracker says, or is allocated
     separately.
@@ -35,13 +35,13 @@ chimefrb/test_pipeline_batches.py.
 
 MEASURED, by planting mistakes in PipelineContext.cpp and PipelineTransform.cpp: the iterations out of 100 in which the random test fails.
 
-  - A batch doesn't wait for the last batch with the same beams: 33. (This only matters if nbatches is not a multiple of num_active_batches,
+  - A batch doesn't wait for the last batch with the same beams: 28. (This only matters if nbatches is not a multiple of num_active_batches,
     there are several streams, and a transform reads or writes a persistent array.)
-  - The streams are not checked, and the driver uses one stream too many in rotation: 99.
-  - The intensity and the RFI mask have one copy, instead of one per slot: 99. The same for scratch arrays: 84. For globals: 95.
-  - The persistent arrays have one copy, instead of one per batch: 99.
-  - poison_for_test() fills the memory of all slots: 97.
-  - With two or more push_scope() calls, ctx.intensity is the array of the first one: 92.
+  - The streams are not checked, and the driver uses one stream too many in rotation: 100.
+  - The intensity and the RFI mask have one copy, instead of one per slot: 99. The same for scratch arrays: 81. For globals: 78.
+  - The persistent arrays have one copy, instead of one per batch: 100.
+  - poison_for_test() fills the memory of all slots: 98.
+  - With two or more push_scope() calls, ctx.intensity is the array of the first one: 86.
 
   - The scratch arrays are missing in resource_tracker; the memory of each transform is counted twice; only the last transform is allocated;
     the globals don't come from the allocator: every iteration (out of 40).
@@ -203,19 +203,19 @@ class _Toy(PythonTransform):
 class _ToyContainer(_Toy):
     """A toy with elements.
 
-    They share their parent's globals and intensity if 'own_globals' is false (as in a Pipeline), and otherwise they
-    have their own (as in an RfiMaskPipeline). This intensity is in the PipelineArray 'pa_intensity'. It has _NFREQ_COARSE more channels than
+    If 'own_intensity' is false, then they work on the same intensity as the container (as in a Pipeline). Otherwise, they work on
+    another one (as in an RfiMaskPipeline), and can't have globals. This intensity is in the PipelineArray 'pa_intensity'. It has _NFREQ_COARSE more channels than
     the one outside."""
 
-    def __init__(self, decls, elements, own_globals):
+    def __init__(self, decls, elements, own_intensity):
         super().__init__(decls)
         self.elements = list(elements)
-        self.own_globals = own_globals
+        self.own_intensity = own_intensity
 
     def initialize_inner(self, ctx):
         super().initialize_inner(ctx)
         plan = self.dedispersion_plan
-        if self.own_globals:
+        if self.own_intensity:
             nfreq = self.nfreq + _NFREQ_COARSE
             self.pa_intensity = self.create_array(ctx, 'inner_intensity', (nfreq, self.nt_padded), 'float32', is_global=False, persistent=False)
             plan = make_plan(self.nbeams, nfreq, *_GEOMETRY[1:], nbatches=self.nbatches, num_active_batches=self.num_active_batches)
@@ -224,16 +224,16 @@ class _ToyContainer(_Toy):
         for t in self.elements:
             ctx.scratch_pos = pos
             t.initialize(plan, ctx)
-        if self.own_globals:
+        if self.own_intensity:
             ctx.pop_scope()
 
     def run_elements(self, ctx):
-        if self.own_globals:
+        if self.own_intensity:
             ctx.push_scope(self.pa_intensity)
             self.values.write(ctx.intensity, self.values.batches[ctx.ibatch], ('intensity', self.nfreq + _NFREQ_COARSE))
         for t in self.elements:
             t.launch(ctx)
-        if self.own_globals:
+        if self.own_intensity:
             ctx.pop_scope()
 
 
@@ -252,15 +252,15 @@ class _Model:
         self.nbeams = nbeams
         self.scratch_pos = 0
         self.nbytes = {'scratch': 0, 'persistent': 0, 'global': 0}
-        self.globals = [{}]       # a stack of {name: attributes}
-        self.waiting = [{}]       # same, for the globals that were attached with persistent=True, and not created yet
+        self.nscopes = 0          # number of push_scope() without pop_scope()
+        self.globals = {}         # name: attributes
+        self.waiting = {}         # same, for the globals that were attached with persistent=True, and not created yet
 
     def declare(self, method, name, shape, dtype, kwargs):
-        level = 0 if kwargs.get('export', False) else -1
-        (created, waiting) = (self.globals[level], self.waiting[level])
-
+        (created, waiting) = (self.globals, self.waiting)
         creator = (method == 'create_array')
         (is_global, persistent) = (kwargs.get('is_global', True), kwargs.get('persistent', False))
+        assert (self.nscopes == 0) or not is_global
 
         if (not creator) and (name in created):
             return created[name]
@@ -289,8 +289,8 @@ class _Model:
 def _random_decls(rng, model, counter):
     """Random declarations of one toy, as a list of pairs (declaration, expected attributes).
 
-    A toy can attach a global of its own pipeline, and create one in its own or (exported) in the outermost
-    pipeline. If a global of that pipeline waits for its creator, then the toy often creates this one."""
+    If a global waits for its creator, then the toy often creates this one. Inside a container with an intensity of its
+    own, a toy only has private arrays."""
 
     ret = []
     used = set()       # globals that this toy has created or attached
@@ -300,7 +300,7 @@ def _random_decls(rng, model, counter):
         return f'g{counter[0]}'
 
     for i in range(int(rng.integers(0, 5))):
-        what = str(rng.choice(['private', 'create', 'attach']))
+        what = 'private' if (model.nscopes > 0) else str(rng.choice(['private', 'create', 'attach']))
         persistent = bool(rng.uniform() < 0.5)
         shape = tuple(int(n) for n in rng.integers(1, 12, size=int(rng.integers(0, 4))))
         if rng.uniform() < 0.1:
@@ -312,22 +312,20 @@ def _random_decls(rng, model, counter):
             kwargs = dict(is_global=False, persistent=persistent)
 
         elif what == 'create':
-            kwargs = dict(export=True) if (rng.uniform() < 0.3) else {}
-            waiting = model.waiting[0 if kwargs else -1]
-            names = sorted(set(waiting) - used)
+            names = sorted(set(model.waiting) - used)
             if names and (rng.uniform() < 0.7):
                 name = str(rng.choice(names))
-                (shape, dtype, persistent) = (waiting[name][k] for k in ('shape_per_beam', 'dtype', 'persistent'))
+                (shape, dtype, persistent) = (model.waiting[name][k] for k in ('shape_per_beam', 'dtype', 'persistent'))
             else:
                 name = new_name()
-            kwargs.update(is_global=True, persistent=persistent)
+            kwargs = dict(is_global=True, persistent=persistent)
 
         elif persistent and (rng.uniform() < 0.5):
             (name, kwargs) = (new_name(), dict(persistent=True))         # a later toy will create it
 
         else:
             # A global that exists already, or that another toy waits for.
-            known = {**model.globals[-1], **model.waiting[-1]}
+            known = {**model.globals, **model.waiting}
             names = sorted(set(known) - used)
             if not names:
                 continue
@@ -355,11 +353,11 @@ def _toy_from_pairs(pairs):
 
 
 def _creators_of_waiting_globals(model):
-    """A list with one toy, for the end of a pipeline: it creates the globals that still wait for their creator.
+    """A list with one toy, for the end of the chain: it creates the globals that still wait for their creator.
 
     If there are none, then the list is empty."""
     decls = [('create_array', name, e['shape_per_beam'], e['dtype'], dict(is_global=True, persistent=True))
-             for (name, e) in model.waiting[-1].items()]
+             for (name, e) in model.waiting.items()]
     return [_toy_from_pairs([(d, model.declare(*d)) for d in decls])] if decls else []
 
 
@@ -375,24 +373,20 @@ def random_toys(rng, model, counter, depth):
     if (depth == 0) or (rng.uniform() < 0.3):
         t = _Toy(decls)
     else:
-        own_globals = bool(rng.uniform() < 0.5)
-        if own_globals:
-            nfreq = _NFREQ + _NFREQ_COARSE * len(model.globals)
+        own_intensity = bool(rng.uniform() < (0.7 if (model.nscopes > 0) else 0.3))       # so that they are often nested
+        if own_intensity:
+            nfreq = _NFREQ + _NFREQ_COARSE * (model.nscopes + 1)
             expected_intensity = model.declare('create_array', 'inner_intensity', (nfreq, _NT_PADDED), 'float32', dict(is_global=False, persistent=False))
-            model.globals.append({})
-            model.waiting.append({})
+            model.nscopes += 1
         pos = model.scratch_pos
         elements = []
         for _ in range(int(rng.integers(1, 5))):
             model.scratch_pos = pos
             elements.append(random_toys(rng, model, counter, depth - 1))
-        if own_globals:
-            # For the outermost pipeline, _check_random_tree() does this.
-            elements += _creators_of_waiting_globals(model)
-            assert not model.waiting.pop()
-            model.globals.pop()
-        t = _ToyContainer(decls, elements, own_globals)
-        if own_globals:
+        if own_intensity:
+            model.nscopes -= 1
+        t = _ToyContainer(decls, elements, own_intensity)
+        if own_intensity:
             t.expected_intensity = expected_intensity
 
     t.expected = [e for (_, e) in pairs]
@@ -551,9 +545,9 @@ def _check_random_tree(cp, rng):
     root = random_toys(rng, model, [0], depth=3)
     creators = _creators_of_waiting_globals(model)
     if creators:
-        root = _ToyContainer([], [root] + creators, own_globals=False)
+        root = _ToyContainer([], [root] + creators, own_intensity=False)
         root.expected = []
-    assert not model.waiting[0]
+    assert not model.waiting
 
     # Some toys have memory of their own.
     for t in _walk(root):
@@ -573,7 +567,7 @@ def _check_random_tree(cp, rng):
         assert got == e, f'test_pipeline_context: got {got}, expected {e}'
         assert pa.class_name in ('_Toy', '_ToyContainer')
     for t in driver.toys:
-        if getattr(t, 'own_globals', False):
+        if getattr(t, 'own_intensity', False):
             got = {k: getattr(t.pa_intensity, k) for k in t.expected_intensity}
             assert got == t.expected_intensity, f'test_pipeline_context: got {got}, expected {t.expected_intensity}'
     assert all((t.nbeams, t.nbatches, t.num_active_batches) == (nbeams, nbatches, S) for t in driver.toys)
@@ -591,10 +585,9 @@ def _check_random_tree(cp, rng):
     got = (rt.get_gmem_footprint(), rt.get_hmem_footprint())
     assert got == (sum(want.values()), sum(aligned(t.own_host) for t in driver.toys)), f'test_pipeline_context: footprint {got}'
 
-    # The driver sees the globals of the outermost pipeline only, exported ones included.
-    names = {name for (method, name, _, _, kwargs) in decls if (method == 'create_array') and kwargs['is_global']}
-    assert {n for n in names if ctx.has_global(n)} == set(model.globals[0])
-    for (name, e) in model.globals[0].items():
+    # The driver sees the globals, and no private arrays.
+    assert {name for (_, name, _, _, _) in decls if ctx.has_global(name)} == set(model.globals)
+    for (name, e) in model.globals.items():
         pa = ctx.find_global(name)
         assert {k: getattr(pa, k) for k in e} == e
 
@@ -639,8 +632,8 @@ def _expect(f, *matches, exc=RuntimeError):
 
 def _check_errors(cp):
     S = (4,)
-    chain = lambda *elements: _ToyContainer([], elements, own_globals=False)
-    sub = lambda *elements: _ToyContainer([], elements, own_globals=True)
+    chain = lambda *elements: _ToyContainer([], elements, own_intensity=False)
+    sub = lambda *elements: _ToyContainer([], elements, own_intensity=True)
     array = lambda name='x', shape=S, dtype='float32', **flags: ('create_array', name, shape, dtype, flags)
     create = lambda name='V', persistent=False, **kwargs: array(name, is_global=True, persistent=persistent, **kwargs)
     attach = lambda name='V', shape=S, dtype='float32', **kwargs: ('attach_global', name, shape, dtype, kwargs)
@@ -649,13 +642,12 @@ def _check_errors(cp):
     scratch = array(is_global=False, persistent=False)
     context = lambda t: (lambda: _new_context(t))
 
-    # A flag that is missing. Two that are not given by name. An array that is exported, but not global.
+    # A flag that is missing. Two that are not given by name.
     class _Positional(_Toy):
         def initialize_inner(self, ctx):
             self.create_array(ctx, 'x', S, 'float32', False, True)
     for t in [_A([array(**flags)]) for flags in ({}, dict(is_global=False), dict(persistent=True))] + [_Positional()]:
         _expect(context(t), 'create_array', 'is_global: bool, persistent: bool', exc=TypeError)
-    _expect(context(_A([array(is_global=False, persistent=False, export=True)])), '_A', "'x'", 'export=True', 'is_global=False')
 
     # A name that is declared twice by one transform: two private arrays, or two globals. (A private array and a global
     # can have the same name.)
@@ -688,20 +680,13 @@ def _check_errors(cp):
     _expect(context(chain(_A([create()]), _B([attach(dtype='float64')]))), '_A', '_B', "'V'", 'float64', 'float32')
     _expect(context(chain(_A([create()]), _B([attach(shape=None, dtype='float64')]))), '_A', '_B', 'float64')
 
-    # Globals don't pass between a pipeline and a sub-pipeline, in either direction.
-    _expect(context(chain(_A([create()]), sub(_B([attach()])))), '_B', "'V'", 'no global')
-    _expect(context(chain(sub(_A([create()])), _B([attach()]))), '_B', "'V'", 'no global')
-    ctx = _new_context(chain(sub(_A([create()])), _B([create()])))
-    assert ctx.has_global('V') and not ctx.has_global('W')
-
-    # An exported global: visible to later transforms of the outermost pipeline, from any depth, but not inside
-    # the sub-pipeline, where the name is still free. In the outermost pipeline, the name can be used only once.
-    t = _B([attach()])
-    assert _new_context(chain(sub(sub(_A([create(export=True)]))), t)).has_global('V') and (t.pas[0].class_name == '_A')
-    _expect(context(sub(_A([create(export=True)]), _B([attach()]))), '_B', "'V'", 'no global')
-    _new_context(sub(_A([create(export=True)]), _B([create()])))
-    _expect(context(chain(_A([create()]), sub(_B([create(export=True)])))), '_A', '_B', "'V'", 'already created')
-    _expect(context(chain(sub(_A([create(export=True)])), _B([create()]))), '_A', '_B', "'V'", 'already created')
+    # Inside a container with an intensity of its own, at any depth, a transform can't create or attach a global, whether it exists or not. After the
+    # container, it can.
+    for d in (create(), create(persistent=True), attach(), attachp()):
+        for t in (sub(_A([d])), sub(chain(_A([d]))), chain(sub(sub(_A([]), _A([d])))), chain(_B([create(persistent=True)]), sub(_A([d]))),
+                  chain(_B([attachp()]), sub(_A([d])))):
+            _expect(context(t), "_A: can't create or attach global 'V' inside an RfiMaskPipeline")
+    _new_context(chain(_A([create()]), sub(_A([pstate])), _B([attach()])))
 
     # Persistent globals. All who declare one must agree on the flag, the shape and the dtype, in any order. An attachp()
     # can't omit the shape or the dtype.
@@ -714,14 +699,8 @@ def _check_errors(cp):
         _expect(context(_A([attachp(**kwargs)])), '_A', "'V'", 'omitted')
         _expect(context(chain(_A([create(persistent=True)]), _B([attachp(**kwargs)]))), '_B', "'V'", 'omitted')
 
-    # Nobody creates it: noticed at the end of the pipeline that the reader is in. A
-    # reader inside a sub-pipeline and a creator outside don't match, exported or not. But a reader in the
-    # outermost pipeline matches an exported global.
+    # Nobody creates it.
     _expect(context(_A([attachp()])), '_A', "'V'", 'nobody has created')
-    _expect(context(chain(sub(_A([attachp()])), _B([create(persistent=True)]))), '_A', "'V'", 'nobody has created')
-    _expect(context(sub(_A([attachp()]), _B([create(persistent=True, export=True)]))), '_A', "'V'", 'nobody has created')
-    _expect(context(chain(_A([attachp()]), sub(_B([create(persistent=True)])))), '_A', "'V'", 'nobody has created')
-    _new_context(chain(_A([attachp()]), sub(_B([create(persistent=True, export=True)]))))
 
     # Bad shapes and dtypes.
     _expect(context(_A([create(shape=(1,) * 8)])), '_A', "'V'", 'dimensions')
@@ -833,7 +812,7 @@ def _check_allocate(cp):
     allocate(_new_context(_Wrong(1000, 1000)))
     allocate(_new_context(_Wrong(1000, 5000)))
     for (ngpu, nhost) in ((0, 1000), (5000, 1000), (1000, 0)):
-        ctx = _new_context(_ToyContainer([], [_A(), _Wrong(ngpu, nhost)], own_globals=False))
+        ctx = _new_context(_ToyContainer([], [_A(), _Wrong(ngpu, nhost)], own_intensity=False))
         _expect(lambda: allocate(ctx), '_Wrong.allocate_inner()', 'resource_tracker')
         _expect(lambda: allocate(ctx), 'twice', "can't be used any more")
         _expect(lambda: ctx._begin_batch(0, 0, 0), 'no memory')
@@ -866,7 +845,7 @@ def _check_batch_rules(cp):
     for (nbatches, S) in ((1, 1), (2, 1), (3, 2)):
         decls = [('create_array', f'V{i}', (4,), 'float32', dict(is_global=True, persistent=p)) for (i, p) in enumerate((False, True))]
         element = _A(decls)
-        ctx = _new_context(_ToyContainer([], [element], own_globals=False), nbatches=nbatches, num_active_batches=S)
+        ctx = _new_context(_ToyContainer([], [element], own_intensity=False), nbatches=nbatches, num_active_batches=S)
         arrays = [lambda: ctx.get_global('V0'), lambda: ctx[element.pas[1]], lambda: ctx.intensity, lambda: ctx.rfi_mask]
         outside = arrays + [lambda: element.launch(ctx), ctx.poison_for_test, ctx._end_batch]
 
@@ -922,11 +901,12 @@ def _check_scopes(cp):
         def __init__(self, skip=(), nfreq=2*_NFREQ, nt=_NT_PADDED, plan_nfreq=2*_NFREQ, f=None):
             super().__init__()
             (self.skip, self.shape, self.plan_nfreq, self.f) = (skip, (nfreq, nt), plan_nfreq, f)
-            self.element = _A([('create_array', 'V', (4,), 'float32', dict(is_global=True, persistent=False, export=True))])
+            self.element = _A([])
 
         def initialize_inner(self, ctx):
             _expect(lambda: ctx.intensity, 'allocate()')
             (self.pa, self.pa2) = (self.create_array(ctx, name, self.shape, 'float32', is_global=False, persistent=False) for name in ('x', 'x2'))
+            self.create_array(ctx, 'V', (4,), 'float32', is_global=True, persistent=False)
             if 'push' not in self.skip:
                 ctx.push_scope(self.pa)
             self.element.initialize(make_plan(2, self.plan_nfreq, *_GEOMETRY[1:]), ctx)

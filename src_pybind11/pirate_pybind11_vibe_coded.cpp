@@ -392,7 +392,8 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "\n"
         "- ``is_global``: if False, then the array is private, i.e. only the transform that creates it can use it. If\n"
         "  True, then other transforms can attach it by its name (:meth:`PipelineTransform.attach_global`), and the\n"
-        "  driver can read it (:meth:`get_global`).\n"
+        "  driver can read it (:meth:`get_global`). The transforms inside an :class:`RfiMaskPipeline` can't create or attach\n"
+        "  globals, since they work at another frequency resolution.\n"
         "- ``persistent``: if False, then the contents are undefined at the start of a batch. If True, then the array\n"
         "  is zero before the first chunk, and keeps its contents from one chunk to the next.\n"
         "\n"
@@ -526,10 +527,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
 
         .def("__getitem__", [](const PipelineContext &self, const PipelineArray<void> &a) { return self[a]; }, py::arg("a"))
         .def("get_global", &PipelineContext::get_global<void>, py::arg("name"),
-            "The global with this name, as a cupy array, for the driver. Raises an exception if there is none, or outside of a batch.\n"
-            "\n"
-            "A global that is created inside an :class:`RfiMaskPipeline` is not visible, unless its creator exports\n"
-            "it (:meth:`PipelineTransform.create_array`).")
+            "The global with this name, as a cupy array, for the driver. Raises an exception if there is none, or outside of a batch.")
         .def("get_tree_arrays", &PipelineContext::get_tree_arrays<void>, py::arg("name"),
             "Same, for globals with one array per dedispersion tree: a list with ``name_0``, ``name_1``, ... For example,\n"
             "``ctx.get_tree_arrays('coarse_snr')``, see :meth:`PipelineTransform.create_tree_arrays`.")
@@ -543,8 +541,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
             "For a container: until :meth:`pop_scope`, the transforms work on another intensity. This is a :class:`PipelineArray`, usually a scratch\n"
             "array of the container, with ``shape_per_beam`` = (number of channels, nt_padded). To be called twice, with the same array:\n"
             "\n"
-            "- In ``initialize_inner()``, before the elements are initialized. Then they also have globals of their own. They can't see those that\n"
-            "  were created before, and what they create can't be seen afterwards (unless it is exported).\n"
+            "- In ``initialize_inner()``, before the elements are initialized. They can't create or attach globals.\n"
             "- In ``launch_inner()``, before the elements are launched.")
         .def("pop_scope", &PipelineContext::pop_scope, "See :meth:`push_scope`.")
 
@@ -713,27 +710,24 @@ void register_vibe_coded_bindings(pybind11::module &m)
         // The two flags are keyword-only in python, so that one can see in the call what they are.
         .def("create_array",
             [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape_per_beam, Dtype dtype,
-               bool is_global, bool persistent, bool do_export) {
-                return self.create_array(ctx, name, shape_per_beam, dtype, is_global, persistent, do_export);
+               bool is_global, bool persistent) {
+                return self.create_array(ctx, name, shape_per_beam, dtype, is_global, persistent);
             },
             py::arg("ctx"), py::arg("name"), py::arg("shape_per_beam"), py::arg("dtype"), py::kw_only(), py::arg("is_global"),
-            py::arg("persistent"), py::arg("export") = false,
+            py::arg("persistent"),
             "Declares an array of this transform, and returns a :class:`PipelineArray`. To be called from\n"
             "``initialize_inner()``, like :meth:`attach_global`. For example::\n"
             "\n"
             "    self.pa_avg = self.create_array(ctx, 'avg', (self.nfreq,), 'float32', is_global=False, persistent=True)\n"
             "\n"
-            "- ``name``: must be unique among the private arrays of the transform (if ``is_global``: among the globals of the\n"
-            "  pipeline).\n"
+            "- ``name``: must be unique among the private arrays of the transform (if ``is_global``: among all\n"
+            "  globals).\n"
             "- ``shape_per_beam``: the shape without the beam axis. So ``ctx[a]`` has shape ``(nbeams, *shape_per_beam)``. An\n"
             "  empty tuple means one number per beam. Dimensions can be zero.\n"
             "- ``is_global``: whether other transforms can attach the array by its name, and the code that launches the chain can\n"
-            "  read it.\n"
+            "  read it. Not allowed inside an :class:`RfiMaskPipeline`.\n"
             "- ``persistent``: whether the array keeps its contents from one chunk to the next, and is zero before the first\n"
-            "  chunk. See :class:`PipelineContext` for the four combinations of the two flags.\n"
-            "- ``export``: only for a global. If True, then a transform inside an :class:`RfiMaskPipeline` creates the global in the\n"
-            "  outermost pipeline. So the code that launches the chain can read it, and so can later transforms of the\n"
-            "  outermost pipeline, but not those inside the RfiMaskPipeline.\n")
+            "  chunk. See :class:`PipelineContext` for the four combinations of the two flags.\n")
         .def("attach_global",
             [](PipelineTransform &self, PipelineContext &ctx, const std::string &name, const optional<std::vector<long>> &shape_per_beam,
                Dtype dtype, bool persistent) {
@@ -741,7 +735,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
             },
             py::arg("ctx"), py::arg("name"), py::arg("shape_per_beam") = py::none(), py::arg("dtype") = py::none(), py::kw_only(),
             py::arg("persistent") = false,
-            "Gives this transform access to a global that another transform of the same pipeline creates. Returns a\n"
+            "Gives this transform access to a global that another transform creates. Not allowed inside an :class:`RfiMaskPipeline`. Returns a\n"
             ":class:`PipelineArray`. All arguments must agree with those of the creator's :meth:`create_array`. This includes\n"
             "``persistent``, so that it is visible in both transforms.\n"
             "\n"

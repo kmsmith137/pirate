@@ -73,8 +73,7 @@ PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<Dedi
     _num_slots(plan ? plan->config.num_active_batches : 0),
     _nt_unpadded(chain.nt_unpadded),
     _nt_padded(chain.nt_padded),
-    _stream_ids(_num_slots),
-    _globals(1)
+    _stream_ids(_num_slots)
 {
     if (plan) {
         _check_beam_ids(beam_ids_per_gpu, plan->config.beams_per_gpu);
@@ -92,7 +91,8 @@ PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<Dedi
     chain.initialize(plan, *this);
     _declaring = false;
 
-    _check_none_waiting("PipelineContext");
+    for (const auto &p: _waiting_globals)
+        throw runtime_error("PipelineContext: nobody has created global '" + p.first + "', which " + p.second.class_name + " has attached with persistent=True");
 
     resource_tracker.add_gmem_footprint("pipeline_input", _num_slots * _input_nbytes, /*align=*/true);
     resource_tracker.add_gmem_footprint("pipeline_scratch", _num_slots * _scratch_nbytes, /*align=*/true);
@@ -133,8 +133,6 @@ void PipelineContext::push_scope(const PipelineArray<float> &intensity)
                             + intensity.array_name + "' of " + intensity.class_name + " with shape_per_beam=" + tuple_str(shape));
 
     _intensities.push_back(intensity);
-    if (_declaring)
-        _globals.push_back({});
 }
 
 
@@ -142,10 +140,6 @@ void PipelineContext::pop_scope()
 {
     if (_intensities.empty())
         throw runtime_error("PipelineContext.pop_scope(): there was no push_scope()");
-    if (_declaring) {
-        _check_none_waiting("PipelineContext.pop_scope()");
-        _globals.pop_back();
-    }
     _intensities.pop_back();
 }
 
@@ -232,20 +226,28 @@ static string _attrs_str(const optional<vector<long>> &shape_per_beam, Dtype dty
 }
 
 
-PipelineArray<void> PipelineContext::_create_global(const string &class_name, const string &name, const vector<long> &shape_per_beam,
-                                                    Dtype dtype, bool persistent, bool do_export)
+void PipelineContext::_check_global_allowed(const string &class_name, const string &name) const
 {
-    GlobalMaps &g = do_export ? _globals.front() : _globals.back();
+    if (!_intensities.empty())
+        throw runtime_error(class_name + ": can't create or attach global '" + name + "' inside an RfiMaskPipeline (more generally, between push_scope() and pop_scope())."
+                            " Only the transforms of the toplevel pipeline have globals, so this transform must be moved there");
+}
+
+
+PipelineArray<void> PipelineContext::_create_global(const string &class_name, const string &name, const vector<long> &shape_per_beam,
+                                                    Dtype dtype, bool persistent)
+{
+    _check_global_allowed(class_name, name);
     const string what = class_name + ": can't create global '" + name + "'";
 
-    auto c = g.created.find(name);
-    if (c != g.created.end())
+    auto c = _globals.find(name);
+    if (c != _globals.end())
         throw runtime_error(what + ", since " + c->second.class_name + " has already created one with this name");
 
     PipelineArray<void> a;
-    auto w = g.waiting.find(name);
+    auto w = _waiting_globals.find(name);
 
-    if (w == g.waiting.end())
+    if (w == _waiting_globals.end())
         a = _new_array(class_name, name, shape_per_beam, dtype, /*is_global=*/true, persistent);
     else {
         a = w->second;
@@ -253,10 +255,10 @@ PipelineArray<void> PipelineContext::_create_global(const string &class_name, co
             throw runtime_error(what + " with " + _attrs_str(shape_per_beam, dtype, persistent) + ", since " + a.class_name
                                 + " has attached it with " + _attrs_str(a.shape_per_beam, a.dtype, a.persistent));
         a.class_name = class_name;
-        g.waiting.erase(w);
+        _waiting_globals.erase(w);
     }
 
-    g.created[name] = a;
+    _globals[name] = a;
     return a;
 }
 
@@ -264,17 +266,17 @@ PipelineArray<void> PipelineContext::_create_global(const string &class_name, co
 PipelineArray<void> PipelineContext::_attach_global(const string &class_name, const string &name, const optional<vector<long>> &shape_per_beam,
                                                     Dtype dtype, bool persistent)
 {
-    GlobalMaps &g = _globals.back();
+    _check_global_allowed(class_name, name);
     const string what = class_name + ".attach_global()";
 
     if (persistent && (!shape_per_beam || dtype.is_empty()))
         throw runtime_error(what + ": global '" + name + "': with persistent=True, the shape and the dtype can't be omitted");
 
-    auto c = g.created.find(name);
-    auto w = g.waiting.find(name);
-    const bool created = (c != g.created.end());
+    auto c = _globals.find(name);
+    auto w = _waiting_globals.find(name);
+    const bool created = (c != _globals.end());
 
-    if (created || (w != g.waiting.end())) {
+    if (created || (w != _waiting_globals.end())) {
         const PipelineArray<void> &a = created ? c->second : w->second;
         if (!_matches(a, shape_per_beam, dtype, persistent))
             throw runtime_error(what + ": expected global '" + name + "' with " + _attrs_str(shape_per_beam, dtype, persistent) + ", but "
@@ -287,22 +289,14 @@ PipelineArray<void> PipelineContext::_attach_global(const string &class_name, co
         return _find_global(what, name);     // throws an exception, since nobody has created it
 
     PipelineArray<void> a = _new_array(class_name, name, *shape_per_beam, dtype, /*is_global=*/true, persistent);
-    g.waiting[name] = a;
+    _waiting_globals[name] = a;
     return a;
-}
-
-
-void PipelineContext::_check_none_waiting(const string &caller) const
-{
-    for (const auto &p: _globals.back().waiting)
-        throw runtime_error(caller + ": nobody has created global '" + p.first + "', which " + p.second.class_name
-                            + " has attached with persistent=True (the creator must be a transform of the same pipeline)");
 }
 
 
 bool PipelineContext::has_global(const string &name) const
 {
-    return _globals.back().created.count(name) > 0;
+    return _globals.count(name) > 0;
 }
 
 
@@ -317,22 +311,20 @@ const PipelineArray<void> &PipelineContext::_find_global(const string &caller, c
 {
     _check_array_name(caller, name);
 
-    const map<string, PipelineArray<void>> &m = _globals.back().created;
-    auto it = m.find(name);
-    if (it != m.end())
+    auto it = _globals.find(name);
+    if (it != _globals.end())
         return it->second;
 
     stringstream ss;
     ss << caller << ": there is no global '" << name << "'";
     if (_declaring)
-        ss << " at this point (a transform can only use globals that an earlier transform of the same pipeline"
-           << " has created)";
+        ss << " at this point (a transform can only use globals that an earlier transform has created)";
 
     ss << ". The globals are: ";
-    if (m.empty())
+    if (_globals.empty())
         ss << "none";
-    for (auto p = m.begin(); p != m.end(); p++)
-        ss << ((p == m.begin()) ? "" : ", ") << "'" << p->first << "' (created by " << p->second.class_name << ")";
+    for (auto p = _globals.begin(); p != _globals.end(); p++)
+        ss << ((p == _globals.begin()) ? "" : ", ") << "'" << p->first << "' (created by " << p->second.class_name << ")";
     throw runtime_error(ss.str());
 }
 

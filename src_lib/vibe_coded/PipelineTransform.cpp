@@ -358,17 +358,13 @@ void PipelineTransform::_record_name(bool is_global, const string &name)
 
 
 PipelineArray<void> PipelineTransform::create_array(PipelineContext &ctx, const string &name, const vector<long> &shape_per_beam,
-                                                    Dtype dtype, bool is_global, bool persistent, bool do_export)
+                                                    Dtype dtype, bool is_global, bool persistent)
 {
-    const string what = class_name + ": array '" + name + "'";
-    ctx._check_declaring(what);
-
-    if (do_export && !is_global)
-        throw runtime_error(what + ": export=True is only allowed for a global, got is_global=False");
+    ctx._check_declaring(class_name + ": array '" + name + "'");
     _record_name(is_global, name);
 
     if (is_global)
-        return ctx._create_global(class_name, name, shape_per_beam, dtype, persistent, do_export);
+        return ctx._create_global(class_name, name, shape_per_beam, dtype, persistent);
     return ctx._new_array(class_name, name, shape_per_beam, dtype, is_global, persistent);
 }
 

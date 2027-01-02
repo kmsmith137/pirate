@@ -35,9 +35,8 @@ class PipelineContainerBase(PythonTransform):
     The container must keep its elements alive (this class keeps them in ``transforms``), since ``ctx.allocate()`` uses them. Apart from that, a container has
     nothing to do with the allocation.
 
-    With ``ctx.push_scope(...)`` before the elements and ``ctx.pop_scope()`` after them, the elements have
-    globals of their own, as in an RfiMaskPipeline. Without, they share the globals of the pipeline that
-    the container is in.
+    With ``ctx.push_scope(...)`` before the elements and ``ctx.pop_scope()`` after them, the elements work on
+    another intensity, as in an RfiMaskPipeline, and can't create or attach globals. Without, they can.
 
     Attributes (read-only):
 

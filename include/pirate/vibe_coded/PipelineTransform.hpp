@@ -291,35 +291,30 @@ struct PipelineTransform
 
     // create_array(): declares an array of this transform in 'ctx'. To be called from initialize_inner(), like attach_global() below.
     //
-    //   name             must be unique among the private arrays of the transform. (If is_global: among the globals of the pipeline.)
+    //   name             must be unique among the private arrays of the transform. (If is_global: among all globals.)
     //
     //   shape_per_beam   the shape without the beam axis: ctx[a] has shape (nbeams, *shape_per_beam). An empty vector means one
     //                    number per beam. Dimensions can be zero.
     //
     //   is_global        whether other transforms can attach the array by its name, and the code that launches the chain can read it.
+    //                    Not allowed inside an RfiMaskPipeline.
     //   persistent       whether the array keeps its contents from one chunk to the next, and is zero before the first chunk.
     //                    See PipelineContext for the four combinations. The two flags have no default values, so that the choice is
     //                    visible where the array is created. By convention, a comment says what they are:
     //
     //                        pa_avg = create_array<float> (ctx, "avg", {nfreq}, false, true);    // is_global=false, persistent=true
     //
-    //   do_export        only for a global. If true, then a transform inside an RfiMaskPipeline creates the global in the outermost
-    //                    pipeline. So the code that launches the chain can read it, and so can later transforms of the outermost
-    //                    pipeline, but not those inside the RfiMaskPipeline. (In python, the argument is 'export'.)
-    //                    FIXME: this is a hack for RfiMaskExtractor, which is inside an RfiMaskPipeline, and whose mask is read by
-    //                    the code that launches the chain. It has no other user, except tests. To be revisited.
-    //
     // The second version is for a dtype that is only known at runtime.
 
     template<typename T>
     PipelineArray<T> create_array(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape_per_beam,
-                                  bool is_global, bool persistent, bool do_export = false)
-    { return create_array(ctx, name, shape_per_beam, ksgpu::Dtype::native<T>(), is_global, persistent, do_export); }
+                                  bool is_global, bool persistent)
+    { return create_array(ctx, name, shape_per_beam, ksgpu::Dtype::native<T>(), is_global, persistent); }
 
     PipelineArray<void> create_array(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape_per_beam,
-                                     ksgpu::Dtype dtype, bool is_global, bool persistent, bool do_export = false);
+                                     ksgpu::Dtype dtype, bool is_global, bool persistent);
 
-    // attach_global(): gives this transform access to a global that another transform of the same pipeline creates.
+    // attach_global(): gives this transform access to a global that another transform creates. Not allowed inside an RfiMaskPipeline.
     //
     // All arguments must agree with those of the creator. This includes 'persistent', so that it is visible in both transforms.
     //

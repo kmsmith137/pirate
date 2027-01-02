@@ -37,10 +37,9 @@ class RfiMaskPipeline(PipelineContainerBase):
     pipeline's own is (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding). The downsampled
     intensity covers all ``nt_padded`` samples.
 
-    Since the transforms work at another frequency resolution, they have globals of their own (see
-    :class:`PipelineContext`): they don't see those of the enclosing pipeline, and what they create can't be
-    seen outside, unless it is exported (as :class:`RfiMaskExtractor` does). So a mask filler doesn't belong in an
-    RfiMaskPipeline: its output would be discarded, and later transforms would not find its variance estimates.
+    Since the transforms work at another frequency resolution, they can't create or attach globals (see
+    :class:`PipelineContext`). So a transform that does, such as a variance estimator, or the :class:`RfiMaskExtractor`, must come after the
+    RfiMaskPipeline, not inside.
 
     An RfiMaskPipeline is itself a transform (a :class:`PipelineContainerBase`), so it is normally
     one element of a :class:`Pipeline`.
@@ -98,7 +97,7 @@ class RfiMaskPipeline(PipelineContainerBase):
         config.zone_nfreq = config.zone_nfreq_coarse
         plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
 
-        ctx.push_scope(self.pa_i_ds)        # the transforms get another intensity, and globals of their own
+        ctx.push_scope(self.pa_i_ds)        # the transforms get another intensity
         self.initialize_transforms(plan, ctx)
         ctx.pop_scope()
 
