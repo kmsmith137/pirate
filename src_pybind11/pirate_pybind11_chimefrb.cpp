@@ -1,6 +1,6 @@
 // Python bindings for pirate_frb.chimefrb: the ports of the old CHIME FRB search, and the transforms that run its variance
 // estimator. The C++ classes are defined in include/pirate/chimefrb/*.hpp; see pirate_pybind11.cpp for the main
-// module. Their base classes are bound in pirate_pybind11_vibe_coded.cpp, which must be registered first.
+// module. Their base classes are bound in pirate_pybind11_pipeline.cpp and pirate_pybind11_vibe_coded.cpp, which must be registered first.
 //
 // Most classes get a few more methods in python ("injections", see notes/pybind11.md): launch() with a default stream, the yaml
 // methods of the transforms, conversions of arguments. For the transforms, they are in
@@ -36,6 +36,7 @@
 #include "../include/pirate/chimefrb/StdDevClipper.hpp"
 #include "../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
 #include "../include/pirate/SlabAllocator.hpp"
+#include "pipeline_bindings.hpp"     // _late()
 
 using namespace std;
 using namespace ksgpu;
@@ -107,20 +108,6 @@ static Array<float> _decode_dst(const MsgpackFile &self, optional<Array<float>> 
     if (out)
         return *out;
     return Array<float> ({self.nfreq(), self.nt()}, af_uhost);
-}
-
-
-// For .def_property_readonly(): the getter of a member of a transform which is only known after PipelineTransform::initialize(), and
-// has a meaningless value before. The getter throws an exception then. (pirate_pybind11_vibe_coded.cpp has a copy.)
-template<typename C, typename T>
-static auto _late(const std::string &name, T C::*member)
-{
-    return [name, member](const C &self) -> T {
-        if (!self.dedispersion_plan)
-            throw std::runtime_error(self.class_name + "." + name + " is only known after the transform has been initialized, by constructing"
-                                     " a PipelineContext from it (or from the chain that contains it)");
-        return self.*member;
-    };
 }
 
 

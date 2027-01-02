@@ -1,5 +1,5 @@
-#ifndef _PIRATE_VIBE_CODED_PIPELINE_HPP
-#define _PIRATE_VIBE_CODED_PIPELINE_HPP
+#ifndef _PIRATE_PIPELINE_HPP
+#define _PIRATE_PIPELINE_HPP
 
 #include <memory>
 #include <vector>
@@ -7,9 +7,8 @@
 #include "PipelineTransform.hpp"
 
 namespace pirate {
-namespace vibe_coded {
 #if 0
-}}  // editor auto-indent
+}  // editor auto-indent
 #endif
 
 
@@ -34,6 +33,6 @@ struct Pipeline : public PipelineTransform
 };
 
 
-}}  // namespace pirate::vibe_coded
+}  // namespace pirate
 
-#endif  // _PIRATE_VIBE_CODED_PIPELINE_HPP
+#endif  // _PIRATE_PIPELINE_HPP

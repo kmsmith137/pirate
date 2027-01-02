@@ -9,15 +9,13 @@
 #include <ksgpu/Array.hpp>
 
 #include "BonsaiMaskFillingKernel.hpp"
-#include "../vibe_coded/PipelineTransform.hpp"
+#include "../PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
-
-using namespace vibe_coded;
 
 
 // BonsaiMaskFiller: bonsai's mask filler as a transform, normally the last element of a

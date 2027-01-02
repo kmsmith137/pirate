@@ -17,7 +17,7 @@ large part of the output would be wrong.
 On iteration 0, also _check_overlap(): a launch doesn't make other streams wait.
 
 MEASURED: in 750 random cases with a fit, the median of the differences was 1e-6, and the largest one 0.009. And the number of
-iterations out of 100 that fail, if a mistake is planted in vibe_coded/PipelineContext.cpp. (With a fit, the differences are then larger than 0.1,
+iterations out of 100 that fail, if a mistake is planted in PipelineContext.cpp. (With a fit, the differences are then larger than 0.1,
 with few exceptions.)
 
   - A launch doesn't wait for the last launch of the same batch: 8 (40 in vibe_coded/test_pipeline_context.py, which has more slow kernels).

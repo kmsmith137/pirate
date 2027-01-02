@@ -1,5 +1,5 @@
-#ifndef _PIRATE_VIBE_CODED_PIPELINE_CONTEXT_HPP
-#define _PIRATE_VIBE_CODED_PIPELINE_CONTEXT_HPP
+#ifndef _PIRATE_PIPELINE_CONTEXT_HPP
+#define _PIRATE_PIPELINE_CONTEXT_HPP
 
 #include <map>
 #include <string>
@@ -10,7 +10,7 @@
 #include <ksgpu/Array.hpp>
 
 #include "PipelineArray.hpp"
-#include "../ResourceTracker.hpp"
+#include "ResourceTracker.hpp"
 
 namespace pirate {
 
@@ -18,9 +18,8 @@ struct BumpAllocator;        // defined in BumpAllocator.hpp
 struct CudaEventRingbuf;     // defined in CudaEventRingbuf.hpp
 struct DedispersionPlan;     // defined in DedispersionPlan.hpp
 
-namespace vibe_coded {
 #if 0
-}}  // editor auto-indent
+}  // editor auto-indent
 #endif
 
 struct PipelineTransform;   // defined in PipelineTransform.hpp
@@ -311,6 +310,6 @@ private:
 };
 
 
-}}  // namespace pirate::vibe_coded
+}  // namespace pirate
 
-#endif  // _PIRATE_VIBE_CODED_PIPELINE_CONTEXT_HPP
+#endif  // _PIRATE_PIPELINE_CONTEXT_HPP

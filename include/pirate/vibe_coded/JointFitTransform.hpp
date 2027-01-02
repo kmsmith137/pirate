@@ -12,7 +12,7 @@
 #include <ksgpu/Array.hpp>
 
 #include "JointSplineFit.hpp"
-#include "PipelineTransform.hpp"
+#include "../PipelineTransform.hpp"
 
 namespace pirate {
 namespace vibe_coded {

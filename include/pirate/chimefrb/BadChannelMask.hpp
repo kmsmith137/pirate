@@ -7,15 +7,13 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
-#include "../vibe_coded/PipelineTransform.hpp"
+#include "../PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
-
-using namespace vibe_coded;
 
 
 // GpuBadChannelMask: masks whole frequency channels. A port of rf_pipelines::badchannel_mask,
@@ -30,13 +28,13 @@ using namespace vibe_coded;
 // pirate_frb/chimefrb/ReferenceBadChannelMask.py, states the rule, and where it differs from the old
 // code. The unit test checks that the two agree.
 //
-// The channels are those of the RFI MASK (vibe_coded/rfi_mask.hpp), not of the intensity. If the mask is
+// The channels are those of the RFI MASK (rfi_mask_inlines.hpp), not of the intensity. If the mask is
 // coarser (nfreq_coarse < nfreq), then a mask channel that is only partly inside a range is masked
 // in full, so more of the band is masked than the ranges cover.
 //
 // The kernel writes only the masked channels, so its cost is proportional to their number. The
 // intensity is never touched: it is a launch() argument only because every transform
-// takes the same arguments (see PipelineTransform in vibe_coded/PipelineTransform.hpp). The transform declares no arrays.
+// takes the same arguments (see PipelineTransform.hpp). The transform declares no arrays.
 //
 // See notes/chimefrb.md for the porting rules this class follows.
 
@@ -78,7 +76,7 @@ struct GpuBadChannelMask : public PipelineTransform
     //   ctx.intensity()   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
     //                     Never touched.
     //
-    //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). MODIFIED IN
+    //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (rfi_mask_inlines.hpp). MODIFIED IN
     //                     PLACE: every bit of a masked channel is cleared, and no other bit changes.
     //
     // When nmasked == 0, returns without launching.

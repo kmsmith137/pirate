@@ -1,6 +1,6 @@
 #include "../../include/pirate/chimefrb/IntensityClipper.hpp"
 #include "../../include/pirate/vibe_coded/WrmsKernel.hpp"
-#include "../../include/pirate/vibe_coded/rfi_mask.hpp"
+#include "../../include/pirate/rfi_mask_inlines.hpp"
 
 #include <sstream>
 #include <iostream>
@@ -17,10 +17,12 @@ namespace chimefrb {
 }}  // editor auto-indent
 #endif
 
+using namespace vibe_coded;     // GpuWrmsKernel
+
 
 // -------------------------------------------------------------------------------------------------
 //
-// The kernel: apply a per-row threshold, and clear the full-resolution RFI mask (vibe_coded/rfi_mask.hpp)
+// The kernel: apply a per-row threshold, and clear the full-resolution RFI mask (rfi_mask_inlines.hpp)
 // where it fires.
 //
 // A warp owns one (beam, f_ds) and 32 consecutive downsampled time samples, one per lane. At

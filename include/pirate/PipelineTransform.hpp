@@ -1,5 +1,5 @@
-#ifndef _PIRATE_VIBE_CODED_PIPELINE_TRANSFORM_HPP
-#define _PIRATE_VIBE_CODED_PIPELINE_TRANSFORM_HPP
+#ifndef _PIRATE_PIPELINE_TRANSFORM_HPP
+#define _PIRATE_PIPELINE_TRANSFORM_HPP
 
 #include <set>
 #include <memory>
@@ -14,16 +14,15 @@
 
 #include "PipelineArray.hpp"
 #include "PipelineContext.hpp"
-#include "../ResourceTracker.hpp"
+#include "ResourceTracker.hpp"
 
 namespace pirate {
 
 struct BumpAllocator;        // defined in BumpAllocator.hpp
 struct DedispersionPlan;     // defined in DedispersionPlan.hpp
 
-namespace vibe_coded {
 #if 0
-}}  // editor auto-indent
+}  // editor auto-indent
 #endif
 
 
@@ -46,7 +45,7 @@ namespace vibe_coded {
 // them). With nt_postpadding = 0, the two lengths are the same.
 //
 // The RFI mask is bit-packed, with one bit per (beam, mask channel, time sample): see
-// rfi_mask.hpp. It has nfreq_coarse channels, which can be fewer than nfreq. Each mask channel
+// rfi_mask_inlines.hpp. It has nfreq_coarse channels, which can be fewer than nfreq. Each mask channel
 // then covers nfreq/nfreq_coarse consecutive channels of the intensity.
 //
 // These two arrays, and all others, belong to a PipelineContext (PipelineContext.hpp, which describes the kinds of
@@ -275,7 +274,7 @@ struct PipelineTransform
     //   ctx.intensity()   shape (nbeams, nfreq, nt_padded), float32, fully contiguous. Starts at a multiple of 128 bytes. Can be anything at a
     //                     masked sample, including NaN.
     //
-    //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32), uint32, fully contiguous. The format is in rfi_mask.hpp: a SET bit means good data.
+    //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32), uint32, fully contiguous. The format is in rfi_mask_inlines.hpp: a SET bit means good data.
     //
     // A failed check throws std::runtime_error with a message that names the transform and says what
     // was expected and what was received. Then nothing has happened, and the caller can launch again. But after an exception in
@@ -403,6 +402,6 @@ private:
 };
 
 
-}}  // namespace pirate::vibe_coded
+}  // namespace pirate
 
-#endif  // _PIRATE_VIBE_CODED_PIPELINE_TRANSFORM_HPP
+#endif  // _PIRATE_PIPELINE_TRANSFORM_HPP

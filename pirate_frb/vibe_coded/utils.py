@@ -173,7 +173,7 @@ def source_configs_dir():
 
 # -------------------------------------------------------------------------------------------------
 #
-# The bit-packed RFI mask. The format is stated in include/pirate/vibe_coded/rfi_mask.hpp.
+# The bit-packed RFI mask. The format is stated in include/pirate/rfi_mask_inlines.hpp.
 
 
 def _array_module(x, name):

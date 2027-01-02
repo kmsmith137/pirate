@@ -91,7 +91,7 @@ struct GpuIntensityClipper : public GpuClipperBase
     //   ctx.intensity()   shape (nbeams, nfreq, nt_padded), float32. Read only, never modified. Can
     //                     be anything, including NaN, where masked.
     //
-    //   ctx.rfi_mask()    shape (nbeams, nfreq, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). MODIFIED IN
+    //   ctx.rfi_mask()    shape (nbeams, nfreq, nt_padded/32), uint32 (rfi_mask_inlines.hpp). MODIFIED IN
     //                     PLACE: bits are cleared where the clip fires, and no bit is ever set.
     void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override;
 

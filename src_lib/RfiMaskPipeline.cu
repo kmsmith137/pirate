@@ -1,7 +1,7 @@
-#include "../../include/pirate/vibe_coded/RfiMaskPipeline.hpp"
-#include "../../include/pirate/vibe_coded/rfi_mask.hpp"
-#include "../../include/pirate/DedispersionConfig.hpp"
-#include "../../include/pirate/DedispersionPlan.hpp"
+#include "../include/pirate/RfiMaskPipeline.hpp"
+#include "../include/pirate/rfi_mask_inlines.hpp"
+#include "../include/pirate/DedispersionConfig.hpp"
+#include "../include/pirate/DedispersionPlan.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -12,9 +12,8 @@ using namespace std;
 using namespace ksgpu;
 
 namespace pirate {
-namespace vibe_coded {
 #if 0
-}}  // editor auto-indent
+}  // editor auto-indent
 #endif
 
 
@@ -153,4 +152,4 @@ void RfiMaskPipeline::time_selected()
 }
 
 
-}}  // namespace pirate::vibe_coded
+}  // namespace pirate

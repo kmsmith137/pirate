@@ -1,5 +1,5 @@
-#ifndef _PIRATE_VIBE_CODED_PIPELINE_ARRAY_HPP
-#define _PIRATE_VIBE_CODED_PIPELINE_ARRAY_HPP
+#ifndef _PIRATE_PIPELINE_ARRAY_HPP
+#define _PIRATE_PIPELINE_ARRAY_HPP
 
 #include <string>
 #include <vector>
@@ -7,9 +7,8 @@
 #include <ksgpu/Dtype.hpp>
 
 namespace pirate {
-namespace vibe_coded {
 #if 0
-}}  // editor auto-indent
+}  // editor auto-indent
 #endif
 
 
@@ -49,6 +48,6 @@ struct PipelineArray
 };
 
 
-}}  // namespace pirate::vibe_coded
+}  // namespace pirate
 
-#endif  // _PIRATE_VIBE_CODED_PIPELINE_ARRAY_HPP
+#endif  // _PIRATE_PIPELINE_ARRAY_HPP

@@ -340,6 +340,9 @@ LIB_SRCFILES = \
   src_lib/LaggedDownsamplingKernelParams.cpp \
   src_lib/MegaRingbuf.cpp \
   src_lib/PeakFindingKernel.cu \
+  src_lib/Pipeline.cpp \
+  src_lib/PipelineContext.cpp \
+  src_lib/PipelineTransform.cpp \
   src_lib/PythonGrouper.cpp \
   src_lib/Receiver.cpp \
   src_lib/ReferenceDedisperser.cpp \
@@ -347,6 +350,7 @@ LIB_SRCFILES = \
   src_lib/ReferenceLaggedDownsamplingKernel.cpp \
   src_lib/ReferenceTree.cpp \
   src_lib/ResourceTracker.cpp \
+  src_lib/RfiMaskPipeline.cu \
   src_lib/RingbufCopyKernel.cu \
   src_lib/SimulatedFrameFactory.cpp \
   src_lib/TreeGriddingKernel.cu \
@@ -382,10 +386,6 @@ LIB_SRCFILES = \
   src_lib/vibe_coded/JointSplineFit.cu \
   src_lib/vibe_coded/MaskFillKernels.cu \
   src_lib/vibe_coded/NestedBoxClipper.cu \
-  src_lib/vibe_coded/Pipeline.cpp \
-  src_lib/vibe_coded/PipelineContext.cpp \
-  src_lib/vibe_coded/PipelineTransform.cpp \
-  src_lib/vibe_coded/RfiMaskPipeline.cu \
   src_lib/vibe_coded/SweepWeightKernels.cu \
   src_lib/vibe_coded/WrmsKernel.cu \
   src_lib/loose_ends/cpu_downsample.cpp \
@@ -408,6 +408,7 @@ PYEXT_SRCFILES = \
   src_pybind11/pirate_pybind11_kernels.cpp \
   src_pybind11/pirate_pybind11_casm.cpp \
   src_pybind11/pirate_pybind11_chime.cpp \
+  src_pybind11/pirate_pybind11_pipeline.cpp \
   src_pybind11/pirate_pybind11_chimefrb.cpp \
   src_pybind11/pirate_pybind11_vibe_coded.cpp \
   src_pybind11/pirate_pybind11_loose_ends.cpp \
@@ -682,11 +683,17 @@ HFILES = \
   include/pirate/MegaRingbuf.hpp \
   include/pirate/network_utils.hpp \
   include/pirate/PeakFindingKernel.hpp \
+  include/pirate/Pipeline.hpp \
+  include/pirate/PipelineArray.hpp \
+  include/pirate/PipelineContext.hpp \
+  include/pirate/PipelineTransform.hpp \
   include/pirate/PythonGrouper.hpp \
   include/pirate/Receiver.hpp \
   include/pirate/ReferenceLagbuf.hpp \
   include/pirate/ReferenceTree.hpp \
   include/pirate/ResourceTracker.hpp \
+  include/pirate/rfi_mask_inlines.hpp \
+  include/pirate/RfiMaskPipeline.hpp \
   include/pirate/RingbufCopyKernel.hpp \
   include/pirate/SimulatedFrameFactory.hpp \
   include/pirate/SlabAllocator.hpp \
@@ -721,15 +728,9 @@ HFILES = \
   include/pirate/vibe_coded/JointSplineFit.hpp \
   include/pirate/vibe_coded/MaskFillKernels.hpp \
   include/pirate/vibe_coded/NestedBoxClipper.hpp \
-  include/pirate/vibe_coded/Pipeline.hpp \
-  include/pirate/vibe_coded/PipelineArray.hpp \
-  include/pirate/vibe_coded/PipelineContext.hpp \
-  include/pirate/vibe_coded/PipelineTransform.hpp \
-  include/pirate/vibe_coded/RfiMaskPipeline.hpp \
   include/pirate/vibe_coded/SweepWeightKernels.hpp \
   include/pirate/vibe_coded/WrmsKernel.hpp \
   include/pirate/vibe_coded/device_inlines.hpp \
-  include/pirate/vibe_coded/rfi_mask.hpp \
   include/pirate/loose_ends/bitvec.hpp \
   include/pirate/loose_ends/cpu_downsample.hpp \
   include/pirate/loose_ends/DownsampleKernel.hpp \
@@ -795,6 +796,7 @@ DEPFILES := $(ALL_SRCFILES_CU:%.cu=%.d) $(ALL_SRCFILES_CPP:%.cpp=%.d) $(ALL_SRCF
 # its headers, and misc/asdf_cxx_config.hxx (the source for the generated config.hxx).
 SDIST_FILES := pyproject.toml Makefile makefile_helper.py autogenerate_kernel.py vendorize.py
 SDIST_FILES += $(PYFILES) $(DATAFILES) $(CUDAGEN_PYFILES) $(LIB_SRCFILES) $(PYEXT_SRCFILES) $(HFILES) $(GRPC_PROTO)
+SDIST_FILES += src_pybind11/pipeline_bindings.hpp
 SDIST_FILES += grpc/finalize_grpc_stubs.py grpc/wrap_ndebug.py
 SDIST_FILES += $(ASDF_CXX_SRCFILES) $(ASDF_CXX_HFILES) misc/asdf_cxx_config.hxx
 

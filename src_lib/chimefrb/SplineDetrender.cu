@@ -64,7 +64,7 @@ static constexpr int NB = 3;               // half-bandwidth of the matrix
 // of the intensity, and one word of the mask, per channel.
 //
 //   data      intensity, shape (M, nfreq, T)
-//   mask      RFI mask (vibe_coded/rfi_mask.hpp), shape (M, nfreq/r, T/32)
+//   mask      RFI mask (rfi_mask_inlines.hpp), shape (M, nfreq/r, T/32)
 //   gu        output, shape (M, nfrange, NCOMP, T). The pairs of G are in the order (0,0), (0,1), ...
 //   phi_tab   shape (nfreq, NPHI): the four basis functions
 //   prod_tab  shape (nfreq, NPAIR): their products, in the same order as in gu

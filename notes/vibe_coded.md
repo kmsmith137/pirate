@@ -30,7 +30,7 @@ Some ports are here too, since other code in this subpackage uses them, or since
 ### What a transform is
 
 Every step of a pipeline is a "transform", a subclass of the C++ class `PipelineTransform`
-(`include/pirate/vibe_coded/PipelineTransform.hpp`). There are ports of the old RFI transforms and of bonsai's mask filler (in `chimefrb`), and new
+(`include/pirate/PipelineTransform.hpp`). There are ports of the old RFI transforms and of bonsai's mask filler (in `chimefrb`), and new
 transforms. `docs/source/chimefrb.md` lists them all, and says what each one does. Two of them run other
 transforms: `Pipeline`, which is constructed from a yaml file, and `RfiMaskPipeline` (a port of `rf_pipelines::wi_sub_pipeline`). Both are
 C++, except for their yaml methods. The base class owns the geometry
@@ -120,7 +120,7 @@ A pipeline can only be used for one stream of data, since its transforms keep st
 A transform runs on two arrays: the float32 intensity, of shape (nbeams, nfreq, nt_padded), and
 the RFI mask, bit-packed with one bit per (beam, mask channel, time sample), a set bit meaning
 good data, as a uint32 array of shape (nbeams, nfreq_coarse, nt_padded/32) (`nt_padded` is the
-arrays' length; see "Chunks and postpadding" below). `include/pirate/vibe_coded/rfi_mask.hpp` states the format, and
+arrays' length; see "Chunks and postpadding" below). `include/pirate/rfi_mask_inlines.hpp` states the format, and
 `pack_rfi_mask()` / `unpack_rfi_mask()` in `pirate_frb/vibe_coded/utils.py` convert it to and
 from a bool array. The mask can be coarser in frequency than the intensity:
 each of its `nfreq_coarse` channels covers `nfreq/nfreq_coarse` consecutive channels of the intensity.
@@ -153,7 +153,7 @@ transforms treat all `nt_padded` samples alike: the clippers' statistics cover a
 ### The arrays of a PipelineContext
 
 All arrays of a chain belong to a `PipelineContext`
-(`include/pirate/vibe_coded/PipelineContext.hpp`, whose class comment has the details). Two of them always exist: `ctx.intensity` and `ctx.rfi_mask`. The
+(`include/pirate/PipelineContext.hpp`, whose class comment has the details). Two of them always exist: `ctx.intensity` and `ctx.rfi_mask`. The
 driver (the code that runs the chain) fills them, and every transform can modify them in place.
 
 A transform declares the other arrays that it needs in `initialize_inner(ctx)`, and gets a `PipelineArray` for each.

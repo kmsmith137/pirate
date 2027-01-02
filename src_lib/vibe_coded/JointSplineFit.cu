@@ -1,6 +1,6 @@
 #include "../../include/pirate/vibe_coded/JointSplineFit.hpp"
 #include "../../include/pirate/vibe_coded/JointSplineFitKernels.hpp"
-#include "../../include/pirate/vibe_coded/PipelineTransform.hpp"
+#include "../../include/pirate/PipelineTransform.hpp"
 #include "../../include/pirate/constants.hpp"
 #include "../../include/pirate/inlines.hpp"
 #include "../../include/pirate/utils.hpp"   // check_gpu_array()

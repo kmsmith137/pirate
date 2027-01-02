@@ -1,6 +1,6 @@
 """Pipeline: a list of transforms and the parameters that they have in common, usually read from a yaml file.
 
-The class is C++ (include/pirate/vibe_coded/Pipeline.hpp). This file adds the yaml methods.
+The class is C++ (include/pirate/Pipeline.hpp). This file adds the yaml methods.
 
 A transform that runs other transforms is called a container. A Pipeline runs them on its own arrays. The other
 container in this package is RfiMaskPipeline, which is normally an element of a Pipeline, and has a Pipeline inside.

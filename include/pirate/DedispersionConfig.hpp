@@ -249,9 +249,9 @@ struct DedispersionConfig
     static DedispersionConfig make_mini_chord(ksgpu::Dtype dtype);
 
     // make_placeholder_for_rfi(): for code that runs RFI removal without a search, e.g. unit tests and timing. (A
-    // pipeline transform gets the shape of its data from a DedispersionConfig, see vibe_coded::PipelineTransform::initialize().) Nothing
+    // pipeline transform gets the shape of its data from a DedispersionConfig, see PipelineTransform::initialize().) Nothing
     // marks the config as a placeholder, so the caller must check that no transform needs a real one
-    // (vibe_coded::PipelineTransform::uses_dedispersion_weights).
+    // (PipelineTransform::uses_dedispersion_weights).
     //
     // The arguments define the data: one frequency zone, beams_per_batch = nbeams, and beams_per_gpu = nbeams * nbatches. Everything else is
     // made up, so that validate() succeeds: float32, and a single tree of rank ceil(log2(nfreq)). Don't search with it.

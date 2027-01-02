@@ -1,5 +1,5 @@
 #include "../../include/pirate/chimefrb/StdDevClipper.hpp"
-#include "../../include/pirate/vibe_coded/rfi_mask.hpp"
+#include "../../include/pirate/rfi_mask_inlines.hpp"
 
 #include <sstream>
 #include <iostream>
@@ -135,7 +135,7 @@ sd_clip_1d_kernel(float *var, long nrows, float sigma)
 // -------------------------------------------------------------------------------------------------
 //
 // Step 4: mask every full-resolution sample of every killed row, i.e. clear its bits in the RFI
-// mask (vibe_coded/rfi_mask.hpp). There is one kernel for each axis. In both, the number of warps per block
+// mask (rfi_mask_inlines.hpp). There is one kernel for each axis. In both, the number of warps per block
 // is a runtime parameter (blockDim.y), since the warps are independent.
 
 

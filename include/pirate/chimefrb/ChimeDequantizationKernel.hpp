@@ -25,7 +25,7 @@ namespace chimefrb {
 // the way its decode applied it: the two products are rounded to float32 first, then one fused
 // multiply-add. With scale = 1 the products are exact and nothing changes.
 //
-// The mask is bit-packed, in the format of vibe_coded/rfi_mask.hpp, at the COARSE frequency resolution. So
+// The mask is bit-packed, in the format of rfi_mask_inlines.hpp, at the COARSE frequency resolution. So
 // one missing fine channel masks its whole coarse channel. (In CHIME's data files, the fine
 // channels of a coarse channel are missing together.) The intensity does not depend on this: every
 // sample gets its decoded value, missing or not.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Spot test: the RFI mask's bit-packing convention, pirate vs rf_kernels.
 
-pirate's RFI mask (include/pirate/vibe_coded/rfi_mask.hpp states the format) is an array of
+pirate's RFI mask (include/pirate/rfi_mask_inlines.hpp states the format) is an array of
 uint32 words, in which time sample t is bit (t % 32) of word t//32, and a SET bit means GOOD
 data.  On a little-endian machine, its bytes are meant to be those of the rfi_mask in a
 chimefrb data file: bit i of byte j is time sample 8*j+i.  This test packs a mask with

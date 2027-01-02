@@ -5,15 +5,13 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
-#include "../vibe_coded/PipelineTransform.hpp"
+#include "../PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
-
-using namespace vibe_coded;
 
 
 // GpuSplineDetrender: a port of rf_kernels::spline_detrender, the frequency-direction
@@ -54,7 +52,7 @@ using namespace vibe_coded;
 //
 // STATELESS: nothing is kept from one chunk to the next.
 //
-// See PipelineTransform in vibe_coded/PipelineTransform.hpp for launch(), and notes/chimefrb.md for the porting rules this
+// See PipelineTransform.hpp for launch(), and notes/chimefrb.md for the porting rules this
 // class follows.
 
 struct GpuSplineDetrender : public PipelineTransform
@@ -100,7 +98,7 @@ struct GpuSplineDetrender : public PipelineTransform
     //                     fitted baseline is subtracted in place at EVERY channel, masked or not.
     //                     A time sample that is masked in every channel is left untouched.
     //
-    //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). Read only.
+    //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (rfi_mask_inlines.hpp). Read only.
     void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the

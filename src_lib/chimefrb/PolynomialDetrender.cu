@@ -1,5 +1,5 @@
 #include "../../include/pirate/chimefrb/PolynomialDetrender.hpp"
-#include "../../include/pirate/vibe_coded/rfi_mask.hpp"
+#include "../../include/pirate/rfi_mask_inlines.hpp"
 
 #include <sstream>
 #include <iostream>
@@ -63,7 +63,7 @@ __device__ __forceinline__ void legendre_eval(float z, float P[N])
 // The kernels.
 //
 // A "row" of the intensity is nt_window consecutive samples of one channel, and a row of the RFI
-// mask (vibe_coded/rfi_mask.hpp) is the same for one mask channel. Each row of the mask applies to
+// mask (rfi_mask_inlines.hpp) is the same for one mask channel. Each row of the mask applies to
 // r = nfreq/nfreq_coarse rows of the intensity. Each row of the intensity is fit independently, by least squares: with P_a the
 // Legendre polynomials on the grid z_t = (2t+1-n)/n, n = nt_window, and 0 <= a < N = polydeg+1,
 // solve A c = v, where the sums run over the good samples,

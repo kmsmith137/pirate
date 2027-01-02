@@ -1,5 +1,5 @@
 #include "../../include/pirate/vibe_coded/NestedBoxClipper.hpp"
-#include "../../include/pirate/vibe_coded/rfi_mask.hpp"
+#include "../../include/pirate/rfi_mask_inlines.hpp"
 
 #include <cmath>
 #include <sstream>

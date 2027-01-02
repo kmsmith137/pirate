@@ -5,7 +5,7 @@
 #include <ksgpu/Array.hpp>
 
 #include "ClipperAxis.hpp"
-#include "../vibe_coded/PipelineTransform.hpp"
+#include "../PipelineTransform.hpp"
 
 namespace pirate {
 namespace chimefrb {
@@ -13,16 +13,14 @@ namespace chimefrb {
 }}  // editor auto-indent
 #endif
 
-using namespace vibe_coded;
-
 
 // GpuClipperBase: what the chimefrb clippers have in common -- axis, (Df, Dt), the per-row
 // wrms statistic, the window in time, and the scratch arrays -- on top of PipelineTransform
-// (vibe_coded/PipelineTransform.hpp), which supplies the array geometry and the checked launch(). Not a
+// (PipelineTransform.hpp), which supplies the array geometry and the checked launch(). Not a
 // transform on its own: GpuIntensityClipper and GpuStdDevClipper derive from it, each
 // adding its own threshold and its own final kernel(s).
 //
-// A clipper only reads the intensity, and modifies the RFI mask (vibe_coded/rfi_mask.hpp) by clearing
+// A clipper only reads the intensity, and modifies the RFI mask (rfi_mask_inlines.hpp) by clearing
 // bits. The mask must have the same frequency resolution as the intensity (nfreq_coarse == nfreq),
 // so nfreq_coarse is not a constructor argument.
 //

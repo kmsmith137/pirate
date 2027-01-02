@@ -53,7 +53,7 @@ __device__ __forceinline__ bool wrms_survives(float d, float thresh)
 // row, a mean and a variance.
 //
 // There are two ways to pass the weights: launch() takes a float32 array, and launch_masked()
-// takes a bit-packed RFI mask (rfi_mask.hpp), where a good sample has weight 1 and a masked
+// takes a bit-packed RFI mask (rfi_mask_inlines.hpp), where a good sample has weight 1 and a masked
 // sample has weight 0. The results are the same, bit for bit.
 //
 // The three clipper axes all arrive here as row reductions of a contiguous 2-D array, so
@@ -176,7 +176,7 @@ struct GpuWrmsKernel
     // intensity at a masked sample can be anything, including NaN.
     //
     //   rfi_mask   shape (R, L/32), uint32, fully contiguous, in GPU memory. The format is in
-    //              rfi_mask.hpp, with one row of the statistic in place of one (beam, channel).
+    //              rfi_mask_inlines.hpp, with one row of the statistic in place of one (beam, channel).
     //              Read only.
     //
     // The other arguments are those of launch(). Throws unless L is a multiple of 32.

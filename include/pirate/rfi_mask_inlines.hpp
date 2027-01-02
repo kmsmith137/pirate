@@ -1,12 +1,11 @@
-#ifndef _PIRATE_VIBE_CODED_RFI_MASK_HPP
-#define _PIRATE_VIBE_CODED_RFI_MASK_HPP
+#ifndef _PIRATE_RFI_MASK_INLINES_HPP
+#define _PIRATE_RFI_MASK_INLINES_HPP
 
 #include <cuda_runtime.h>
 
 namespace pirate {
-namespace vibe_coded {
 #if 0
-}}  // editor auto-indent
+}  // editor auto-indent
 #endif
 
 
@@ -115,6 +114,6 @@ __device__ __forceinline__ void rfi_mask_clear_cells(uint *words, long nw, uint 
 #endif  // __CUDACC__
 
 
-}}  // namespace pirate::vibe_coded
+}  // namespace pirate
 
-#endif  // _PIRATE_VIBE_CODED_RFI_MASK_HPP
+#endif  // _PIRATE_RFI_MASK_INLINES_HPP

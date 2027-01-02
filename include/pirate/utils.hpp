@@ -169,7 +169,7 @@ struct GpuSyncGuard
 
 
 // check_launch_stream(): for a class which is launched with up to S batches in progress at the same
-// time (GpuDedisperser, vibe_coded::PipelineContext). Checks the rule that launch n must be on the same
+// time (GpuDedisperser, PipelineContext). Checks the rule that launch n must be on the same
 // cuda stream as launch (n-S).
 //
 // The usual choices are S streams in rotation, or one stream for everything. In memory with S copies,

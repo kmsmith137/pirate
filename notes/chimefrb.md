@@ -109,7 +109,7 @@ the file, which the CPU decode can still apply (`apply_rfimask`); since the layo
 caller who wants it can AND it into the decoded mask.
 
 A chain's RFI mask has the bytes of the mask that a data file carries
-(`include/pirate/vibe_coded/rfi_mask.hpp` states the format), so nothing has to pack it after the
+(`include/pirate/rfi_mask_inlines.hpp` states the format), so nothing has to pack it after the
 chain. The format is the one that `rf_kernels::mask_counter_data` wrote: the code that
 `rf_pipelines::mask_counter_transform` pointed straight at a live `assembled_chunk`, so it
 packed every mask in every file we read. The spot check `rfi_mask_bitorder` compares

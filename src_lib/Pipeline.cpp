@@ -1,4 +1,4 @@
-#include "../../include/pirate/vibe_coded/Pipeline.hpp"
+#include "../include/pirate/Pipeline.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -7,9 +7,8 @@
 using namespace std;
 
 namespace pirate {
-namespace vibe_coded {
 #if 0
-}}  // editor auto-indent
+}  // editor auto-indent
 #endif
 
 
@@ -87,4 +86,4 @@ void Pipeline::launch_inner(PipelineContext &ctx, cudaStream_t stream) const
 }
 
 
-}}  // namespace pirate::vibe_coded
+}  // namespace pirate

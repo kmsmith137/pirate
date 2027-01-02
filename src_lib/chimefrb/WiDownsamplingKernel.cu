@@ -1,5 +1,5 @@
 #include "../../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
-#include "../../include/pirate/vibe_coded/rfi_mask.hpp"
+#include "../../include/pirate/rfi_mask_inlines.hpp"
 #include "../../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <sstream>
@@ -16,8 +16,6 @@ namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
-
-using namespace vibe_coded;
 
 
 // -------------------------------------------------------------------------------------------------

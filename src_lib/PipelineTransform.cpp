@@ -1,8 +1,8 @@
-#include "../../include/pirate/vibe_coded/PipelineTransform.hpp"
-#include "../../include/pirate/BumpAllocator.hpp"
-#include "../../include/pirate/DedispersionConfig.hpp"
-#include "../../include/pirate/DedispersionPlan.hpp"
-#include "../../include/pirate/utils.hpp"   // check_gpu_array()
+#include "../include/pirate/PipelineTransform.hpp"
+#include "../include/pirate/BumpAllocator.hpp"
+#include "../include/pirate/DedispersionConfig.hpp"
+#include "../include/pirate/DedispersionPlan.hpp"
+#include "../include/pirate/utils.hpp"   // check_gpu_array()
 
 #include <cmath>
 #include <cstdint>
@@ -15,9 +15,8 @@ using namespace std;
 using namespace ksgpu;
 
 namespace pirate {
-namespace vibe_coded {
 #if 0
-}}  // editor auto-indent
+}  // editor auto-indent
 #endif
 
 
@@ -420,4 +419,4 @@ vector<PipelineArray<void>> PipelineTransform::_tree_arrays(PipelineContext &ctx
 }
 
 
-}}  // namespace pirate::vibe_coded
+}  // namespace pirate

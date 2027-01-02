@@ -6,7 +6,7 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
-#include "PipelineTransform.hpp"
+#include "../PipelineTransform.hpp"
 #include "WrmsKernel.hpp"
 
 namespace pirate {

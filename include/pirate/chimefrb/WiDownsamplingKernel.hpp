@@ -44,7 +44,7 @@ namespace chimefrb {
 // that a ClipperAxis::TIME statistic sees on pre-transposed input.
 //
 // There are two ways to pass the weights: launch() takes a float32 array, and launch_masked()
-// takes a bit-packed RFI mask (vibe_coded/rfi_mask.hpp), where a good sample has weight 1 and a masked
+// takes a bit-packed RFI mask (rfi_mask_inlines.hpp), where a good sample has weight 1 and a masked
 // sample has weight 0. The results are the same, bit for bit.
 //
 // (Df, Dt) and the array shapes are runtime, so there is no table of supported
@@ -114,7 +114,7 @@ struct GpuWiDownsamplingKernel
     //              be an empty array, if the caller does not need it.
     //
     //   rfi_mask   shape (B, nfreq_coarse, T/32), uint32, fully contiguous, in GPU memory. The
-    //              format is in vibe_coded/rfi_mask.hpp. Any nfreq_coarse that divides F is allowed, and it
+    //              format is in rfi_mask_inlines.hpp. Any nfreq_coarse that divides F is allowed, and it
     //              need not be related to Df. Read only.
     //
     // The other arguments, and the rules for F and T, are those of launch().

@@ -129,7 +129,7 @@ class PipelineTransformInjections:
     consecutive channels of the intensity. The intensity at a masked sample can be anything,
     NaN included.
 
-    The class is C++ (``include/pirate/vibe_coded/PipelineTransform.hpp``), and so are most transforms. To write one in python,
+    The class is C++ (``include/pirate/PipelineTransform.hpp``), and so are most transforms. To write one in python,
     subclass :class:`PythonTransform`, not this class; its docstring is the how-to.
 
     Attributes (read-only):

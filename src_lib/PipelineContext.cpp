@@ -1,11 +1,11 @@
-#include "../../include/pirate/vibe_coded/PipelineContext.hpp"
-#include "../../include/pirate/vibe_coded/PipelineTransform.hpp"
-#include "../../include/pirate/BumpAllocator.hpp"
-#include "../../include/pirate/CudaEventRingbuf.hpp"
-#include "../../include/pirate/DedispersionPlan.hpp"
-#include "../../include/pirate/constants.hpp"
-#include "../../include/pirate/inlines.hpp"   // align_up(), xdiv()
-#include "../../include/pirate/utils.hpp"     // check_gpu_array(), check_launch_stream()
+#include "../include/pirate/PipelineContext.hpp"
+#include "../include/pirate/PipelineTransform.hpp"
+#include "../include/pirate/BumpAllocator.hpp"
+#include "../include/pirate/CudaEventRingbuf.hpp"
+#include "../include/pirate/DedispersionPlan.hpp"
+#include "../include/pirate/constants.hpp"
+#include "../include/pirate/inlines.hpp"   // align_up(), xdiv()
+#include "../include/pirate/utils.hpp"     // check_gpu_array(), check_launch_stream()
 
 #include <atomic>
 #include <set>
@@ -19,9 +19,8 @@ using namespace std;
 using namespace ksgpu;
 
 namespace pirate {
-namespace vibe_coded {
 #if 0
-}}  // editor auto-indent
+}  // editor auto-indent
 #endif
 
 
@@ -541,4 +540,4 @@ void PipelineContext::poison_for_test()
 }
 
 
-}}  // namespace pirate::vibe_coded
+}  // namespace pirate
