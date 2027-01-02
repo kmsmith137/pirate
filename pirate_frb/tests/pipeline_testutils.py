@@ -10,7 +10,7 @@ import types
 
 import numpy as np
 
-from ..core import BumpAllocator
+from ..core import BumpAllocator, CudaStreamPool
 from ..pipeline import Pipeline, PythonTransform, PipelineTransformParams, PipelineContext
 from ..pipeline.utils import pack_rfi_mask, register_transform, transforms_from_yaml_list, unpack_rfi_mask
 
@@ -202,9 +202,14 @@ def assert_same_bits(got, want, what):
                              f' got {got[i]!r}, want {want[i]!r}')
 
 
-def init_context(t, plan, beam_ids=None, initial_t0=0):
-    """A PipelineContext for the transform t and a DedispersionPlan, not allocated. This initializes t. The beam ids are 0, 1, 2, ... by default."""
-    return PipelineContext(t, plan, list(range(plan.config.beams_per_gpu)) if (beam_ids is None) else beam_ids, initial_t0)
+def init_context(t, plan, beam_ids=None, initial_t0=0, *, pool_for_copy_streams=None):
+    """A PipelineContext for the transform t and a DedispersionPlan, not allocated. This initializes t. The beam ids are 0, 1, 2, ... by default.
+
+    If t runs dedispersion kernels, then it needs copy streams. By default, they are from a new pool."""
+    if (pool_for_copy_streams is None) and t.uses_dedispersion_kernels:
+        pool_for_copy_streams = CudaStreamPool(num_compute_streams=1)
+    return PipelineContext(t, plan, list(range(plan.config.beams_per_gpu)) if (beam_ids is None) else beam_ids, initial_t0,
+                           pool_for_copy_streams=pool_for_copy_streams)
 
 
 def allocate_context(ctx, pool=False):

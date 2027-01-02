@@ -2118,7 +2118,9 @@ def cfrb_time_pipeline(args):
         try:
             chain = pipeline.clone()
             (config.beams_per_gpu, config.beams_per_batch, config.num_active_batches) = (nbeams * nbatches, nbeams, S)
-            ctx = PipelineContext(chain, DedispersionPlan(config, input_freq_descending=True), list(range(nbeams * nbatches)), initial_t0=0)
+            pool = core.CudaStreamPool(num_compute_streams=S)
+            ctx = PipelineContext(chain, DedispersionPlan(config, input_freq_descending=True), list(range(nbeams * nbatches)), initial_t0=0,
+                                  pool_for_copy_streams=pool)
             ctx.allocate(core.BumpAllocator('af_gpu | af_zero', -1), core.BumpAllocator('af_rhost | af_zero', -1))
         except (ValueError, RuntimeError) as e:
             hint = ' (--ntransforms N leaves out the last transforms)' if (nbeams * nbatches > 1) else ''
@@ -2126,7 +2128,7 @@ def cfrb_time_pipeline(args):
 
         # As in ChimeOfflineDedisperser, not the default stream: there, kernels can't overlap with the dedisperser's copies between GPU and host (if
         # the dedispersion file puts a part of the ring buffer on the host).
-        streams = [cp.cuda.Stream(non_blocking=True) for _ in range(S)]
+        streams = pool.compute_streams
 
         (nfreq, nfreq_coarse) = (chain.nfreq, chain.nfreq_coarse)
         shape = (nbeams, nfreq, nt_padded)

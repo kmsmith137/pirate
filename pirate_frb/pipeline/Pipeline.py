@@ -26,14 +26,15 @@ class PipelineInjections:
         pipeline = Pipeline.read_yaml_file('configs/chimefrb/pipeline_fake_bonsai.yml')
         config = DedispersionConfig.from_yaml('configs/chimefrb/dedisperser_nosb.yml')
         plan = DedispersionPlan(config, input_freq_descending=True)      # the highest frequency first, as in CHIME's data
-        ctx = PipelineContext(pipeline, plan, beam_ids, initial_t0)
+        pool = CudaStreamPool(num_compute_streams=1)                     # only needed if there is a dedisperser, for its copies
+        ctx = PipelineContext(pipeline, plan, beam_ids, initial_t0, pool_for_copy_streams=pool)
         ctx.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))
         for (ichunk, (intensity, rfi_mask)) in enumerate(chunks):
             with ctx.batch(ichunk, 0):
                 (ctx.intensity[...], ctx.rfi_mask[...]) = (intensity, rfi_mask)
                 pipeline.launch(ctx)
 
-    (``BumpAllocator`` is in ``pirate_frb.core``.) This is for one batch of beams. :class:`PipelineContext` shows the loop for several.
+    (``BumpAllocator`` and ``CudaStreamPool`` are in ``pirate_frb.core``.) This is for one batch of beams. :class:`PipelineContext` shows the loop for several.
 
     The first line needs neither the GPU nor the dedispersion config, and finds nearly all mistakes in the file. The rest is only
     known when the pipeline is initialized, by :class:`PipelineContext` (see "two stages" in :class:`PipelineTransform`).

@@ -61,8 +61,10 @@ static void _check_beam_ids(const vector<long> &beam_ids, long beams_per_gpu)
 
 
 PipelineContext::PipelineContext(PipelineTransform &chain, const shared_ptr<DedispersionPlan> &plan,
-                                 const vector<long> &beam_ids_per_gpu_, long initial_t0_) :
+                                 const vector<long> &beam_ids_per_gpu_, long initial_t0_,
+                                 const shared_ptr<CudaStreamPool> &pool_for_copy_streams_) :
     cuda_device_id(_current_device()),
+    pool_for_copy_streams(pool_for_copy_streams_),
     beam_ids_per_gpu(beam_ids_per_gpu_),
     initial_t0(initial_t0_),
     _context_id(_new_context_id()),

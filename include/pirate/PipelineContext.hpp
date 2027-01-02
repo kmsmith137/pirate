@@ -16,6 +16,7 @@ namespace pirate {
 
 struct BumpAllocator;        // defined in BumpAllocator.hpp
 struct CudaEventRingbuf;     // defined in CudaEventRingbuf.hpp
+struct CudaStreamPool;       // defined in CudaStreamPool.hpp
 struct DedispersionPlan;     // defined in DedispersionPlan.hpp
 
 #if 0
@@ -111,6 +112,13 @@ struct PipelineTransform;   // defined in PipelineTransform.hpp
 // This needs no synchronization. If another stream uses the array, then two waits are needed: that stream must wait for the stream of the batch, and the
 // stream of the batch must wait for the other one, before end_batch() (persistent), or before batch number n+S (otherwise).
 //
+// STREAMS. All streams belong to the driver, and the context only uses them:
+//
+//   - Each batch runs on the stream that the driver passes to begin_batch().
+//
+//   - If a transform copies data between GPU and host on streams of its own (a dedisperser does), then it uses the copy streams of the optional
+//     CudaStreamPool 'pool_for_copy_streams', see below.
+//
 // ERRORS. If begin_batch() or PipelineTransform::launch() refuses its arguments, then nothing has happened, and the driver can correct the mistake and
 // try again. But after any other exception inside a batch, e.g. in the computation of a transform (PipelineTransform::launch_inner()), the context can't
 // be used any more, since the persistent arrays may be half updated.
@@ -126,8 +134,10 @@ struct PipelineContext
     //
     //   beam_ids_per_gpu   length beams_per_gpu, all different, in [0, 2^32), in any order. The first beams_per_batch are batch 0, and so on.
     //   initial_t0         absolute index (counted from FPGA count 0) of the first time sample of chunk 0, >= 0.
+    //   pool_for_copy_streams   see the member below. Required if the chain has a dedisperser. Most other chains don't need it. Its compute streams are not used.
     PipelineContext(PipelineTransform &chain, const std::shared_ptr<DedispersionPlan> &plan,
-                    const std::vector<long> &beam_ids_per_gpu, long initial_t0);
+                    const std::vector<long> &beam_ids_per_gpu, long initial_t0,
+                    const std::shared_ptr<CudaStreamPool> &pool_for_copy_streams = nullptr);
 
     // Waits for everything that is queued on the device, before the memory is freed.
     ~PipelineContext();
@@ -137,6 +147,16 @@ struct PipelineContext
     PipelineContext &operator=(const PipelineContext &) = delete;
 
     const int cuda_device_id;      // the CUDA device that was current when the context was constructed. The chain runs there
+
+    // The streams that transforms use for copies between GPU and host: g2h_stream, low_priority_h2g_stream and high_priority_h2g_stream of
+    // this pool. (CudaStreamPool.hpp says what each one is for.) The driver can use them too, e.g. high_priority_h2g_stream to upload raw data.
+    //
+    // ONLY THE COPY STREAMS ARE USED. Neither the context nor the transforms use the pool's compute_streams. A batch runs on the stream that
+    // the driver passes to begin_batch(). This can be one of the pool's compute streams, or any other stream.
+    //
+    // Empty, if the driver didn't pass a pool to the constructor. Then a transform that needs a copy stream must throw an exception in its
+    // initialize_inner(). It must not fall back on another stream: the results would be correct, but it could be slow for no visible reason.
+    const std::shared_ptr<CudaStreamPool> pool_for_copy_streams;
 
     // What allocate() will allocate: the arrays of the context (keys "pipeline_..."), and the memory of the transforms, see
     // PipelineTransform::resource_tracker. Valid after the constructor. (In PipelineTransform::initialize_inner(), it is incomplete.)

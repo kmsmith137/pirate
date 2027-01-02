@@ -110,7 +110,7 @@ class ChimeDedisperser(PythonTransform):
         Parameters
         ----------
         params : PipelineTransformParams
-            The dedispersion plan must have the kernels, for data with the highest frequency
+            The :class:`~pirate_frb.pipeline.PipelineContext` must have a ``pool_for_copy_streams``. The dedispersion plan must have the kernels, for data with the highest frequency
             first: ``DedispersionPlan(config, input_freq_descending=True)``. See the class docstring for the requirements on the dedispersion config
             (e.g. ``configs/chimefrb/dedisperser_nosb.yml``).
         unweighted_dd_variance : bool
@@ -121,7 +121,7 @@ class ChimeDedisperser(PythonTransform):
         ValueError
             If ``unweighted_dd_variance`` is not a bool. By the initialization: if the config is not float32.
         RuntimeError
-            By the initialization: if the plan has no kernels, if the weights have too few time samples per cell for
+            By the initialization: if the context has no ``pool_for_copy_streams``, if the plan has no kernels, if the weights have too few time samples per cell for
             ``unweighted_dd_variance``, or if a kernel is not compiled (the kernel registry's message).
 
         """
@@ -142,8 +142,14 @@ class ChimeDedisperser(PythonTransform):
         self.ntrees = len(self.trees)
         self.wt_shapes = [t.wt_shape(self.nbeams) for t in self.trees]
 
+        pool = ctx.pool_for_copy_streams
+        if pool is None:
+            raise RuntimeError('ChimeDedisperser: the PipelineContext has no streams for copies between GPU and host. Pass a CudaStreamPool to its'
+                               ' constructor (the argument pool_for_copy_streams)')
+
         # We don't know which host allocator allocate_inner() will get, so it could be a shared one.
-        self.dd = GpuDedisperser(self.dedispersion_plan, self.cuda_device_id, shared_host_allocator=True, unweighted_dd_variance=self.unweighted_dd_variance)
+        self.dd = GpuDedisperser(self.dedispersion_plan, self.cuda_device_id, g2h_stream=pool.g2h_stream, dd_h2g_stream=pool.low_priority_h2g_stream,
+                                 et_h2g_stream=pool.high_priority_h2g_stream, shared_host_allocator=True, unweighted_dd_variance=self.unweighted_dd_variance)
         self.resource_tracker += self.dd.resource_tracker
 
         self.pa_weights = self.attach_tree_arrays(ctx, 'snrmap_weights')

@@ -34,10 +34,10 @@ MEASURED, by mutating the code: the iterations out of 20 (seed 137) that fail.
 
 import numpy as np
 
-from ..pipeline import Pipeline
+from ..pipeline import Pipeline, PipelineContext
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, ReferenceDedisperser
 from ..GpuDedisperser import GpuDedisperser
-from ..core import BumpAllocator
+from ..core import BumpAllocator, CudaStreamPool
 from ..tests.utils import SlowKernels, free_stream_memory, random_streams
 from ..utils import atomic_print
 from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
@@ -72,6 +72,8 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
       NaN. Before every launch, all arrays of the context that the launch uses, except persistent ones, are filled with NaNs.
     - Both dedispersers get the same launches, on the same random streams (tests/utils.py: random_streams()). There are slow kernels at random
       places, and the test doesn't wait for the GPU before the end. So if the wrapper used the arrays of another launch, then the results would be wrong.
+    - In half of the runs, the data come from the host, and are uploaded on the pool's high_priority_h2g_stream, which the dedisperser also uses. This is the
+      example in the docstring of PipelineContext. Sometimes, the pool's compute streams are the streams of the launches.
     - There are a few random sets of weights, and every launch uses a random one. So a weight change must take effect in exactly this launch.
     - If the config can have the output unweighted_dd_variance, then the GpuDedisperser computes it, and the ChimeDedisperser in most runs. The
       other outputs must not depend on this.
@@ -104,7 +106,8 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     source = ToyGlobalSource(make_params(*G[3:]), weight_arrays(plan))
     cd = ChimeDedisperser(make_params(*G[3:]), unweighted_dd_variance=cd_has_variance)
     chain = Pipeline([source, cd])
-    ctx = init_context(chain, plan)
+    copy_pool = CudaStreamPool(num_compute_streams=S)
+    ctx = init_context(chain, plan, pool_for_copy_streams=copy_pool)
     assert ctx.resource_tracker.get_gmem_footprint() > cd.dd.resource_tracker.get_gmem_footprint() > 0
     assert ctx.resource_tracker.get_hmem_footprint() == cd.dd.resource_tracker.get_hmem_footprint()
     allocate_context(ctx, pool=bool(rng.uniform() < 0.5))
@@ -118,7 +121,8 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     wt_sets = [[cp.asarray(_random_weights(rng, shape)) for shape in cd.wt_shapes] for _ in range(nsets)]
 
     nlaunches = nchunks * nbatches
-    (streams, stream_names) = random_streams(rng, S)
+    (streams, stream_names) = (copy_pool.compute_streams, "the pool's") if (rng.uniform() < 0.2) else random_streams(rng, S)
+    upload = bool(rng.uniform() < 0.5)
     slow = SlowKernels(rng, 2 * nlaunches, 0.1)
     noise = cp.random.RandomState(int(rng.integers(1 << 31)))
     rfi_mask = cp.zeros((B, 1, (nt_in + nt_postpadding) // 32), dtype=cp.uint32)
@@ -126,7 +130,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     tag = (f'r={int(config.toplevel_tree_rank)}, npri={int(plan.num_primary_trees)}, ntrees={cd.ntrees},'
            f' subbands={list(config.frequency_subband_counts)}, host ringbuf segments={int(plan.mega_ringbuf.host_global_nseg)},'
            f' nfreq={nfreq}, nt_in={nt_in}, nt_postpadding={nt_postpadding}, nbeams={B}, nbatches={nbatches}, num_active_batches={S},'
-           f' streams: {stream_names}, nchunks={nchunks}, {nsets} sets of weights,'
+           f' streams: {stream_names}, upload={upload}, nchunks={nchunks}, {nsets} sets of weights,'
            f' unweighted_dd_variance: {cd_has_variance} (GpuDedisperser: {gdd_has_variance})')
 
     # The input of all launches, or of the first few, if it is large. It is computed before the loop, since cupy's random numbers would make the streams wait.
@@ -135,6 +139,14 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     for x in inputs:
         x[:, :, :nt_in] = noise.standard_normal((B, nfreq, nt_in), dtype=cp.float32)
     cp.cuda.Device().synchronize()
+
+    if upload:
+        host_inputs = BumpAllocator('af_rhost', -1).allocate_array('float32', inputs.shape)     # registered with CUDA, so that the copies are asynchronous
+        host_inputs[...] = inputs.get()
+        raw = [cp.full(inputs.shape[1:], cp.nan, dtype=cp.float32) for _ in range(S)]
+        raw_done = [None] * S
+        h2g = copy_pool.high_priority_h2g_stream
+        cp.cuda.Device().synchronize()
 
     def launch_wrong_chunk(x, ichunk, ibatch):
         with run_batch(ctx, x, rfi_mask, ichunk=ichunk, ibatch=ibatch) as b:
@@ -145,6 +157,16 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
         (ichunk, ibatch) = divmod(n, nbatches)
         (x, k) = (inputs[n % ninputs], int(rng.integers(nsets)))
         source.values = {f'snrmap_weights_{i}': wt for (i, wt) in enumerate(wt_sets[k])}
+
+        if upload:
+            if raw_done[n % S] is not None:
+                h2g.wait_event(raw_done[n % S])
+            x = raw[n % S]
+            with h2g:
+                slow.maybe()
+            x.set(host_inputs[n % ninputs], stream=h2g)
+            streams[n % S].wait_event(h2g.record())
+
         with streams[n % S]:
             slow.maybe()
             if rng.uniform() < 0.1:
@@ -152,6 +174,8 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
                 _expect_raise(RuntimeError, launch_wrong_chunk, x, wrong, ibatch, match='expected (ichunk, ibatch) =')
 
             with run_batch(ctx, x, rfi_mask, ichunk=ichunk, ibatch=ibatch) as b:
+                if upload:
+                    raw_done[n % S] = streams[n % S].record()
                 chain.launch(ctx)
 
                 slow.maybe()
@@ -260,6 +284,11 @@ def _test_rejects(config, rng):
         pass
     else:
         refused(ValueError, 'float32', G, fp16, flag)
+
+    # No streams for copies between GPU and host.
+    plan = make_plan(*G, config=config, complete=True)
+    chain = Pipeline([ToyGlobalSource(params, weight_arrays(plan)), ChimeDedisperser(params, unweighted_dd_variance=False)])
+    _expect_raise(RuntimeError, PipelineContext, chain, plan, [0], 0, match='pool_for_copy_streams')
 
     # Weight cells that are not multiples of 32 samples. (Without the flag, test_chime_dedisperser() runs on such configs.)
     if small_weight_cells(config):

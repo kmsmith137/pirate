@@ -10,7 +10,7 @@ RFI mask of a chain with the masks that the telescope saved. The test is test_ch
 
 import numpy as np
 
-from ..core import BumpAllocator
+from ..core import BumpAllocator, CudaStreamPool
 from ..pipeline import PipelineTransform, PipelineContext
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 
@@ -164,7 +164,9 @@ class ChimePipelineRunner:
 
         self.cuda_device_id = int(cp.cuda.Device().id) if (cuda_device_id is None) else int(cuda_device_id)
         with cp.cuda.Device(self.cuda_device_id):
-            self.ctx = PipelineContext(chain, plan, [beam_id], initial_t0)       # initializes the chain, so its geometry is known below
+            # The pool is for a chain with a dedisperser. Its compute stream is not used, since the chain runs on 'stream'.
+            pool = CudaStreamPool(num_compute_streams=1)
+            self.ctx = PipelineContext(chain, plan, [beam_id], initial_t0, pool_for_copy_streams=pool)      # initializes the chain, so its geometry is known below
 
         self.chain = chain
         self._process_chunk = process_chunk      # None after finish(), or after an error

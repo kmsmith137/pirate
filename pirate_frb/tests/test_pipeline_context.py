@@ -28,7 +28,7 @@ On iteration 0, also the errors: each mistake in declaring or using arrays, and 
 _check_allocate() has allocators with wrong flags, and transforms that don't allocate what they have announced. And
 allocate() must wait for what the transforms have queued in their initialization, and the destructor for everything (_check_waits()).
 And _check_batch_rules() has a transform that only works with one batch, and everything that is only allowed inside or outside of a batch. And
-_check_scopes() has containers that make mistakes.
+_check_scopes() has containers that make mistakes. And _check_pool_for_copy_streams() tests the constructor's optional argument.
 
 The containers and transforms of the package are tested in their own files. Several batches with real transforms are tested in
 chimefrb/test_pipeline_batches.py.
@@ -56,8 +56,8 @@ import gc
 
 import numpy as np
 
-from ..pipeline import Pipeline, PythonTransform
-from ..core import BumpAllocator
+from ..pipeline import Pipeline, PipelineContext, PythonTransform
+from ..core import BumpAllocator, CudaStreamPool
 from ..utils import atomic_print
 from .utils import SlowKernels, free_stream_memory, random_streams
 from .pipeline_testutils import allocate_context, default_rng as _default_rng, init_context, make_params, make_plan, merge_zones, random_batches
@@ -993,6 +993,25 @@ def _check_scopes(cp):
         _expect(lambda: ctx.get_global(name), '')
 
 
+def _check_pool_for_copy_streams():
+    """The constructor's argument pool_for_copy_streams is ctx.pool_for_copy_streams, also for a transform that is being initialized."""
+
+    class _KeepPool(_Toy):
+        def initialize_inner(self, ctx):
+            self.pool = ctx.pool_for_copy_streams
+
+    plan = make_plan(2, *_GEOMETRY)
+    for kwargs in ({}, dict(pool_for_copy_streams=None), dict(pool_for_copy_streams=CudaStreamPool(num_compute_streams=2))):
+        t = _KeepPool()
+        ctx = PipelineContext(t, plan, [0, 1], 0, **kwargs)
+        want = kwargs.get('pool_for_copy_streams')
+        for got in (t.pool, ctx.pool_for_copy_streams):
+            assert (got is None) if (want is None) else (got.pool_id == want.pool_id)
+
+    # It must be given by name.
+    _expect(lambda: PipelineContext(_Toy(), plan, [0, 1], 0, CudaStreamPool(num_compute_streams=2)), 'pool_for_copy_streams', exc=TypeError)
+
+
 def _check_waits(cp):
     """After allocate(), everything that a transform has queued in its initialization is finished, whatever stream it was on. And the destructor
     waits for all launches, since it frees the memory. The chain exists until then, since its memory may be in use too."""
@@ -1098,6 +1117,7 @@ def test_pipeline_context(iteration=0, rng=None, verbose=False):
         _check_allocate(cp)
         _check_batch_rules(cp)
         _check_scopes(cp)
+        _check_pool_for_copy_streams()
         _check_waits(cp)
     for _ in range(5):
         _check_random_tree(cp, rng)

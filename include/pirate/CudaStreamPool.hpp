@@ -40,7 +40,8 @@ struct CudaStreamPool
     //   - high_priority_h2g_stream: for all other copies, i.e. the raw data, and the
     //     GpuDedisperser's early trigger copies (Params::et_h2g_stream).
     //
-    // The caller of the GpuDedisperser passes these streams to it, in GpuDedisperser::Params.
+    // The caller of the GpuDedisperser passes these streams to it, in GpuDedisperser::Params. In a pipeline, the caller passes the pool to the
+    // PipelineContext, and the dedisperser's transform does the rest.
     //
     // It's important that the early trigger copies are on the high-priority stream. On the
     // low-priority stream, the early trigger copy for each beam batch would be queued behind

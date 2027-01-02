@@ -17,6 +17,7 @@
 
 #include "../include/pirate/BumpAllocator.hpp"
 #include "../include/pirate/DedispersionConfig.hpp"
+#include "../include/pirate/CudaStreamPool.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"
 #include "../include/pirate/Pipeline.hpp"
 #include "../include/pirate/PipelineArray.hpp"
@@ -255,6 +256,30 @@ void register_pipeline_bindings(pybind11::module &m)
         "stream of the batch, and the stream of the batch must wait for the other one, before the batch ends (persistent), or before\n"
         "batch number n+S begins (otherwise).\n"
         "\n"
+        "**Streams.** All streams belong to the driver, and the context only uses them. Each batch runs on the stream that the driver passes to\n"
+        ":meth:`batch`. If the chain has a dedisperser, then it copies data between GPU and host on other streams. These are the copy streams of a\n"
+        ":class:`~pirate_frb.core.CudaStreamPool`, which the driver passes to the constructor. Only the pool's copy streams are used, and not its\n"
+        "compute streams. But the driver can use these for the batches, and ``high_priority_h2g_stream`` to upload its data. For example, if ``raw`` is a list of S\n"
+        "arrays on the GPU::\n"
+        "\n"
+        "    pool = CudaStreamPool(num_compute_streams=S)\n"
+        "    ctx = PipelineContext(chain, plan, beam_ids, initial_t0, pool_for_copy_streams=pool)\n"
+        "    ctx.allocate(gpu_allocator, host_allocator)\n"
+        "\n"
+        "    (h2g, streams, done) = (pool.high_priority_h2g_stream, pool.compute_streams, [None] * S)\n"
+        "\n"
+        "    for n in range(nchunks * nbatches):\n"
+        "        (i, stream) = (n % S, streams[n % S])\n"
+        "        if done[i] is not None:\n"
+        "            h2g.wait_event(done[i])                  # batch number n-S has finished reading raw[i]\n"
+        "        raw[i].set(host_data[n], stream=h2g)         # host_data[n] must not change until the copy is done\n"
+        "        stream.wait_event(h2g.record())              # the batch waits for the upload\n"
+        "\n"
+        "        with ctx.batch(*divmod(n, nbatches), stream):\n"
+        "            ...                                      # compute ctx.intensity and ctx.rfi_mask from raw[i]\n"
+        "            done[i] = stream.record()\n"
+        "            chain.launch(ctx)\n"
+        "\n"
         "**Errors.** If :meth:`batch` or ``launch()`` refuses its arguments, then nothing has happened, and you can correct the mistake\n"
         "and try again. (If ``launch()`` does, then this must be in the same batch.) After any other exception inside a batch, e.g. in the\n"
         "``launch_inner()`` of a transform, the context can't be used any more, since the persistent arrays may be half updated.\n"
@@ -273,6 +298,9 @@ void register_pipeline_bindings(pybind11::module &m)
         "  ``intensity[:,:,0]``; and the ids of the beams.\n"
         "- ``initial_t0``, ``beam_ids_per_gpu`` -- the constructor's arguments.\n"
         "- ``cuda_device_id`` (int) -- the CUDA device that was current at construction. The chain runs there.\n"
+        "- ``pool_for_copy_streams`` (:class:`~pirate_frb.core.CudaStreamPool` or None) -- the constructor's argument. For a transform that copies data\n"
+        "  between GPU and host on streams of its own. If it is None, then such a transform must raise an exception in its ``initialize_inner()``, and not\n"
+        "  fall back on another stream: the results would be correct, but it could be slow for no visible reason. The pool's compute streams are not for transforms.\n"
         "- ``is_allocated`` (bool).\n"
         "- ``resource_tracker`` (ResourceTracker) -- what :meth:`allocate` will allocate, e.g. ``resource_tracker.get_gmem_footprint()``: the\n"
         "  arrays of the context, and the memory of the transforms (see :meth:`PipelineTransform.allocate_inner`). A copy. GPU memory that doesn't\n"
@@ -285,8 +313,8 @@ void register_pipeline_bindings(pybind11::module &m)
 
         // keep_alive<1,2>: the python object of the context keeps the chain. So the chain, which also has GPU memory, is destroyed after the
         // context's destructor has waited for the GPU.
-        .def(py::init<PipelineTransform &, const std::shared_ptr<DedispersionPlan> &, const std::vector<long> &, long>(),
-            py::arg("chain"), py::arg("plan").none(false), py::arg("beam_ids"), py::arg("initial_t0"),
+        .def(py::init<PipelineTransform &, const std::shared_ptr<DedispersionPlan> &, const std::vector<long> &, long, const std::shared_ptr<CudaStreamPool> &>(),
+            py::arg("chain"), py::arg("plan").none(false), py::arg("beam_ids"), py::arg("initial_t0"), py::kw_only(), py::arg("pool_for_copy_streams") = py::none(),
             py::keep_alive<1, 2>(),
             "Initializes the chain (a :class:`PipelineTransform`) with a :class:`~pirate_frb.DedispersionPlan`, see\n"
             ":meth:`PipelineTransform.initialize`. The chain runs on the CUDA device that is current now. Nothing large is allocated\n"
@@ -294,7 +322,10 @@ void register_pipeline_bindings(pybind11::module &m)
             "\n"
             "``beam_ids`` has one id for each of the ``beams_per_gpu`` beams, all different, in [0, 2**32), and in any order. The first\n"
             "``beams_per_batch`` are batch 0, and so on. ``initial_t0`` is the absolute index (counted from FPGA count 0) of the first\n"
-            "time sample of chunk 0. Then chunk k starts at ``t0 = initial_t0 + k * nt_unpadded``.")
+            "time sample of chunk 0. Then chunk k starts at ``t0 = initial_t0 + k * nt_unpadded``.\n"
+            "\n"
+            "``pool_for_copy_streams`` is a :class:`~pirate_frb.core.CudaStreamPool`, see \"Streams\" in the class docstring. It is required if the chain\n"
+            "has a dedisperser. Most other chains don't need it. Its compute streams are not used.")
 
         .def("allocate", &PipelineContext::allocate, py::arg("gpu_allocator"), py::arg("host_allocator"), py::call_guard<py::gil_scoped_release>(),
             "Allocates the memory of the context and of its transforms. To be called once, with ``cuda_device_id`` as the current device.\n"
@@ -351,6 +382,7 @@ void register_pipeline_bindings(pybind11::module &m)
         .def_readonly("ichunk", &PipelineContext::ichunk)
         .def_readonly("ibatch", &PipelineContext::ibatch)
         .def_readonly("cuda_device_id", &PipelineContext::cuda_device_id)
+        .def_readonly("pool_for_copy_streams", &PipelineContext::pool_for_copy_streams)
         .def_property_readonly("resource_tracker", [](const PipelineContext &self) { return self.resource_tracker; })    // a copy
         .def_property_readonly("is_allocated", &PipelineContext::is_allocated)
         .def_property_readonly("input_nbytes", &PipelineContext::input_nbytes)
@@ -484,7 +516,10 @@ void register_pipeline_bindings(pybind11::module &m)
             "memory is registered with CUDA. Must allocate what ``resource_tracker`` says, which :meth:`initialize_inner` sets. For example::\n"
             "\n"
             "    def initialize_inner(self, ctx):\n"
-            "        self.dd = GpuDedisperser(self.dedispersion_plan, self.cuda_device_id, shared_host_allocator=True)\n"
+            "        pool = ctx.pool_for_copy_streams        # here, this must not be None\n"
+            "        self.dd = GpuDedisperser(self.dedispersion_plan, self.cuda_device_id, g2h_stream=pool.g2h_stream,\n"
+            "                                 dd_h2g_stream=pool.low_priority_h2g_stream, et_h2g_stream=pool.high_priority_h2g_stream,\n"
+            "                                 shared_host_allocator=True)\n"
             "        self.resource_tracker += self.dd.resource_tracker\n"
             "\n"
             "    def allocate_inner(self, gpu_allocator, host_allocator):\n"
