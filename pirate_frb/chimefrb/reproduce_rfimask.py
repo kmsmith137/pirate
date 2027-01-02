@@ -89,7 +89,7 @@ def _unpack(packed):
 def _rfi_removal(filename):
     """The beginning of the Pipeline in a file, up to its RfiMaskExtractor."""
 
-    from ..vibe_coded import Pipeline, RfiMaskExtractor
+    from ..pipeline import Pipeline, RfiMaskExtractor
 
     pipeline = Pipeline.read_yaml_file(filename)
     for (i, t) in enumerate(pipeline.transforms):

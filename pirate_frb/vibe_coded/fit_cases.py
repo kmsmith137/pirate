@@ -17,7 +17,7 @@ import numpy as np
 
 from .JointSplineFit import joint_spline_fit
 from .ReferenceJointSplineFit import basis_matrix, joint_detrend_cg
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from ..pipeline.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 # The fit of CHIME's pipelines. The synthetic masks have the length of a chunk and its postpadding. (The stored ones are 512

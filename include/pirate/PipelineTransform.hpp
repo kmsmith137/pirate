@@ -114,16 +114,16 @@ struct DedispersionPlan;     // defined in DedispersionPlan.hpp
 // methods initialize_inner(), allocate_inner() and launch_inner(), which are the transform's own part. So the code that uses a transform calls
 // the first three, and a subclass overrides the methods whose names end with _inner. A C++ subclass overrides them in
 // C++; a python subclass overrides them in python, through a pybind11 trampoline in
-// src_pybind11/pirate_pybind11_vibe_coded.cpp (for example ExamplePythonTransform, ChimeDedisperser, and whatever a user writes). Which of
+// src_pybind11/pirate_pybind11_pipeline.cpp (for example ExamplePythonTransform, ChimeDedisperser, and whatever a user writes). Which of
 // the two arrays a transform modifies is the transform's business, stated in its docstring.
 //
 // The python side of the interface is in two python files: what every transform shares
 // (launch() with a cupy stream, the yaml key check, __repr__)
-// is injected onto this class from pirate_frb/vibe_coded/cpp_transforms.py; what a
+// is injected onto this class from pirate_frb/pipeline/PipelineTransform.py; what a
 // transform WRITTEN in python needs (its constructor, the methods it defines, the hook the
 // trampoline calls) is the plain python subclass PythonTransform in
-// pirate_frb/vibe_coded/PythonTransform.py, which is the class python authors derive
-// from. notes/vibe_coded.md describes the whole interface.
+// pirate_frb/pipeline/PythonTransform.py, which is the class python authors derive
+// from. notes/pipeline.md describes the whole interface.
 
 struct PipelineTransform
 {
@@ -132,10 +132,10 @@ struct PipelineTransform
     // search must know the splines of the detrender. If each had its own parameters, then a mismatch would give wrong weights.) A
     // parameter that only one transform needs is an ordinary constructor argument.
     //
-    // The python name is pirate_frb.vibe_coded.PipelineTransformParams.
+    // The python name is pirate_frb.pipeline.PipelineTransformParams.
     //
     // If you add a member, then also add it to _combined_params() in Pipeline.cpp, and to the python class (the bindings, and 'names' in
-    // cpp_transforms.py).
+    // PipelineTransform.py).
     struct Params
     {
         // The time samples of the arrays. Both must be set.

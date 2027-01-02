@@ -24,11 +24,12 @@ import textwrap
 import numpy as np
 
 from . import MsgpackFile, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimePipelineRunner
-from ..vibe_coded import ChimeDedisperser, Pipeline, PythonTransform
+from ..pipeline import Pipeline, PythonTransform
+from ..vibe_coded import ChimeDedisperser
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
-from ..vibe_coded.testutils import default_rng as _default_rng, expect_raise, init_context
-from ..vibe_coded.utils import _registered_transforms, import_transform_file, register_transform, yaml_string
+from ..tests.pipeline_testutils import default_rng as _default_rng, expect_raise, init_context
+from ..pipeline.utils import _registered_transforms, import_transform_file, register_transform, yaml_string
 
 
 @register_transform
@@ -246,7 +247,7 @@ def _check_errors(tmp):
         expect_raise(ValueError, read, good + ext % f', unweighted_dd_variance: {value}', match='unweighted_dd_variance must be true or false')
     expect_raise(ValueError, read, good + ext % '', match="missing key(s) ['unweighted_dd_variance']")
 
-    # The numbers of beams and batches are those of the dedispersion config. The rules for the config are tested in vibe_coded/test_pipeline.py.
+    # The numbers of beams and batches are those of the dedispersion config. The rules for the config are tested in tests/test_pipeline.py.
     for (n, ngpu, active) in ((2, 2, 1), (2, 4, 1), (1, 3, 2)):
         config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML['dedisperser_nosb.yml'])          # 4096 samples per chunk
         (config.beams_per_batch, config.beams_per_gpu, config.num_active_batches) = (n, ngpu, active)
@@ -258,9 +259,9 @@ def _check_errors(tmp):
     path = list(sys.path)
     try:
         expect_raise(ValueError, import_transform_file, write('numpy.py', 'x = 1\n'), match='gives another module')
-        expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_a.py', 'from pirate_frb.vibe_coded import Pipeline\n'),
+        expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_a.py', 'from pirate_frb.pipeline import Pipeline\n'),
                       match='has no transform class with the decorator')
-        toy = 'from pirate_frb.vibe_coded import PythonTransform\nclass Toy(PythonTransform): pass\n'
+        toy = 'from pirate_frb.pipeline import PythonTransform\nclass Toy(PythonTransform): pass\n'
         expect_raise(ValueError, import_transform_file, write(f'pirate_pf_{os.getpid()}_c.py', toy), match='has no transform class with the decorator')
         expect_raise(ValueError, import_transform_file, write('x.txt', 'x = 1\n'), match='NAME.py')
         expect_raise(FileNotFoundError, import_transform_file, os.path.join(tmp, 'nothing.py'), match='no such file')
@@ -271,8 +272,8 @@ def _check_errors(tmp):
 _MODULE_TEXT = '''
 import cupy as cp
 import numpy as np
-from pirate_frb.vibe_coded import PythonTransform
-from pirate_frb.vibe_coded.utils import register_transform
+from pirate_frb.pipeline import PythonTransform
+from pirate_frb.pipeline.utils import register_transform
 
 
 @register_transform

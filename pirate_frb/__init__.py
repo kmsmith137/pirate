@@ -3,7 +3,7 @@ import sys
 
 # The command 'pirate_frb test' runs with 4 BLAS threads. Some unit tests do many small linear-algebra
 # calls, where many threads spend more time synchronizing than computing: on a 64-core host, one pass
-# over the --vibe and --cfrb test functions takes 25 s with 4 threads and 60 s with 64. All other commands get all
+# over the --pipe, --vibe and --cfrb test functions takes 25 s with 4 threads and 60 s with 64. All other commands get all
 # threads (for example, VarianceMap.factorize() needs them), and so does 'OMP_NUM_THREADS=64 pirate_frb test'.
 #
 # This must come before the first import of numpy, which reads these variables once. So it can't be in
@@ -43,8 +43,9 @@ from . import loose_ends
 from . import core
 from . import varmap
 from . import rpc  # noqa: F401  (RPC client/server classes; also applies FrbGrouperServer injections)
-from . import vibe_coded   # before chimefrb, which is built on it
-from . import chimefrb
+from . import pipeline
+from . import vibe_coded   # built on pipeline
+from . import chimefrb     # built on both
 
 # Method injections for pybind11 classes live in per-class modules (e.g.
 # core/BumpAllocator.py, casm/CasmBeamformer.py, kernels/GpuDequantizationKernel.py,

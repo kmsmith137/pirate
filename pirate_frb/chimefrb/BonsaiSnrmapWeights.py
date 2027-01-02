@@ -12,8 +12,9 @@ from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, variance_record
-from ..vibe_coded.PythonTransform import PythonTransform
-from ..vibe_coded.utils import get_search_config, register_transform
+from ..pipeline import PythonTransform
+from ..pipeline.utils import register_transform
+from ..vibe_coded.utils import get_search_config
 
 
 @register_transform
@@ -22,14 +23,14 @@ class BonsaiSnrmapWeights(PythonTransform):
 
     (See notes/chimefrb.tex, sections 8 and 9.) In a chain, it comes after a mask filler, and before the
     dedisperser. It is usually an element of a pipeline file, and constructed by
-    :class:`~pirate_frb.vibe_coded.Pipeline`.
+    :class:`~pirate_frb.pipeline.Pipeline`.
 
     For each tree, it predicts the variance of the peak finder's unweighted output from the variance of the
     dedisperser's input, and compares the predictions with the variances that were measured in the last chunks.
     The median ratio gives the weights, which bring the output to units of its standard deviation. The
     intensity and the RFI mask are not used.
 
-    **Globals** (see :class:`~pirate_frb.vibe_coded.PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
+    **Globals** (see :class:`~pirate_frb.pipeline.PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
 
     - Reads ``V`` and ``W``, the mask filler's variance and weight per channel, at the end of the chunk.
     - Reads ``unweighted_dd_variance_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32, of the PREVIOUS chunk: the
@@ -48,7 +49,7 @@ class BonsaiSnrmapWeights(PythonTransform):
     size). The first launch has no chunk before it, and its weights are 0.
 
     **It waits for the GPU**, unlike other transforms: most of the work is done on the CPU, which takes a few
-    milliseconds per chunk. And its history of earlier chunks is not in the :class:`~pirate_frb.vibe_coded.PipelineContext`, but in numpy
+    milliseconds per chunk. And its history of earlier chunks is not in the :class:`~pirate_frb.pipeline.PipelineContext`, but in numpy
     arrays, in the attributes below. So it can only be used with one batch of beams, and the batch must have one beam.
 
     It is built from a :class:`ChimeTreeAdapter`, a :class:`ChimeTransferMatrix`, the variance record (a

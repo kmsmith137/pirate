@@ -80,7 +80,7 @@ class ChimeRunReader:
 
     - ``manifest.json`` -- ``format_version`` (the version of this layout,
       ``ChimeRunWriter.FORMAT_VERSION``), what was run (the files; under ``inputs``, ``pipeline_yaml`` and ``dd_config_yaml``: the
-      :class:`~pirate_frb.vibe_coded.Pipeline`, whose text is a pipeline file without includes, and the dedispersion config; the seed,
+      :class:`~pirate_frb.pipeline.Pipeline`, whose text is a pipeline file without includes, and the dedispersion config; the seed,
       prescale, the running estimator's parameters (``estimator``), and the prelude), the
       time reference, the per-tree geometry, and per chunk of the prelude and the data, the
       number of mask samples where the RFI chain's mask differs from the one saved in the files
@@ -101,7 +101,7 @@ class ChimeRunReader:
       number of coarse channels (1024) and nt_file the samples per data file (1024): the RFI
       chain's mask of each data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`).
       Not in runs with ``save_rfimask=False`` (``run_acq --no-rfimask``), or if the pipeline has no
-      :class:`~pirate_frb.vibe_coded.RfiMaskExtractor`.
+      :class:`~pirate_frb.pipeline.RfiMaskExtractor`.
     - ``mask_tree<i>.npy`` -- ``(nchunks, ndm_out)`` bool: the trigger mask, True where a row of
       the chunk's ``coarse_snr`` is to be ignored. With a :class:`BonsaiSnrmapWeights`, because the predicted variance
       was not stable for long enough, up to and including this chunk. (It doesn't depend on the measured variance.) Not

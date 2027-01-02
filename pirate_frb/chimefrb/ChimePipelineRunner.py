@@ -11,14 +11,14 @@ RFI mask of a chain with the masks that the telescope saved. The test is test_ch
 import numpy as np
 
 from ..core import BumpAllocator
-from ..vibe_coded.cpp_transforms import PipelineTransform, PipelineContext
+from ..pipeline import PipelineTransform, PipelineContext
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 
 
 def get_file_masks(ctx, files_per_chunk):
     """For ``process_chunk()`` of a :class:`ChimePipelineRunner`: the chunk's RFI mask, in the format of CHIME's data files.
 
-    This is the mask that the chain's :class:`~pirate_frb.vibe_coded.RfiMaskExtractor` has copied. Returns a list with one numpy array for each of the ``files_per_chunk`` files of the chunk (without the postpadding): uint8, shape (nfreq_coarse, nt_per_file // 8), bit-packed LSB-first, where a SET bit means
+    This is the mask that the chain's :class:`~pirate_frb.pipeline.RfiMaskExtractor` has copied. Returns a list with one numpy array for each of the ``files_per_chunk`` files of the chunk (without the postpadding): uint8, shape (nfreq_coarse, nt_per_file // 8), bit-packed LSB-first, where a SET bit means
     GOOD data, as ``MsgpackFile.rfi_mask``. Waits for the GPU. Raises an exception if the chain has no extractor."""
 
     mask = ctx.get_global('extracted_rfi_mask')
@@ -42,7 +42,7 @@ class ChimePipelineRunner:
         pipe.finish()
 
     The chain can be anything from RFI removal alone to a whole search. The class only knows its geometry (see
-    :class:`~pirate_frb.vibe_coded.PipelineTransform`), and that it may contain an :class:`~pirate_frb.vibe_coded.RfiMaskExtractor`.
+    :class:`~pirate_frb.pipeline.PipelineTransform`), and that it may contain an :class:`~pirate_frb.pipeline.RfiMaskExtractor`.
 
     **Chunks.** The files are decoded into GPU arrays of intensity and RFI mask, which hold one chunk and its postpadding.
     Chunk k is the ``files_per_chunk = nt_unpadded // nt_per_file`` files starting at file ``k * files_per_chunk``, and its
@@ -61,7 +61,7 @@ class ChimePipelineRunner:
     ``nfreq_coarse``. A coarse channel is masked at a time sample if any of its fine channels is missing there
     (:class:`ChimeDequantizationKernel`).
 
-    **The context.** A chain belongs to one :class:`~pirate_frb.vibe_coded.PipelineContext`, which this class constructs, and keeps state from
+    **The context.** A chain belongs to one :class:`~pirate_frb.pipeline.PipelineContext`, which this class constructs, and keeps state from
     chunk to chunk. So a second stream of files (another beam, or data after a gap) needs a new chain and a new
     ChimePipelineRunner.
 
@@ -110,11 +110,11 @@ class ChimePipelineRunner:
         Parameters
         ----------
         chain : PipelineTransform
-            Newly constructed: a :class:`~pirate_frb.vibe_coded.Pipeline` (or any transform), for one beam. Its
+            Newly constructed: a :class:`~pirate_frb.pipeline.Pipeline` (or any transform), for one beam. Its
             ``nt_unpadded`` is the chunk length and its ``nt_postpadding`` the postpadding, both
             multiples of the length of a file (checked at the first file).
         plan : DedispersionPlan
-            Initializes the chain, see :class:`~pirate_frb.vibe_coded.PipelineContext`. For one beam. The channels in its config must be the
+            Initializes the chain, see :class:`~pirate_frb.pipeline.PipelineContext`. For one beam. The channels in its config must be the
             files', ``nfreq`` and ``nfreq_coarse``.
         prescale : float
             Multiplies every intensity at decode time (:class:`ChimeDequantizationKernel`'s
@@ -144,7 +144,7 @@ class ChimePipelineRunner:
             If there is more than one beam, or ``prescale``
             is not a positive number, or the stream is on another device.
         RuntimeError
-            If the chain can't be initialized (see :meth:`PipelineTransform.initialize <pirate_frb.vibe_coded.PipelineTransform.initialize>`), e.g.
+            If the chain can't be initialized (see :meth:`PipelineTransform.initialize <pirate_frb.pipeline.PipelineTransform.initialize>`), e.g.
             because it was used before.
         """
         import cupy as cp

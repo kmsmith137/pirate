@@ -1,6 +1,6 @@
 """Randomized unit tests for RfiMaskExtractor.
 
-Dispatched from ``python -m pirate_frb test --vibe``.
+Dispatched from ``python -m pirate_frb test --pipe``.
 
 The oracle re-implements nothing: the extractor copies the RFI mask that it sees, and in a chain
 of toy transforms with a known effect, that mask is known. Every chain has a masking transform
@@ -14,10 +14,11 @@ all nt_padded samples, and the extractor must copy the mask of the chunk only.
 
 import numpy as np
 
-from . import PythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline
+from ..pipeline import PythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline
 from ..utils import atomic_print
-from .utils import pack_rfi_mask, register_transform, unpack_rfi_mask
-from .testutils import default_rng as _default_rng, expect_raise, init_context, make_context, random_good_samples, random_nt_postpadding, make_params, make_plan, run_batch
+from ..pipeline.utils import pack_rfi_mask, register_transform, unpack_rfi_mask
+from .pipeline_testutils import (default_rng as _default_rng, expect_raise, init_context, make_context, random_good_samples, random_nt_postpadding,
+                                 make_params, make_plan, run_batch)
 
 
 @register_transform

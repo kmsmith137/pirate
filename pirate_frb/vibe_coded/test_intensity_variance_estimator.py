@@ -11,10 +11,13 @@ chunk with ReferenceIntensityVarianceEstimator: see the comment above check_esti
 import numpy as np
 import yaml
 
-from . import IntensityVarianceEstimator, Pipeline, ReferenceIntensityVarianceEstimator
-from .testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_context, make_params,
-                        make_plan, make_transform, run_batch)
-from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, transform_from_yaml_dict, yaml_string
+from ..pipeline import Pipeline
+from . import IntensityVarianceEstimator, ReferenceIntensityVarianceEstimator
+from ..tests.pipeline_testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_context,
+                                        make_params, make_plan, run_batch)
+from .testutils import make_transform
+from ..pipeline.utils import pack_rfi_mask, transform_from_yaml_dict, yaml_string
+from .utils import CHIME_DT_SAMPLE
 
 
 EPS32 = float(np.finfo(np.float32).eps)

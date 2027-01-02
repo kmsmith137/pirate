@@ -19,10 +19,12 @@ import types
 import numpy as np
 import scipy.linalg
 
-from . import JointSplineFitSettings, Pipeline
+from ..pipeline import Pipeline
+from . import JointSplineFitSettings
 from .ReferenceJointSplineFit import RCOND, basis_matrix, gram_matrices, joint_detrend_cg, per_sample
-from .testutils import fill_masked_samples, make_context, make_params, make_plan, random_good_samples, random_seed_beam_time, run_batch, ToyGlobalSource
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from ..tests.pipeline_testutils import fill_masked_samples, make_context, make_params, make_plan, random_good_samples, run_batch, ToyGlobalSource
+from .testutils import random_seed_beam_time
+from ..pipeline.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 EPS32 = float(np.finfo(np.float32).eps)

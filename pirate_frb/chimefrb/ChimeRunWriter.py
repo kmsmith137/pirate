@@ -10,7 +10,7 @@ import numpy as np
 from ..SnrMapFile import SnrMapWriter
 from .BonsaiSnrmapWeights import BonsaiSnrmapWeights
 from ..vibe_coded.ChimeDedisperser import normalized_mean_square
-from ..vibe_coded.utils import yaml_string
+from ..pipeline.utils import yaml_string
 
 
 class ChimeRunWriter:

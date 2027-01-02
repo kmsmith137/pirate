@@ -29,7 +29,8 @@ import tempfile
 import numpy as np
 import yaml
 
-from . import AspirationalDataWeights, IntensityVarianceEstimator, JointDetrender, Pipeline
+from ..pipeline import Pipeline
+from . import AspirationalDataWeights, IntensityVarianceEstimator, JointDetrender
 from ..fast_varmap import compute_detrender_free_varcoarse
 from ..pirate_pybind11 import DedispersionConfig, PrimaryTree
 from ..utils import atomic_print
@@ -39,9 +40,9 @@ from .test_detrended_varmap import _map_config, _random_map_config, _random_nois
 from .AspirationalSnrmapWeights import AspirationalSnrmapWeights
 from .ReferenceAspirationalSnrmapWeights import ReferenceAspirationalSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
-from .testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, make_context, make_params, make_plan, make_transform,
-                        run_batch)
-from .utils import pack_rfi_mask, transform_from_yaml_dict
+from ..tests.pipeline_testutils import ToyGlobalSource, default_rng as _default_rng, expect_raise, make_context, make_params, make_plan, run_batch
+from .testutils import make_transform
+from ..pipeline.utils import pack_rfi_mask, transform_from_yaml_dict
 
 
 CHIME_CORRELATION = [0.187, 0.115, 0.048, 0.015, 0.003, 0.001, 0, 0, 0, 0, 0.001, 0.003, 0.012, 0.042, 0.105, 0.181]

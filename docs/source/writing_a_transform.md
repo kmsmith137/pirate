@@ -19,8 +19,8 @@ cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair:
 # my_transforms.py
 import cupy as cp
 import numpy as np
-from pirate_frb.vibe_coded import PythonTransform
-from pirate_frb.vibe_coded.utils import register_transform, unpack_rfi_mask
+from pirate_frb.pipeline import PythonTransform
+from pirate_frb.pipeline.utils import register_transform, unpack_rfi_mask
 
 @register_transform                                                          # a yaml file can name it
 class ChannelNormalizer(PythonTransform):
@@ -132,7 +132,7 @@ needs a dedispersion plan, which also says what the data look like:
 ```python
 from pirate_frb import DedispersionConfig, DedispersionPlan
 from pirate_frb.core import BumpAllocator
-from pirate_frb.vibe_coded import Pipeline, PipelineContext
+from pirate_frb.pipeline import Pipeline, PipelineContext
 
 chain = Pipeline.read_yaml_file('my_pipeline.yml')
 config = DedispersionConfig.from_yaml('dedisperser_nosb.yml')
@@ -157,7 +157,7 @@ the samples where `keep` is False, with `keep` at the mask's resolution,
 
 `ExamplePythonTransform` is a complete example in fifty lines, and the `PythonTransform`
 docstring states the contract (`ctx.intensity` and `ctx.rfi_mask` are cupy arrays, to be modified in place, and the pipeline's stream is current). `PythonTransform` is plain python, in
-`pirate_frb/vibe_coded/PythonTransform.py`. Its base class is C++.
+`pirate_frb/pipeline/PythonTransform.py`. Its base class is C++.
 Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 `launch_inner()` is a `NotImplementedError` at the first launch. Forgetting
 `@register_transform` is a `ValueError` when the pipeline file is read, or the pipeline is cloned.

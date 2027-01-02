@@ -14,7 +14,7 @@ namespace pirate {
 
 // Pipeline: a list of transforms, run one after another on the same arrays. It can be anything from RFI removal to a whole search.
 //
-// It is usually read from a yaml file, in python. The yaml methods are in pirate_frb/vibe_coded/Pipeline.py, and the class docstring
+// It is usually read from a yaml file, in python. The yaml methods are in pirate_frb/pipeline/Pipeline.py, and the class docstring
 // there describes the file. To run a pipeline, see PipelineContext.hpp.
 //
 // A Pipeline is itself a transform. If it is an element of another one, then its transforms see the same arrays and globals as if they

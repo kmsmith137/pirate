@@ -1,8 +1,8 @@
 # PipelineContext
 
 ```{eval-rst}
-.. autoclass:: pirate_frb.vibe_coded.PipelineContext
+.. autoclass:: pirate_frb.pipeline.PipelineContext
    :members:
 
-.. autoclass:: pirate_frb.vibe_coded.PipelineArray
+.. autoclass:: pirate_frb.pipeline.PipelineArray
 ```

@@ -1,6 +1,6 @@
 """Tests of whole pipelines with the real transforms, and of what the transforms of this subpackage have in common.
 
-The pipeline classes are in pirate_frb.vibe_coded, and tested there with toy transforms (vibe_coded/test_pipeline.py). Here are the tests that need
+The pipeline classes are in pirate_frb.pipeline, and tested with toy transforms (tests/test_pipeline.py). Here are the tests that need
 the transforms of pirate_frb.chimefrb:
 
   - every committed yaml file in configs/chimefrb/ (every pipeline can be built, without a GPU, and typical mistakes are refused);
@@ -18,11 +18,12 @@ import numpy as np
 
 from ..pirate_pybind11 import DedispersionPlan
 from ..utils import atomic_print
-from ..vibe_coded import ExamplePythonTransform, Pipeline, RfiMaskPipeline
-from ..vibe_coded.test_pipeline import (NO_SEED, NO_SPLINES, _ToyFlags, _count_transforms, _flags, check_late_attributes, check_missing_params)
-from ..vibe_coded.testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_params,
-                                    make_plan, weight_arrays)
-from ..vibe_coded.utils import transform_from_yaml_dict
+from ..pipeline import ExamplePythonTransform, Pipeline, RfiMaskPipeline
+from ..tests.pipeline_testutils import (NO_SEED, NO_SPLINES, ToyFlags, count_transforms, flags, check_late_attributes, check_missing_params,
+                                        ToyGlobalSource, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_params,
+                                        make_plan)
+from ..vibe_coded.testutils import weight_arrays
+from ..pipeline.utils import transform_from_yaml_dict
 from . import (BonsaiMaskFiller, ChimePipelineRunner, GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
                GpuSplineDetrender, GpuStdDevClipper, MaskFillingJointDetrender)
 from .testutils import TransformRunner
@@ -88,11 +89,11 @@ def _check_runner_plans():
     complete = DedispersionPlan(config, input_freq_descending=True)
     ascending = DedispersionPlan(config)
     no_kernels = DedispersionPlan(config, gpu_kernels=False, input_freq_descending=True)
-    for flags in ((False, False), (True, False), (True, True)):
-        ChimePipelineRunner(chain=_ToyFlags(params, *flags), plan=complete, prescale=1.0, beam_id=0, initial_t0=0, process_chunk=print)
-    for (plan, weights, match) in ((minimal, True, '_ToyFlags: expected a dedispersion plan with'), (ascending, True, 'input_freq_descending=false'),
+    for both_flags in ((False, False), (True, False), (True, True)):
+        ChimePipelineRunner(chain=ToyFlags(params, *both_flags), plan=complete, prescale=1.0, beam_id=0, initial_t0=0, process_chunk=print)
+    for (plan, weights, match) in ((minimal, True, 'ToyFlags: expected a dedispersion plan with'), (ascending, True, 'input_freq_descending=false'),
                                    (no_kernels, True, 'gpu_kernels=false'), (complete, False, 'implies')):
-        expect_raise(RuntimeError, ChimePipelineRunner, _ToyFlags(params, weights, True), plan, 1.0, 0, 0, print, match=match)
+        expect_raise(RuntimeError, ChimePipelineRunner, ToyFlags(params, weights, True), plan, 1.0, 0, 0, print, match=match)
 
 
 def _check_real_transforms(rng):
@@ -114,7 +115,7 @@ def _check_real_transforms(rng):
                   RfiMaskPipeline(inner),
                   GpuPolynomialDetrender(make_params(U, P), 2, 0.01, T)])
 
-    assert _count_transforms(p.to_yaml_dict()) == 1 + 1 + 1 + 5 + 1
+    assert count_transforms(p.to_yaml_dict()) == 1 + 1 + 1 + 5 + 1
 
     intensity = (100.0 + rng.standard_normal((B, F, T))).astype(np.float32)
     intensity[0, 14, 3] = 1.0e4                                  # a spike for the clippers
@@ -142,7 +143,7 @@ def _check_fail_fast():
         return           # (_check_config_files() explains this)
 
     code = ('import sys\n'
-            'from pirate_frb.vibe_coded import Pipeline\n'
+            'from pirate_frb.pipeline import Pipeline\n'
             'for path in sys.argv[1:]:\n'
             '    p = Pipeline.read_yaml_file(path)\n'
             '    assert p.uses_dedispersion_kernels and not p.is_initialized\n'
@@ -236,7 +237,8 @@ def _check_config_files(verbose=False):
     from . import BonsaiSnrmapWeights
     from ..vibe_coded import ChimeDedisperser
     from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
-    from ..vibe_coded.utils import read_yaml, source_configs_dir
+    from ..pipeline.utils import read_yaml
+    from ..vibe_coded.utils import source_configs_dir
 
     paths = sorted(glob.glob(os.path.join(source_configs_dir(), '*.yml')))
     if not paths:
@@ -298,8 +300,8 @@ def _check_config_files(verbose=False):
 
         leaves = [x for t in pipeline.transforms for x in getattr(t, 'transforms', [t])]
         for t in leaves:
-            assert _flags(t) == _SEARCH_TRANSFORMS.get(type(t).__name__, (False, False)), (path, t)
-        assert _flags(pipeline) == (True, True), path
+            assert flags(t) == _SEARCH_TRANSFORMS.get(type(t).__name__, (False, False)), (path, t)
+        assert flags(pipeline) == (True, True), path
 
         if os.path.basename(path) not in _CHAIN_NBYTES:
             continue

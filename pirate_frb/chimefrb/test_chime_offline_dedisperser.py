@@ -83,9 +83,10 @@ import weakref
 import numpy as np
 import yaml
 
-from ..vibe_coded import Pipeline
+from ..pipeline import Pipeline
 from ..utils import atomic_print
-from ..vibe_coded.testutils import ToyGlobalSource, default_rng as _default_rng, init_context, make_context, make_params, make_plan, run_batch, weight_arrays
+from ..tests.pipeline_testutils import ToyGlobalSource, default_rng as _default_rng, init_context, make_context, make_params, make_plan, run_batch
+from ..vibe_coded.testutils import weight_arrays
 from .testutils import ToyCautiousWeights, ToySnrmapWeights, ToyFitCounters
 
 

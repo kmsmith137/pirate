@@ -56,9 +56,9 @@ import numpy as np
 from . import GpuWrmsKernel, ReferenceWrmsKernel
 from .ReferenceWrmsKernel import wrms_iterate, iclip
 from ..utils import atomic_print
-from .testutils import (default_rng as _default_rng, assert_same_bits, expect_raise, fill_masked_samples,
-                        plant_degenerate_rows, random_good_samples, random_wi_pair)
-from .utils import pack_rfi_mask
+from ..tests.pipeline_testutils import default_rng as _default_rng, assert_same_bits, expect_raise, fill_masked_samples, random_good_samples
+from .testutils import plant_degenerate_rows, random_wi_pair
+from ..pipeline.utils import pack_rfi_mask
 
 
 THREAD_COUNTS = [128, 256, 512, 1024]

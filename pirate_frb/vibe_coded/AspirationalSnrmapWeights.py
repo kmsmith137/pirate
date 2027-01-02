@@ -51,10 +51,11 @@ from types import SimpleNamespace
 import numpy as np
 
 from ..pirate_pybind11 import launch_sweep_sums, launch_sweep_weights
-from .PythonTransform import PythonTransform
+from ..pipeline import PythonTransform
 from .SweepWeightTables import (CORRELATED_DISTANCE, NGROUPS, NT_CELL, Q_MAX, SweepWeightTables, check_typical_noise,
                                 read_typical_noise)
-from .utils import get_search_config, register_transform
+from ..pipeline.utils import register_transform
+from .utils import get_search_config
 
 
 # For each ring buffer: the length of its time steps, and the distance of the output times where the variance is computed. In samples.
@@ -91,7 +92,7 @@ class AspirationalSnrmapWeights(PythonTransform):
 
     The peak finder looks for outputs of the dedisperser that are much larger than their noise. This transform computes how much
     noise each output has, and gives it the weight 1/(standard deviation). It is usually an element of a pipeline file, and
-    constructed by :class:`Pipeline`.
+    constructed by :class:`~pirate_frb.pipeline.Pipeline`.
 
     The noise of the input is known: an earlier transform (:class:`IntensityVarianceEstimator`) has measured the
     variance of every channel, every 32 samples. An output is a sum over channels, each at the time when a pulse with this DM
@@ -102,7 +103,7 @@ class AspirationalSnrmapWeights(PythonTransform):
     The detrender must be one that fits smooth splines in time and in frequency, where every good sample has the weight ``W``,
     subtracts them, and multiplies by ``W``. Masked samples must be 0 in its output.
 
-    **Globals** (see :class:`PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
+    **Globals** (see :class:`~pirate_frb.pipeline.PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
 
     - Reads ``V`` and ``W``, shape (1, nfreq, (nt_node + nt_padded)/32), float32: the noise variance of the intensity before the
       detrender, and the detrender's weights, for every 32 samples. They start ``nt_node`` samples BEFORE the chunk. ``W = 0``
@@ -131,7 +132,7 @@ class AspirationalSnrmapWeights(PythonTransform):
 
     One beam per batch, and any number of batches. It doesn't wait for the GPU.
 
-    **Start-up time.** The constructor only reads the data file. Constructing the :class:`PipelineContext` takes about 10 seconds at CHIME's size, since the transform computes tables
+    **Start-up time.** The constructor only reads the data file. Constructing the :class:`~pirate_frb.pipeline.PipelineContext` takes about 10 seconds at CHIME's size, since the transform computes tables
     that depend on the dedispersion config and the detrender. They are kept for the next AspirationalSnrmapWeights, if it has the
     same parameters. The tables need 0.6 GB of GPU memory.
 

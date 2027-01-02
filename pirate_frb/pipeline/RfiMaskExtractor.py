@@ -14,7 +14,7 @@ class RfiMaskExtractor(PythonTransform):
     pipeline can have one, or none if nobody needs the mask.
 
     The global has shape ``(nbeams, nfreq_coarse, nt_unpadded//32)``, uint32, in the format of the RFI mask
-    (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask`). This is the mask of the CHUNK. The postpadding is not copied: it
+    (:func:`~pirate_frb.pipeline.utils.pack_rfi_mask`). This is the mask of the CHUNK. The postpadding is not copied: it
     belongs to the next chunk, whose mask comes from that chunk.
 
     The driver (the code that launches the pipeline) decides whether to use the mask::

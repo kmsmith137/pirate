@@ -42,7 +42,7 @@ class BonsaiMaskFillingKernelInjections:
             masked.
         rfi_mask : cupy.ndarray
             Shape ``(nfreq_coarse, nt//32)``, uint32
-            (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask` has the format). Read only. Each
+            (:func:`~pirate_frb.pipeline.utils.pack_rfi_mask` has the format). Read only. Each
             mask channel covers ``nfreq/nfreq_coarse`` consecutive channels of the intensity.
         beam_id : int
             CHIME beam id, ``0 <= beam_id < 2^32``. Selects random numbers only.

@@ -3,18 +3,17 @@
 The class is C++ (include/pirate/Pipeline.hpp). This file adds the yaml methods.
 
 A transform that runs other transforms is called a container. A Pipeline runs them on its own arrays. The other
-container in this package is RfiMaskPipeline, which is normally an element of a Pipeline, and has a Pipeline inside.
+container in this subpackage is RfiMaskPipeline, which is normally an element of a Pipeline, and has a Pipeline inside.
 
 The pipeline files that we use are in configs/chimefrb/, and the README.md there says how they fit together. The tests are
-test_pipeline.py and, for the files, chimefrb/test_pipeline_files.py and chimefrb/test_real_pipelines.py.
+tests/test_pipeline.py and, for the files, chimefrb/test_pipeline_files.py and chimefrb/test_real_pipelines.py.
 """
 
 import ksgpu
 
 from ..pirate_pybind11 import Pipeline
-from .cpp_transforms import PipelineTransformParams
-from .utils import (_checked_int, _checked_seed, check_registered, read_transform_yaml, register_transform, transforms_from_yaml_list,
-                    write_yaml)
+from .PipelineTransform import PipelineTransformParams
+from .utils import _checked_int, _checked_seed, check_registered, read_transform_yaml, register_transform, transforms_from_yaml_list, write_yaml
 
 
 @register_transform
@@ -81,7 +80,7 @@ class PipelineInjections:
     def clone(self):
         """A new Pipeline with the same transforms and parameters. It is not initialized, even if this one is.
 
-        This goes through the yaml form, so all transforms must have the decorator :func:`~pirate_frb.vibe_coded.utils.register_transform`.
+        This goes through the yaml form, so all transforms must have the decorator :func:`~pirate_frb.pipeline.utils.register_transform`.
         Raises ValueError if one of them doesn't."""
         check_registered(self)
         return self.from_yaml_dict(self.to_yaml_dict())
@@ -94,7 +93,7 @@ class PipelineInjections:
     def read_yaml_file(cls, filename, *, seed=None):
         """Reads a pipeline file, in the format of the class docstring.
 
-        The file can also name transforms of your own, see :func:`~pirate_frb.vibe_coded.utils.register_transform`.
+        The file can also name transforms of your own, see :func:`~pirate_frb.pipeline.utils.register_transform`.
 
         Parameters
         ----------
@@ -127,7 +126,7 @@ class PipelineInjections:
 
     def write_yaml_file(self, filename):
         """Writes :meth:`to_yaml_dict` to a yaml file, which :meth:`read_yaml_file` can read."""
-        write_yaml(filename, self.to_yaml_dict(), header='# A pipeline file, see pirate_frb.vibe_coded.Pipeline.\n\n')
+        write_yaml(filename, self.to_yaml_dict(), header='# A pipeline file, see pirate_frb.pipeline.Pipeline.\n\n')
 
     def to_yaml_dict(self):
         """The contents of a pipeline file, as a dict. It has all transforms, without any ``include``."""

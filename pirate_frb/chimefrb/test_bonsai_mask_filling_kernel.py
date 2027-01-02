@@ -57,9 +57,10 @@ from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 from ..vibe_coded.reference_inlines import fill_uniform, philox4x32_10
 from ..utils import atomic_print
 from .test_msgpack_file import _expect_raise
-from ..vibe_coded.testutils import assert_same_bits, default_rng as _default_rng, fill_masked_samples, random_seed_beam_time
+from ..tests.pipeline_testutils import assert_same_bits, default_rng as _default_rng, fill_masked_samples
+from ..vibe_coded.testutils import random_seed_beam_time
 from .testutils import BASE_KINDS, random_good, random_weight_base
-from ..vibe_coded.utils import pack_rfi_mask
+from ..pipeline.utils import pack_rfi_mask
 
 
 WARP_COUNTS = [4, 8, 16, 32]

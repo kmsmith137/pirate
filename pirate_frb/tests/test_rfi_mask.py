@@ -2,7 +2,7 @@
 
 The functions are pack_rfi_mask() and unpack_rfi_mask() in utils.py.
 
-Dispatched from ``python -m pirate_frb test --vibe``.
+Dispatched from ``python -m pirate_frb test --pipe``.
 
 The functions are compared with the definition of the format, bit by bit, rather than with
 np.packbits(), which is how they are implemented. The C++ side of the format, rfi_mask_good() in
@@ -12,8 +12,8 @@ rfi_mask_inlines.hpp, is tested through the kernels that take an RFI mask.
 import numpy as np
 
 from ..utils import atomic_print
-from .testutils import default_rng as _default_rng, random_good_samples
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from .pipeline_testutils import default_rng as _default_rng, random_good_samples
+from ..pipeline.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 def _expect(exc, what, f, *args):

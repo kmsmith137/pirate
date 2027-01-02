@@ -4,13 +4,13 @@ This is the file to read before writing one. See the class docstring; ExamplePyt
 complete example.
 
 Its own base class, PipelineTransform, is C++ (bound with pybind11): it owns the array
-geometry and the checked launch(), and its python-side methods are in cpp_transforms.py.
+geometry and the checked launch(), and its python-side methods are in PipelineTransform.py.
 This class is plain python. Everything a python transform inherits that is specific to
 being written in python -- the constructor, the methods a subclass defines, and the hook
 the C++ side calls -- is in this file.
 """
 
-from .cpp_transforms import PipelineTransform
+from .PipelineTransform import PipelineTransform
 
 
 class PythonTransform(PipelineTransform):
@@ -95,7 +95,7 @@ class PythonTransform(PipelineTransform):
       a cupy uint32 array of shape (nbeams, nfreq_coarse, nt_padded//32), one bit per sample, a set
       bit meaning good data. Both are C-contiguous, and to be modified IN PLACE (either, both, or
       neither). ``unpack_rfi_mask(rfi_mask, nfreq)``
-      (:func:`~pirate_frb.vibe_coded.utils.unpack_rfi_mask`) turns the mask into a bool array of
+      (:func:`~pirate_frb.pipeline.utils.unpack_rfi_mask`) turns the mask into a bool array of
       the intensity's shape, and ``rfi_mask &= pack_rfi_mask(keep)`` masks the samples where
       ``keep`` is False, with ``keep`` at the mask's resolution, (nbeams, nfreq_coarse, nt_padded).
       Two footguns: a NaN intensity at a masked sample must not poison its row -- select with
@@ -116,7 +116,7 @@ class PythonTransform(PipelineTransform):
     subclass rather than assembled by machinery elsewhere. ``class_name`` is the class's
     python name. To make the class known to the yaml reader, use a decorator::
 
-        from pirate_frb.vibe_coded.utils import register_transform
+        from pirate_frb.pipeline.utils import register_transform
 
         @register_transform
         class MyTransform(PythonTransform):
@@ -124,7 +124,7 @@ class PythonTransform(PipelineTransform):
     (:meth:`Pipeline.clone` needs this, too.) If the class is in a file of its own, give it on the command line: ``pirate_frb cfrb run_acq
     my_pipeline.yml --module my_transform.py ...``.
 
-    ``pirate_frb.vibe_coded.utils`` states the whole interface.
+    ``pirate_frb.pipeline.utils`` states the whole interface.
 
     **Don't keep a reference to the pipeline** (or to the context) in a transform. The pipeline is C++, and python's garbage collector can't
     see that it has references to its transforms. So neither would ever be freed, including the GPU memory.
@@ -174,7 +174,7 @@ class PythonTransform(PipelineTransform):
 
     def _dispatch_launch_inner(self, ctx, stream_ptr):
         # Called from C++ -- PipelineTransform::launch(), through the pybind11 trampoline in
-        # src_pybind11/pirate_pybind11_vibe_coded.cpp -- after its checks.
+        # src_pybind11/pirate_pybind11_pipeline.cpp -- after its checks.
         # Making the stream current is what lets cupy code in launch_inner() run in order with
         # the rest of the chain.
         import cupy as cp

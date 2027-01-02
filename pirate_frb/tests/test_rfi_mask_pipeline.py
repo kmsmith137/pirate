@@ -1,17 +1,17 @@
 """Randomized test of the downsampling in RfiMaskPipeline. (Everything else about this class is in test_pipeline.py.)
 
-Dispatched from ``python -m pirate_frb test --vibe``.
+Dispatched from ``python -m pirate_frb test --pipe``.
 
 The downsampling kernel has no python binding. But the transforms inside the RfiMaskPipeline get its output as their intensity. So the test
 puts a toy transform there, which keeps a copy, and compares this with :func:`reference_downsample`."""
 
 import numpy as np
 
-from . import PythonTransform, RfiMaskPipeline
+from ..pipeline import PythonTransform, RfiMaskPipeline
 from ..utils import atomic_print
-from .testutils import (assert_same_bits, default_rng, fill_masked_samples, make_context, make_params, make_plan, random_good_samples,
-                        random_nt_postpadding, run_batch)
-from .utils import pack_rfi_mask
+from .pipeline_testutils import (assert_same_bits, default_rng, fill_masked_samples, make_context, make_params, make_plan, random_good_samples,
+                                 random_nt_postpadding, run_batch)
+from ..pipeline.utils import pack_rfi_mask
 
 
 def reference_downsample(intensity, good, dtype):

@@ -7,7 +7,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 """
 
 from ..vibe_coded.test_joint_fit_transform import check_transforms, time_transforms
-from ..vibe_coded.testutils import default_rng
+from ..tests.pipeline_testutils import default_rng
 from . import MaskFillingJointDetrender
 
 

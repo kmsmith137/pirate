@@ -3,7 +3,7 @@
 The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybind11 in
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the yaml methods, with ksgpu.inject_methods, registers the transforms, so that
 a yaml file can name them (@register_transform), and re-exports them. What all transforms share, such as launch(), is in
-pirate_frb/vibe_coded/cpp_transforms.py.
+pirate_frb/pipeline/PipelineTransform.py.
 
 The numpy reference for each class -- which is the interesting code, and much longer -- is in its own
 Reference<ClassName>.py.
@@ -23,14 +23,14 @@ import ksgpu
 
 from ..pirate_pybind11 import (BonsaiMaskFiller, GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
                                GpuSplineDetrender, GpuStdDevClipper, MaskFillingJointDetrender)
-from ..vibe_coded import cpp_transforms      # adds the python methods of the base classes, PipelineTransform and JointFitTransform
-from ..vibe_coded.utils import register_transform
+from ..vibe_coded import cpp_transforms      # adds the python methods of the base class JointFitTransform
+from ..pipeline.utils import register_transform
 
 
 # -------------------------------------------------------------------------------------------------
 #
 # The five ported RFI transforms. launch() is inherited from PipelineTransform; what each injection
-# adds is the yaml pair every transform has (to_yaml_dict / from_yaml_dict). pirate_frb/vibe_coded/utils.py states the
+# adds is the yaml pair every transform has (to_yaml_dict / from_yaml_dict). pirate_frb/pipeline/utils.py states the
 # interface those methods follow. GpuBadChannelMask also wraps its constructor, to normalize the MHz ranges.
 
 
@@ -58,7 +58,7 @@ class GpuBadChannelMaskInjections:
     # No class docstring here: GpuBadChannelMask's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this
     # injector normalizes the constructor's range arguments, and adds the yaml
-    # methods (vibe_coded/utils.py).
+    # methods (pipeline/utils.py).
 
     # Save references to C++ methods
     _cpp_init = GpuBadChannelMask.__init__
@@ -80,7 +80,7 @@ class GpuBadChannelMaskInjections:
         self._cpp_init(params, _as_range_list(mask_ranges), int(warps_per_block))
 
     def to_yaml_dict(self):
-        """The yaml form (see ``vibe_coded.utils``).
+        """The yaml form (see ``pipeline.utils``).
 
         It has the class name and ``mask_ranges``, in MHz as given to the constructor."""
         return {'class_name': 'GpuBadChannelMask',
@@ -88,7 +88,7 @@ class GpuBadChannelMaskInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.pipeline.PipelineTransformParams`)."""
         cls.check_yaml_keys(d, BADCHANNEL_MASK_YAML_KEYS)
         return cls(params, d['mask_ranges'])
 
@@ -104,10 +104,10 @@ INTENSITY_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt
 class GpuIntensityClipperInjections:
     # No class docstring here: GpuIntensityClipper's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml methods (vibe_coded/utils.py).
+    # this injector adds the yaml methods (pipeline/utils.py).
 
     def to_yaml_dict(self):
-        """The yaml form (see ``vibe_coded.utils``): the class name and the semantic parameters.
+        """The yaml form (see ``pipeline.utils``): the class name and the semantic parameters.
 
         The parameters are ``axis`` as 'freq'/'time'/'none', ``sigma``, ``niter``,
         ``iter_sigma``, ``Df``, ``Dt`` and ``two_pass``."""
@@ -118,7 +118,7 @@ class GpuIntensityClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.pipeline.PipelineTransformParams`)."""
         cls.check_yaml_keys(d, INTENSITY_CLIPPER_YAML_KEYS)
         return cls(params, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['niter'], d['iter_sigma'], d['two_pass'])
@@ -135,10 +135,10 @@ STD_DEV_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'Df', 'Dt', 'two_pass')
 class GpuStdDevClipperInjections:
     # No class docstring here: GpuStdDevClipper's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this
-    # injector adds the yaml methods (vibe_coded/utils.py).
+    # injector adds the yaml methods (pipeline/utils.py).
 
     def to_yaml_dict(self):
-        """The yaml form (see ``vibe_coded.utils``): the class name and the semantic parameters.
+        """The yaml form (see ``pipeline.utils``): the class name and the semantic parameters.
 
         The parameters are ``axis`` as 'freq'/'time', ``sigma``, ``Df``, ``Dt`` and
         ``two_pass``."""
@@ -148,7 +148,7 @@ class GpuStdDevClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.pipeline.PipelineTransformParams`)."""
         cls.check_yaml_keys(d, STD_DEV_CLIPPER_YAML_KEYS)
         return cls(params, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['two_pass'])
@@ -166,10 +166,10 @@ POLYNOMIAL_DETRENDER_YAML_KEYS = ('polydeg', 'epsilon', 'nt_window', 'axis')
 class GpuPolynomialDetrenderInjections:
     # No class docstring here: GpuPolynomialDetrender's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml methods (vibe_coded/utils.py).
+    # this injector adds the yaml methods (pipeline/utils.py).
 
     def to_yaml_dict(self):
-        """The yaml form (see ``vibe_coded.utils``).
+        """The yaml form (see ``pipeline.utils``).
 
         It has the class name, ``polydeg``, ``epsilon``, ``nt_window``, and ``axis: time``."""
         return {'class_name': 'GpuPolynomialDetrender', 'polydeg': int(self.polydeg),
@@ -177,7 +177,7 @@ class GpuPolynomialDetrenderInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.pipeline.PipelineTransformParams`)."""
         cls.check_yaml_keys(d, POLYNOMIAL_DETRENDER_YAML_KEYS)
         if d['axis'] != 'time':
             raise ValueError(f"GpuPolynomialDetrender.from_yaml_dict: axis={d['axis']!r}, but this class"
@@ -197,10 +197,10 @@ SPLINE_DETRENDER_YAML_KEYS = ('nbins', 'epsilon', 'axis')
 class GpuSplineDetrenderInjections:
     # No class docstring here: GpuSplineDetrender's docstring lives in the pybind11
     # binding (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform;
-    # this injector adds the yaml methods (vibe_coded/utils.py).
+    # this injector adds the yaml methods (pipeline/utils.py).
 
     def to_yaml_dict(self):
-        """The yaml form (see ``vibe_coded.utils``).
+        """The yaml form (see ``pipeline.utils``).
 
         It has the class name, ``nbins``, ``epsilon``, and ``axis: freq``."""
         return {'class_name': 'GpuSplineDetrender', 'nbins': int(self.nbins),
@@ -208,7 +208,7 @@ class GpuSplineDetrenderInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`)."""
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.pipeline.PipelineTransformParams`)."""
         cls.check_yaml_keys(d, SPLINE_DETRENDER_YAML_KEYS)
         if d['axis'] != 'freq':
             raise ValueError(f"GpuSplineDetrender.from_yaml_dict: axis={d['axis']!r}, but this class"
@@ -231,16 +231,16 @@ BONSAI_MASK_FILLER_YAML_KEYS = ('variance_timescale', 'reweighting_timescale')
 class BonsaiMaskFillerInjections:
     # No class docstring here: BonsaiMaskFiller's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md). launch() is inherited from PipelineTransform; this injector
-    # adds the yaml methods (vibe_coded/utils.py).
+    # adds the yaml methods (pipeline/utils.py).
 
     def to_yaml_dict(self):
-        """The yaml form (see ``vibe_coded.utils``): the class name and the two timescales."""
+        """The yaml form (see ``pipeline.utils``): the class name and the two timescales."""
         return {'class_name': 'BonsaiMaskFiller', 'variance_timescale': float(self.variance_timescale),
                 'reweighting_timescale': float(self.reweighting_timescale)}
 
     @classmethod
     def from_yaml_dict(cls, d, params):
-        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.vibe_coded.PipelineTransformParams`).
+        """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`~pirate_frb.pipeline.PipelineTransformParams`).
 
         Both keys are required."""
         cls.check_yaml_keys(d, BONSAI_MASK_FILLER_YAML_KEYS)

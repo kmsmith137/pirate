@@ -4,7 +4,7 @@ The python side of
 PipelineTransform is tested together with PythonTransform, the base class of every transform written
 in python.
 
-Dispatched from ``python -m pirate_frb test --vibe``.
+Dispatched from ``python -m pirate_frb test --pipe``.
 
 WHAT IS TESTED, AND HOW. The transforms themselves are tested by their own files. The
 containers are a few dozen lines of glue, and a mistake in that glue is GROSS: transforms
@@ -27,11 +27,13 @@ prediction, then round-trips it through yaml and launches the reconstruction. At
 only: a list of arguments that
 must be refused; who keeps whom alive, since the containers are C++ and many transforms are python (_check_ownership()); the base class's contract for a python subclass (the arguments
 launch_inner() receives, the stream, the error messages); ExamplePythonTransform on planted outliers; PipelineTransformParams, the parameters that the
-transforms of a chain have in common (a missing one is refused by the transforms that need it); and the two stages of the
+transforms of a chain have in common; and the two stages of the
 initialization (what each one refuses, and what is only known after the second).
 
 Where the arrays of a chain are in memory is the subject of test_pipeline_context.py. The pipelines in configs/chimefrb/ are tested in
-chimefrb/test_real_pipelines.py, since they need the transforms of pirate_frb.chimefrb.
+chimefrb/test_real_pipelines.py, since they need the transforms of pirate_frb.chimefrb. The downsampling of the RfiMaskPipeline is tested in more detail in
+test_rfi_mask_pipeline.py. What the transforms of vibe_coded and chimefrb have in common is tested there (vibe_coded/test_transform_interface.py,
+chimefrb/test_real_pipelines.py), with the functions check_missing_params() and check_late_attributes() in pipeline_testutils.py.
 """
 
 import gc
@@ -40,13 +42,13 @@ import weakref
 import numpy as np
 import yaml
 
-from . import (AspirationalDataWeights, CautiousDetrender, ExamplePythonTransform, IntensityVarianceEstimator, PythonTransform,
-               GpuNestedBoxClipper, PipelineTransform, JointDetrender, RfiMaskPipeline, Pipeline, PipelineContext, PipelineTransformParams)
-from .utils import _registered_transforms, pack_rfi_mask, register_transform, transform_from_yaml_dict, transforms_from_yaml_list, unpack_rfi_mask
+from ..pipeline import ExamplePythonTransform, PythonTransform, PipelineTransform, RfiMaskPipeline, Pipeline, PipelineContext, PipelineTransformParams
+from ..pipeline.utils import _registered_transforms, pack_rfi_mask, register_transform, transform_from_yaml_dict, unpack_rfi_mask
 from ..utils import atomic_print
 from .test_rfi_mask_pipeline import reference_downsample
-from .testutils import (ToyGlobalSource, ToyStatefulTransform, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_context,
-                        make_params, make_plan, random_good_samples, random_nt_postpadding, run_batch)
+from .pipeline_testutils import (ToyContainer, ToyFlags, ToyStatefulTransform, check_late_attributes, count_transforms, default_rng as _default_rng,
+                                 expect_raise, fill_masked_samples, flags, init_context, make_context, make_params, make_plan, random_good_samples,
+                                 random_nt_postpadding, run_batch)
 
 
 # -------------------------------------------------------------------------------------------------
@@ -147,36 +149,6 @@ class _ToyThreshold(PythonTransform):
     def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, ['cutoff'])
         return cls(params, d['cutoff'])
-
-
-@register_transform
-class _ToyContainer(PythonTransform):
-    """The smallest possible container: runs its elements in order, on its own intensity.
-
-    It stands in for a container written OUTSIDE pirate_frb, and is made as docs/source/writing_a_transform.md says."""
-
-    def __init__(self, transforms):
-        pipeline = Pipeline(transforms)
-        super().__init__(pipeline.params)
-        self.pipeline = pipeline
-        self.transforms = pipeline.transforms
-        self.uses_dedispersion_weights = pipeline.uses_dedispersion_weights
-        self.uses_dedispersion_kernels = pipeline.uses_dedispersion_kernels
-        self.prelude_timescale = pipeline.prelude_timescale
-
-    def initialize_inner(self, ctx):
-        self.pipeline.initialize(self.dedispersion_plan, ctx)
-
-    def launch_inner(self, ctx):
-        self.pipeline.launch(ctx)
-
-    def to_yaml_dict(self):
-        return {'class_name': '_ToyContainer', 'transforms': [t.to_yaml_dict() for t in self.transforms]}
-
-    @classmethod
-    def from_yaml_dict(cls, d, params):
-        cls.check_yaml_keys(d, ['transforms'])
-        return cls(transforms_from_yaml_list('_ToyContainer', d['transforms'], params))
 
 
 class _DuckTransform:
@@ -300,7 +272,7 @@ def random_time_geometry(rng):
     """A random (nt_unpadded, nt_postpadding), with and without postpadding.
 
     nt_unpadded is 32, 64 or 96, and nt_postpadding 0 half of the time, else 32 or 64
-    (testutils.random_nt_postpadding()) -- so that chunks with and without postpadding are drawn
+    (pipeline_testutils.random_nt_postpadding()) -- so that chunks with and without postpadding are drawn
     often, and a postpadding longer than the chunk sometimes. The toys treat all nt_padded samples
     alike, so what this exercises is the containers' plumbing of the two numbers (e.g.
     RfiMaskPipeline's downsampled scratch, which covers nt_padded)."""
@@ -372,13 +344,6 @@ def _assert_equal(got, want, what):
         (b, f, t) = np.argwhere(bad)[0]
         raise AssertionError(f'test_pipeline: {what}: {int(bad.sum())} of {got.size} elements differ;'
                              f' first at (b,f,t) = ({b},{f},{t}): got {got[b,f,t]}, want {want[b,f,t]}')
-
-
-def _count_transforms(d):
-    """Nodes in a pipeline's yaml dict: the transform itself, plus its elements, recursively.
-
-    Used to check that a chain came out with the nesting it should have."""
-    return 1 + sum(_count_transforms(e) for e in d.get('transforms', []))
 
 
 # -------------------------------------------------------------------------------------------------
@@ -505,10 +470,9 @@ def _check_base_class(cp):
     expect_raise(ValueError, _ToyAdd.check_yaml_keys, {'class_name': '_ToyAdd', 'c': 1.0, 'd': 2}, ['c'])
     expect_raise(ValueError, _ToyAdd.check_yaml_keys, 'not a dict', ['c'])
 
-    clipper = GpuNestedBoxClipper(make_params(U, P), (16, 16), (16, 1), 4.5, None, None)
-    for t in (clipper, spy, Pipeline([spy]), RfiMaskPipeline([_ToyAdd(make_params(U, P), 1.0)])):
+    for t in (spy, Pipeline([spy]), RfiMaskPipeline([_ToyAdd(make_params(U, P), 1.0)])):
         assert isinstance(t, PipelineTransform), f'{type(t).__name__} is not a PipelineTransform'
-    assert isinstance(spy, PythonTransform) and not isinstance(clipper, PythonTransform)
+    assert isinstance(spy, PythonTransform) and not isinstance(Pipeline([spy]), PythonTransform)
 
 
 def _check_launch_arguments(cp, rng):
@@ -643,7 +607,7 @@ def _check_devices(cp):
 
     It doesn't matter where it was constructed. launch() raises on any other device. With one GPU, only the recording is checked."""
 
-    (B, F, C, T) = (1, 64, 64, 64)
+    (B, F, C, T) = (1, 64, 32, 64)
     here = cp.cuda.Device().id
     plan = make_plan(B, F, C, T)
     t = _ToySpy(make_params(T, 0))
@@ -658,7 +622,7 @@ def _check_devices(cp):
     arrays = (np.zeros((B, F, T), dtype=np.float32), np.full((B, C, T // 32), 0xffffffff, dtype=np.uint32))
     other = (here + 1) % ndev
     t = _ToySpy(make_params(T, 0))
-    p = Pipeline([GpuNestedBoxClipper(make_params(T, 0), (16, 16), (16, 1), 4.5, None, None), t])       # the first one is C++
+    p = Pipeline([RfiMaskPipeline([_ToyAdd(make_params(T, 0), 1.0)]), t])       # the first one is C++, and launches a kernel
     with cp.cuda.Device(other):
         ctx = make_context(p, plan)
         _launch(p, ctx, *arrays, ichunk=0)      # its own device: fine
@@ -676,40 +640,40 @@ def _check_devices(cp):
 
 
 def _check_outside_container():
-    """A container that is not one of the two in pirate_frb.vibe_coded: a yaml round trip, and a launch."""
+    """A container that is not one of the two in pirate_frb.pipeline: a yaml round trip, and a launch."""
 
     (B, F, C, U, P) = (1, 64, 32, 64, 32)
     T = U + P
     params = make_params(U, P)
-    p = Pipeline([_ToyContainer([_ToyAdd(params, 2.0), _ToyScale(params, 3.0)])])
+    p = Pipeline([ToyContainer([_ToyAdd(params, 2.0), _ToyScale(params, 3.0)])])
     d = p.to_yaml_dict()
-    assert d['transforms'][0]['class_name'] == '_ToyContainer'
-    assert _count_transforms(d) == 1 + 1 + 2
+    assert d['transforms'][0]['class_name'] == 'ToyContainer'
+    assert count_transforms(d) == 1 + 1 + 2
 
     back = Pipeline.from_yaml_dict(d)
     assert back.to_yaml_dict() == d, "a caller's own container did not round-trip through yaml"
 
     # It runs: (i + 2) * 3, through the container.
     (gi, _) = _run(back, make_context(back, make_plan(B, F, C, U, P)), np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
-    _assert_equal(gi, 9.0 * np.ones((B, F, T), dtype=np.float32), 'intensity through _ToyContainer')
+    _assert_equal(gi, 9.0 * np.ones((B, F, T), dtype=np.float32), 'intensity through ToyContainer')
 
     # Its yaml list, and the message for a mistake in it.
     for bad in ([], None, {'class_name': '_ToyAdd', 'c': 1.0}):
-        expect_raise(ValueError, transform_from_yaml_dict, {'class_name': '_ToyContainer', 'transforms': bad}, params,
-                     match="_ToyContainer.from_yaml_dict: 'transforms' must be a non-empty list")
+        expect_raise(ValueError, transform_from_yaml_dict, {'class_name': 'ToyContainer', 'transforms': bad}, params,
+                     match="ToyContainer.from_yaml_dict: 'transforms' must be a non-empty list")
     d['transforms'][0]['transforms'][1]['c'] = 5
-    expect_raise(ValueError, Pipeline.from_yaml_dict, d, match='transforms[0] (_ToyContainer): transforms[1]: _ToyScale.from_yaml_dict: unexpected key(s)')
+    expect_raise(ValueError, Pipeline.from_yaml_dict, d, match='transforms[0] (ToyContainer): transforms[1]: _ToyScale.from_yaml_dict: unexpected key(s)')
 
 
-class _SubClipper(GpuNestedBoxClipper):
+class _SubPipeline(Pipeline):
     """A python class that subclasses a C++ transform, with an attribute and a method of its own."""
 
     def __init__(self, params):
-        super().__init__(params, (16, 16), (16, 1), 4.5, None, None)
+        super().__init__([_ToyScale(params, 2.0)])
         self.hello = [5]
 
     def to_yaml_dict(self):
-        return {'class_name': '_SubClipper', 'hello': self.hello}
+        return {'class_name': '_SubPipeline', 'hello': self.hello}
 
 
 class _ToyFails(PythonTransform):
@@ -738,7 +702,7 @@ def _check_ownership():
 
     def make():
         """(pipeline, weak references to all transforms in it). Its elements have no other references."""
-        leaves = [_SubClipper(params), _ToyAdd(params, 2.0)]
+        leaves = [_SubPipeline(params), _ToyAdd(params, 2.0)]
         rfi = RfiMaskPipeline(leaves)
         ts = [_ToyAdd(params, 1.0), rfi, Pipeline([_ToyScale(params, 3.0)]), ExamplePythonTransform(params)]
         p = Pipeline(t for t in ts)                 # any iterable
@@ -753,8 +717,8 @@ def _check_ownership():
         (rfi, sub) = p.transforms[1:3]
         assert [type(t) for t in p.transforms] == [_ToyAdd, RfiMaskPipeline, Pipeline, ExamplePythonTransform]
         assert isinstance(p.transforms, tuple) and isinstance(rfi.transforms, tuple)
-        assert (type(rfi.transforms[0]) is _SubClipper) and (rfi.transforms[0].hello == [5]) and (sub.transforms[0].m == 3.0)
-        assert p.to_yaml_dict()['transforms'][1]['transforms'] == [{'class_name': '_SubClipper', 'hello': [5]}, {'class_name': '_ToyAdd', 'c': 2.0}]
+        assert (type(rfi.transforms[0]) is _SubPipeline) and (rfi.transforms[0].hello == [5]) and (sub.transforms[0].m == 3.0)
+        assert p.to_yaml_dict()['transforms'][1]['transforms'] == [{'class_name': '_SubPipeline', 'hello': [5]}, {'class_name': '_ToyAdd', 'c': 2.0}]
         del rfi, sub
 
         # Two pipelines that share the first two transforms. The second one runs after the first one is gone.
@@ -813,37 +777,18 @@ def _check_register_transform():
             expect_raise(ValueError, p.clone, match=f'{name} in {__name__} is not registered')
 
     # A name that exists already, of a C++ and of a python class.
-    for name in ('GpuNestedBoxClipper', 'RfiMaskExtractor'):
+    for name in ('RfiMaskPipeline', 'RfiMaskExtractor'):
         expect_raise(ValueError, register_transform, define(name), match=f'two transforms with the name {name!r}')
     for x in (_DuckTransform, int, None, t):
         expect_raise(TypeError, register_transform, x, match='expected a subclass of PipelineTransform')
-    for name in ('PythonTransform', 'JointFitTransform', 'utils'):        # not registered
+    for name in ('PythonTransform', 'PipelineTransform', 'utils'):        # not registered
         expect_raise(ValueError, transform_from_yaml_dict, {'class_name': name}, params, match='unknown transform class_name')
-
-
-# Arguments of PipelineTransformParams.replace() that remove a parameter.
-(NO_SPLINES, NO_SEED) = (dict(detrender_nt_node=0, detrender_nfreq_intervals=0), dict(seed=0))
-
-
-def check_missing_params(p, cases):
-    """Every transform must refuse the missing parameters that it needs, and no others.
-
-    'p' has all parameters. 'cases' is a list of (function that makes the transform from its params, parameters that it needs), where
-    the second one has NO_SPLINES, NO_SEED, both or neither."""
-    for (make, needs) in cases:
-        t = make(p)
-        for missing in (NO_SEED, NO_SPLINES):
-            if missing in needs:
-                expect_raise(RuntimeError, make, p.replace(**missing), match=f'{type(t).__name__}: the parameter')
-            else:
-                make(p.replace(**missing))
 
 
 def _check_params(rng):
     """PipelineTransformParams: the copies, the rules, the optional parameters, and what a container does with them.
 
-    A transform that needs an optional parameter must raise an exception if it is missing. In a container, transforms can
-    have parameters that are missing in others, but not different ones."""
+    In a container, transforms can have parameters that are missing in others, but not different ones."""
 
     given = dict(nt_node=int(rng.choice([32, 64, 128])), nfreq_intervals=int(rng.integers(1, 4)), seed=int(rng.integers(1, 1 << 63)))
     p = make_params(256, 128, **given)
@@ -863,19 +808,9 @@ def _check_params(rng):
     for bad in (dict(detrender_nt_node=0), dict(detrender_nfreq_intervals=0), dict(detrender_nt_node=-32)):
         expect_raise(RuntimeError, _ToyAdd, p.replace(**bad), 1.0, match='detrender_nt_node')
 
-    # Every transform with every parameter that it needs missing.
-    (splines, seed) = (NO_SPLINES, NO_SEED)
-    cases = [(lambda p: CautiousDetrender(p, 8.0, 0.02, 0.0), (seed, splines)),
-             (lambda p: JointDetrender(p), (splines,)),
-             (lambda p: JointDetrender(p, 'W'), (splines,)),
-             (lambda p: IntensityVarianceEstimator(p, 1.0, 0.2, 0.1, 0.0), ()),
-             (lambda p: AspirationalDataWeights(p, -1.0), ()),
-             (lambda p: GpuNestedBoxClipper(p, (16, 16), (16, 1), 4.5, None, (60.0, 0.003)), ())]
-    check_missing_params(p, cases)
-
     # A container has what any of its transforms has.
     bare = make_params(256, 128)
-    c = Pipeline([_ToyAdd(bare, 1.0), RfiMaskPipeline([_ToyAdd(bare, 1.0)]), JointDetrender(p.replace(seed=0), 'W'), CautiousDetrender(p, 8.0, 0.02, 0.0)])
+    c = Pipeline([_ToyAdd(bare, 1.0), RfiMaskPipeline([_ToyAdd(bare, 1.0)]), _ToyAdd(p.replace(seed=0), 1.0), _ToyAdd(bare.replace(seed=p.seed), 1.0)])
     assert values(c.params) == values(p)
     assert values(RfiMaskPipeline([_ToyAdd(bare, 1.0), _ToyScale(p, 1.0)]).params) == values(p)
     for k in PipelineTransformParams.names:
@@ -885,21 +820,6 @@ def _check_params(rng):
             expect_raise(RuntimeError, Pipeline, [_ToyAdd(q, 1.0) for q in ts], match=f'transforms[{len(ts)-1}] (_ToyAdd) has the parameter {k}=')
 
 
-class _ToyFlags(PythonTransform):
-    """Does nothing, but has the given flags."""
-
-    def __init__(self, params, weights, kernels):
-        super().__init__(params)
-        (self.uses_dedispersion_weights, self.uses_dedispersion_kernels) = (weights, kernels)
-
-    def launch_inner(self, ctx):
-        pass
-
-
-def _flags(t):
-    return (t.uses_dedispersion_weights, t.uses_dedispersion_kernels)
-
-
 def _check_initialize(rng):
     """PipelineTransform.initialize(): what a transform gets from the dedispersion plan, and which plans it refuses.
 
@@ -907,8 +827,6 @@ def _check_initialize(rng):
     chimefrb/test_real_pipelines.py. A transform that is initialized twice: test_pipeline_context.py.)"""
 
     from ..pirate_pybind11 import DedispersionPlan
-    from . import ChimeDedisperser
-    from .utils import check_no_search
 
     # What the plan says, inside and outside of an RfiMaskPipeline.
     (B, F, C, U, P) = (int(rng.integers(1, 4)), 128, 64, 256, 128)
@@ -952,75 +870,30 @@ def _check_initialize(rng):
     plans = [(p.mega_ringbuf is not None, p.gpu_kernels, p.input_freq_descending) for p in (minimal, complete, ascending, no_kernels)]
     assert plans == [(False, False, False), (True, True, True), (True, True, False), (True, False, True)]
 
-    assert _flags(_ToyAdd(params, 1.0)) == (False, False)
+    assert flags(_ToyAdd(params, 1.0)) == (False, False)
     for (weights, kernels) in ((False, False), (True, False), (True, True)):
-        elements = [Pipeline([_ToyAdd(params, 1.0), _ToyFlags(params, weights, kernels)]), RfiMaskPipeline([_ToyAdd(params, 1.0)]),
-                    _ToyFlags(params, bool(rng.integers(2)) and weights, False)]
+        elements = [Pipeline([_ToyAdd(params, 1.0), ToyFlags(params, weights, kernels)]), RfiMaskPipeline([_ToyAdd(params, 1.0)]),
+                    ToyFlags(params, bool(rng.integers(2)) and weights, False)]
         chain = Pipeline(elements[::-1] if rng.integers(2) else elements)
-        assert _flags(elements[0]) == _flags(chain) == (weights, kernels)
-        assert _flags(elements[1]) == (False, False)
+        assert flags(elements[0]) == flags(chain) == (weights, kernels)
+        assert flags(elements[1]) == (False, False)
         init_context(chain, complete if kernels else minimal)
-        if weights:
-            expect_raise(ValueError, check_no_search, chain, 'my_file.yml', match='my_file.yml: the chain has a transform')
-        else:
-            check_no_search(chain, 'my_file.yml')
 
     # A plan that isn't good enough, or contradictory flags.
-    for (plan, weights, match) in ((minimal, True, '_ToyFlags: expected a dedispersion plan with'), (ascending, True, 'input_freq_descending=false'),
+    for (plan, weights, match) in ((minimal, True, 'ToyFlags: expected a dedispersion plan with'), (ascending, True, 'input_freq_descending=false'),
                                    (no_kernels, True, 'gpu_kernels=false'), (complete, False, 'implies')):
-        make = lambda: _ToyFlags(params, weights, True)
+        make = lambda: ToyFlags(params, weights, True)
         expect_raise(RuntimeError, init_context, make(), plan, match=match)
-        expect_raise(RuntimeError, init_context, Pipeline([_ToyAdd(params, 1.0), make()]), plan, match=match.replace('_ToyFlags', 'Pipeline'))
-        if plan is not complete:
-            dedisperser = ChimeDedisperser(params, unweighted_dd_variance=bool(rng.integers(2)))
-            expect_raise(RuntimeError, init_context, dedisperser, plan, match='ChimeDedisperser: expected a dedispersion plan with')
+        expect_raise(RuntimeError, init_context, Pipeline([_ToyAdd(params, 1.0), make()]), plan, match=match.replace('ToyFlags', 'Pipeline'))
 
     # The search needs the data at full resolution.
-    expect_raise(RuntimeError, RfiMaskPipeline, [_ToyAdd(params, 1.0), _ToyFlags(params, True, False)], match='_ToyFlags is a part of the search')
-
-
-def check_late_attributes(transforms, late_attributes):
-    """An attribute that is only known after the initialization raises an exception before, instead of returning a meaningless number.
-
-    And what a transform must have before: its yaml form, and its repr(). The transforms have nt_unpadded=1024 and nt_postpadding=128.
-    'late_attributes' has, for each class, the names of the attributes that are only known after the initialization, besides those of
-    PipelineTransform."""
-
-    assert set(late_attributes) <= {type(t).__name__ for t in transforms}
-
-    plan = make_plan(1, 64, 64, 1024)
-    for t in transforms:
-        name = type(t).__name__
-        late = ('nbeams', 'nfreq', 'nfreq_coarse', 'dt_sample', 'freq_range', 'dedispersion_plan', 'cuda_device_id',
-                *late_attributes.get(name, ()))
-        for k in late:
-            expect_raise(RuntimeError, getattr, t, k, match=f'{name}.{k} is only known after')
-        assert repr(t).startswith(f'{name}(nt_unpadded=1024, nt_postpadding=128, not initialized'), repr(t)
-        d = t.to_yaml_dict()
-
-        if name in ('CautiousDetrender', 'AspirationalDataWeights'):                  # they need a global 'V'
-            source = ToyGlobalSource(t.params, {'V': ((64, 40), 'float32')})
-            init_context(Pipeline([source, t]), plan)
-        else:
-            init_context(t, plan)
-        for k in late:
-            assert getattr(t, k) is not None, (name, k)
-        assert repr(t).startswith(f'{name}(nbeams=1, nfreq=64, nfreq_coarse=64, nt_unpadded=1024, nt_postpadding=128'), repr(t)
-        assert t.to_yaml_dict() == d, name
+    expect_raise(RuntimeError, RfiMaskPipeline, [_ToyAdd(params, 1.0), ToyFlags(params, True, False)], match='ToyFlags is a part of the search')
 
 
 def _check_late_attributes():
     """check_late_attributes() for the transforms of this subpackage."""
-    params = make_params(1024, 128, nt_node=128, nfreq_intervals=2, seed=1)
-    transforms = [
-        GpuNestedBoxClipper(params, (16, 16), (16, 1), 4.5, None, (60.0, 0.003)),
-        JointDetrender(params),
-        CautiousDetrender(params, 8.0, 0.02, 0.0),
-        IntensityVarianceEstimator(params, 1.0, 0.2, 0.1, 0.0),
-        AspirationalDataWeights(params, -1.0),
-        ExamplePythonTransform(params),
-        Pipeline([_ToyAdd(params, 1.0)])]
-    check_late_attributes(transforms, {'CautiousDetrender': ('kappa',), 'IntensityVarianceEstimator': ('line_halfwidth', 'nfreq_local')})
+    params = make_params(1024, 128)
+    check_late_attributes([ExamplePythonTransform(params), Pipeline([_ToyAdd(params, 1.0)])], {})
 
 
 def _check_example_transform(rng):

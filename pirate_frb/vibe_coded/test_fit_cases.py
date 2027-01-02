@@ -12,8 +12,8 @@ import numpy as np
 from .fit_cases import CASE_NAMES, EXACT_RELRES, _table_row, make_case, read_window, run_case
 from .joint_fit_testutils import random_mask, random_weights
 from .ReferenceJointSplineFit import joint_detrend_cg
-from .testutils import default_rng, expect_raise
-from .utils import unpack_rfi_mask
+from ..tests.pipeline_testutils import default_rng, expect_raise
+from ..pipeline.utils import unpack_rfi_mask
 
 
 # The largest leak that is allowed, run_case()['leak'], for a fit that converged and for one that was stopped. About 3 times the

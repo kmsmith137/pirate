@@ -1,6 +1,6 @@
 """Test of whole pipelines with several batches of beams in one PipelineContext, against a pipeline and a context for each batch.
 
-Dispatched from ``python -m pirate_frb test --cfrb``. vibe_coded/test_pipeline_context.py tests the same with toy transforms. Here, the
+Dispatched from ``python -m pirate_frb test --cfrb``. tests/test_pipeline_context.py tests the same with toy transforms. Here, the
 transforms are the real ones, from the RFI removal to the dedisperser. So this tests that their state is in the context, and that
 the synchronization of the context works together with that of the GpuDedisperser.
 
@@ -20,7 +20,7 @@ MEASURED: in 750 random cases with a fit, the median of the differences was 1e-6
 iterations out of 100 that fail, if a mistake is planted in PipelineContext.cpp. (With a fit, the differences are then larger than 0.1,
 with few exceptions.)
 
-  - A launch doesn't wait for the last launch of the same batch: 8 (40 in vibe_coded/test_pipeline_context.py, which has more slow kernels).
+  - A launch doesn't wait for the last launch of the same batch: 8 (40 in tests/test_pipeline_context.py, which has more slow kernels).
   - The scratch arrays, or the globals, have one copy, instead of one per slot: 41 and 43.
   - The persistent arrays have one copy, instead of one per batch: 89.
 """
@@ -31,14 +31,16 @@ import tempfile
 import numpy as np
 
 from . import (BonsaiMaskFiller, GpuIntensityClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper, MaskFillingJointDetrender)
+from ..pipeline import Pipeline, PythonTransform, RfiMaskExtractor, RfiMaskPipeline
 from ..vibe_coded import (AspirationalDataWeights, AspirationalSnrmapWeights, CautiousDetrender, CautiousSnrmapWeights, ChimeDedisperser,
-                          GpuNestedBoxClipper, IntensityVarianceEstimator, JointDetrender, Pipeline, PythonTransform, RfiMaskExtractor, RfiMaskPipeline)
+                          GpuNestedBoxClipper, IntensityVarianceEstimator, JointDetrender)
 from ..GpuDedisperser import GpuDedisperser
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, PrimaryTree
 from ..tests.utils import SlowKernels, free_stream_memory, random_streams
 from ..utils import atomic_print
-from ..vibe_coded.testutils import (default_rng as _default_rng, make_context, make_params, make_plan, merge_zones, pack_rfi_mask,
-                                    random_batches, random_good_samples, run_batch)
+from ..pipeline.utils import pack_rfi_mask
+from ..tests.pipeline_testutils import (default_rng as _default_rng, make_context, make_params, make_plan, merge_zones, random_batches,
+                                        random_good_samples, run_batch)
 
 
 class _ToyWeights(PythonTransform):

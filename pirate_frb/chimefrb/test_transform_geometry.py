@@ -27,10 +27,11 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 import numpy as np
 
 from . import GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper
-from ..vibe_coded import (ExamplePythonTransform, GpuNestedBoxClipper, PythonTransform, PipelineTransform, PipelineTransformParams, Pipeline, RfiMaskPipeline)
+from ..pipeline import ExamplePythonTransform, PythonTransform, PipelineTransform, PipelineTransformParams, Pipeline, RfiMaskPipeline
+from ..vibe_coded import GpuNestedBoxClipper
 from ..utils import atomic_print
-from ..vibe_coded.testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, init_context, make_params, make_plan,
-                                    random_good_samples)
+from ..tests.pipeline_testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, init_context, make_params, make_plan,
+                                        random_good_samples)
 from .testutils import TransformRunner
 
 

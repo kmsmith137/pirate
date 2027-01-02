@@ -2,8 +2,9 @@
 
 import math
 
-from .PythonTransform import PythonTransform
-from .utils import channel_frequencies, register_transform
+from ..pipeline import PythonTransform
+from ..pipeline.utils import register_transform
+from .utils import channel_frequencies
 
 
 @register_transform
@@ -17,10 +18,10 @@ class AspirationalDataWeights(PythonTransform):
     not be used. The frequency of the channel is f, and ``f_mid`` is the geometric mean of the band's edges. These are the
     best weights for a burst with intensity proportional to ``f^spectral_index``.
 
-    The transform is usually an element of a pipeline file, and constructed by :class:`Pipeline`. It ignores the intensity and the
+    The transform is usually an element of a pipeline file, and constructed by :class:`~pirate_frb.pipeline.Pipeline`. It ignores the intensity and the
     RFI mask. So a masked sample can have W > 0.
 
-    **Globals** (see :class:`PipelineContext`), float32, with shape (nbeams, nfreq, (nt_lookback + nt_padded)//32):
+    **Globals** (see :class:`~pirate_frb.pipeline.PipelineContext`), float32, with shape (nbeams, nfreq, (nt_lookback + nt_padded)//32):
 
     - Reads ``V``. Element [b,f,i] is for the samples ``32*i - nt_lookback`` to ``32*i - nt_lookback + 31`` of the intensity,
       where ``nt_lookback`` is ``params.detrender_nt_node``, or 0 if the chain has no joint detrender.
@@ -31,7 +32,7 @@ class AspirationalDataWeights(PythonTransform):
         class_name: AspirationalDataWeights
         spectral_index: -1.0
 
-    Attributes (read-only): those of :class:`PythonTransform`, and ``spectral_index`` (float), the constructor argument.
+    Attributes (read-only): those of :class:`~pirate_frb.pipeline.PythonTransform`, and ``spectral_index`` (float), the constructor argument.
     """
 
     def __init__(self, params, spectral_index):

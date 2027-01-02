@@ -30,8 +30,8 @@ import numpy as np
 from . import GpuSplineDetrender, ReferenceSplineDetrender
 from .ReferenceSplineDetrender import bin_edges, hermite_basis
 from ..utils import atomic_print, random_nfreq
-from ..vibe_coded.testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples, random_good_samples,
-                                    make_params, make_plan)
+from ..tests.pipeline_testutils import default_rng as _default_rng, fill_masked_samples, random_good_samples, make_params, make_plan
+from ..vibe_coded.testutils import draw_within_budget
 from .testutils import TransformRunner, random_weight_base
 
 
@@ -247,7 +247,7 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
     (M, T) = random_geometry(rng, nfreq)
 
     # The mask, from the reference's patterns at the mask's resolution. In a quarter of the draws,
-    # it is also ANDed with testutils.random_good_samples(): the first draw picks half of the
+    # it is also ANDed with pipeline_testutils.random_good_samples(): the first draw picks half of the
     # draws, and in half of those the '| True' makes the AND a no-op.
     good = random_weights(rng, M, nfreq_coarse, min(nbins, nfreq_coarse), T, kind, binary=True) > 0
     if rng.uniform() < 0.5:

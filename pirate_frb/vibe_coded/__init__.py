@@ -1,51 +1,35 @@
-"""Exploratory code for searching data with pipelines: the pipelines themselves, and new transforms.
+"""Exploratory code for searching data with pipelines: new transforms. (``pirate_frb.pipeline`` says what a pipeline is.)
 
-Most of it was written with an LLM, and not reviewed line by line. ``pirate_frb.chimefrb``, which has the ports of the old CHIME
-FRB search and the programs that search CHIME's saved data, is built on this subpackage. This subpackage doesn't use ``pirate_frb.chimefrb``, and
-the rest of pirate uses neither.
+Most of it was written with an LLM, and not reviewed line by line. It is built on ``pirate_frb.pipeline``. ``pirate_frb.chimefrb``, which has the
+ports of the old CHIME FRB search and the programs that search CHIME's saved data, is built on this subpackage. This subpackage doesn't use
+``pirate_frb.chimefrb``, and the rest of pirate uses neither.
 
-A pipeline is a chain of transforms, launched on one chunk of data after another:
+The transforms, by the steps of a search:
 
-- *RFI removal*, inside an ``RfiMaskPipeline``.
-- *Detrending*. Some pipelines also fill the RFI mask with noise.
-- *The peak finder's weights*, which normalize the dedisperser's output, predicted from the noise of the channels.
+- *RFI removal*: ``GpuNestedBoxClipper``.
+- *The noise of the channels*, and the weights of the data that follow from it: ``IntensityVarianceEstimator``, ``AspirationalDataWeights``.
+- *Detrending*: ``JointDetrender``, and ``CautiousDetrender``, which also fills the RFI mask with noise.
+- *The peak finder's weights*, which normalize the dedisperser's output, predicted from the noise of the channels: ``CautiousSnrmapWeights``,
+  ``AspirationalSnrmapWeights``.
 - *Dedispersion and peak finding*: ``ChimeDedisperser``.
 
-A yaml file describes a pipeline (``Pipeline``), and a second one, a ``DedispersionConfig``, says which search it is for. Our pipelines are in
+A yaml file describes a pipeline, and a second one, a ``DedispersionConfig``, says which search it is for. Our pipelines are in
 ``configs/chimefrb/``. They also use transforms from ``pirate_frb.chimefrb``.
 
-A few classes are ports of old CHIME code: ``RfiMaskPipeline``, ``RfiMaskExtractor`` and ``GpuWrmsKernel``.
-They are here since pipelines or new transforms need them.
-
-Every transform is a subclass of ``PipelineTransform`` (the interface is stated in
-``utils.py``); one written in python subclasses ``PythonTransform``, and the
-worked example ``ExamplePythonTransform`` shows how. Its GPU arrays belong to a ``PipelineContext``.
+One class is a port of old CHIME code: ``GpuWrmsKernel``. It is here since ``GpuNestedBoxClipper`` needs it.
 
 Where things live: the C++ classes are bound with pybind11, and
 their python side (the method injections) is in ``cpp_transforms.py``; each has a numpy reference in its own
-``Reference<ClassName>.py``; ``utils.py`` holds the decorator that makes a transform known to the yaml reader, and the yaml file functions.
+``Reference<ClassName>.py``.
 """
 
 # cpp_transforms.py holds the python side of the pybind11 classes in this subpackage.
 # It applies the injections as an import side effect and re-exports the classes, so it is
 # imported first: from here on, these names are the injected classes.
-from .cpp_transforms import (PipelineTransform, PipelineTransformParams, GpuNestedBoxClipper, GpuWrmsKernel,
-                             JointFitTransform, JointDetrender, CautiousDetrender, IntensityVarianceEstimator,
-                             PipelineArray, PipelineContext, RfiMaskPipeline)
+from .cpp_transforms import GpuNestedBoxClipper, GpuWrmsKernel, JointFitTransform, JointDetrender, CautiousDetrender, IntensityVarianceEstimator
 
 # The fit that the subclasses of JointFitTransform make, as a function of one array.
 from .JointSplineFit import JointSplineFitSettings, joint_spline_fit
-
-# PythonTransform, the base class of a transform written in python, is plain python on
-# top of PipelineTransform.
-from .PythonTransform import PythonTransform
-from .ExamplePythonTransform import ExamplePythonTransform
-
-# The pipeline, which runs transforms, and is constructed from a yaml file. (The other class that runs transforms, RfiMaskPipeline, is above.)
-from .Pipeline import Pipeline
-
-# The transform that marks where a chain's RFI mask is taken, and copies it out.
-from .RfiMaskExtractor import RfiMaskExtractor
 
 # The dedisperser, as a transform: runs pirate's GpuDedisperser, with peak-finding weights from an
 # earlier transform. It also measures the variance of its output. The function in its
@@ -75,5 +59,3 @@ from .ReferenceJointDetrender import ReferenceJointDetrender
 from .ReferenceCautiousDetrender import ReferenceCautiousDetrender
 from .ReferenceIntensityVarianceEstimator import ReferenceIntensityVarianceEstimator
 from .ReferenceAspirationalSnrmapWeights import ReferenceAspirationalSnrmapWeights
-
-# Nothing from utils.py is re-exported (register_transform, pack_rfi_mask, ...): import from pirate_frb.vibe_coded.utils.

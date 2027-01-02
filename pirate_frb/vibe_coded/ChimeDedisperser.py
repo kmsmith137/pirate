@@ -6,8 +6,8 @@ Also normalized_mean_square(), which checks the peak-finding weights. The test i
 import numpy as np
 
 from ..GpuDedisperser import GpuDedisperser
-from .PythonTransform import PythonTransform
-from .utils import register_transform
+from ..pipeline import PythonTransform
+from ..pipeline.utils import register_transform
 
 
 def normalized_mean_square(variance, weights):
@@ -52,7 +52,7 @@ class ChimeDedisperser(PythonTransform):
     :class:`~pirate_frb.chimefrb.MaskFillingJointDetrender`) or by 0 (:class:`JointDetrender`). The intensity has
     frequency channel 0 at the HIGHEST frequency, as CHIME's data do.
 
-    **Globals** (see :class:`PipelineContext`), where ``i`` is the tree. The shapes are attributes of
+    **Globals** (see :class:`~pirate_frb.pipeline.PipelineContext`), where ``i`` is the tree. The shapes are attributes of
     the tree, ``plan.trees[i]``, with ``N`` frequency subbands and ``P`` peak-finding profiles:
 
     - Reads ``snrmap_weights_{i}``, shape (nbeams, ndm_wt, nt_wt, N, P), float32: the chunk's
@@ -83,11 +83,11 @@ class ChimeDedisperser(PythonTransform):
     **The dedispersion config** must be float32, the dtype of the intensity.
 
     **Memory.** 5 to 8 GB on the GPU for one beam at CHIME's size, nearly all of it in the ``GpuDedisperser``. This memory does not belong to the context, and is
-    freed with this transform. But :meth:`PipelineContext.allocate` allocates it, from the same allocators as the arrays of the context. If ``max_gpu_clag`` in the
+    freed with this transform. But :meth:`PipelineContext.allocate <pirate_frb.pipeline.PipelineContext.allocate>` allocates it, from the same allocators as the arrays of the context. If ``max_gpu_clag`` in the
     config is small, then a part of the ring buffer is in host memory.
 
     **Batches of beams.** The ``GpuDedisperser`` keeps the batches apart, and orders all accesses to its own memory. Its rules for the order and the streams
-    of the launches are those of :class:`PipelineContext`.
+    of the launches are those of :class:`~pirate_frb.pipeline.PipelineContext`.
 
     In a yaml file::
 

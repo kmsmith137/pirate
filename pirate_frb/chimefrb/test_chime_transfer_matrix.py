@@ -43,7 +43,7 @@ from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim
 from ..vibe_coded.test_chime_dedisperser import _average_rows_by_hand, _row_cells
-from ..vibe_coded.testutils import default_rng as _default_rng, expect_raise
+from ..tests.pipeline_testutils import default_rng as _default_rng, expect_raise
 
 
 # 6 sigma rather than 5, because of how many cells one run checks: a few hundred per draw, so

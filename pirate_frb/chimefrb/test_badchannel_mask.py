@@ -29,9 +29,9 @@ import numpy as np
 from . import GpuBadChannelMask, ReferenceBadChannelMask
 from .ReferenceBadChannelMask import FUDGE, badchannel_keep
 from ..utils import atomic_print
-from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, init_context, make_context,
-                                    make_params, make_plan, random_good_samples, run_batch)
-from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
+from ..tests.pipeline_testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, init_context, make_context, make_params,
+                                        make_plan, random_good_samples, run_batch)
+from ..pipeline.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 # The production config's mask ranges, in MHz: the badchannel_mask node of

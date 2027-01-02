@@ -33,8 +33,8 @@ from .joint_fit_testutils import (DOCUMENTED_RCOND, EPS64, WELL_SPECTRUM_MIN, De
                                   random_mask, random_weights, unit_diagonal, variance_bound)
 from .ReferenceJointSplineFit import (basis, basis_matrix, gram_matrices, gram_pinv, hermite, joint_detrend, joint_detrend_cg, one_pass_detrend,
                                       per_sample)
-from .testutils import default_rng, expect_raise, fill_masked_samples
-from .utils import pack_rfi_mask
+from ..tests.pipeline_testutils import default_rng, expect_raise, fill_masked_samples
+from ..pipeline.utils import pack_rfi_mask
 
 
 # The documented defaults, ON PURPOSE not read from the class: the tolerances of other tests are, and would follow a

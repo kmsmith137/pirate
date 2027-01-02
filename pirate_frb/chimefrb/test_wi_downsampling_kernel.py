@@ -21,9 +21,8 @@ import numpy as np
 
 from . import GpuWiDownsamplingKernel, ReferenceWiDownsamplingKernel
 from ..utils import atomic_print
-from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, expect_raise, fill_masked_samples,
-                        random_good_samples)
-from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
+from ..tests.pipeline_testutils import default_rng as _default_rng, assert_same_bits, expect_raise, fill_masked_samples, random_good_samples
+from ..pipeline.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 # The (Df, Dt, transpose) configurations used by the old search's production RFI config.

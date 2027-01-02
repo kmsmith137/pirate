@@ -17,9 +17,11 @@ import yaml
 from ..utils import atomic_print
 from . import GpuNestedBoxClipper
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper, box_significance
-from .testutils import (assert_same_bits, default_rng as _default_rng, draw_within_budget, fill_masked_samples,
-                        init_context, make_context, random_good_samples, make_params, make_transform, run_batch)
-from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, unpack_rfi_mask
+from ..tests.pipeline_testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, init_context, make_context,
+                                        random_good_samples, make_params, run_batch)
+from .testutils import draw_within_budget, make_transform
+from ..pipeline.utils import pack_rfi_mask, unpack_rfi_mask
+from .utils import CHIME_DT_SAMPLE
 
 
 def _random_power_of_two(rng, lo, hi):
@@ -267,7 +269,7 @@ def _check_refusals():
     """Arguments that the constructor and from_yaml_dict() must refuse, and geometries that the initialization must refuse.
 
     They must be refused with a message that names the argument."""
-    from .testutils import expect_raise
+    from ..tests.pipeline_testutils import expect_raise
 
     ok = dict(geometry=(1, 64, 64, 128, 32), outer=(16, 32), inner=(4, 8), sigma=4.0, lags=None,
               memory=None, dt_sample=CHIME_DT_SAMPLE)

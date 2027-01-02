@@ -322,7 +322,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                py::arg("nbatches") = 1, py::arg("num_active_batches") = 1,
                "A config for code that runs RFI removal without a search, e.g. unit tests and timing.\n\n"
                "(A pipeline transform gets the shape of its data from a DedispersionConfig, see\n"
-               ":class:`~pirate_frb.vibe_coded.PipelineTransformParams`.) The arguments define the data. Everything\n"
+               ":class:`~pirate_frb.pipeline.PipelineTransformParams`.) The arguments define the data. Everything\n"
                "else is made up, so that validate() succeeds: float32, and a single tree of rank\n"
                "ceil(log2(nfreq)). Don't search with it.\n\n"
                "Args:\n"

@@ -1,7 +1,7 @@
 # RfiMaskPipeline
 
 ```{eval-rst}
-.. autoclass:: pirate_frb.vibe_coded.RfiMaskPipeline
+.. autoclass:: pirate_frb.pipeline.RfiMaskPipeline
    :members:
    :inherited-members:
    :exclude-members: launch_inner

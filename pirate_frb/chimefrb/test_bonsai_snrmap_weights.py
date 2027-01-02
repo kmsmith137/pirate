@@ -62,7 +62,7 @@ does test_chime_offline_dedisperser.py.
 import numpy as np
 
 from . import BonsaiSnrmapWeights
-from ..vibe_coded import Pipeline
+from ..pipeline import Pipeline
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
 from ..vibe_coded.ChimeDedisperser import ChimeDedisperser, normalized_mean_square
@@ -71,8 +71,8 @@ from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim, variance_record
 from .test_chime_transfer_matrix import random_nbins
-from ..vibe_coded.testutils import (allocate_context, default_rng as _default_rng, expect_raise, init_context, make_context, make_params, make_plan, merge_zones,
-                                    random_nt_postpadding, run_batch, ToyGlobalSource)
+from ..tests.pipeline_testutils import (allocate_context, default_rng as _default_rng, expect_raise, init_context, make_context, make_params,
+                                        make_plan, merge_zones, random_nt_postpadding, run_batch, ToyGlobalSource)
 
 
 def _random_rw_kwargs(rng, config):

@@ -174,7 +174,7 @@ def main():
     try:
         import cupy     # noqa: F401
         from pirate_frb.chimefrb import GpuPolynomialDetrender
-        from pirate_frb.vibe_coded import PipelineTransformParams
+        from pirate_frb.pipeline import PipelineTransformParams
         gpu = GpuPolynomialDetrender
     except ImportError:
         t.note("GpuPolynomialDetrender or cupy not available: comparing the numpy reference only")

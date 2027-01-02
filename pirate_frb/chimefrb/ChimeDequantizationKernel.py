@@ -36,7 +36,7 @@ class ChimeDequantizationKernelInjections:
             may be a column slice of a larger array.
         rfi_mask : cupy.ndarray
             Shape ``(nfreq_coarse, nt//32)``, uint32, on GPU
-            (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask` has the format). Fully overwritten.
+            (:func:`~pirate_frb.pipeline.utils.pack_rfi_mask` has the format). Fully overwritten.
             The time stride must be 1, but the frequency stride is free (``>= nt//32``), so this
             may be a window of the mask of a larger array. Must not overlap ``intensity``.
         scales, offsets : cupy.ndarray

@@ -11,7 +11,7 @@ namespace pirate {
 
 // The bit-packed RFI mask. This file states its format, and has the device helpers that read and
 // modify it. (The python side is pack_rfi_mask() and unpack_rfi_mask(), in
-// pirate_frb/vibe_coded/utils.py.)
+// pirate_frb/pipeline/utils.py.)
 //
 // An array called 'rfi_mask' has one bit per (beam, mask channel, time sample). In a PipelineTransform,
 // it is a uint32 array of shape (nbeams, nfreq_coarse, nt/32), C-contiguous, where nt is the

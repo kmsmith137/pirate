@@ -19,6 +19,7 @@ from . import casm
 from . import chime
 from . import chimefrb
 from . import kernels
+from . import pipeline
 from . import vibe_coded
 from . import loose_ends
 from . import core
@@ -68,9 +69,9 @@ def seed_rngs(seed):
     NOTHING DRAWS FROM A FOURTH, UNSEEDED STREAM, and that is a rule rather than an accident.
     A numpy Generator (np.random.default_rng) built with no argument seeds itself from OS
     entropy and is therefore outside all of this; the suites that want one -- varmap,
-    vibe_coded and chimefrb -- derive its seed from the global RandomState above, so successive calls
-    still differ while the run as a whole replays. See varmap/tests.py's _rng() and
-    vibe_coded.testutils.default_rng().
+    pipeline, vibe_coded and chimefrb -- derive its seed from the global RandomState above, so successive
+    calls still differ while the run as a whole replays. See varmap/tests.py's _rng() and
+    tests/pipeline_testutils.py's default_rng().
 
     SEEDED ONCE PER PROCESS, NOT PER TEST, and that is the point: iteration i of the 'test
     -n' loop draws different values from iteration j (so a long run explores the parameter
@@ -142,8 +143,10 @@ def parse_test(subparsers):
     parser.add_argument('--dd', action='store_true', help='Runs GpuDedisperser.test_random(), and the randomized DedispersionConfig tests')
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (VarianceMap's index arithmetic, row tables and factorization, the SparseTile and PfVarianceConvolver primitives, and the C++ ports against the python), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
+    parser.add_argument('--pipe', action='store_true',
+                        help='Runs the tests of pirate_frb.pipeline: the classes that run pipelines (Pipeline, RfiMaskPipeline, PipelineContext), and the base classes of transforms, with toy transforms. pirate_frb.vibe_coded and pirate_frb.chimefrb are built on this, so after a change there, use --pipe --vibe --cfrb')
     parser.add_argument('--vibe', action='store_true',
-                        help='Runs the tests of pirate_frb.vibe_coded, with the pipelines and the transforms that are not ports of old CHIME code: the pipeline classes; the GPU transforms and kernels, most of them against a numpy reference; the spline fits of the detrenders, also against the theory, and for RFI masks that cause numerical problems; the dedisperser, and the transforms that compute its weights from the noise; and the variance map for a dedisperser with a detrender in front of it')
+                        help='Runs the tests of pirate_frb.vibe_coded, with the transforms that are not ports of old CHIME code: the GPU transforms and kernels, most of them against a numpy reference; the spline fits of the detrenders, also against the theory, and for RFI masks that cause numerical problems; the dedisperser, and the transforms that compute its weights from the noise; and the variance map for a dedisperser with a detrender in front of it')
     parser.add_argument('--cfrb', action='store_true',
                         help='Runs the tests of pirate_frb.chimefrb, with the ports of the old CHIME search, and the programs that search CHIME data: the readers of the data files; the ported transforms and kernels, most of them against a numpy reference; the normalization of the old search; the yaml files in configs/chimefrb/; a search of simulated data; and the tools that read and compare runs. This is built on pirate_frb.vibe_coded, so after a change there, use both --vibe and --cfrb')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
@@ -177,6 +180,12 @@ def rrange(registry_class):
 
 def test(args):
     # Here, not at module level: the test modules register toy transforms, which a yaml file of another command shouldn't find.
+    from .tests import test_rfi_mask as pipe_rm_tests
+    from .tests import test_pipeline_context as pipe_ctx_tests
+    from .tests import test_pipeline as pipe_tests
+    from .tests import test_rfi_mask_pipeline as pipe_rmp_tests
+    from .tests import test_rfi_mask_extractor as pipe_rme_tests
+    from .vibe_coded import test_transform_interface as vibe_ti_tests
     from .vibe_coded import test_detrended_varmap as vibe_dvm_tests
     from .vibe_coded import test_detrender_loss_table as vibe_dlt_tests
     from .vibe_coded import test_wrms_kernel as vibe_wrms_tests
@@ -188,11 +197,6 @@ def test(args):
     from .vibe_coded import test_cautious_detrender as vibe_caud_tests
     from .vibe_coded import test_intensity_variance_estimator as vibe_ive_tests
     from .vibe_coded import test_aspirational_data_weights as vibe_adw_tests
-    from .vibe_coded import test_rfi_mask as vibe_rm_tests
-    from .vibe_coded import test_pipeline_context as vibe_ctx_tests
-    from .vibe_coded import test_pipeline as vibe_pipe_tests
-    from .vibe_coded import test_rfi_mask_pipeline as vibe_rmp_tests
-    from .vibe_coded import test_rfi_mask_extractor as vibe_rme_tests
     from .vibe_coded import test_chime_dedisperser_kernels as vibe_cdk_tests
     from .vibe_coded import test_chime_dedisperser as vibe_cdd_tests
     from .vibe_coded import test_cautious_snrmap_weights as vibe_csw_tests
@@ -225,7 +229,7 @@ def test(args):
     from .chimefrb import test_bonsai_joint_fit_transforms as chimefrb_jfts_tests
     from .chimefrb import test_real_pipelines as chimefrb_real_tests
 
-    test_flags = [ 'rt', 'pfwr', 'pfom', 'pfsq', 'gldk', 'gddk', 'gpfk', 'grck', 'gbg', 'pyg', 'tsg', 'gtgk', 'gdqk', 'cdd2', 'sbdd', 'casm', 'chime', 'vibe', 'cfrb', 'zomb', 'dd', 'varmap', 'net', 'serv', 'sifter', 'sim', 'amax', 'snrmap', 'chord', 'sb', 'aout', 'util' ]
+    test_flags = [ 'rt', 'pfwr', 'pfom', 'pfsq', 'gldk', 'gddk', 'gpfk', 'grck', 'gbg', 'pyg', 'tsg', 'gtgk', 'gdqk', 'cdd2', 'sbdd', 'casm', 'chime', 'pipe', 'vibe', 'cfrb', 'zomb', 'dd', 'varmap', 'net', 'serv', 'sifter', 'sim', 'amax', 'snrmap', 'chord', 'sb', 'aout', 'util' ]
     run_all_tests = not any(getattr(args,x) for x in test_flags)
 
     seed = draw_random_seed() if args.randomize_seed else args.seed
@@ -361,8 +365,15 @@ def test(args):
                 chime.test_chime_frb_beamform()
             chime.test_chime_frb_upchan()
 
+        if run_all_tests or args.pipe:
+            pipe_rm_tests.test_rfi_mask(i)
+            pipe_ctx_tests.test_pipeline_context(i)
+            pipe_tests.test_pipeline(i)
+            pipe_rmp_tests.test_rfi_mask_pipeline(i)
+            pipe_rme_tests.test_rfi_mask_extractor(i)
+
         if run_all_tests or args.vibe:
-            vibe_rm_tests.test_rfi_mask(i)
+            vibe_ti_tests.test_transform_interface(i)
             vibe_wrms_tests.test_wrms_kernel(i)
             vibe_wrms_tests.test_wrms_kernel_masked(i)
             vibe_nb_tests.test_reference_nested_box_clipper(i)
@@ -376,10 +387,6 @@ def test(args):
             vibe_ive_tests.test_intensity_variance_estimator(i)
             vibe_ive_tests.test_intensity_variance_estimator_yaml(i)
             vibe_adw_tests.test_aspirational_data_weights(i)
-            vibe_ctx_tests.test_pipeline_context(i)
-            vibe_pipe_tests.test_pipeline(i)
-            vibe_rmp_tests.test_rfi_mask_pipeline(i)
-            vibe_rme_tests.test_rfi_mask_extractor(i)
             vibe_cdk_tests.test_chime_dedisperser_kernels(i)
             vibe_cdd_tests.test_chime_dedisperser_random(i)
             vibe_cdd_tests.test_unweighted_dd_variance(i)
@@ -863,11 +870,12 @@ def parse_time(subparsers):
     parser.add_argument('--gtgk', action='store_true', help='Runs GpuTreeGriddingKernel.time_selected()')
     parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.time_selected() (the bowtie grouper on a CHORD config, for several kinds of input)')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() timing')
+    parser.add_argument('--pipe', action='store_true', help='Runs timings of the GPU kernels of pirate_frb.pipeline')
     parser.add_argument('--vibe', action='store_true', help='Runs timings of the GPU transforms and kernels of pirate_frb.vibe_coded')
     parser.add_argument('--cfrb', action='store_true', help='Runs timings of the GPU transforms and kernels of pirate_frb.chimefrb')
 
 def time_command(args):
-    timing_flags = [ 'gldk', 'gddk', 'casm', 'chime', 'vibe', 'cfrb', 'zomb', 'cdd2', 'gdqk', 'gtgk', 'gbg', 'sim' ]
+    timing_flags = [ 'gldk', 'gddk', 'casm', 'chime', 'pipe', 'vibe', 'cfrb', 'zomb', 'cdd2', 'gdqk', 'gtgk', 'gbg', 'sim' ]
     run_all_timings = not any(getattr(args,x) for x in timing_flags)
 
     if args.ncu:
@@ -901,8 +909,9 @@ def time_command(args):
         kernels.GpuTreeGriddingKernel.time_selected()
     if run_all_timings or args.gbg:
         kernels.GpuBowtieGrouper.time_selected()
+    if run_all_timings or args.pipe:
+        pipeline.RfiMaskPipeline.time_selected()
     if run_all_timings or args.vibe:
-        vibe_coded.RfiMaskPipeline.time_selected()
         vibe_coded.GpuWrmsKernel.time_selected()
         vibe_coded.GpuNestedBoxClipper.time_selected()
         vibe_coded.IntensityVarianceEstimator.time_selected()
@@ -1538,6 +1547,8 @@ def parse_coverage(subparsers):
                         help='Kernel registry marginals (what this build compiled, not a draw)')
     parser.add_argument('--varmap', action='store_true',
                         help='varmap draws: _random_config(), the sweep loops')
+    parser.add_argument('--pipe', action='store_true',
+                        help='Draws of the randomized tests of pipelines: RFI masks, batches of beams, time geometries')
     parser.add_argument('--vibe', action='store_true',
                         help='vibe_coded draws: the configs, geometries and arrays of the randomized vibe_coded tests')
     parser.add_argument('--cfrb', action='store_true',
@@ -1548,7 +1559,7 @@ def parse_coverage(subparsers):
 
 
 def coverage(args):
-    flags = [f for f in ('config', 'reg', 'varmap', 'vibe', 'cfrb') if getattr(args, f)]
+    flags = [f for f in ('config', 'reg', 'varmap', 'pipe', 'vibe', 'cfrb') if getattr(args, f)]
     tests.report_coverage(select=flags, scale=args.scale)
 
 
@@ -1823,8 +1834,8 @@ def parse_cfrb(subparsers):
 
     Converting the old rf_pipelines json configs,
     timing a pipeline on the GPU, searching saved data and looking at the results, and surveying a
-    directory of old data files. The unit tests are 'pirate_frb test --vibe --cfrb',
-    and the timings of single kernels are 'pirate_frb time --vibe --cfrb'; neither belongs here.
+    directory of old data files. The unit tests are 'pirate_frb test --pipe --vibe --cfrb',
+    and the timings of single kernels are 'pirate_frb time --pipe --vibe --cfrb'; neither belongs here.
     """
     help_text = "Searches of saved CHIME data, and their tools: check an acqdir, time a chain, reproduce a saved RFI mask, etc. (see cfrb --help)"
     sub = _add_group(subparsers, "cfrb", help_text)
@@ -1922,7 +1933,7 @@ def cfrb_check_acq(args):
 
 
 def parse_cfrb_json2yaml(subparsers):
-    from .vibe_coded.utils import YAML_WIDTH   # the default, so there is one source of truth
+    from .pipeline.utils import YAML_WIDTH  # the default, so there is one source of truth
 
     help_text = "Convert the RFI removal in a legacy rf_pipelines json chain to an rfi file, in yaml (on stdout)"
     parser = subparsers.add_parser("json2yaml", help=help_text, description=help_text)
@@ -1958,9 +1969,10 @@ def cfrb_json2yaml(args):
     The conversion is done by chimefrb.pipeline_yaml_from_legacy_json(), whose docstring has the rules. Its
     messages (e.g. which elements are skipped) go to stderr, so that stdout is clean yaml.
     """
-    from .vibe_coded import Pipeline, PipelineContext
+    from .pipeline import Pipeline, PipelineContext
     from .chimefrb.pipeline_yaml_from_legacy_json import pipeline_yaml_from_legacy_json
-    from .vibe_coded.utils import make_placeholder_plan, yaml_string
+    from .pipeline.utils import yaml_string
+    from .vibe_coded.utils import make_placeholder_plan
 
     # Below 40, every parameter wraps (a transform's opening '- {class_name: ...,' is
     # already ~38 columns) and the inline form buys nothing; pyyaml would also silently
@@ -2017,8 +2029,8 @@ def _add_pipeline_args(parser):
 
 def _read_pipeline(args, seed=None):
     """Returns (Pipeline, DedispersionConfig). Raises ValueError, RuntimeError, TypeError or OSError."""
-    from .vibe_coded import Pipeline
-    from .vibe_coded.utils import import_transform_file
+    from .pipeline import Pipeline
+    from .pipeline.utils import import_transform_file
 
     if os.path.isdir(args.pipeline):
         raise ValueError(f'the first argument must be a pipeline file (e.g. configs/chimefrb/pipeline_fake_bonsai.yml), but'
@@ -2071,7 +2083,7 @@ def cfrb_time_pipeline(args):
     The "GPU memory" column is everything that the process has allocated on the GPU for this run.
     """
     import cupy as cp
-    from .vibe_coded import Pipeline, PipelineContext
+    from .pipeline import Pipeline, PipelineContext
 
     ksgpu.set_cuda_device(args.gpu)
     nchunks = args.nchunks
@@ -2228,7 +2240,7 @@ def cfrb_run_acq(args):
     """Searches the acqdirs one after the other, and prints a summary line per beam."""
     from .chimefrb import ChimeOfflineDedisperser, ChimeRunReader
     from .chimefrb.acquisition import select_files
-    from .vibe_coded import RfiMaskExtractor
+    from .pipeline import RfiMaskExtractor
 
     try:
         (pipeline, config) = _read_pipeline(args, args.seed)

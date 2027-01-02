@@ -6,9 +6,11 @@ import numpy as np
 import yaml
 
 from ..pirate_pybind11 import DedispersionConfig
-from . import AspirationalDataWeights, Pipeline
-from .testutils import ToyGlobalSource, default_rng, expect_raise, init_context, make_context, make_params, make_plan, run_batch
-from .utils import CHIME_FREQ_RANGE, channel_frequencies, transform_from_yaml_dict, yaml_string
+from ..pipeline import Pipeline
+from . import AspirationalDataWeights
+from ..tests.pipeline_testutils import ToyGlobalSource, default_rng, expect_raise, init_context, make_context, make_params, make_plan, run_batch
+from ..pipeline.utils import transform_from_yaml_dict, yaml_string
+from .utils import CHIME_FREQ_RANGE, channel_frequencies
 
 
 def _check_weights(rng):

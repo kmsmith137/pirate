@@ -34,15 +34,16 @@ MEASURED, by mutating the code: the iterations out of 20 (seed 137) that fail.
 
 import numpy as np
 
-from . import Pipeline
+from ..pipeline import Pipeline
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, ReferenceDedisperser
 from ..GpuDedisperser import GpuDedisperser
 from ..core import BumpAllocator
 from ..tests.utils import SlowKernels, free_stream_memory, random_streams
 from ..utils import atomic_print
 from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
-from .testutils import (ToyGlobalSource, allocate_context, default_rng as _default_rng, draw_within_budget, init_context, make_context, make_params, make_plan,
-                        merge_zones, random_nt_postpadding, run_batch, weight_arrays)
+from ..tests.pipeline_testutils import (ToyGlobalSource, allocate_context, default_rng as _default_rng, init_context, make_context, make_params,
+                                        make_plan, merge_zones, random_nt_postpadding, run_batch)
+from .testutils import draw_within_budget, weight_arrays
 
 
 # Tolerance of unweighted_dd_variance_{i}, relative, against a float64 computation from the sb_out of ReferenceDedisperser, which is float32, and
@@ -85,7 +86,7 @@ def test_chime_dedisperser(config, nchunks, *, batches=(1, 1, 1), rng=None, verb
     batches : tuple, optional
         The numbers of beams: (beams_per_batch, number of batches, num_active_batches).
     rng : numpy.random.Generator, optional
-        For replaying one draw; see testutils.default_rng().
+        For replaying one draw; see pipeline_testutils.default_rng().
     verbose : bool, optional
         Print a summary line.
     """

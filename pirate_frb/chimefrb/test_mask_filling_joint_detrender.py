@@ -24,8 +24,8 @@ from ..vibe_coded.ReferenceJointSplineFit import basis_matrix, gram_matrices, jo
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 from .test_bonsai_mask_filling_kernel import TOL_VD, TOL_W, random_state
 from ..vibe_coded.test_cautious_detrender import COVARIANCE_MAX_SAMPLES, keep_into, random_reference, random_variances
-from ..vibe_coded.testutils import default_rng, make_context, random_good_samples, run_batch
-from ..vibe_coded.utils import pack_rfi_mask
+from ..tests.pipeline_testutils import default_rng, make_context, random_good_samples, run_batch
+from ..pipeline.utils import pack_rfi_mask
 
 
 # ------------------------------------------------------------------------------------------------

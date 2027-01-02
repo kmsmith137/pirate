@@ -1,10 +1,10 @@
-"""Helpers shared by the randomized tests of pirate_frb.chimefrb. Most helpers are in pirate_frb/vibe_coded/testutils.py."""
+"""Helpers shared by the randomized tests of pirate_frb.chimefrb. More helpers are in pirate_frb/tests/pipeline_testutils.py and pirate_frb/vibe_coded/testutils.py."""
 
 import numpy as np
 
-from ..vibe_coded import PythonTransform
-from ..vibe_coded.testutils import make_context, random_good_samples, run_batch
-from ..vibe_coded.utils import pack_rfi_mask, register_transform, unpack_rfi_mask
+from ..pipeline import PythonTransform
+from ..tests.pipeline_testutils import make_context, random_good_samples, run_batch
+from ..pipeline.utils import pack_rfi_mask, register_transform, unpack_rfi_mask
 from .ChimeTreeAdapter import ChimeTreeAdapter
 
 

@@ -37,7 +37,7 @@ from ..utils import atomic_print
 from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
-from ..vibe_coded.testutils import default_rng as _default_rng, merge_zones
+from ..tests.pipeline_testutils import default_rng as _default_rng, merge_zones
 
 
 # Float64 throughout, and nothing is summed over many terms: roundoff.

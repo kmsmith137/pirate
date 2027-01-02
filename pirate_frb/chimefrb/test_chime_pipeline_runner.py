@@ -40,14 +40,15 @@ import weakref
 import numpy as np
 
 from . import MsgpackFile, MsgpackReader, BonsaiMaskFiller, ChimePipelineRunner, get_file_masks
-from ..vibe_coded import ChimeDedisperser, ExamplePythonTransform, PythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline
-from ..vibe_coded.testutils import ToyClockTransform, ToyStatefulTransform, make_context, make_params, make_plan, run_batch
+from ..pipeline import ExamplePythonTransform, PythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline
+from ..vibe_coded import ChimeDedisperser
+from ..tests.pipeline_testutils import ToyStatefulTransform, make_context, make_params, make_plan, run_batch, default_rng as _default_rng
+from ..vibe_coded.testutils import ToyClockTransform
 from ..core import SlabAllocator
 from ..utils import atomic_print
 from .test_msgpack_file import FileContents, random_file_data
 from .test_msgpack_reader import TempMsgpackFiles
-from ..vibe_coded.testutils import default_rng as _default_rng
-from ..vibe_coded.utils import pack_rfi_mask
+from ..pipeline.utils import pack_rfi_mask
 
 
 class ToyNothing(PythonTransform):
@@ -163,7 +164,7 @@ def random_chain(rng, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding):
     Pipeline of an ExamplePythonTransform and the extractor. Otherwise a Pipeline wrapping an
     RfiMaskPipeline (which needs nfreq_coarse to be a multiple of 32) of an ExamplePythonTransform,
     with the extractor after it. In two thirds of the draws a ToyStatefulTransform
-    (testutils), which keeps state between chunks and changes the intensity and the mask on every
+    (pipeline_testutils), which keeps state between chunks and changes the intensity and the mask on every
     sample, sits at a random position in the Pipeline (before or after the extractor) or in the
     RfiMaskPipeline (random_chain_layout()). Its period is random, 2 to 11. In half of the draws a
     ToyClockTransform (testutils), whose output depends on the launch's beam_id and t0, sits at a

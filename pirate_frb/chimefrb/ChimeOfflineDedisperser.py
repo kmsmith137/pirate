@@ -20,8 +20,8 @@ from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
 from .ChimeRunReader import _live_rows, _trigger_mask_percentage
 from .ChimeRunWriter import ChimeRunWriter
-from ..vibe_coded.Pipeline import Pipeline
-from ..vibe_coded.utils import yaml_string
+from ..pipeline import Pipeline
+from ..pipeline.utils import yaml_string
 
 
 # The L1 server's 'intensity_prescale' (ch_frb_l1/l1_configs/l1_production_8beam.yaml).
@@ -96,7 +96,7 @@ class _FitCounters:
 
 
 class ChimeOfflineDedisperser:
-    """Runs a :class:`~pirate_frb.vibe_coded.Pipeline` on beams of saved data.
+    """Runs a :class:`~pirate_frb.pipeline.Pipeline` on beams of saved data.
 
     A :class:`ChimePipelineRunner` feeds a beam's files to the pipeline,
     and the results go to a run directory, which :class:`ChimeRunReader` reads. Usage::
@@ -131,7 +131,7 @@ class ChimeOfflineDedisperser:
     dedisperser's input grows, and the running estimator's stability test fails. (The running averages of
     :class:`~pirate_frb.vibe_coded.CautiousDetrender` settle within a minute.) So before the
     data, :meth:`run` feeds the chain a prelude, sized by the chain's
-    ``prelude_timescale`` (the largest of its transforms', see :class:`~pirate_frb.vibe_coded.PipelineTransform`):
+    ``prelude_timescale`` (the largest of its transforms', see :class:`~pirate_frb.pipeline.PipelineTransform`):
     the first files of the data, played backwards (the files in reverse order, each reversed
     by ``MsgpackFile.time_reversed()``), with timestamps that end exactly where the data
     begin. The chain sees one continuous stream, the mirror image of the data's
@@ -199,7 +199,7 @@ class ChimeOfflineDedisperser:
         ----------
         pipeline : Pipeline
             See the class docstring for the requirements. The object itself is not run, only copies of it
-            (:meth:`Pipeline.clone <pirate_frb.vibe_coded.Pipeline.clone>`).
+            (:meth:`Pipeline.clone <pirate_frb.pipeline.Pipeline.clone>`).
         dedispersion_config : DedispersionConfig
             For one beam. Its channels and its sample length must be those of the data.
         filenames : dict or None, optional
@@ -213,7 +213,7 @@ class ChimeOfflineDedisperser:
         save_rfimask : bool, optional
             Whether to save the RFI mask of every data file (``rfimask.npy``, read by
             :meth:`ChimeRunReader.rfimask`): about 100 MB for a 13-minute beam. A chain without
-            :class:`~pirate_frb.vibe_coded.RfiMaskExtractor` has none to save.
+            :class:`~pirate_frb.pipeline.RfiMaskExtractor` has none to save.
         nthreads : int, optional
             File-reading threads.
         cuda_device_id : int or None, optional

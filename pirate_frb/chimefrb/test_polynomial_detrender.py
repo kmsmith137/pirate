@@ -39,7 +39,7 @@ import numpy as np
 from . import GpuPolynomialDetrender
 from .ReferencePolynomialDetrender import (ReferencePolynomialDetrender, legendre, z_grid)
 from ..utils import atomic_print
-from ..vibe_coded.testutils import default_rng as _default_rng, fill_masked_samples, random_good_samples, make_params, make_plan
+from ..tests.pipeline_testutils import default_rng as _default_rng, fill_masked_samples, random_good_samples, make_params, make_plan
 from .testutils import BASE_KINDS, TransformRunner, random_weight_base
 
 
@@ -285,7 +285,7 @@ def inject_nans(rng, ref, intensity, good):
     'good' is a bool array of the shape of the intensity: the mask, at the intensity's
     resolution. Returns ``(intensity, junk, rows_nan)``: ``junk`` is a boolean array over
     samples, the masked samples given NaN, an infinity or a large number
-    (testutils.fill_masked_samples(); the case the port handles differently from the old code,
+    (pipeline_testutils.fill_masked_samples(); the case the port handles differently from the old code,
     which is why it is planted often); ``rows_nan`` is a per-row boolean (reference
     _row_shape) marking the row given a NaN intensity at a GOOD sample.
     """
@@ -353,7 +353,7 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_window)
 
     # A mask from the reference's patterns. In a quarter of the draws, it is also ANDed with
-    # testutils.random_good_samples(): the first draw picks half of the draws, and in half of
+    # pipeline_testutils.random_good_samples(): the first draw picks half of the draws, and in half of
     # those the '| True' makes the AND a no-op.
     good = random_weights(rng, ref, (M, nfreq_coarse, T), kind, binary=True) > 0
     if rng.uniform() < 0.5:

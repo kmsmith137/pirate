@@ -8,8 +8,9 @@ The test is test_cautious_snrmap_weights.py.
 import numpy as np
 
 from .DetrendedVarianceMap import DetrendedVarianceMap
-from .PythonTransform import PythonTransform
-from .utils import get_search_config, register_transform
+from ..pipeline import PythonTransform
+from ..pipeline.utils import register_transform
+from .utils import get_search_config
 
 
 # The noise level is averaged over steps of this many samples, and each step gets one set of weights.
@@ -43,7 +44,7 @@ class CautiousSnrmapWeights(PythonTransform):
 
     The weights bring the peak finder's output to units of its standard deviation, if the noise level of
     the dedisperser's input is known. The transform is usually an element of a pipeline file, and
-    constructed by :class:`Pipeline`.
+    constructed by :class:`~pirate_frb.pipeline.Pipeline`.
 
     It comes after a detrender that scales every channel to a noise variance of its own choice, ``N_out``, and then
     subtracts smooth splines with equal weights in all channels. The dedisperser comes next. In such a chain, the
@@ -51,7 +52,7 @@ class CautiousSnrmapWeights(PythonTransform):
     :class:`~pirate_frb.vibe_coded.DetrendedVarianceMap`. So the weights are a prediction, and need no feedback from the
     dedisperser's output. The intensity and the RFI mask are not used.
 
-    **Globals** (see :class:`PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
+    **Globals** (see :class:`~pirate_frb.pipeline.PipelineContext`), where ``i`` is the tree, with ``N`` subbands and ``P`` profiles:
 
     - Reads ``N_out``, shape (1, nfreq, nt_padded/32), float32: the noise variance per sample of every channel, for
       every 32 samples. Channel 0 has the HIGHEST frequency, as in the dedisperser's input

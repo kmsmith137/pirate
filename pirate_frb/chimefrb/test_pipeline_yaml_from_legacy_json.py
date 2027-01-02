@@ -19,10 +19,10 @@ from unittest import mock
 
 import yaml
 
-from ..vibe_coded import Pipeline
+from ..pipeline import Pipeline
 from . import pipeline_yaml_from_legacy_json as pyflj        # the module
 from .pipeline_yaml_from_legacy_json import pipeline_yaml_from_legacy_json
-from ..vibe_coded.testutils import default_rng as _default_rng, expect_raise
+from ..tests.pipeline_testutils import default_rng as _default_rng, expect_raise
 from ..vibe_coded.utils import source_configs_dir
 
 

@@ -21,10 +21,13 @@ import numpy as np
 import yaml
 
 from ..utils import atomic_print
-from . import CautiousDetrender, JointDetrender, JointFitTransform, JointSplineFitSettings, Pipeline
+from ..pipeline import Pipeline
+from . import CautiousDetrender, JointDetrender, JointFitTransform, JointSplineFitSettings
 from .joint_fit_testutils import read_counters
-from .testutils import ToyGlobalSource, default_rng as _default_rng, expect_raise, init_context, make_context, make_params, make_plan, make_transform, run_batch
-from .utils import pack_rfi_mask, transform_from_yaml_dict, yaml_string
+from ..tests.pipeline_testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, init_context, make_context, make_params,
+                                        make_plan, run_batch)
+from .testutils import make_transform
+from ..pipeline.utils import pack_rfi_mask, transform_from_yaml_dict, yaml_string
 
 
 (NAN, INF) = (float('nan'), float('inf'))
@@ -183,13 +186,6 @@ def _check_yaml(rng, name, spec):
     refused(dict(d, nt_node=64), 'nt_node')                                       # another one
 
 
-def _check_old_class_names():
-    """Older yaml files are refused, with a message that says what to write instead."""
-    for (name, weights) in (('GpuJointDetrender', 'null'), ('WeightedJointDetrender', 'W')):
-        expect_raise(ValueError, transform_from_yaml_dict, {'class_name': name, 'nt_node': 32, 'nfreq_intervals': 2}, make_params(128, 64),
-                      match=f"Write 'class_name: JointDetrender', and add the key 'weights: {weights}'")
-
-
 def _check_globals(name, spec):
     """The globals that the transform reads and creates: it is refused if an input is missing, or if another transform has created an output.
 
@@ -269,8 +265,6 @@ def check_transforms(iteration, rng, transforms):
 def test_joint_fit_transform(iteration=0, rng=None):
     """The subclasses of JointFitTransform in this subpackage."""
     rng = _default_rng(rng)
-    if iteration == 0:
-        _check_old_class_names()
     check_transforms(iteration, rng, TRANSFORMS)
 
 

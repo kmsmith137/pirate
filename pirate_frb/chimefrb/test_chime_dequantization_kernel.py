@@ -31,8 +31,8 @@ import numpy as np
 from . import MsgpackFile, ChimeDequantizationKernel
 from ..utils import atomic_print
 from .test_msgpack_file import (TempMsgpackFile, _expect_raise, make_random_file, random_scale)
-from ..vibe_coded.testutils import assert_same_bits, default_rng as _default_rng
-from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
+from ..tests.pipeline_testutils import assert_same_bits, default_rng as _default_rng
+from ..pipeline.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 WARP_COUNTS = [4, 8, 16, 32]

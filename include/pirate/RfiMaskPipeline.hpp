@@ -20,7 +20,7 @@ namespace pirate {
 // transforms after the RfiMaskPipeline see what they have masked. But their changes to the intensity are discarded. They can't create or
 // attach globals, see PipelineContext::push_scope().
 //
-// The python docstring (in src_pybind11/pirate_pybind11_vibe_coded.cpp) has more.
+// The python docstring (in src_pybind11/pirate_pybind11_pipeline.cpp) has more.
 
 struct RfiMaskPipeline : public PipelineTransform
 {
@@ -33,7 +33,7 @@ struct RfiMaskPipeline : public PipelineTransform
     void initialize_inner(PipelineContext &ctx) override;
     void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override;
 
-    // Static timing function (called via 'python -m pirate_frb time --vibe'). Times the downsampling.
+    // Static timing function (called via 'python -m pirate_frb time --pipe'). Times the downsampling.
     static void time_selected();
 
 private:

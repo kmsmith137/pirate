@@ -43,10 +43,10 @@ from ..vibe_coded import GpuWrmsKernel
 from .ReferenceIntensityClipper import intensity_clip
 from ..vibe_coded.test_wrms_kernel import EPS32, MARGIN
 from ..utils import atomic_print
-from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, plant_degenerate_rows,
-                                    random_wi_pair, make_params, make_plan)
+from ..tests.pipeline_testutils import default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_params, make_plan
+from ..vibe_coded.testutils import plant_degenerate_rows, random_wi_pair
 from .testutils import TransformRunner, random_good
-from ..vibe_coded.utils import pack_rfi_mask
+from ..pipeline.utils import pack_rfi_mask
 
 
 WARP_COUNTS = [4, 8, 16, 32]
@@ -139,7 +139,7 @@ def random_arrays(rng, B, F, T):
     Designed around the code paths rather than around realism:
 
       - a large per-beam offset and a Bernoulli mask, from testutils.random_wi_pair(), which
-        says why the offset matters here, then mixed with testutils.random_good_samples() by
+        says why the offset matters here, then mixed with pipeline_testutils.random_good_samples() by
         testutils.random_good();
       - whole bad channels and whole bad time samples, which are the two RFI shapes
         'time' and 'freq' respectively exist to catch, plus isolated spikes for
@@ -413,7 +413,7 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
     assert np.all(w_gpu <= in_w), 'a masked sample became good'
 
     # Structural check 6: the intensity at a masked sample is unused, whatever it holds: NaN,
-    # infinities and large numbers (testutils.fill_masked_samples()).
+    # infinities and large numbers (pipeline_testutils.fill_masked_samples()).
     junk = fill_masked_samples(rng, in_i, good)
     assert np.array_equal(_run_gpu(run, junk, good), w_gpu), \
         'the intensity at a masked sample changed the result'

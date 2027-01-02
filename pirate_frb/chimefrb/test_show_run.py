@@ -28,7 +28,7 @@ import shutil
 
 import numpy as np
 
-from ..vibe_coded.testutils import default_rng as _default_rng
+from ..tests.pipeline_testutils import default_rng as _default_rng
 
 
 SECTIONS = ('show_run:', 'Cost', 'Front end', 'Startup', 'Normalization', 'Trigger mask', 'Triggers')

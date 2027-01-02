@@ -2,6 +2,7 @@
 // in include/pirate/{Pipeline,PipelineArray,PipelineContext,PipelineTransform,RfiMaskPipeline}.hpp; see pirate_pybind11.cpp for the main module.
 //
 // Most classes get a few more methods in python ("injections", see notes/pybind11.md): launch() with a default stream, the yaml methods.
+// They are in pirate_frb/pipeline/, in a file with the name of the class.
 //
 // Class docstrings are here (option 1 in notes/docstrings.md), except for those of PipelineTransform and Pipeline, which are in python (option 2).
 
@@ -59,7 +60,7 @@ static std::vector<std::shared_ptr<PipelineTransform>> _transforms_from_python(c
     for (py::handle h: transforms) {
         if (!py::isinstance<PipelineTransform>(h))
             throw py::type_error(class_name + ": transforms[" + std::to_string(ret.size()) + "] (" + Py_TYPE(h.ptr())->tp_name + ") is not a transform: it does"
-                                 " not subclass PipelineTransform; see pirate_frb.vibe_coded.utils for what a transform is");
+                                 " not subclass PipelineTransform; see pirate_frb.pipeline.utils for what a transform is");
         ret.push_back(_keep_python_transform(h));
     }
     return ret;
@@ -84,7 +85,7 @@ struct PyPipelineTransform : public PipelineTransform
     using PipelineTransform::PipelineTransform;
 
     // Called by PipelineTransform::launch() after the argument checks. Hands everything to ONE python method,
-    // PythonTransform._dispatch_launch_inner() (pirate_frb/vibe_coded/PythonTransform.py),
+    // PythonTransform._dispatch_launch_inner() (pirate_frb/pipeline/PythonTransform.py),
     // which makes the stream current and calls the subclass's launch_inner(ctx). Keeping that handling in python keeps it readable from
     // python. A python class that
     // subclasses PipelineTransform directly, rather than PythonTransform, has no such method, and its first
@@ -97,7 +98,7 @@ struct PyPipelineTransform : public PipelineTransform
                                           "_dispatch_launch_inner");
         if (!f)
             throw std::runtime_error(class_name + ": a transform written in python must derive from"
-                                     " PythonTransform (pirate_frb.vibe_coded), not from"
+                                     " PythonTransform (pirate_frb.pipeline), not from"
                                      " PipelineTransform directly; see PythonTransform.py");
 
         f(py::cast(&ctx, py::return_value_policy::reference), reinterpret_cast<uintptr_t>(stream));
@@ -163,7 +164,7 @@ void register_pipeline_bindings(pybind11::module &m)
         .def_readonly("offset", &PipelineArray<void>::offset)
         ;
 
-    // PipelineContext: Python injections in cpp_transforms.py:
+    // PipelineContext: Python injections in PipelineContext.py:
     //   - batch: a context manager, for begin_batch() and end_batch()
     //
     // The python name of operator[] is __getitem__. The constructor keeps the GIL, since it calls the
@@ -358,7 +359,7 @@ void register_pipeline_bindings(pybind11::module &m)
         .def_property_readonly("global_nbytes", &PipelineContext::global_nbytes)
         ;
 
-    // PipelineTransform::Params: Python injections in cpp_transforms.py:
+    // PipelineTransform::Params: Python injections in PipelineTransform.py:
     //   - replace, __repr__
     //
     // Read-only, so that nobody can change the parameters of an existing transform.
@@ -388,7 +389,7 @@ void register_pipeline_bindings(pybind11::module &m)
         "missing:\n"
         "\n"
         "- ``detrender_nt_node``, ``detrender_nfreq_intervals`` (int) -- the splines that the chain's joint detrenders fit\n"
-        "  (see :class:`JointFitTransform`): the time samples between the nodes of the splines in time, and the number of\n"
+        "  (see :class:`~pirate_frb.vibe_coded.JointFitTransform`): the time samples between the nodes of the splines in time, and the number of\n"
         "  intervals of the splines in frequency. Either both are given, or neither. 0 means \"not given\".\n"
         "- ``seed`` (int, 64 bits) -- selects the random numbers that replace masked samples. 0 means \"not given\".\n"
         "\n"
@@ -415,7 +416,7 @@ void register_pipeline_bindings(pybind11::module &m)
         ;
 
     // PipelineTransform: the base class of every transform. Python injections in
-    // pirate_frb/vibe_coded/cpp_transforms.py, which also carries the class docstring
+    // pirate_frb/pipeline/PipelineTransform.py, which also carries the class docstring
     // (option 2 in notes/docstrings.md): launch() with stream=None, the
     // check_yaml_keys() classmethod, and __repr__. The python-only side is PythonTransform
     // (see the trampoline above).
@@ -547,7 +548,7 @@ void register_pipeline_bindings(pybind11::module &m)
             "transform. That of the others must be an earlier one.")
         ;
 
-    // Pipeline: Python injections in pirate_frb/vibe_coded/Pipeline.py, which also has the class docstring (option 2 in
+    // Pipeline: Python injections in pirate_frb/pipeline/Pipeline.py, which also has the class docstring (option 2 in
     // notes/docstrings.md): the yaml methods, clone() and __repr__.
     py::class_<Pipeline, PipelineTransform>(m, "Pipeline")
         .def(py::init([](const py::iterable &transforms) {
@@ -569,7 +570,7 @@ void register_pipeline_bindings(pybind11::module &m)
             [](const py::object &self) { return _transforms_to_python(self.cast<const Pipeline &>().transforms, self); })
         ;
 
-    // RfiMaskPipeline: Python injections in cpp_transforms.py: the yaml methods and __repr__.
+    // RfiMaskPipeline: Python injections in RfiMaskPipeline.py: the yaml methods and __repr__.
     //
     // Skipped: the member 'pipeline', since python has its transforms in the attribute 'transforms'.
     py::class_<RfiMaskPipeline, PipelineTransform>(m, "RfiMaskPipeline",
@@ -627,7 +628,7 @@ void register_pipeline_bindings(pybind11::module &m)
 
         .def_static("time_selected", &RfiMaskPipeline::time_selected,
             py::call_guard<py::gil_scoped_release>(),
-            "Run timing benchmarks of the downsampling (called via 'python -m pirate_frb time --vibe')")
+            "Run timing benchmarks of the downsampling (called via 'python -m pirate_frb time --pipe')")
         ;
 }
 

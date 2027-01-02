@@ -31,15 +31,17 @@ channels in the wrong order: 0, 1 and 1. A ring buffer that is one chunk too sho
 import numpy as np
 import yaml
 
-from . import ChimeDedisperser, Pipeline
+from ..pipeline import Pipeline
+from . import ChimeDedisperser
 from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, PrimaryTree
 from ..utils import atomic_print
 from .test_detrended_varmap import _map_config, _random_map_config, _random_noise, _variance_by_loops
 from .CautiousSnrmapWeights import CautiousSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
-from .testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, init_context, make_context, make_params, make_plan,
-                        make_transform, run_batch)
-from .utils import transform_from_yaml_dict
+from ..tests.pipeline_testutils import (ToyGlobalSource, default_rng as _default_rng, expect_raise, init_context, make_context, make_params,
+                                        make_plan, run_batch)
+from .testutils import make_transform
+from ..pipeline.utils import transform_from_yaml_dict
 
 
 def _random_config(rng):

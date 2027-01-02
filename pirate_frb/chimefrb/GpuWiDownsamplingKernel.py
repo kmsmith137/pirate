@@ -59,7 +59,7 @@ class GpuWiDownsamplingKernelInjections:
             Shape (B, F, T), float32, fully contiguous, on GPU. Read only.
         rfi_mask : cupy.ndarray
             Shape (B, nfreq_coarse, T//32), uint32, fully contiguous, on GPU, where ``nfreq_coarse``
-            divides F (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask` has the format). Read
+            divides F (:func:`~pirate_frb.pipeline.utils.pack_rfi_mask` has the format). Read
             only.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.

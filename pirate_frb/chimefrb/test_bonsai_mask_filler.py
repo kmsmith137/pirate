@@ -33,13 +33,14 @@ seed, and a seed key in a container or in the filler's element.
 import numpy as np
 
 from . import BonsaiMaskFiller, BonsaiMaskFillingKernel
-from ..vibe_coded import PythonTransform, Pipeline
+from ..pipeline import PythonTransform, Pipeline
 from ..utils import atomic_print
 from .test_bonsai_mask_filling_kernel import random_intensity, random_state
-from ..vibe_coded.test_pipeline import _ToyContainer     # noqa: F401  (the yaml dicts below name it)
-from ..vibe_coded.testutils import (assert_same_bits, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_context,
-                                    make_params, make_plan, random_good_samples, random_nt_postpadding, random_seed_beam_time, run_batch)
-from ..vibe_coded.utils import pack_rfi_mask, register_transform, transform_from_yaml_dict
+from ..tests.pipeline_testutils import ToyContainer  # noqa: F401  (the yaml dicts below name it)
+from ..tests.pipeline_testutils import (assert_same_bits, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_context,
+                                        make_params, make_plan, random_good_samples, random_nt_postpadding, run_batch)
+from ..vibe_coded.testutils import random_seed_beam_time
+from ..pipeline.utils import pack_rfi_mask, register_transform, transform_from_yaml_dict
 
 
 # CHIME's time sample, as the drivers give it (DedispersionConfig.time_sample_ms * 1e-3).
@@ -179,12 +180,12 @@ def random_layout(rng, depth=0, in_rfi=False):
 
     The elements are leaves (_Plain, and BonsaiMaskFiller except inside an
     RfiMaskPipeline, where it doesn't belong) and, in the lists at depths 0 and 1 only, containers
-    (RfiMaskPipeline, _ToyContainer) holding a list of their own. The filler's
+    (RfiMaskPipeline, ToyContainer) holding a list of their own. The filler's
     reweighting_timescale, which is its prelude_timescale, is random."""
     out = []
     for _ in range(int(rng.integers(1, 4))):
         if (depth < 2) and (rng.uniform() < 0.4):
-            kind = str(rng.choice(['_ToyContainer'] + ([] if in_rfi else ['RfiMaskPipeline'])))
+            kind = str(rng.choice(['ToyContainer'] + ([] if in_rfi else ['RfiMaskPipeline'])))
             out.append({'class_name': kind,
                         'transforms': random_layout(rng, depth + 1, in_rfi or (kind == 'RfiMaskPipeline'))})
         else:
@@ -211,7 +212,7 @@ def _dicts(d):
 
 
 def _check_params_from_reader(rng):
-    d = {'class_name': '_ToyContainer', 'transforms': random_layout(rng)}
+    d = {'class_name': 'ToyContainer', 'transforms': random_layout(rng)}
     kinds = [e['class_name'] for e in _dicts(d)]
     nfillers = kinds.count('BonsaiMaskFiller')
 

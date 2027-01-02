@@ -678,7 +678,7 @@ def _sec_sweep(rep, ncase):
 # Entry point.
 
 
-_SECTIONS = ('config', 'reg', 'varmap', 'vibe', 'cfrb')
+_SECTIONS = ('config', 'reg', 'varmap', 'pipe', 'vibe', 'cfrb')
 
 
 def _joint_fit_kernels(rep, rng, nwin, nlarge, tests):
@@ -726,8 +726,99 @@ def _joint_fit_kernels(rep, rng, nwin, nlarge, tests):
             rep.rate(f'large windows: fit {i+1} is compared', sum(r['well'][i] and not r['fail'][:i+1].any() for r in recs), len(recs), (30, 100), '')
 
 
+def _sec_pipeline(rep, ndraw):
+    from . import test_pipeline as ppt
+    from .pipeline_testutils import default_rng, random_batches, random_good_samples, random_nt_postpadding
+    from .utils import random_streams
+
+    rng = default_rng()
+
+    # ---- The random RFI mask
+
+    rep.section('pipeline_testutils.random_good_samples()',
+                subtitle=f'{ndraw} draws of random_good_samples() at a random shape',
+                consumer='test --pipe --vibe --cfrb: every test of a kernel that takes a bit-packed RFI mask')
+
+    array_good, array_masked, time_masked, chan_masked = 0, 0, 0, 0
+    row_good, row_masked, row_sparse, word_mixed, nrows, nwords = 0, 0, 0, 0, 0, 0
+
+    for _ in range(ndraw):
+        shape = (int(rng.integers(1, 4)), int(rng.integers(4, 65)), 32 * int(rng.integers(1, 33)))
+        good = random_good_samples(rng, *shape)
+        array_good += good.all()
+        array_masked += not good.any()
+
+        ngood = good.sum(axis=2)                     # shape (nbeams, nfreq_coarse)
+        nrows += ngood.size
+        row_good += int(np.sum(ngood == shape[2]))
+        row_masked += int(np.sum(ngood == 0))
+        row_sparse += int(np.sum((ngood > 0) & (ngood <= 4)))
+
+        wgood = good.reshape(shape[:2] + (-1, 32)).sum(axis=3)
+        nwords += wgood.size
+        word_mixed += int(np.sum((wgood > 0) & (wgood < 32)))
+
+        dead_t = ~good.any(axis=1)                   # shape (nbeams, ntime)
+        time_masked += bool(np.any(dead_t.any(axis=1) & ~dead_t.all(axis=1)))
+        dead_f = (ngood == 0)
+        pairs = dead_f[:, 1:] & dead_f[:, :-1]
+        chan_masked += bool(np.any(pairs.any(axis=1) & ~dead_f.all(axis=1)))
+
+    rep.rate('every sample good', array_good, ndraw, (0.4, 10), 'the kernel must then change nothing')
+    rep.rate('every sample masked', array_masked, ndraw, (0.4, 10), 'no statistic anywhere')
+    rep.rate('rows with every sample good', row_good, nrows, (10, 35), 'the most common row in real data')
+    rep.rate('rows with every sample masked', row_masked, nrows, (10, 35), 'rows with no statistic')
+    rep.rate('rows with 1 to 4 good samples', row_sparse, nrows, (1, 15),
+             'rows with too little data to fit, or with a zero variance')
+    rep.rate('words with both good and masked samples', word_mixed, nwords, (15, 60),
+             'the order of the bits in a word')
+    rep.rate('some time sample masked in every channel', time_masked, ndraw, (25, 70),
+             'a statistic along frequency with no data')
+    rep.rate('two or more consecutive channels masked', chan_masked, ndraw, (30, 85),
+             'a frequency range with no data, as a bad-channel mask makes')
+
+    # ---- Several batches of beams in one PipelineContext
+
+    rep.section('pipeline_testutils: batches of beams', subtitle=f'{ndraw} draws of random_batches() + random_streams()',
+                consumer='test --pipe: test_pipeline_context and other tests with several batches')
+
+    one, race = 0, 0
+    for _ in range(ndraw):
+        (nbatches, active) = random_batches(rng)
+        ids = [s.ptr for s in random_streams(rng, active)[0]]
+        one += (nbatches == 1)
+        race += any(ids[n % active] != ids[(n + nbatches) % active] for n in range(active))
+
+    rep.rate('one batch', one, ndraw, (8, 30), 'the case of all drivers that process one beam')
+    rep.rate('consecutive chunks of a batch on different streams', race, ndraw, (8, 30),
+             'PipelineContext: needs the wait for the last launch of the same batch')
+
+    # ---- The time geometry (nt_unpadded, nt_postpadding) of the tests of the containers and the extractor
+
+    rep.section('pipeline time geometry draws (nt_unpadded U, nt_postpadding P)',
+                subtitle=f'{ndraw} draws each of test_pipeline.random_time_geometry(), pipeline_testutils.random_nt_postpadding()',
+                consumer='test --pipe: test_pipeline, test_rfi_mask_extractor')
+
+    pipe_p0, pipe_long, ext_p0 = 0, 0, 0
+    for _ in range(ndraw):
+        (U, P) = ppt.random_time_geometry(rng)
+        pipe_p0 += (P == 0)
+        pipe_long += (P > U)
+        ext_p0 += (random_nt_postpadding(rng) == 0)
+
+    rep.rate('test_pipeline: P = 0', pipe_p0, ndraw, (35, 65), 'the chunk alone, as in pipeline_fake_bonsai_original.yml')
+    rep.rate('test_pipeline: P > 0', ndraw - pipe_p0, ndraw, (35, 65),
+             "the containers' plumbing of the postpadding (RfiMaskPipeline's downsampled scratch)")
+    # 1/12 by construction (U = 32 and P = 64), so 17 of 200 on average: a band starting at 1%
+    # catches the draw disappearing without tripping on chance.
+    rep.rate('test_pipeline: P > U', pipe_long, ndraw, (1, 20), 'a postpadding longer than the chunk')
+    rep.rate('test_rfi_mask_extractor: P = 0', ext_p0, ndraw, (35, 65), 'the whole array is copied')
+    rep.rate('test_rfi_mask_extractor: P > 0', ndraw - ext_p0, ndraw, (35, 65),
+             'the extractor must copy the chunk only')
+
+
 def _sec_vibe_coded(rep, ndraw):
-    from ..vibe_coded.testutils import default_rng
+    from .pipeline_testutils import default_rng
 
     rng = default_rng()
 
@@ -792,53 +883,6 @@ def _sec_vibe_coded(rep, ndraw):
 
     rep.rate('random_masked_config(): shared-memory path', shared, ndraw, (45, 85), 'test_wrms_kernel_masked: both paths')
     rep.rate('random_masked_config(): L next to the threshold', at_threshold, ndraw, (3, 20), 'both values of L, on the two sides of it')
-
-    # ---- The random RFI mask
-
-    from ..vibe_coded.testutils import random_good_samples
-
-    rep.section('vibe_coded.testutils.random_good_samples()',
-                subtitle=f'{ndraw} draws of random_good_samples() at a random shape',
-                consumer='test --vibe: every test of a kernel that takes a bit-packed RFI mask')
-
-    rng = default_rng()
-    array_good, array_masked, time_masked, chan_masked = 0, 0, 0, 0
-    row_good, row_masked, row_sparse, word_mixed, nrows, nwords = 0, 0, 0, 0, 0, 0
-
-    for _ in range(ndraw):
-        shape = (int(rng.integers(1, 4)), int(rng.integers(4, 65)), 32 * int(rng.integers(1, 33)))
-        good = random_good_samples(rng, *shape)
-        array_good += good.all()
-        array_masked += not good.any()
-
-        ngood = good.sum(axis=2)                     # shape (nbeams, nfreq_coarse)
-        nrows += ngood.size
-        row_good += int(np.sum(ngood == shape[2]))
-        row_masked += int(np.sum(ngood == 0))
-        row_sparse += int(np.sum((ngood > 0) & (ngood <= 4)))
-
-        wgood = good.reshape(shape[:2] + (-1, 32)).sum(axis=3)
-        nwords += wgood.size
-        word_mixed += int(np.sum((wgood > 0) & (wgood < 32)))
-
-        dead_t = ~good.any(axis=1)                   # shape (nbeams, ntime)
-        time_masked += bool(np.any(dead_t.any(axis=1) & ~dead_t.all(axis=1)))
-        dead_f = (ngood == 0)
-        pairs = dead_f[:, 1:] & dead_f[:, :-1]
-        chan_masked += bool(np.any(pairs.any(axis=1) & ~dead_f.all(axis=1)))
-
-    rep.rate('every sample good', array_good, ndraw, (0.4, 10), 'the kernel must then change nothing')
-    rep.rate('every sample masked', array_masked, ndraw, (0.4, 10), 'no statistic anywhere')
-    rep.rate('rows with every sample good', row_good, nrows, (10, 35), 'the most common row in real data')
-    rep.rate('rows with every sample masked', row_masked, nrows, (10, 35), 'rows with no statistic')
-    rep.rate('rows with 1 to 4 good samples', row_sparse, nrows, (1, 15),
-             'rows with too little data to fit, or with a zero variance')
-    rep.rate('words with both good and masked samples', word_mixed, nwords, (15, 60),
-             'the order of the bits in a word')
-    rep.rate('some time sample masked in every channel', time_masked, ndraw, (25, 70),
-             'a statistic along frequency with no data')
-    rep.rate('two or more consecutive channels masked', chan_masked, ndraw, (30, 85),
-             'a frequency range with no data, as a bad-channel mask makes')
 
     # ---- GpuNestedBoxClipper
 
@@ -988,29 +1032,10 @@ def _sec_vibe_coded(rep, ndraw):
     rep.rate('more than 1% of the vbins not compared', sum(r['skipped'] > 0.01 for r in recs), len(recs), (0, 20),
              'sigma is at the threshold')
 
-    # ---- Several batches of beams in one PipelineContext
-
-    from ..vibe_coded.testutils import random_batches
-    from .utils import random_streams
-
-    rep.section('vibe_coded.testutils: batches of beams', subtitle=f'{ndraw} draws of random_batches() + random_streams()',
-                consumer='test --vibe: test_pipeline_context and other tests with several batches')
-
-    rng = default_rng()
-    one, race = 0, 0
-    for _ in range(ndraw):
-        (nbatches, active) = random_batches(rng)
-        ids = [s.ptr for s in random_streams(rng, active)[0]]
-        one += (nbatches == 1)
-        race += any(ids[n % active] != ids[(n + nbatches) % active] for n in range(active))
-
-    rep.rate('one batch', one, ndraw, (8, 30), 'the case of all drivers that process one beam')
-    rep.rate('consecutive chunks of a batch on different streams', race, ndraw, (8, 30),
-             'PipelineContext: needs the wait for the last launch of the same batch')
 
 
 def _sec_chimefrb(rep, ndraw):
-    from ..vibe_coded.testutils import default_rng, random_good_samples
+    from .pipeline_testutils import default_rng, random_good_samples
 
     rng = default_rng()
 
@@ -1663,7 +1688,7 @@ def _sec_chimefrb(rep, ndraw):
         fillers += ('BonsaiMaskFiller' in kinds)
         deep_filler += has_deep
         rfi_users += has_rfi_user
-        ext += ('_ToyContainer' in kinds)
+        ext += ('ToyContainer' in kinds)
 
     rep.rate('filler: P = 0', p0, ndraw, (35, 65), 'the chunk alone')
     rep.rate('filler: P > 0, a multiple of 128', p128, ndraw, (5, 25),
@@ -1678,37 +1703,14 @@ def _sec_chimefrb(rep, ndraw):
              'containers pass the params on')
     rep.rate('params: a leaf inside an RfiMaskPipeline', rfi_users, ndraw, (10, 50),
              'RfiMaskPipeline passes the params on, with another nfreq')
-    rep.rate('params: a container written outside the package', ext, ndraw, (20, 60), '_ToyContainer')
+    rep.rate('params: a container written outside the package', ext, ndraw, (20, 60), 'ToyContainer')
 
-    # ---- The time geometry (nt_unpadded, nt_postpadding) of the container and extractor tests
+    # ---- The time geometry (nt_unpadded, nt_postpadding) of test_transform_geometry
 
-    from ..vibe_coded import test_pipeline as ppt
     from ..chimefrb import test_transform_geometry as tgt
-    from ..vibe_coded.testutils import random_nt_postpadding
 
-    rep.section('chimefrb time geometry draws (nt_unpadded U, nt_postpadding P)',
-                subtitle=f'{ndraw} draws each of test_pipeline.random_time_geometry(),'
-                         f' testutils.random_nt_postpadding() and test_transform_geometry.random_geometry()',
-                consumer='test --vibe: test_pipeline, test_rfi_mask_extractor; test --cfrb: test_transform_geometry')
-
-    pipe_p0, pipe_long, ext_p0, geom_long = 0, 0, 0, 0
-    for _ in range(ndraw):
-        (U, P) = ppt.random_time_geometry(rng)
-        pipe_p0 += (P == 0)
-        pipe_long += (P > U)
-        ext_p0 += (random_nt_postpadding(rng) == 0)
-        (_, _, _, U, P) = tgt.random_geometry(rng)
-        geom_long += (P > U)
-
-    rep.rate('test_pipeline: P = 0', pipe_p0, ndraw, (35, 65), 'the chunk alone, as in pipeline_fake_bonsai_original.yml')
-    rep.rate('test_pipeline: P > 0', ndraw - pipe_p0, ndraw, (35, 65),
-             "the containers' plumbing of the postpadding (RfiMaskPipeline's downsampled scratch)")
-    # 1/12 by construction (U = 32 and P = 64), so 17 of 200 on average: a band starting at 1%
-    # catches the draw disappearing without tripping on chance.
-    rep.rate('test_pipeline: P > U', pipe_long, ndraw, (1, 20), 'a postpadding longer than the chunk')
-    rep.rate('test_rfi_mask_extractor: P = 0', ext_p0, ndraw, (35, 65), 'the whole array is copied')
-    rep.rate('test_rfi_mask_extractor: P > 0', ndraw - ext_p0, ndraw, (35, 65),
-             'the extractor must copy the chunk only')
+    rep.section('chimefrb.test_transform_geometry.random_geometry()', subtitle=f'{ndraw} draws', consumer='test --cfrb: test_transform_geometry')
+    geom_long = sum(P > U for (_, _, _, U, P) in (tgt.random_geometry(rng) for _ in range(ndraw)))
     rep.rate('test_transform_geometry: P > U', geom_long, ndraw, (25, 60),
              '(U, P) against (U+P, 0) with a postpadding longer than the chunk')
 
@@ -1837,6 +1839,8 @@ def report_coverage(select=(), scale=1.0):
     if 'varmap' in sel:
         _sec_varmap_config(rep, n(600), n(150))
         _sec_sweep(rep, n(40))
+    if 'pipe' in sel:
+        _sec_pipeline(rep, n(200))
     if 'vibe' in sel:
         _sec_vibe_coded(rep, n(200))
     if 'cfrb' in sel:

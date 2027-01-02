@@ -45,7 +45,7 @@ from pirate_frb.chimefrb import ReferenceBonsaiMaskFillingKernel
 from pirate_frb.chimefrb.test_bonsai_mask_filling_kernel import (EPS, random_config, random_intensity,
                                                                  random_weights, reference_history, state_tolerance,
                                                                  uniform_sigmas)
-from pirate_frb.vibe_coded.utils import pack_rfi_mask
+from pirate_frb.pipeline.utils import pack_rfi_mask
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 137

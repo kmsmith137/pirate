@@ -57,7 +57,7 @@ import tempfile
 
 import numpy as np
 
-from ..vibe_coded.testutils import default_rng as _default_rng, make_params
+from ..tests.pipeline_testutils import default_rng as _default_rng, make_params
 
 
 # -------------------------------------------------------------------------------------------------

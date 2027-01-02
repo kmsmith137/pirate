@@ -14,7 +14,7 @@ The theory is in notes/tex_sections/detrending_joint_spline_fit.tex.
 import numpy as np
 
 from .reference_inlines import VBIN, fill_uniform
-from .utils import _array_module
+from ..pipeline.utils import _array_module
 
 
 # The relative cutoff of the pseudo-inverse: eigenvalues of the Gram matrix (scaled to unit

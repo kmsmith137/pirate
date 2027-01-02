@@ -1,6 +1,6 @@
 """Tests for PipelineContext and PipelineArray, and for the methods of PipelineTransform that declare arrays.
 
-Dispatched from ``python -m pirate_frb test --vibe``.
+Dispatched from ``python -m pirate_frb test --pipe``.
 
 The random test builds a tree of toy transforms, which declare random arrays, and predicts where each
 array is with a python model of the context (_Model). Some globals are persistent, and are attached by transforms before and after their
@@ -56,11 +56,11 @@ import gc
 
 import numpy as np
 
-from . import Pipeline, PythonTransform
+from ..pipeline import Pipeline, PythonTransform
 from ..core import BumpAllocator
 from ..utils import atomic_print
-from ..tests.utils import SlowKernels, free_stream_memory, random_streams
-from .testutils import allocate_context, default_rng as _default_rng, init_context, make_params, make_plan, merge_zones, random_batches
+from .utils import SlowKernels, free_stream_memory, random_streams
+from .pipeline_testutils import allocate_context, default_rng as _default_rng, init_context, make_params, make_plan, merge_zones, random_batches
 
 
 # The geometry of every toy, without the number of beams. It doesn't matter, since the arrays have random shapes.

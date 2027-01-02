@@ -25,7 +25,8 @@ from .joint_fit_testutils import (EPS32, LARGE_EVERY, NUM_STREAMS, STREAM_NCHUNK
                                   random_stream)
 from .ReferenceCautiousDetrender import ReferenceCautiousDetrender, noise_model
 from .ReferenceJointSplineFit import basis_matrix, joint_detrend, per_sample
-from .testutils import default_rng, draw_within_budget, fill_masked_samples, random_good_samples
+from ..tests.pipeline_testutils import default_rng, fill_masked_samples, random_good_samples
+from .testutils import draw_within_budget
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE
 
 

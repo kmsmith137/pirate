@@ -103,7 +103,7 @@ def main():
     try:
         import cupy     # noqa: F401
         from pirate_frb.chimefrb import GpuSplineDetrender
-        from pirate_frb.vibe_coded import PipelineTransformParams
+        from pirate_frb.pipeline import PipelineTransformParams
         have_gpu = True
     except ImportError:
         have_gpu = False

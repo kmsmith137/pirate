@@ -15,13 +15,14 @@ The fit is tested in test_joint_spline_fit.py, and the yaml form and the argumen
 
 import numpy as np
 
-from . import (AspirationalDataWeights, IntensityVarianceEstimator, JointDetrender, JointSplineFitSettings, Pipeline, ReferenceJointDetrender,
-               RfiMaskPipeline)
+from ..pipeline import Pipeline, RfiMaskPipeline
+from . import AspirationalDataWeights, IntensityVarianceEstimator, JointDetrender, JointSplineFitSettings, ReferenceJointDetrender
 from .joint_fit_testutils import (LARGE_EVERY, NUM_STREAMS, STREAM_NCHUNKS, ExactFit, check_stream, exact_tolerance, geometry_params, geometry_plan, random_mask,
                                   random_stream, random_weights, read_counters, variance_bound)
 from .ReferenceJointSplineFit import RCOND, joint_detrend, per_sample
-from .testutils import assert_same_bits, default_rng, expect_raise, fill_masked_samples, init_context, make_context, make_plan, run_batch, ToyGlobalSource
-from .utils import pack_rfi_mask
+from ..tests.pipeline_testutils import (assert_same_bits, default_rng, expect_raise, fill_masked_samples, init_context, make_context, make_plan,
+                                        run_batch, ToyGlobalSource)
+from ..pipeline.utils import pack_rfi_mask
 
 
 def check_reference(rng):

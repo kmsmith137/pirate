@@ -19,7 +19,7 @@ import numpy as np
 
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim, variance_record
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
-from ..vibe_coded.testutils import default_rng as _default_rng
+from ..tests.pipeline_testutils import default_rng as _default_rng
 
 
 # Float64 throughout, and nothing is summed over many terms: these tolerances are roundoff.
