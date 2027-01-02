@@ -5,7 +5,7 @@
 
 This section describes how the {\tt aspirational} pipeline computes its snrmap weights $w_{\beta\bar t}$, as implemented in the
 transform {\tt AspirationalSnrmapWeights}. It starts where the variance estimation has finished: the RFI mask $M$, the
-noise variance $V$ and the data weights $W$ are given. (\S\ref{ssec:aspirational} says how $V$ and $W$ are computed, and how the stages fit together.)
+noise variance $V$ and the data weights $W$ are given. (\S\ref{sec:varest} says how $V$ is computed, and \S\ref{ssec:aspirational} how $W$ is computed, and how the stages fit together.)
 
 \S\ref{ssec:aw_overview} has the whole algorithm. The other subsections derive its two main
 parts, the noise along the sweep $Y$ (\S\ref{ssec:aw_sweep}) and the surviving share $q$ (\S\ref{ssec:aw_q}), and give the details

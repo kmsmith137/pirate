@@ -71,6 +71,7 @@ for $I_{Ft}$ and $N_{\rm freq}=1024$ for $M_{\bar F t}$).
 Starting from $I_{Ft}$ and $M_{\bar F t}$, we estimate the variance
 $V_{F \bar t}$. The $V$ array is downsampled in time, relative to the intensity (currently by a factor 32).
 The 32-sample time bin in which $V$ is constant is called a ``vbin''.
+\S\ref{sec:varest} describes the estimator that we use in two of our pipelines, and lists the criteria that it should satisfy.
 
 \item
 The output of this step consists of one or more ``varest'' arrays.
@@ -261,7 +262,7 @@ intensity $x$ is written over $I$.}
 The stages of the {\tt cautious} pipeline are shown in Fig.\ \ref{fig:cautious}.
 
 {\bf Variance estimation.} {\tt IntensityVarianceEstimator} computes $V$, one value per channel and vbin, from the raw intensity
-within 0.8 seconds of the vbin. The {\tt aspirational} pipeline uses the same transform, and \S\ref{ssec:aspirational} has the formulas.
+within 0.8 seconds of the vbin (\S\ref{sec:varest}). The {\tt aspirational} pipeline uses the same transform.
 $V = 0$ means that the vbin should not be used: it is masked, or there are too few good samples for an estimate, or the channel is dead.
 
 {\bf Final detrend.} {\tt CautiousDetrender} starts again from the raw intensity $I$. With a joint fit, it computes the
@@ -322,37 +323,7 @@ tree. The detrended intensity $x$ is written over $I$.}
 The stages of the {\tt aspirational} pipeline are shown in Fig.\ \ref{fig:aspirational}. The data are weighted by the inverse of
 their noise variance, and the weights may jump from one vbin to the next. Masked samples are 0. There is no simulated noise.
 
-{\bf Variance estimation.} {\tt IntensityVarianceEstimator} works on the raw intensity. In each vbin, let $Q$ be the sum of
-squares of the good samples, after subtracting their mean, and let $n$ be the number of good samples minus 1. Then $Q/n$ is an
-estimate of the noise variance. (We don't detrend first, since the baseline hardly changes within a vbin.) To make it less
-noisy, we fit a straight line in time to the values $Q/n$, with weights $n$, separately in every channel. The fit uses the vbins $s$
-within 0.8 seconds of the vbin $\bar t$ where we want $V$. Let $\tau_s$ be the time from $\bar t$ to $s$, let $R = 0.5$ per second be
-the fastest fractional change of the noise that we expect from a source in the beam, and
-\begin{equation}
-G_k = \sum_s n_s\, (R\tau_s)^k , \qquad
-Y_k = \sum_s Q_s\, (R\tau_s)^k , \qquad
-\Delta = G_0 G_2 - G_1^2 .
-\end{equation}
-The line has the value $b$ at $\bar t$, with relative error $\sigma$ (for Gaussian noise), and we define $V$ by
-\begin{equation}
-b = \frac{G_2 Y_0 - G_1 Y_1}{\Delta} , \qquad
-\sigma^2 = \frac{2\,G_2}{\Delta} , \qquad
-V = \max\left( b ,\ \frac{Y_0}{\sum_s n_s\, e^{R|\tau_s|}} \right) e^{\sigma^2} .
-\label{eq:asp_V}
-\end{equation}
-The second argument of the maximum is a lower limit: the variance at $\bar t$ that follows from the total power $Y_0$, if the noise
-increases at the rate $R$ in both directions. It matters next to unmasked RFI, where the line can point to zero, or below.
-The factor $e^{\sigma^2}$ is there because the data are multiplied by $1/V$, and the output variance is also predicted from $V$, with
-the same error. Without the factor, the prediction would be too low by a factor $1+2\sigma^2$ for pulses of one vbin or longer, and right for
-much shorter ones. We take the middle.
-
-But we set $V=0$, which means that the vbin should not be used, in two cases:
-\begin{itemize}
-\item {\em We don't know $V$.} The vbin has less than two good samples, or $\sigma \ge 0.15$, i.e.\ there are too few good samples
- nearby. (Note that $\sigma$ only depends on the mask.)
-\item {\em The channel is dead.} $V$ is less than 0.1 times its median over the channels within 12.5 MHz, or less than 0.0003
- times its median over the band. (Both medians are over the values from Eq.\ (\ref{eq:asp_V}).)
-\end{itemize}
+{\bf Variance estimation.} {\tt IntensityVarianceEstimator} computes $V$ from the raw intensity, as in the {\tt cautious} pipeline (\S\ref{sec:varest}).
 
 {\bf Data weights.} {\tt AspirationalDataWeights} computes the weights
 \begin{equation}

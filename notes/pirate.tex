@@ -25,7 +25,7 @@
 % HOW TO READ THESE NOTES (for agents)
 %
 % This file is the toplevel document. The text is in notes/tex_sections/*.tex, one file per section.
-% All sections together are ~420 KB (about 140,000 tokens), so don't read everything. Instead:
+% All sections together are ~450 KB (about 150,000 tokens), so don't read everything. Instead:
 %
 %   1. Read this file. Before each \input, a comment says what the section contains, which code it
 %      belongs to, and when it is worth reading. File sizes are given, as a rough guide to the cost
@@ -91,15 +91,15 @@
 \clearpage
 
 % -------------------------------------------------------------------------------------------------
-% tex_sections/introduction.tex (27 KB)
+% tex_sections/introduction.tex (25 KB)
 %
 % INTRODUCTION: the real-time pipeline as a whole.
 %
 % The stages of the search, and the arrays that go from one to the next: RFI removal, variance estimation,
 % final detrend, snrmap weights, dedispersion, grouping. Then the three prototype pipelines for CHIME
 % ("cautious", "aspirational", "fake-bonsai"), each with a flowchart and the formulas for what is specific
-% to it: the choice of N_out (cautious), and the variance estimate V, the weights W and the predicted
-% snrmap weights (aspirational). It defines the arrays I, M, V, W, x, w, S, and terms like "vbin".
+% to it: the choice of N_out (cautious), and the weights W and the predicted snrmap weights (aspirational).
+% It defines the arrays I, M, V, W, x, w, S, and terms like "vbin".
 %
 % Code: configs/chimefrb/pipeline_*.yml; in pirate_frb/vibe_coded and include/pirate/vibe_coded: PipelineContext,
 % PipelineTransform, CautiousSnrmapWeights, IntensityVarianceEstimator, AspirationalDataWeights, AspirationalSnrmapWeights.
@@ -126,6 +126,28 @@
 % files, and notes/chimefrb.tex for the ones that come from the old CHIME search.
 % -------------------------------------------------------------------------------------------------
 \input{tex_sections/rfi_removal}
+
+\clearpage
+
+% -------------------------------------------------------------------------------------------------
+% tex_sections/variance_estimation.tex (30 KB)
+%
+% VARIANCE ESTIMATION: how the cautious and aspirational pipelines estimate the noise variance V, from the raw data and the
+% RFI mask.
+%
+% It starts with the criteria that a variance estimator should satisfy. Then it describes the algorithm of
+% IntensityVarianceEstimator, with the reasons for each step: the power in each vbin; a straight line in time, its
+% uncertainty, and the length of its window (the parameter max_drift); the lower limit, which protects V against RFI that the
+% mask has missed; the test for dead channels; what is kept between chunks; array names and shapes. The last
+% subsection compares it with the criteria, and lists its known weaknesses.
+%
+% Code: IntensityVarianceEstimator.hpp and .cu, ReferenceIntensityVarianceEstimator.py (in the directories vibe_coded).
+% Read it if: you work on this transform, want to choose its parameters (e.g. for another telescope) or replace it, or V looks wrong.
+% Skip it if: you only need to know what V is. The introduction is enough for that.
+% Not here: the weights W, which are computed from V (introduction.tex), and the running averages V and W of the
+% fake-bonsai pipeline (MaskFillingJointDetrender in detrending_implementation.tex).
+% -------------------------------------------------------------------------------------------------
+\input{tex_sections/variance_estimation}
 
 \clearpage
 

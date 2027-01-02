@@ -397,7 +397,7 @@ variance map that includes the detrender in front of the dedisperser. (`pirate_f
 
 The pipeline [`configs/chimefrb/pipeline_cautious.yml`](../configs/chimefrb/pipeline_cautious.yml) has no mask filler and
 no `BonsaiSnrmapWeights`. In place of them, it has three transforms that are not
-ports. The theory is in `notes/tex_sections/introduction.tex` and
+ports. The theory is in `notes/tex_sections/introduction.tex`, `notes/tex_sections/variance_estimation.tex` and
 `notes/tex_sections/cautious_variance_map.tex`.
 
   - `IntensityVarianceEstimator` (C++) estimates the noise variance V of every channel, every 32 samples, from the raw data
@@ -423,7 +423,8 @@ allowed. If the detrender's fit fails, then it treats the chunk and its postpadd
 The pipeline [`configs/chimefrb/pipeline_aspirational.yml`](../configs/chimefrb/pipeline_aspirational.yml) also predicts the
 weights, but it doesn't bring the channels to a variance of its own choice. Each channel is weighted by the inverse of its noise
 variance, which may jump from one moment to the next, and masked samples are 0. It has four transforms that are not
-ports, the first one shared with the cautious pipeline. The theory is in `notes/tex_sections/introduction.tex` and `notes/tex_sections/aspirational_snrmap_weights.tex`.
+ports, the first one shared with the cautious pipeline. The theory is in `notes/tex_sections/introduction.tex`, `notes/tex_sections/variance_estimation.tex` and
+`notes/tex_sections/aspirational_snrmap_weights.tex`.
 
   - `IntensityVarianceEstimator` (C++) estimates the noise variance V, as in the cautious pipeline.
   - `AspirationalDataWeights` (python) computes the weight W, which is 1/V times a power of the frequency, or 0 where V = 0. The global `W`

@@ -1,0 +1,451 @@
+% A section of notes/pirate.tex, which says what each section is about, and when to read it.
+
+\section{Variance estimation}
+\label{sec:varest}
+
+After RFI removal, the next step is to estimate the variance of the noise, in every channel and at every time. This section
+describes how the {\tt cautious} and {\tt aspirational} pipelines do it, with the transform {\tt IntensityVarianceEstimator}. Its
+input is the raw intensity $I_{Ft}$ and the RFI mask $M_{\bar F t}$. Its output is the noise variance $V_{F\bar t}$, with one value per channel
+and vbin (32 time samples, 31 ms in CHIME). The value $V=0$ is special: it means that the vbin should not be used. The intensity
+and the mask are not changed.
+
+(The {\tt fake-bonsai} pipeline doesn't use this transform. It has a running average from the old CHIME search, see \S\ref{sec:mf}.)
+
+\subsection{What we want from a variance estimator}
+\label{ssec:ve_criteria}
+
+{\bf What $V$ is for.} The pipelines use $V$ in two ways, and they react differently to an error.
+\begin{itemize}
+\item {\em To weight the channels.} Here, errors are harmless, since the SNR has its maximum at the optimal weights. An error of 10\% in
+ every channel, independently, costs 0.5\% of the SNR.
+\item {\em To predict the noise of the dedispersion output,} which is the normalization of the snrmap. Here, an error counts in
+ full, and the sign matters. If $V$ is too high, we lose sensitivity. If $V$ is too low, the SNR is too high, and we
+ get false positives. In the worst case, $V$ is nearly zero in one channel. Then this channel gets a huge weight, and its noise dominates the output.
+\end{itemize}
+
+{\bf Why it is not easy.} With constant noise, and no RFI, we could just average for a long time. But:
+\begin{itemize}
+\item {\em The noise changes.} A bright source that drifts through a beam can raise the noise by a large factor: the
+ system temperature is 30--50 K, and the brightest sources have $10^4$ K. We will see that the noise can change by 50\% per second.
+\item {\em The RFI mask has gaps of any length.} A channel may have a few good samples per vbin, or none for seconds. The good
+ samples may all be on one side of the time where we need $V$, while the noise is changing.
+\item {\em The RFI mask isn't perfect.} Some RFI is left in the data, and so are some dead channels, which have hardly any noise.
+\end{itemize}
+
+{\bf Criteria.} We would like an estimator with the following properties.
+\begin{enumerate}
+\item {\em Channels are independent.} $V$ in a channel only depends on the intensity and the mask of the same channel. So we don't have to assume
+ anything about how channels are related. Such assumptions can fail. For example, the background could be a mixture of narrowband
+ and broadband sources, with different time dependence. And the mask may not always be the same for the 16
+ channels of a coarse channel.
+\item {\em $V$ is never zero or negative,} except as a flag for data that should not be used.
+\item {\em It is robust to outliers that pull $V$ toward zero.} For example, a short stretch of zero intensities should not have a
+ drastic effect.
+\item {\em It may discard data, but not much.} If $V$ can't be estimated, the estimator can say so. On typical real data, this should
+ happen for much less than 1\% of the good samples.
+\item {\em It estimates its own uncertainty, and is conservative where the uncertainty is large,} either by discarding the data, or by using an
+ upper estimate of $V$.
+\item {\em It behaves sensibly on real data, and for adversarial masks combined with adversarial bright transits.} The adversary can choose any
+ mask that doesn't depend on the noise, and any realistic transit of a source through a beam that doesn't track. We
+ require this for CHIME with a source of $10^4$ K, and for the CHORD pathfinder ($8\times 8$ dishes) with $10^3$ K. Full CHORD
+ ($24\times 24$ dishes) with $10^4$ K is a stretch goal.
+\item {\em It is unbiased in typical situations, and never significantly too low in adversarial ones.} ``Unbiased'' is a statement about $V$, not about $\log V$.
+\item {\em It may look back and ahead by up to a few seconds,} if this helps.
+\item {\em It is simple.} It has few parameters, with a physical meaning if possible, and we can prove something about it. A list of ad
+ hoc rules, each from one incident in a limited amount of data, is unlikely to hold up when we see more data.
+\item {\em It has no long memory.} Then a short segment of data can be analyzed on its own, and a bad start (for example, in the middle of a transit)
+ is forgotten quickly.
+\item {\em It needs no calibration.} The intensity can have arbitrary units, which differ between channels. The same method
+ should work for CHIME and CHORD.
+\item {\em It is fast:} about 1 ms per beam and chunk (4 s of data).
+\end{enumerate}
+
+{\bf How accurate?} The goal is for the dedispersion output, not for single channels. The output is a sum over thousands of channels. So an independent
+error of 5--10\% in each channel averages out. But channels with the same mask, and the same source in the beam, have the same systematic error. Here
+the goal is 2\%, and the limit is 5\%.
+
+{\bf What if the criteria are in conflict?} Then the order of priority is: the SNR and the right normalization on typical data; $V$ not too low in the
+adversarial cases that are required; simplicity; the stretch goal.
+
+{\bf What is not required.} The adversary is not allowed to put bursts or zeros into the data. Otherwise, the problem would be overspecified, and the battle with the
+adversary would overshadow the important aspects. The estimator also doesn't try to recognize a very bright FRB, which is noise from its point
+of view. And how the weights should follow from $V$ is a separate question (\S\ref{ssec:cautious}, \S\ref{ssec:aspirational}).
+
+\subsection{Overview}
+\label{ssec:ve_overview}
+
+{\bf The idea.} Take the power of the noise in each vbin, and fit a straight line in time to these values, separately in every channel, within 0.8 seconds
+of the vbin where we want $V$. The value of the line is $V$, unless this is lower than a source in the beam could explain.
+
+There are four steps:
+\begin{enumerate}
+\item In each vbin: the sum of squares $Q$ of the good samples, and its number of degrees of freedom $\nu$ (\S\ref{ssec:ve_powers}).
+\item The line, and its uncertainty $\sigma$ (\S\ref{ssec:ve_line}). Then a lower limit and a small correction give a first version $V^{\rm line}$
+ (\S\ref{ssec:ve_limit}).
+\item For each vbin, medians of $V^{\rm line}$ over channels (\S\ref{ssec:ve_dead}).
+\item The result is $V = V^{\rm line}$, or $V=0$ if the medians say that the channel is dead (\S\ref{ssec:ve_dead}).
+\end{enumerate}
+Steps 1 and 2 treat every channel alone. Channels are only compared with each other in steps 3 and 4, and only to decide which ones are dead.
+
+{\bf Parameters.} The first four are in the yaml file, the others are constants in the code.
+\begin{center}
+\small
+\begin{tabular}{l l l l}
+\toprule
+ & in the code & value & meaning \\
+\midrule
+$R$ & {\tt max\_drift} & 0.5 per second & fastest fractional change of the noise variance \\
+$\sigma_{\rm max}$ & {\tt max\_sigma} & 0.15 & $V=0$ if the relative uncertainty is this large \\
+$\epsilon_{\rm loc}$ & {\tt min\_V\_local} & 0.1 & $V=0$ below this fraction of the local median \\
+$\epsilon_{\rm band}$ & {\tt min\_V\_band} & 0.0003 & $V=0$ below this fraction of the median over the band \\
+\midrule
+ & & 0.4 & reach of the line on each side, in units of $1/R$ \\
+ & {\tt local\_MHz} & 25 MHz & width of the frequency range for the local median \\
+ & {\tt nfreq\_per\_group} & 64 & channels that share a local median \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+{\bf Notation.} $i$ and $j$ are vbins, and $t_i$ is the time at the center of vbin $i$. In steps 1 and 2, we only consider one channel, and don't
+write its index $F$. $N_i$ is the true variance of the noise in vbin $i$, which we want to estimate. In this section, $\nu$ is not a frequency,
+but a number of degrees of freedom.
+
+\subsection{Step 1: the power in each vbin}
+\label{ssec:ve_powers}
+
+Let $n_i$ be the number of good samples in vbin $i$ (those with $M_t = 1$), and
+\begin{equation}
+\bar I_i = \frac{1}{n_i} \sum_{t\in i} M_t I_t , \qquad
+Q_i = \sum_{t\in i} M_t \, (I_t - \bar I_i)^2 , \qquad
+\nu_i = n_i - 1 .
+\label{eq:ve_power}
+\end{equation}
+If $n_i \le 1$, then $Q_i = \nu_i = 0$, which is also how a vbin without any good sample is represented. (The same is done if a good sample is NaN or infinite.)
+
+If the samples are independent, then $\langle Q_i \rangle = \nu_i N_i$ exactly, {\em for every mask}. So $Q_i/\nu_i$ is an unbiased estimate of $N_i$, but a noisy one:
+for Gaussian noise, its relative variance is $2/\nu_i$, which is an error of 25\% if all 32 samples are good.
+
+{\bf Why don't we detrend first?} The intensity has a baseline, which is much larger than the noise (7 times in CHIME). But it hardly changes within a vbin,
+so it is enough to subtract the mean. A change by $\delta$ from one end of the vbin to the other raises $Q_i/\nu_i$ by $\delta^2/12$. For an error
+of 1\%, the baseline would have to change by a third of the rms noise, in 31 ms. In CHIME, we measured that fast changes of the gain raise $V$ by 0.03\% on
+average. A detrender would bring complications: the fit removes some of the noise, by an amount that depends on the mask, and a fit in the
+frequency direction would couple the channels.
+
+\subsection{Step 2: a straight line in time}
+\label{ssec:ve_line}
+
+{\bf Why a line?} To reduce the error of 25\%, we have to combine many vbins. The simplest way is to average $Q/\nu$ over all vbins nearby. This is fine if
+the good samples are spread evenly around $t_i$. But the mask can be lopsided: suppose that everything before $t_i$ is masked. Then
+the average describes the noise some time {\em after} $t_i$, and it is wrong if the noise is changing (left panel of Fig.\ \ref{fig:ve_line}). A straight
+line can be extrapolated to $t_i$.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.95\textwidth]{figs/variance_line.pdf}
+\caption{Two examples of step 2 in one channel, with simulated noise. We want $V$ at $t_i$, and the samples on one side of it are masked. {\em Left:} the
+noise changes at the fastest rate that we expect, $R = 0.5$ per second. The line has the right value at $t_i$, within its uncertainty (10\%), but the mean power of the good vbins
+is 17\% too low. {\em Right:} the noise is constant, but the mask has missed four vbins with RFI, far from $t_i$. They pull the line below zero. Now $V^{\rm line}$ is
+given by the lower limit $F$ (\S\ref{ssec:ve_limit}): the dash-dotted curve grows at the rate $R$ away from $t_i$, and has the same total power as the data.}
+\label{fig:ve_line}
+\end{figure}
+
+{\bf The fit.} We measure time in units of $1/R$, where $R$ is the parameter {\tt max\_drift}:
+\begin{equation}
+z_j = R\,(t_j - t_i) .
+\end{equation}
+The line is $b + a z$. It is fitted to the values $Q_j/\nu_j$ in the window $|j-i| \le H$, where $H$ is $0.4/R$ in units of vbins, rounded to an integer. (In CHIME, $H=25$, or 0.79
+seconds.) Since $Q_j/\nu_j$ has a variance proportional to $1/\nu_j$, the weights of the fit are $\nu_j$. So we minimize
+\begin{equation}
+\sum_{|j-i|\le H} \nu_j \left( \frac{Q_j}{\nu_j} - b - a z_j \right)^{\!2} .
+\label{eq:ve_chi2}
+\end{equation}
+The mask needs no special treatment: a masked vbin has $\nu_j = 0$, and drops out. With the sums
+\begin{equation}
+G_k = \sum_{|j-i|\le H} \nu_j \, z_j^k \quad (k = 0,1,2) , \qquad
+Y_k = \sum_{|j-i|\le H} Q_j \, z_j^k \quad (k = 0,1) , \qquad
+\Delta = G_0 G_2 - G_1^2 ,
+\label{eq:ve_sums}
+\end{equation}
+the normal equations and their solution are
+\begin{equation}
+\left( \begin{array}{cc} G_0 & G_1 \\ G_1 & G_2 \end{array} \right)
+\left( \begin{array}{c} b \\ a \end{array} \right)
+= \left( \begin{array}{c} Y_0 \\ Y_1 \end{array} \right) ,
+\qquad
+b = \frac{G_2 Y_0 - G_1 Y_1}{\Delta} ,
+\qquad
+\sigma^2 = 2\, \big( G^{-1} \big)_{00} = \frac{2\, G_2}{\Delta} .
+\label{eq:ve_line}
+\end{equation}
+We only need $b$, the value of the line at $t_i$. Its relative uncertainty is $\sigma$, for Gaussian noise. Every vbin $i$ has its own window, and its own fit.
+
+{\bf What does the slope cost?} Nothing, if the good samples are symmetric around $t_i$. Then $G_1 = 0$, and $b = Y_0/G_0$ is just the mean power. In the opposite case, where all
+good samples are on one side, $\sigma$ is twice as large as the uncertainty of the mean. This is the price of not knowing the slope. Some
+examples, for CHIME:
+\begin{center}
+\small
+\begin{tabular}{l r r}
+\toprule
+good samples in the window & $G_0$ & $\sigma$ \\
+\midrule
+all & 1581 & 3.6\% \\
+all on one side of $t_i$, and vbin $i$ itself & 806 & 9.7\% \\
+16 / 8 / 4 / 3 of the 32 samples in every vbin & 765 / 357 / 153 / 102 & 5.1 / 7.5 / 11.4 / 14.0\% \\
+2 of the 32 samples in every vbin & 51 & 19.8\% (not used) \\
+5 vbins in a row, with $i$ in the middle & 155 & 11.4\% \\
+10 / 9 vbins in a row, with $i$ at the end & 310 / 279 & 14.9 / 15.6\% (not used) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+{\bf When is the line not used?} We set $V^{\rm line}_i = 0$ if
+\begin{equation}
+\nu_i = 0 \qquad\mbox{or}\qquad \sigma \ge \sigma_{\rm max} \qquad\mbox{or}\qquad \Delta \le 10^{-5}\, G_0 G_2 .
+\label{eq:ve_unusable}
+\end{equation}
+In the first case, there is no data to be weighted. The last case is that vbin $i$ is the only one with data. Then $\Delta$ is 0, up to
+rounding errors, since one point doesn't define a line. The limit $\sigma_{\rm max} = 0.15$ is a compromise: with a larger value we
+would keep more data, but also trust lines that are extrapolated further. Since $\sigma^2 \ge 2/G_0$, we need at least 89 degrees of freedom in the window, the equivalent of
+three complete vbins.
+
+Note that $\sigma$ depends on the mask, but not on the intensity. So the test $\sigma \ge \sigma_{\rm max}$ can't be triggered by a fluctuation of the noise, or by
+a burst. The downside is that $\sigma$ doesn't know whether a straight line is a good description of the data.
+
+{\bf How long should the window be?} In a longer window, $\sigma$ is smaller, but the noise may not follow a straight line. Without noise in the data, the error of the line is
+limited by
+\begin{equation}
+|b - N_i| \;\le\; \frac{h^2}{2} \max \left| \frac{d^2N}{dt^2} \right| ,
+\label{eq:ve_curvature}
+\end{equation}
+where $h \le 0.4/R$ is the distance from $t_i$ to the farthest good vbin. This holds for every mask. (Proof: the difference between $N(t)$ and the line is orthogonal to the
+functions $1$ and $t$, with the weights $\nu_j$. So it must change its sign at least twice, at $t_1$ and $t_2$, say. Then the line interpolates
+$N(t)$ between two points, and its error at $t_i$ is $\frac12 N''(\xi)\, (t_i - t_1)(t_i - t_2)$ for some time $\xi$ in the window.) For the transits that we consider next, this is at most 9\%, if all the
+good data are at the ends of the window, and much less for typical masks.
+
+{\bf Where does $R$ come from?} The worst case is a bright source that drifts through a {\em null} of the beam, where the noise first falls steeply, and then rises
+again. Near a null, the received power is a quadratic function of time. So the system temperature, and the noise variance, which is its square, are
+\begin{equation}
+T = T_{\rm sys}\, (1+y^2) , \qquad N \propto (1+y^2)^2 , \qquad
+y = \left( \frac{T_{\rm src}}{T_{\rm sys}} \right)^{\!1/2} \frac{\omega D}{\lambda} \, t .
+\label{eq:ve_null}
+\end{equation}
+Here, $T_{\rm src}$ is the temperature of the source, $\omega = 7.3\times 10^{-5}$ s$^{-1}$ is the rotation rate of the Earth, and $D$ is the east-west size of the telescope.
+The fractional rate of change is fastest at $y = \pm 1$, and we define $R$ by this rate:
+\begin{equation}
+\left| \frac{d \log N}{dt} \right| = \frac{4|y|}{1+y^2} \left| \frac{dy}{dt} \right|
+\;\le\; 2 \left( \frac{T_{\rm src}}{T_{\rm sys}} \right)^{\!1/2} \frac{\omega D}{\lambda} .
+\label{eq:ve_R}
+\end{equation}
+For CHIME ($D = 80$ m) at 800 MHz, with $T_{\rm src} = 10^4$ K and $T_{\rm sys} = 50$ K, this is 0.44 per second. With the full beam pattern of a uniform aperture, instead of the approximation near a null, we get
+0.50. For CHORD at 1500 MHz, we get 0.21 for the pathfinder and $10^3$ K, where $R=0.5$ is also fine, and 1.8 for the $24\times 24$ array and $10^4$ K. There, $R = 1.8$ is
+necessary. Then $H=7$ vbins, or 0.22 seconds, and $\sigma$ is 6.6\% without a mask.
+
+{\bf Alternatives.} We compared the straight line with a Kalman smoother for $\log N$ and its slope, a straight line in $\log N$, a parabola, and windows that grow
+until they contain enough data. On typical data, one can't tell them apart. The Kalman smoother costs more, and has more parameters. In some
+versions, it also had larger errors for the worst masks. A line in $\log N$ is as good, but needs iterations. A parabola is only
+useful if one can look ahead by 2 or 3 seconds, and it is less robust to missed RFI.
+
+\subsection{Step 2, continued: lower limit and correction}
+\label{ssec:ve_limit}
+
+{\bf The lower limit.} The line can be wrong by much more than $\sigma$ if the mask has missed some RFI (right panel of Fig.\ \ref{fig:ve_line}). In a lopsided window, a burst at the far end can make $b$ very
+small, or even negative. This is the dangerous direction.
+
+But we haven't used all we know. If the noise can't change faster than $R$, then $N_j \le N_i\, e^{|z_j|}$. We multiply by $\nu_j$, and sum over the window:
+\begin{equation}
+\langle Y_0 \rangle = \sum_j \nu_j N_j \;\le\; N_i \sum_j \nu_j\, e^{|z_j|}
+\qquad \Rightarrow \qquad
+N_i \ge \langle F \rangle , \quad
+F \equiv \frac{Y_0}{\sum_j \nu_j \, e^{|z_j|}} .
+\label{eq:ve_F}
+\end{equation}
+So we replace $b$ by $\max(b, F)$. In words: with so much power in the neighborhood, the noise here can't be lower than $F$, since no source drifts fast enough. This limit has three nice properties.
+\begin{itemize}
+\item It needs no new parameter.
+\item It can't be fooled by missed RFI. Extra power raises $F$, wherever it is.
+\item It is never far below the mean power $Y_0/G_0$. Without a mask, $F$ is 0.81 times the mean power, and for every mask it is at least $e^{-0.4} = 0.67$ times the mean
+ power. So if the true noise is constant, then RFI can't make $V$ smaller than 0.67 $N$, however bright it is (apart from the small statistical error of the mean power).
+\end{itemize}
+By the same argument, there is an upper limit for $N_i$. We don't use it, since the other direction is safe.
+
+{\bf The correction.} Usually the lower limit is not active. Then $b = (1+\delta) N$, where $\delta$ is a random error with mean 0 and variance $\sigma^2$. This is an unbiased estimate of $N$. But the pipelines divide by the variance, and $1/b$ is biased:
+\begin{equation}
+\left\langle \frac1b \right\rangle = \frac1N \big\langle 1 - \delta + \delta^2 - \cdots \big\rangle \approx \frac{1 + \sigma^2}{N} .
+\end{equation}
+We cure this with a factor $e^{\sigma^2}$, so that $\langle 1/V \rangle = 1/N$. So the final result of step 2, where the line can be used, is
+\begin{equation}
+\boxed{\;
+V^{\rm line} \;=\; \max( b, F ) \; e^{\sigma^2} \;}
+\label{eq:ve_V}
+\end{equation}
+(If all $Q_j$ in the window are zero, then $V^{\rm line} = 0$, and the vbin is not used.) The factor is between 1.001 (no mask) and 1.023 ($\sigma = 0.15$). The price is that $V$ itself is too high on average, by a fraction $\sigma^2$.
+
+To see what the factor achieves, let's compare the true variance of the output with the prediction from $V$, for a pulse in a channel with constant noise. There are two cases. If the pulse is {\em long} (a vbin or
+more), then the noise in its sum is independent of $\delta$, since the $Q_j$ don't contain the means of the vbins. If it is {\em short} (much less than a vbin), then a
+fluctuation that raises the output also raises $V$: if $\epsilon_i$ is the relative error of $Q_i/\nu_i$, then $\langle \epsilon_i \delta \rangle = \sigma^2$, for every mask. On average, to order $\sigma^2$, and up to constant factors in the second and third column:
+\begin{center}
+\small
+\begin{tabular}{l c c c c}
+\toprule
+ & & & \multicolumn{2}{c}{true / predicted variance} \\
+pipeline & data multiplied by & prediction & short pulse & long pulse \\
+\midrule
+{\tt cautious} & $(N_{\rm out}/V)^{1/2}$ & $N_{\rm out}$ & $1 - \sigma^2$ & $1$ \\
+{\tt aspirational} & $1/V$ & $1/V$ & $1 - \sigma^2$ & $1 + \sigma^2$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Without the factor, all entries would be larger by $\sigma^2$. So the factor is exactly right for long pulses in the {\tt cautious} pipeline, and in the {\tt aspirational} pipeline it is the best compromise between short and long pulses.
+
+\subsection{Steps 3 and 4: dead channels}
+\label{ssec:ve_dead}
+
+{\bf The problem.} A dead channel has very little noise, so it would get a very large weight. For example, a channel with $10^{-4}$ of the normal variance, and the weight $1/V$, contributes as much noise
+to the output as $10^4$ healthy channels, but no signal. One such channel is enough to lose a quarter of CHIME's SNR.
+
+{\bf The rule.} A channel is dead if it is much quieter than others at the same time. From here on, we write the channel index $F$ again. For each vbin $i$, let
+\begin{align}
+m^{\rm loc}_{gi} &= \mathop{\rm median}_F \Big\{ V^{\rm line}_{Fi} > 0 \;:\; F_g \le F < F_g + n_{\rm loc} \Big\} ,
+\qquad F_g = 64g + 32 - \lfloor n_{\rm loc}/2 \rfloor , \nonumber \\
+m^{\rm band}_i &= \mathop{\rm median}_F \Big\{ V^{\rm line}_{Fi} > 0 \Big\} ,
+\label{eq:ve_medians}
+\end{align}
+where $n_{\rm loc}$ is the number of channels in 25 MHz, rounded (1024 in CHIME, never less than 64). To save time, the local median is only computed once for each group $g$ of 64 channels, $64g \le F < 64g+64$. Its range is centered on
+the group, and is cut off at the edges of the band. Then the output of the transform is
+\begin{equation}
+V_{Fi} \;=\; \left\{ \begin{array}{ll}
+V^{\rm line}_{Fi} & \mbox{if } \; V^{\rm line}_{Fi} \ge \epsilon_{\rm loc}\, m^{\rm loc}_{\lfloor F/64 \rfloor\, i} \;\mbox{ and }\; V^{\rm line}_{Fi} \ge \epsilon_{\rm band}\, m^{\rm band}_i \\[3pt]
+0 & \mbox{otherwise.}
+\end{array} \right.
+\label{eq:ve_select}
+\end{equation}
+Only positive values enter the medians. If their number is even, the median is the lower of the two in the middle. (So it is always one of the values.) If there are none, the median is 0.
+
+{\bf Why two medians?} Each of them has a weakness.
+\begin{itemize}
+\item The {\em local} median finds dead channels that are scattered over the band. But if a whole block of the band is dead, then the median inside the
+ block is that of dead channels.
+\item The median over the {\em band} finds such blocks. But its threshold must be very low, because of healthy channels in a null of the beam. During the transit of a very bright source, most of
+ the channels can be 1000 times noisier than those in the null. This is no problem for the local median, since a null is so wide in frequency that the noise changes by much less than a factor 10 within 12.5 MHz.
+\end{itemize}
+A gap remains: a dead block that is wider than about 12 MHz, with a variance between 0.0003 and 0.1 of the normal one, is not found. The thresholds are not finely
+tuned: in our CHIME data, $\epsilon_{\rm loc}$ could be twice as large without losing a healthy channel.
+
+{\bf Why don't we change the RFI mask?} It may seem natural to clear bits in the RFI mask where $V=0$. There are two reasons against it. The mask has one bit per coarse
+channel, but $V=0$ is decided for each fine channel. And the end of the data will be processed again in the next chunk (\S\ref{ssec:ve_chunks}). If our decisions were in the mask, they would be
+input for the next decisions, and a gap could grow. So we call this ``zero-weighting'', not masking. For the later stages there is no difference: the {\tt aspirational} pipeline sets $W=0$, and the {\tt cautious}
+pipeline treats the vbin like a masked one.
+
+\subsection{From chunk to chunk}
+\label{ssec:ve_chunks}
+
+The pipeline works on chunks of data (4096 samples, or 128 vbins, in CHIME). Each chunk comes together with its {\em postpadding}: the next 32 vbins, which will be seen again as part of the next chunk. Their RFI mask is
+still provisional. Two things make the bookkeeping nontrivial (Fig.\ \ref{fig:ve_chunks}):
+\begin{itemize}
+\item {\em $V$ must start before the chunk.} The fit window of the detrenders starts $N_h = 512$ samples, or 16 vbins, before the chunk (\S\ref{sec:jd_window}). We call this the {\em lookback}.
+\item {\em The line needs $H$ more vbins before that.}
+\end{itemize}
+So $Q$ and $\nu$ are kept in persistent state for the last $16 + H = 41$ vbins of each chunk. They are all that the transform remembers. At the start of a stream they are zero, which has the
+right meaning (no data). Everything else is computed again for the whole range of $V$, including the lookback. There, $V$ can be slightly different from what it was in the previous chunk, because the mask in the postpadding
+is now final.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=0.07cm, y=1cm,
+    lab/.style={font=\small, align=center},
+    num/.style={font=\footnotesize}
+]
+% Q, nu
+\fill[gray!35] (-41,0) rectangle (0,0.6);
+\fill[gray!12] (128,0) rectangle (160,0.6);
+\draw[thick] (-41,0) rectangle (160,0.6);
+\draw (0,0) -- (0,0.6);
+\draw (128,0) -- (128,0.6);
+\node[lab] at (-20.5,0.3) {saved};
+\node[lab] at (64,0.3) {chunk};
+\node[lab] at (144,0.3) {postpadding};
+\node[lab, left] at (-43,0.3) {$Q$, $\nu$};
+% windows
+\draw[thick, blue!60!black, |-|] (-41,-0.55) -- (9,-0.55);
+\fill[blue!60!black] (-16,-0.55) circle (2pt);
+\draw[thick, blue!60!black, |-|] (102,-0.55) -- (152,-0.55);
+\fill[blue!60!black] (127,-0.55) circle (2pt);
+\node[num, blue!60!black] at (55,-0.55) {windows of the line, $2H+1$ vbins};
+% V
+\fill[gray!35] (-16,-1.7) rectangle (0,-1.1);
+\fill[gray!12] (128,-1.7) rectangle (160,-1.1);
+\draw[thick] (-16,-1.7) rectangle (160,-1.1);
+\draw (0,-1.7) -- (0,-1.1);
+\draw (128,-1.7) -- (128,-1.1);
+\node[lab, left] at (-18,-1.4) {$V$};
+\node[lab] at (64,-1.4) {chunk};
+% axis
+\draw[densely dotted, gray] (0,0.6) -- (0,-1.1) (128,0.6) -- (128,-1.1);
+\foreach \k in {-41,-16,0,128,160} \node[num] at (\k,-2.0) {$\k$};
+\node[num] at (64,-2.0) {vbins, from the start of the chunk};
+\end{tikzpicture}
+\caption{The time ranges of the arrays, for CHIME. The saved vbins (dark) come from the persistent state. The window of the first vbin of $V$ starts at the first saved vbin. The window of the last vbin in the chunk ends before the end of the
+postpadding. So inside the chunk, every window is complete. Only in the postpadding, the window is cut off at the end of the data.}
+\label{fig:ve_chunks}
+\end{figure}
+
+{\bf Arrays.} In the code, they have the following names. All but the last two are scratch arrays.
+\begin{center}
+\small
+\begin{tabular}{l l l}
+\toprule
+ & in the code & shape, per beam (CHIME) \\
+\midrule
+$Q$, $\nu$ & {\tt S}, {\tt nu} & $N_{\rm freq} \times 201$ vbins \\
+$V^{\rm line}$ & {\tt line\_V} & $N_{\rm freq} \times 176$ \\
+$m^{\rm loc}$, $m^{\rm band}$ & {\tt local\_median}, {\tt band\_median} & $N_{\rm freq}/64 \times 176$, \ $1 \times 176$ \\
+$V$ & {\tt V} (global pipeline array) & $N_{\rm freq} \times 176$ \\
+$Q$, $\nu$ of the last 41 vbins & {\tt saved\_S}, {\tt saved\_nu} (persistent state) & $N_{\rm freq} \times 41$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+{\bf Numerical precision.} Everything is computed in float32, with two precautions. In step 1, we make two passes over the samples: first the mean, then the squares. (With $\sum I^2 - n\bar I^2$, we would subtract two
+large numbers, since the mean is much larger than the noise.) In step 2, the sums are computed from scratch for every vbin. Consecutive windows have most of their terms in common, so it is tempting to
+update running sums. But after a burst of strong RFI has passed through a running sum, its rounding error stays, and $V$ can be wrong by a large factor.
+
+The transform takes 1.2 ms per beam and chunk, on an L40S GPU.
+
+\subsection{How well does it work?}
+\label{ssec:ve_tests}
+
+{\bf Comparison with the criteria} in \S\ref{ssec:ve_criteria}:
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{r p{3.9cm} p{10.9cm}}
+\toprule
+1 & independent channels & Yes, except to decide which channels are dead. \\
+2 & $V$ positive & Yes, by the lower limit $F$. \\
+3 & robust to zeros & {\bf Only partly,} see below. \\
+4 & discards little & In 24 CHIME beams (9 hours), 0.1\% of the good samples have $V=0$. The worst chunk has 4.5\%. \\
+5 & knows its uncertainty & $\sigma$, used by the cut at 15\%, and the factor $e^{\sigma^2}$. \\
+6 & adversarial cases & In a simulated search for the worst mask and transit, $V/N$ is between 0.98 and 1.11, in the required cases. For $24\times 24$ dishes, it is between 1.00 and 1.10 with $R=1.8$. \\
+7 & unbiased & In 10 CHIME beams, the noise power, divided by $V$ and averaged over 1024 channels and 1 second, is $0.998$ on average. It has an rms of 0.2\%, and is always between 0.970 and 1.024. \\
+8 & time range & 0.8 s in both directions. Needs 0.8 s of postpadding. \\
+9 & simple & Four parameters. \\
+10 & no long memory & 1.3 s. \\
+11 & no calibration & Yes: if a channel is multiplied by a constant $c$, then $V$ changes by $c^2$. Only the test for dead channels compares different channels, and assumes that their gains are not too different. \\
+12 & fast & 1.2 ms. \\
+\bottomrule
+\end{tabular}
+\end{center}
+(The numbers for criteria 4 and 6 were measured with a python prototype of the same algorithm.) The value 0.998 for criterion 7 doesn't mean that $V$ is wrong. Each vbin contributes 2\% to its own $V$, so the noise power and $V$ are correlated. This is the case of short pulses in \S\ref{ssec:ve_limit}.
+
+{\bf Known weaknesses.}
+\begin{itemize}
+\item {\em Zeros.} If the RFI mask misses a stretch of zeros (or constant data), then $V$ is too low next to it: $V/N$ is 0.94, 0.69 or 0.51 after 0.1, 0.5 or 1 second of zeros, if the data on
+ the other side are good. If they are masked, then it is 0.73, 0.32 or 0.15. The lower limit doesn't help, since zeros lower it too. And
+ a short stretch of zeros is not recognized as a dead channel, since the good data nearby raise $V^{\rm line}$. In 57 beams of CHIME data, no such case has come through the RFI removal: missing data were always masked.
+\item {\em Sudden steps.} If the noise jumps up by a factor 3, then $V$ is too high by a factor 2 just before the jump, and too low by a factor 1.5 just after it. At a distance of 0.8 seconds, there is no effect.
+\item {\em Short RFI that the mask misses} is not completely in $V$. For a burst with 9 times the normal variance, and a length of 4 vbins, $V$ is 1.6 $N$, when it should be 9 $N$. If RFI changes the level of the
+ intensity from one vbin to the next, but not the scatter inside the vbins, then $V$ doesn't see it at all.
+\item {\em Very bright bursts} raise $V$, and so lower their own SNR. In simulations with a width of 1 ms, in the full band, the loss is 4\% at SNR 1000, and not noticeable at SNR 100.
+\item {\em Two channels of CHIME,} at 568.2 and 569.3 MHz, have little noise and hardly any signal. They are close to the threshold $\epsilon_{\rm loc}$, and only recognized as dead for a part of the time.
+\item {\em Noise that changes faster than $R$} makes $V$ wrong in both directions. With $R=0.5$, but a $10^4$ K source in a beam of the $24\times 24$ array, we find values of $V/N$ between 0.86 and 1.9.
+\end{itemize}

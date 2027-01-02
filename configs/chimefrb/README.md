@@ -208,8 +208,8 @@ The old json file has no mask filler and no weights, since these were steps of b
 
 ### `pipeline_cautious.yml`
 
-**What it is.** A pipeline whose weights are predicted, not measured. `notes/tex_sections/introduction.tex` and
-`notes/tex_sections/cautious_variance_map.tex` have the theory. After the RFI removal:
+**What it is.** A pipeline whose weights are predicted, not measured. The theory is in `notes/tex_sections/introduction.tex`,
+`notes/tex_sections/variance_estimation.tex` and `notes/tex_sections/cautious_variance_map.tex`. After the RFI removal:
 
 1. `IntensityVarianceEstimator` estimates the noise variance V of every channel from the data within 0.8 seconds, so that V can follow a
    sudden change. V = 0 means that the data should not be used: they are masked, or V can't be trusted, or the channel is dead.
