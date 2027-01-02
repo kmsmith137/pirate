@@ -88,8 +88,7 @@ class RfiMaskPipeline(PipelineContainerBase):
 
         self._downsampler = GpuWiDownsamplingKernel(nfreq // nfreq_coarse, 1, False)
 
-        # The downsampled intensity. It is declared before the transforms are initialized, so that their scratch
-        # arrays come after it.
+        # The downsampled intensity. It must be declared before the transforms are initialized.
         self.pa_i_ds = self.create_array(ctx, 'i_ds', (self.nfreq_coarse, self.nt_padded), 'float32', is_global=False, persistent=False)
 
         # The transforms get the downsampled data. None of them runs dedispersion kernels, so a minimal plan is enough.

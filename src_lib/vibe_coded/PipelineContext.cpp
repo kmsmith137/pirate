@@ -193,13 +193,12 @@ PipelineArray<void> PipelineContext::_new_array(const string &class_name, const 
         _global_nbytes += nbytes;
     }
     else {
-        if ((scratch_pos < 0) || (scratch_pos % nalign))
-            throw runtime_error(what + ": PipelineContext.scratch_pos=" + to_string(scratch_pos) + ", but it must"
-                                " be a nonnegative multiple of " + to_string(nalign) + " (a container that sets it"
-                                " should only use values that it has read from it)");
-        a.offset = scratch_pos;
-        scratch_pos += nbytes;
-        _scratch_nbytes = max(_scratch_nbytes, scratch_pos);
+        if (_scratch_closed)
+            throw runtime_error(what + " is a scratch array, and is declared after the transforms inside " + class_name + " were initialized. It would"
+                                " use the same memory as their scratch arrays. Please declare it before they are initialized");
+        a.offset = _scratch_pos;
+        _scratch_pos += nbytes;
+        _scratch_nbytes = max(_scratch_nbytes, _scratch_pos);
     }
 
     return a;

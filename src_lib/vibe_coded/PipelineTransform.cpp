@@ -209,7 +209,14 @@ void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pip
 
     const size_t nscopes = ctx._intensities.size();
     const double old_prelude_timescale = prelude_timescale;
+
+    // A scratch array is only used while its transform runs. So the next transform can use the same memory.
+    const long scratch_pos = ctx._scratch_pos;
+    ctx._scratch_closed = false;
     initialize_inner(ctx);
+    ctx._scratch_pos = scratch_pos;
+    ctx._scratch_closed = true;         // for the container that has called this function, if any. See PipelineContext.hpp
+
     if (prelude_timescale != old_prelude_timescale)
         throw runtime_error(class_name + ".initialize_inner() has changed prelude_timescale from " + to_string(old_prelude_timescale) + " to "
                             + to_string(prelude_timescale) + ". It must be set in the constructor, since the driver reads it before it makes the PipelineContext");

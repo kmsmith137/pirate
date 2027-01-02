@@ -211,13 +211,11 @@ struct PipelineContext
     //
     //   - In initialize_inner(), before the elements are initialized. They can't create or attach globals.
     //   - In launch_inner(), before the elements are launched.
+    //
+    // (The elements run one after another, and use the same memory for their scratch arrays. The container has nothing to do for this,
+    // but it must declare its own scratch arrays before it initializes its elements. The other order throws an exception.)
     void push_scope(const PipelineArray<float> &intensity);
     void pop_scope();
-
-    // For initialize_inner(). The next scratch array starts at 'scratch_pos' (in bytes, a multiple of 128). The elements of a
-    // container run one after another, so they can use the same memory: the container saves the value
-    // before the first element is initialized, and sets it again before each of the others.
-    long scratch_pos = 0;
 
     // Size of the memory blocks for ONE batch. allocate() allocates nbatches copies of the persistent arrays, and S of the others. The constructor has
     // computed the sizes, so they can be used before allocate().
@@ -257,6 +255,10 @@ private:
 
     long _input_nbytes = 0;        // the intensity, then the RFI mask
     long _scratch_nbytes = 0;      // the largest end of any scratch array
+    long _scratch_pos = 0;         // where the next scratch array starts. PipelineTransform::initialize() restores it at its end, so that the next
+                                   // transform uses the same memory
+    bool _scratch_closed = false;  // true if the transform that is being initialized has initialized its elements. Then it can't create scratch
+                                   // arrays any more, since these would be in the memory of the elements' arrays
     long _persistent_nbytes = 0;   // the end of the last array (same for the next one)
     long _global_nbytes = 0;
     ksgpu::Array<char> _input_mem;         // _num_slots copies, one after the other

@@ -28,7 +28,7 @@ class PipelineContainerBase(PythonTransform):
     :meth:`initialize_transforms`, which initializes the elements::
 
         def initialize_inner(self, ctx):
-            # The container's own arrays come first, so that the elements' scratch arrays come after them.
+            # The container's own arrays come first. (For a scratch array, the other order raises an exception.)
             self.pa_x = self.create_array(ctx, 'x', ...)
             self.initialize_transforms(self.dedispersion_plan, ctx)
 
@@ -113,12 +113,9 @@ class PipelineContainerBase(PythonTransform):
     def initialize_transforms(self, plan, ctx):
         """For ``initialize_inner()`` of a subclass: initializes the elements, in launch order.
 
-        They get the dedispersion plan ``plan``, which is the container's own, unless it changes the data. The elements run one after
-        another, so they all use the same scratch memory."""
+        They get the dedispersion plan ``plan``, which is the container's own, unless it changes the data."""
 
-        pos = ctx.scratch_pos
         for t in self.transforms:
-            ctx.scratch_pos = pos
             t.initialize(plan, ctx)
 
     # ---------------------------------------------------------------------------------

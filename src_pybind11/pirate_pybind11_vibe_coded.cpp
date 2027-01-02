@@ -471,12 +471,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "\n"
         "One thread at a time may use the context.\n"
         "\n"
-        "For a container, i.e. a transform that runs others (:class:`PipelineContainerBase`): :meth:`push_scope` and :meth:`pop_scope`, and\n"
-        "in ``initialize_inner()``:\n"
-        "\n"
-        "- ``scratch_pos`` (int) -- where the next scratch array starts, in bytes. The elements of a container\n"
-        "  run one after another, so they can use the same memory: the container saves the value before the\n"
-        "  first element is initialized, and sets it again before each of the others.\n"
+        "For a container, i.e. a transform that runs others (:class:`PipelineContainerBase`): :meth:`push_scope` and :meth:`pop_scope`.\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
@@ -565,7 +560,6 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def_readonly("beam_ids", &PipelineContext::beam_ids)
         .def_readonly("ichunk", &PipelineContext::ichunk)
         .def_readonly("ibatch", &PipelineContext::ibatch)
-        .def_readwrite("scratch_pos", &PipelineContext::scratch_pos)
         .def_readonly("cuda_device_id", &PipelineContext::cuda_device_id)
         .def_property_readonly("resource_tracker", [](const PipelineContext &self) { return self.resource_tracker; })    // a copy
         .def_property_readonly("is_allocated", &PipelineContext::is_allocated)

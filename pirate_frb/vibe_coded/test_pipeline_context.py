@@ -220,9 +220,7 @@ class _ToyContainer(_Toy):
             self.pa_intensity = self.create_array(ctx, 'inner_intensity', (nfreq, self.nt_padded), 'float32', is_global=False, persistent=False)
             plan = make_plan(self.nbeams, nfreq, *_GEOMETRY[1:], nbatches=self.nbatches, num_active_batches=self.num_active_batches)
             ctx.push_scope(self.pa_intensity)
-        pos = ctx.scratch_pos
         for t in self.elements:
-            ctx.scratch_pos = pos
             t.initialize(plan, ctx)
         if self.own_intensity:
             ctx.pop_scope()
@@ -717,14 +715,20 @@ def _check_errors(cp):
             self.f(ctx)
             self.create_array(ctx, 'x', S, 'float32', is_global=False, persistent=False)
 
-    def set_pos(pos):
-        def f(ctx):
-            ctx.scratch_pos = pos
-        return f
+    # A container that declares an array after its element was initialized. This is only wrong for a scratch array. The element has a scratch
+    # array, or none, or is itself a container.
+    class _Late(_Toy):
+        def __init__(self, element, flags):
+            super().__init__()
+            (self.element, self.flags) = (element, flags)
+        def initialize_inner(self, ctx):
+            self.element.initialize(self.dedispersion_plan, ctx)
+            self.create_array(ctx, 'y', S, 'float32', **self.flags)
 
-    for pos in (-128, 64):
-        _expect(context(_Bad(set_pos(pos))), '_Bad', "'x'", f'scratch_pos={pos}')
-    _new_context(_Bad(set_pos(256)))
+    for element in (lambda: _A([scratch]), lambda: _A([]), lambda: chain(_A([scratch]))):
+        _expect(context(_Late(element(), scratch[-1])), "_Late: array 'y'", 'declared after the transforms inside _Late were initialized')
+        for (_, _, _, _, flags) in (pstate, create()):
+            _new_context(_Late(element(), flags))
     for (args, batches, match) in ((3, {}, 'got beams_per_batch=3'), (2, dict(nbatches=2), 'beams_per_gpu=4 and'), (1, dict(nbatches=2), 'got beams_per_batch=1')):
         plan = make_plan(args, *_GEOMETRY, **batches)
         _expect(context(_Bad(lambda ctx: _B().initialize(plan, ctx))), '_B', 'expected a dedispersion plan with beams_per_batch=2, beams_per_gpu=2', match)
