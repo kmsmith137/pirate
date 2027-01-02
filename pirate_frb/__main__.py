@@ -177,7 +177,6 @@ def rrange(registry_class):
 
 def test(args):
     # Here, not at module level: the test modules register toy transforms, which a yaml file of another command shouldn't find.
-    from .vibe_coded import test_wi_downsampling_kernel as vibe_wi_tests
     from .vibe_coded import test_detrended_varmap as vibe_dvm_tests
     from .vibe_coded import test_detrender_loss_table as vibe_dlt_tests
     from .vibe_coded import test_wrms_kernel as vibe_wrms_tests
@@ -192,6 +191,7 @@ def test(args):
     from .vibe_coded import test_rfi_mask as vibe_rm_tests
     from .vibe_coded import test_pipeline_context as vibe_ctx_tests
     from .vibe_coded import test_pipeline as vibe_pipe_tests
+    from .vibe_coded import test_rfi_mask_pipeline as vibe_rmp_tests
     from .vibe_coded import test_rfi_mask_extractor as vibe_rme_tests
     from .vibe_coded import test_chime_dedisperser_kernels as vibe_cdk_tests
     from .vibe_coded import test_chime_dedisperser as vibe_cdd_tests
@@ -199,6 +199,7 @@ def test(args):
     from .vibe_coded import test_aspirational_snrmap_weights as vibe_asw_tests
     from .chimefrb import test_msgpack_file as chimefrb_tests
     from .chimefrb import test_msgpack_reader as chimefrb_mpr_tests
+    from .chimefrb import test_wi_downsampling_kernel as chimefrb_wi_tests
     from .chimefrb import test_intensity_clipper as chimefrb_ic_tests
     from .chimefrb import test_std_dev_clipper as chimefrb_sd_tests
     from .chimefrb import test_badchannel_mask as chimefrb_bcm_tests
@@ -362,8 +363,6 @@ def test(args):
 
         if run_all_tests or args.vibe:
             vibe_rm_tests.test_rfi_mask(i)
-            vibe_wi_tests.test_wi_downsampling_kernel(i)
-            vibe_wi_tests.test_wi_downsampling_kernel_masked(i)
             vibe_wrms_tests.test_wrms_kernel(i)
             vibe_wrms_tests.test_wrms_kernel_masked(i)
             vibe_nb_tests.test_reference_nested_box_clipper(i)
@@ -379,6 +378,7 @@ def test(args):
             vibe_adw_tests.test_aspirational_data_weights(i)
             vibe_ctx_tests.test_pipeline_context(i)
             vibe_pipe_tests.test_pipeline(i)
+            vibe_rmp_tests.test_rfi_mask_pipeline(i)
             vibe_rme_tests.test_rfi_mask_extractor(i)
             vibe_cdk_tests.test_chime_dedisperser_kernels(i)
             vibe_cdd_tests.test_chime_dedisperser_random(i)
@@ -396,6 +396,8 @@ def test(args):
             chimefrb_cdq_tests.test_chime_dequantization_kernel(i)
             chimefrb_mf_tests.test_bonsai_mask_filling_kernel(i)
             chimefrb_bmf_tests.test_bonsai_mask_filler(i)
+            chimefrb_wi_tests.test_wi_downsampling_kernel(i)
+            chimefrb_wi_tests.test_wi_downsampling_kernel_masked(i)
             chimefrb_ic_tests.test_intensity_clipper(i)
             chimefrb_sd_tests.test_std_dev_clipper(i)
             chimefrb_bcm_tests.test_badchannel_mask(i)
@@ -900,13 +902,14 @@ def time_command(args):
     if run_all_timings or args.gbg:
         kernels.GpuBowtieGrouper.time_selected()
     if run_all_timings or args.vibe:
-        vibe_coded.GpuWiDownsamplingKernel.time_selected()
+        vibe_coded.RfiMaskPipeline.time_selected()
         vibe_coded.GpuWrmsKernel.time_selected()
         vibe_coded.GpuNestedBoxClipper.time_selected()
         vibe_coded.IntensityVarianceEstimator.time_selected()
         from .vibe_coded import test_joint_fit_transform
         test_joint_fit_transform.time_selected()      # the transforms with a joint spline fit
     if run_all_timings or args.cfrb:
+        chimefrb.GpuWiDownsamplingKernel.time_selected()
         chimefrb.GpuIntensityClipper.time_selected()
         chimefrb.GpuStdDevClipper.time_selected()
         chimefrb.GpuBadChannelMask.time_selected()

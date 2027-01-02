@@ -6,7 +6,6 @@
 
 #include "Pipeline.hpp"
 #include "PipelineTransform.hpp"
-#include "WiDownsamplingKernel.hpp"
 
 namespace pirate {
 namespace vibe_coded {
@@ -27,7 +26,7 @@ namespace vibe_coded {
 struct RfiMaskPipeline : public PipelineTransform
 {
     // Throws std::runtime_error if the constructor of Pipeline does, or if a transform has uses_dedispersion_weights=true. (The search needs
-    // the data at full resolution.) The initialization throws if nfreq == nfreq_coarse, or if nfreq_coarse is not a multiple of 32.
+    // the data at full resolution.) The initialization throws if nfreq == nfreq_coarse.
     RfiMaskPipeline(const std::vector<std::shared_ptr<PipelineTransform>> &transforms);
 
     const std::shared_ptr<Pipeline> pipeline;     // has the transforms, and runs them on the downsampled intensity
@@ -35,12 +34,13 @@ struct RfiMaskPipeline : public PipelineTransform
     void initialize_inner(PipelineContext &ctx) override;
     void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override;
 
+    // Static timing function (called via 'python -m pirate_frb time --vibe'). Times the downsampling.
+    static void time_selected();
+
 private:
     RfiMaskPipeline(const std::shared_ptr<Pipeline> &pipeline);     // called by the other constructor
 
-    // Set by initialize_inner().
-    std::unique_ptr<GpuWiDownsamplingKernel> downsampler;
-    PipelineArray<float> pa_i_ds;      // scratch, shape (nbeams, nfreq_coarse, nt_padded): the downsampled intensity
+    PipelineArray<float> pa_i_ds;      // set by initialize_inner(): scratch, shape (nbeams, nfreq_coarse, nt_padded): the downsampled intensity
 };
 
 

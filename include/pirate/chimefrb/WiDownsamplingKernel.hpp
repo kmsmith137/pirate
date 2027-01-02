@@ -1,11 +1,11 @@
-#ifndef _PIRATE_VIBE_CODED_WI_DOWNSAMPLING_KERNEL_HPP
-#define _PIRATE_VIBE_CODED_WI_DOWNSAMPLING_KERNEL_HPP
+#ifndef _PIRATE_CHIMEFRB_WI_DOWNSAMPLING_KERNEL_HPP
+#define _PIRATE_CHIMEFRB_WI_DOWNSAMPLING_KERNEL_HPP
 
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
 namespace pirate {
-namespace vibe_coded {
+namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
@@ -39,12 +39,12 @@ namespace vibe_coded {
 //
 // Where a cell HAS weight, (Df,Dt) = (1,1) is exact: the intensity is copied through bit for
 // bit, as rf_kernels' memcpy does, rather than computed as (w*i)/w, which rounds to within an
-// ulp of i but not always to i. The clippers in pirate::chimefrb depend on this: their
+// ulp of i but not always to i. The clippers depend on this: their
 // ClipperAxis::FREQ path transposes with (1,1,true), and its statistic must see exactly the values
 // that a ClipperAxis::TIME statistic sees on pre-transposed input.
 //
 // There are two ways to pass the weights: launch() takes a float32 array, and launch_masked()
-// takes a bit-packed RFI mask (rfi_mask.hpp), where a good sample has weight 1 and a masked
+// takes a bit-packed RFI mask (vibe_coded/rfi_mask.hpp), where a good sample has weight 1 and a masked
 // sample has weight 0. The results are the same, bit for bit.
 //
 // (Df, Dt) and the array shapes are runtime, so there is no table of supported
@@ -114,7 +114,7 @@ struct GpuWiDownsamplingKernel
     //              be an empty array, if the caller does not need it.
     //
     //   rfi_mask   shape (B, nfreq_coarse, T/32), uint32, fully contiguous, in GPU memory. The
-    //              format is in rfi_mask.hpp. Any nfreq_coarse that divides F is allowed, and it
+    //              format is in vibe_coded/rfi_mask.hpp. Any nfreq_coarse that divides F is allowed, and it
     //              need not be related to Df. Read only.
     //
     // The other arguments, and the rules for F and T, are those of launch().
@@ -134,6 +134,6 @@ struct GpuWiDownsamplingKernel
 };
 
 
-}}  // namespace pirate::vibe_coded
+}}  // namespace pirate::chimefrb
 
-#endif  // _PIRATE_VIBE_CODED_WI_DOWNSAMPLING_KERNEL_HPP
+#endif  // _PIRATE_CHIMEFRB_WI_DOWNSAMPLING_KERNEL_HPP

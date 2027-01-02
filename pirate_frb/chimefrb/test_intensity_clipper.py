@@ -38,8 +38,8 @@ is what misc/chimefrb/spot_checks/rfi_intensity_clipper/ is for.
 
 import numpy as np
 
-from . import GpuIntensityClipper, ReferenceIntensityClipper
-from ..vibe_coded import GpuWiDownsamplingKernel, GpuWrmsKernel
+from . import GpuIntensityClipper, GpuWiDownsamplingKernel, ReferenceIntensityClipper
+from ..vibe_coded import GpuWrmsKernel
 from .ReferenceIntensityClipper import intensity_clip
 from ..vibe_coded.test_wrms_kernel import EPS32, MARGIN
 from ..utils import atomic_print

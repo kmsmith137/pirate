@@ -149,8 +149,8 @@ def keep_bracket(v, sigma, d):
 # Bitwise GPU-vs-GPU checks are used only where nothing sharp differs between the runs.
 
 from .ReferenceStdDevClipper import clip_1d as _clip_1d, std_dev_apply
-from . import GpuStdDevClipper, ReferenceStdDevClipper
-from ..vibe_coded import GpuWiDownsamplingKernel, GpuWrmsKernel
+from . import GpuStdDevClipper, GpuWiDownsamplingKernel, ReferenceStdDevClipper
+from ..vibe_coded import GpuWrmsKernel
 from ..utils import atomic_print
 from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, plant_degenerate_rows,
                                     random_wi_pair, make_params, make_plan)

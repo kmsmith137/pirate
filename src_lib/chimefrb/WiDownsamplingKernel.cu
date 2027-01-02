@@ -1,4 +1,4 @@
-#include "../../include/pirate/vibe_coded/WiDownsamplingKernel.hpp"
+#include "../../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
 #include "../../include/pirate/vibe_coded/rfi_mask.hpp"
 #include "../../include/pirate/utils.hpp"   // check_gpu_array()
 
@@ -12,10 +12,12 @@ using namespace std;
 using namespace ksgpu;
 
 namespace pirate {
-namespace vibe_coded {
+namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
+
+using namespace vibe_coded;
 
 
 // -------------------------------------------------------------------------------------------------
@@ -518,4 +520,4 @@ void GpuWiDownsamplingKernel::time_selected()
 }
 
 
-}}  // namespace pirate::vibe_coded
+}}  // namespace pirate::chimefrb

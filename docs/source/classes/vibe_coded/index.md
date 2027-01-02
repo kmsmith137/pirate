@@ -19,7 +19,6 @@ CautiousSnrmapWeights
 ChimeDedisperser
 ExamplePythonTransform
 GpuNestedBoxClipper
-GpuWiDownsamplingKernel
 GpuWrmsKernel
 IntensityVarianceEstimator
 joint_spline_fit

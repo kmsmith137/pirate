@@ -1,5 +1,5 @@
 #include "../../include/pirate/chimefrb/ClipperBase.hpp"
-#include "../../include/pirate/vibe_coded/WiDownsamplingKernel.hpp"
+#include "../../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
 #include "../../include/pirate/vibe_coded/WrmsKernel.hpp"
 #include "../../include/pirate/vibe_coded/rfi_mask.hpp"
 #include "../../include/pirate/inlines.hpp"   // xdiv()

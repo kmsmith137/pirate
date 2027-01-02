@@ -13,7 +13,7 @@ misc/chimefrb/spot_checks/rfi_intensity_clipper/.
 
 import numpy as np
 
-from ..vibe_coded.ReferenceWiDownsamplingKernel import ReferenceWiDownsamplingKernel
+from .ReferenceWiDownsamplingKernel import ReferenceWiDownsamplingKernel
 from ..vibe_coded.ReferenceWrmsKernel import ReferenceWrmsKernel
 
 

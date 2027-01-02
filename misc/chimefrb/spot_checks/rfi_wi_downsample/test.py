@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Spot test: the (Df,Dt) downsampler, pirate vs rf_kernels.
 
-Compares pirate_frb.vibe_coded.ReferenceWiDownsamplingKernel against
+Compares pirate_frb.chimefrb.ReferenceWiDownsamplingKernel against
 rf_kernels::wi_downsampler, the kernel it was transcribed from.
 
 WHY THIS TEST EXISTS. The routine unit test ('pirate_frb test --vibe') compares the
@@ -30,7 +30,7 @@ the masked cells are checked separately against pirate's stronger guarantee. Whe
 its memcpy, pirate by design -- so there the comparison is exact.
 
 NOT COVERED HERE: 'transpose', which the old kernel does not have. The transposed path
-is pinned instead by a structural check in pirate_frb/vibe_coded/test_wi_downsampling_kernel.py
+is pinned instead by a structural check in pirate_frb/chimefrb/test_wi_downsampling_kernel.py
 -- the two orientations must be bitwise swapaxes of each other. So the division of
 labour is: this test fixes the semantics, that one fixes the layout.
 
@@ -46,7 +46,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
-from pirate_frb.vibe_coded import ReferenceWiDownsamplingKernel
+from pirate_frb.chimefrb import ReferenceWiDownsamplingKernel
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

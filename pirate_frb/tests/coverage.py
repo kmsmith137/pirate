@@ -731,55 +731,6 @@ def _sec_vibe_coded(rep, ndraw):
 
     rng = default_rng()
 
-    # ---- GpuWiDownsamplingKernel
-
-    from ..vibe_coded import test_wi_downsampling_kernel as wd
-
-    rep.section('vibe_coded.test_wi_downsampling_kernel randomization',
-                subtitle=f'{ndraw} draws of random_config() + random_geometry() + random_arrays()',
-                consumer='test --vibe: GpuWiDownsamplingKernel against ReferenceWiDownsamplingKernel')
-
-    production, transposed, strided = 0, 0, 0
-    any_masked, all_masked, none_masked = 0, 0, 0
-    masked_frac = []
-
-    for _ in range(ndraw):
-        (Df, Dt, transpose) = wd.random_config(rng)
-        (B, F, T) = wd.random_geometry(rng, Df, Dt)
-        (_, w) = wd.random_arrays(rng, B, F, T)
-
-        production += (Df, Dt, transpose) in wd.PRODUCTION_CONFIGS
-        transposed += bool(transpose)
-        strided += (Dt > 1)
-
-        # Downsampled weights, which is all the out_w <= 0 branch depends on.
-        out_w = w.reshape(B, F//Df, Df, T//Dt, Dt).sum(axis=(2, 4))
-        frac = float(np.mean(out_w <= 0))
-        masked_frac.append(frac)
-        any_masked += (frac > 0)
-        all_masked += (frac == 1)
-        none_masked += (frac == 0)
-
-    rep.rate('config drawn from the production four', production, ndraw, (50, 90),
-             'spends most iterations on the (Df,Dt,transpose) the port will actually use')
-    rep.rate('transpose', transposed, ndraw, (30, 70),
-             'the shared-memory staging path, and the swapaxes structural check')
-    rep.rate('Dt > 1 (strided per-lane read)', strided, ndraw, (25, 70),
-             'the access pattern the kernel design was least sure of')
-
-    # The guarded divide (out_i = 0 where the cell has no weight) is the kernel's only
-    # branch, so a draw with no fully-masked cell tests it not at all. This row is the
-    # tripwire on that: if random_arrays() ever stops drawing low unmask probabilities,
-    # it collapses to zero and the branch silently stops being covered.
-    rep.rate('>= 1 fully-masked output cell', any_masked, ndraw, (25, 85),
-             'test_wi_downsampling_kernel: the out_w <= 0 branch (out_i is 0, not a NaN)')
-    rep.rate('every cell masked (all-zero weights)', all_masked, ndraw, (1, 30),
-             'the degenerate extreme: whole output is zero')
-    rep.rate('no cell masked', none_masked, ndraw, (15, 75),
-             'the ordinary case, which must stay the common one')
-    rep.dist('fraction of cells fully masked', masked_frac, ('p90', 0.001, 1.0),
-             'test_wi_downsampling_kernel', fmt='{:.3g}')
-
     # ---- GpuWrmsKernel
 
     from ..vibe_coded import test_wrms_kernel as wr
@@ -833,19 +784,26 @@ def _sec_vibe_coded(rep, ndraw):
     rep.dist('fraction of rows with no statistic', dead_frac, ('p90', 0.001, 1.0),
              'test_wrms_kernel', fmt='{:.3g}')
 
-    # ---- The random RFI mask, and the configs of the two launch_masked() tests
+    (shared, at_threshold) = (0, 0)
+    for _ in range(ndraw):
+        L = wr.random_masked_config(rng)[0]
+        shared += (L <= wr.L_SHARED_MAX)
+        at_threshold += (abs(L - wr.L_SHARED_MAX) < 32)
+
+    rep.rate('random_masked_config(): shared-memory path', shared, ndraw, (45, 85), 'test_wrms_kernel_masked: both paths')
+    rep.rate('random_masked_config(): L next to the threshold', at_threshold, ndraw, (3, 20), 'both values of L, on the two sides of it')
+
+    # ---- The random RFI mask
 
     from ..vibe_coded.testutils import random_good_samples
 
     rep.section('vibe_coded.testutils.random_good_samples()',
-                subtitle=f'{ndraw} draws of random_good_samples() at a random shape, and of the two'
-                         ' random_masked_config() functions',
+                subtitle=f'{ndraw} draws of random_good_samples() at a random shape',
                 consumer='test --vibe: every test of a kernel that takes a bit-packed RFI mask')
 
     rng = default_rng()
     array_good, array_masked, time_masked, chan_masked = 0, 0, 0, 0
     row_good, row_masked, row_sparse, word_mixed, nrows, nwords = 0, 0, 0, 0, 0, 0
-    odd_r, split_mask, split_word, shared, at_threshold = 0, 0, 0, 0, 0
 
     for _ in range(ndraw):
         shape = (int(rng.integers(1, 4)), int(rng.integers(4, 65)), 32 * int(rng.integers(1, 33)))
@@ -869,16 +827,6 @@ def _sec_vibe_coded(rep, ndraw):
         pairs = dead_f[:, 1:] & dead_f[:, :-1]
         chan_masked += bool(np.any(pairs.any(axis=1) & ~dead_f.all(axis=1)))
 
-        (Df, Dt, _, F, _, nfreq_coarse) = wd.random_masked_config(rng)
-        r = F // nfreq_coarse
-        odd_r += (r & (r - 1)) != 0
-        split_mask += (r % Df) != 0                  # some cell has several mask channels
-        split_word += (32 % Dt) != 0                 # some cell crosses a word boundary
-
-        L = wr.random_masked_config(rng)[0]
-        shared += (L <= wr.L_SHARED_MAX)
-        at_threshold += (abs(L - wr.L_SHARED_MAX) < 32)
-
     rep.rate('every sample good', array_good, ndraw, (0.4, 10), 'the kernel must then change nothing')
     rep.rate('every sample masked', array_masked, ndraw, (0.4, 10), 'no statistic anywhere')
     rep.rate('rows with every sample good', row_good, nrows, (10, 35), 'the most common row in real data')
@@ -891,15 +839,6 @@ def _sec_vibe_coded(rep, ndraw):
              'a statistic along frequency with no data')
     rep.rate('two or more consecutive channels masked', chan_masked, ndraw, (30, 85),
              'a frequency range with no data, as a bad-channel mask makes')
-    rep.rate('downsampler: r not a power of two', odd_r, ndraw, (4, 40),
-             'r = F/nfreq_coarse is any divisor of F')
-    rep.rate('downsampler: a cell covers several mask channels', split_mask, ndraw, (15, 60),
-             'the mask channel then changes inside the loop over a cell')
-    rep.rate('downsampler: a cell crosses a word boundary', split_word, ndraw, (4, 30),
-             'only at Dt = 3 or 5, which is only drawn off the production menu')
-    rep.rate('wrms: shared-memory path', shared, ndraw, (45, 85), 'both paths of GpuWrmsKernel')
-    rep.rate('wrms: L next to the shared-memory threshold', at_threshold, ndraw, (3, 20),
-             'both values of L, on the two sides of it')
 
     # ---- GpuNestedBoxClipper
 
@@ -1116,11 +1055,75 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('nupfreq = 1', single, ndraw, (2, 15), 'one fine channel per coarse channel')
     rep.rate('nupfreq odd and > 1', odd, ndraw, (25, 65), 'nupfreq is 16 in real data')
 
+    # ---- GpuWiDownsamplingKernel
+
+    from ..chimefrb import test_wi_downsampling_kernel as wd
+
+    rep.section('chimefrb.test_wi_downsampling_kernel randomization',
+                subtitle=f'{ndraw} draws of random_config() + random_geometry() + random_arrays()',
+                consumer='test --cfrb: GpuWiDownsamplingKernel against ReferenceWiDownsamplingKernel')
+
+    production, transposed, strided = 0, 0, 0
+    any_masked, all_masked, none_masked = 0, 0, 0
+    masked_frac = []
+
+    for _ in range(ndraw):
+        (Df, Dt, transpose) = wd.random_config(rng)
+        (B, F, T) = wd.random_geometry(rng, Df, Dt)
+        (_, w) = wd.random_arrays(rng, B, F, T)
+
+        production += (Df, Dt, transpose) in wd.PRODUCTION_CONFIGS
+        transposed += bool(transpose)
+        strided += (Dt > 1)
+
+        # Downsampled weights, which is all the out_w <= 0 branch depends on.
+        out_w = w.reshape(B, F//Df, Df, T//Dt, Dt).sum(axis=(2, 4))
+        frac = float(np.mean(out_w <= 0))
+        masked_frac.append(frac)
+        any_masked += (frac > 0)
+        all_masked += (frac == 1)
+        none_masked += (frac == 0)
+
+    rep.rate('config drawn from the production four', production, ndraw, (50, 90),
+             'spends most iterations on the (Df,Dt,transpose) the port will actually use')
+    rep.rate('transpose', transposed, ndraw, (30, 70),
+             'the shared-memory staging path, and the swapaxes structural check')
+    rep.rate('Dt > 1 (strided per-lane read)', strided, ndraw, (25, 70),
+             'the access pattern the kernel design was least sure of')
+
+    # The guarded divide (out_i = 0 where the cell has no weight) is the kernel's only
+    # branch, so a draw with no fully-masked cell tests it not at all. This row is the
+    # tripwire on that: if random_arrays() ever stops drawing low unmask probabilities,
+    # it collapses to zero and the branch silently stops being covered.
+    rep.rate('>= 1 fully-masked output cell', any_masked, ndraw, (25, 85),
+             'test_wi_downsampling_kernel: the out_w <= 0 branch (out_i is 0, not a NaN)')
+    rep.rate('every cell masked (all-zero weights)', all_masked, ndraw, (1, 30),
+             'the degenerate extreme: whole output is zero')
+    rep.rate('no cell masked', none_masked, ndraw, (15, 75),
+             'the ordinary case, which must stay the common one')
+    rep.dist('fraction of cells fully masked', masked_frac, ('p90', 0.001, 1.0),
+             'test_wi_downsampling_kernel', fmt='{:.3g}')
+
+    (odd_r, split_mask, split_word) = (0, 0, 0)
+    for _ in range(ndraw):
+        (Df, Dt, _, F, _, nfreq_coarse) = wd.random_masked_config(rng)
+        r = F // nfreq_coarse
+        odd_r += (r & (r - 1)) != 0
+        split_mask += (r % Df) != 0                  # some cell has several mask channels
+        split_word += (32 % Dt) != 0                 # some cell crosses a word boundary
+
+    rep.rate('random_masked_config(): r not a power of two', odd_r, ndraw, (4, 40), 'r = F/nfreq_coarse is any divisor of F')
+    rep.rate('random_masked_config(): a cell covers several mask channels', split_mask, ndraw, (15, 60),
+             'the mask channel then changes inside the loop over a cell')
+    rep.rate('random_masked_config(): a cell crosses a word boundary', split_word, ndraw, (4, 30),
+             'only at Dt = 3 or 5, which is only drawn off the production menu')
+
     # ---- GpuIntensityClipper
 
     from ..chimefrb import test_intensity_clipper as ict
     from ..vibe_coded import test_wrms_kernel as wr
-    from ..vibe_coded import ReferenceWiDownsamplingKernel, ReferenceWrmsKernel
+    from ..vibe_coded import ReferenceWrmsKernel
+    from ..chimefrb import ReferenceWiDownsamplingKernel
     from ..chimefrb.ReferenceIntensityClipper import intensity_clip, wrms_view
 
     rep.section('chimefrb.test_intensity_clipper randomization',

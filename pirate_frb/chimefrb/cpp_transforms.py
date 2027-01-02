@@ -15,7 +15,7 @@ that the injections have run.
 
 Not every bound class in the subpackage is here. MsgpackFile and GpuClipperBase have no
 injections at all, and __init__.py imports them straight from pirate_frb.pirate_pybind11.
-MsgpackReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel are not transforms, and have files of their
+MsgpackReader, ChimeDequantizationKernel, BonsaiMaskFillingKernel and GpuWiDownsamplingKernel are not transforms, and have files of their
 own.
 """
 

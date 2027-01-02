@@ -17,7 +17,7 @@ either code (``pirate_frb cfrb show_run``) and ``compare_runs.py`` compares two
 (``pirate_frb cfrb compare_runs``), both built on ``run_helpers.py``.
 
 Where things live: the ported transforms and kernels are C++, bound with pybind11, and
-their python side (the method injections) is in ``cpp_transforms.py``, except for the three
+their python side (the method injections) is in ``cpp_transforms.py``, except for the four
 classes imported below from files of their own; each has a numpy reference in its own
 ``Reference<ClassName>.py``; and
 ``pipeline_yaml_from_legacy_json.py`` converts an RFI chain of the old search.
@@ -34,19 +34,21 @@ from ..pirate_pybind11 import MsgpackFile, GpuClipperBase
 from .cpp_transforms import (GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                              BonsaiMaskFiller, MaskFillingJointDetrender)
 
-# Three more classes with injections in files of their own, none of them a transform. The reader
+# Four more classes with injections in files of their own, none of them a transform. The reader
 # (iteration, the context manager) and the kernel that turns a file into the (intensity,
 # rfi_mask) pair a chain runs on are steps before a chain; the kernel that fills the masked
-# samples with noise is what the transform BonsaiMaskFiller (above) runs.
+# samples with noise is what the transform BonsaiMaskFiller (above) runs. The last one is a part of the clippers.
 from .MsgpackReader import MsgpackReader
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from .BonsaiMaskFillingKernel import BonsaiMaskFillingKernel
+from .GpuWiDownsamplingKernel import GpuWiDownsamplingKernel
 
 # The numpy references for the classes above. The standalone functions in those files
 # (badchannel_keep, clip_1d, ...) are NOT re-exported: import them from the
 # module that defines them, e.g. 'from pirate_frb.chimefrb.ReferenceStdDevClipper import
 # clip_1d'. They are pieces of the ports, each validated on its own by a spot check, rather
 # than part of the transform interface.
+from .ReferenceWiDownsamplingKernel import ReferenceWiDownsamplingKernel
 from .ReferenceIntensityClipper import ReferenceIntensityClipper
 from .ReferenceStdDevClipper import ReferenceStdDevClipper
 from .ReferenceBadChannelMask import ReferenceBadChannelMask

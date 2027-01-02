@@ -14,7 +14,7 @@ A pipeline is a chain of transforms, launched on one chunk of data after another
 A yaml file describes a pipeline (``Pipeline``), and a second one, a ``DedispersionConfig``, says which search it is for. Our pipelines are in
 ``configs/chimefrb/``. They also use transforms from ``pirate_frb.chimefrb``.
 
-A few classes are ports of old CHIME code: ``RfiMaskPipeline``, ``RfiMaskExtractor``, ``GpuWiDownsamplingKernel`` and ``GpuWrmsKernel``.
+A few classes are ports of old CHIME code: ``RfiMaskPipeline``, ``RfiMaskExtractor`` and ``GpuWrmsKernel``.
 They are here since pipelines or new transforms need them.
 
 Every transform is a subclass of ``PipelineTransform`` (the interface is stated in
@@ -29,7 +29,7 @@ their python side (the method injections) is in ``cpp_transforms.py``; each has 
 # cpp_transforms.py holds the python side of the pybind11 classes in this subpackage.
 # It applies the injections as an import side effect and re-exports the classes, so it is
 # imported first: from here on, these names are the injected classes.
-from .cpp_transforms import (PipelineTransform, PipelineTransformParams, GpuNestedBoxClipper, GpuWiDownsamplingKernel, GpuWrmsKernel,
+from .cpp_transforms import (PipelineTransform, PipelineTransformParams, GpuNestedBoxClipper, GpuWrmsKernel,
                              JointFitTransform, JointDetrender, CautiousDetrender, IntensityVarianceEstimator,
                              PipelineArray, PipelineContext, RfiMaskPipeline)
 
@@ -69,7 +69,6 @@ from .DetrenderLossTable import DetrenderLossTable
 # The numpy references. What those with a joint spline fit share (the splines, the exact
 # fits, and one chunk of a transform) is in ReferenceJointSplineFit.py. It is not re-exported, and neither are the
 # standalone functions in these files.
-from .ReferenceWiDownsamplingKernel import ReferenceWiDownsamplingKernel
 from .ReferenceWrmsKernel import ReferenceWrmsKernel
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper
 from .ReferenceJointDetrender import ReferenceJointDetrender

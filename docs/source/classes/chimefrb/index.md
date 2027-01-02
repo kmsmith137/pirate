@@ -28,6 +28,7 @@ GpuIntensityClipper
 GpuPolynomialDetrender
 GpuSplineDetrender
 GpuStdDevClipper
+GpuWiDownsamplingKernel
 MaskFillingJointDetrender
 MsgpackFile
 MsgpackReader

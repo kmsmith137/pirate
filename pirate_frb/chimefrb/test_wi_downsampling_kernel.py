@@ -1,6 +1,6 @@
 """Randomized unit tests for GpuWiDownsamplingKernel.
 
-Dispatched from ``python -m pirate_frb test --vibe``. There are two tests:
+Dispatched from ``python -m pirate_frb test --cfrb``. There are two tests:
 test_wi_downsampling_kernel() compares launch() with the numpy reference, and
 test_wi_downsampling_kernel_masked() compares launch_masked() with launch(), bit for bit.
 Everything below is about the first one.
@@ -21,9 +21,9 @@ import numpy as np
 
 from . import GpuWiDownsamplingKernel, ReferenceWiDownsamplingKernel
 from ..utils import atomic_print
-from .testutils import (default_rng as _default_rng, assert_same_bits, expect_raise, fill_masked_samples,
+from ..vibe_coded.testutils import (default_rng as _default_rng, assert_same_bits, expect_raise, fill_masked_samples,
                         random_good_samples)
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from ..vibe_coded.utils import pack_rfi_mask, unpack_rfi_mask
 
 
 # The (Df, Dt, transpose) configurations used by the old search's production RFI config.

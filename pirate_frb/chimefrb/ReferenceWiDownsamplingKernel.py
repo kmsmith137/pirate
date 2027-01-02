@@ -9,7 +9,7 @@ import numpy as np
 
 
 class ReferenceWiDownsamplingKernel:
-    """Numpy reference for GpuWiDownsamplingKernel (src_lib/vibe_coded/WiDownsamplingKernel.cu).
+    """Numpy reference for GpuWiDownsamplingKernel (src_lib/chimefrb/WiDownsamplingKernel.cu).
 
     Same semantics, same argument names. Two things to know:
 

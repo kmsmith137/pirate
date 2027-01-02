@@ -4,8 +4,8 @@
 //
 // Most classes get a few more methods in python ("injections", see notes/pybind11.md): launch() with a default stream, the yaml
 // methods of the transforms, conversions of arguments. For the transforms, they are in
-// pirate_frb/chimefrb/cpp_transforms.py. Three classes that are not transforms have a file of their own in pirate_frb/chimefrb/:
-// MsgpackReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel.
+// pirate_frb/chimefrb/cpp_transforms.py. Four classes that are not transforms have a file of their own in pirate_frb/chimefrb/:
+// MsgpackReader, ChimeDequantizationKernel, BonsaiMaskFillingKernel and GpuWiDownsamplingKernel.
 //
 // Class docstrings are here (option 1 in notes/docstrings.md), except for that of MsgpackReader, which is in python (option 2).
 //
@@ -34,6 +34,7 @@
 #include "../include/pirate/chimefrb/PolynomialDetrender.hpp"
 #include "../include/pirate/chimefrb/SplineDetrender.hpp"
 #include "../include/pirate/chimefrb/StdDevClipper.hpp"
+#include "../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
 #include "../include/pirate/SlabAllocator.hpp"
 
 using namespace std;
@@ -638,6 +639,113 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Run timing benchmarks at the production configuration, at the two channel\n"
             "counts the old chain uses (called via 'python -m pirate_frb time --cfrb')")
 
+        ;
+
+    // GpuWiDownsamplingKernel: Python injections in GpuWiDownsamplingKernel.py:
+    //   - launch, launch_masked: convert stream=None to current cupy stream
+    //   - launch_masked: also converts out_w=None to an empty array
+    py::class_<GpuWiDownsamplingKernel>(m, "GpuWiDownsamplingKernel",
+        "Reduces an (intensity, weights) pair by a factor Df in frequency and Dt in time,\n"
+        "using the normalization of the old CHIME FRB search::\n"
+        "\n"
+        "    out_w = sum of the cell's weights          (SUM, not mean)\n"
+        "    out_i = (sum of w*i) / out_w,  or 0 where out_w <= 0\n"
+        "\n"
+        "At (Df, Dt) = (1, 1), out_i is the input intensity exactly (where out_w > 0), not\n"
+        "(w*i)/w, which can differ in the last bit.\n"
+        "\n"
+        "The 'sum, not mean' is worth flagging: rf_kernels::wi_downsampler (which this\n"
+        "ports) sums, while the python helper rf_pipelines.utils.wi_downsample() takes the\n"
+        "mean, so the two differ by a factor (Df*Dt).\n"
+        "\n"
+        "One thing the old kernel does not have: 'transpose' writes the output with\n"
+        "frequency as the fastest-varying axis. The clippers want the downsampled data in\n"
+        "both layouts, so a caller may run this twice on the same source arrays.\n"
+        "\n"
+        "The weights are a float32 array in :meth:`launch`, and a bit-packed RFI mask in\n"
+        ":meth:`launch_masked`, where a good sample has weight 1 and a masked sample has\n"
+        "weight 0. The results are the same, bit for bit.\n"
+        "\n"
+        "Constructor::\n"
+        "\n"
+        "    GpuWiDownsamplingKernel(Df, Dt, transpose, warps_per_block=32)\n"
+        "\n"
+        "(Df, Dt) and the array shapes are runtime, so there is no table of supported\n"
+        "configurations; see :meth:`launch` for the divisibility rules.")
+
+        .def(py::init<long, long, bool, long>(),
+            py::arg("Df"), py::arg("Dt"), py::arg("transpose"), py::arg("warps_per_block") = 32,
+            "Create a GpuWiDownsamplingKernel.\n"
+            "\n"
+            "Args:\n"
+            "    Df: frequency downsampling factor\n"
+            "    Dt: time downsampling factor\n"
+            "    transpose: if True, output axes are (beam, time, freq)\n"
+            "    warps_per_block: performance knob, 4/8/16/32. Must not change the result.\n"
+            "        The default is what measures fastest on an L40S; see time_selected().\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: on Df < 1, Dt < 1, an unsupported warps_per_block, or\n"
+            "        (Df, Dt, transpose) = (1, 1, False), which is the identity.")
+
+        .def_readonly("Df", &GpuWiDownsamplingKernel::Df, "Frequency downsampling factor")
+        .def_readonly("Dt", &GpuWiDownsamplingKernel::Dt, "Time downsampling factor")
+        .def_readonly("transpose", &GpuWiDownsamplingKernel::transpose,
+            "If True, output axes are (beam, time, freq)")
+        .def_readonly("warps_per_block", &GpuWiDownsamplingKernel::warps_per_block,
+            "Warps sharing one 32-by-32 output tile (4, 8, 16 or 32)")
+
+        .def_static("time_selected", &GpuWiDownsamplingKernel::time_selected,
+            py::call_guard<py::gil_scoped_release>(),
+            "Run timing benchmarks, for the (Df, Dt, transpose) configurations used by the\n"
+            "old search's production RFI chain (called via 'python -m pirate_frb time --cfrb')")
+
+        .def("launch",
+            [](const GpuWiDownsamplingKernel &self, Array<float> &out_i, Array<float> &out_w,
+               const Array<float> &in_i, const Array<float> &in_w, uintptr_t stream_ptr) {
+                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                self.launch(out_i, out_w, in_i, in_w, stream);
+            },
+            py::arg("out_i"), py::arg("out_w"), py::arg("in_i"), py::arg("in_w"),
+            py::arg("stream_ptr"),
+            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
+            "GPU kernel launch (async, does not sync stream).\n"
+            "\n"
+            "All four arrays are cupy float32 arrays, fully contiguous, on GPU, and the\n"
+            "outputs must not alias the inputs. With (F_ds, T_ds) = (F/Df, T/Dt):\n"
+            "\n"
+            "Args:\n"
+            "    out_i: shape (B, F_ds, T_ds), or (B, T_ds, F_ds) if transpose.\n"
+            "        Downsampled intensity. Fully overwritten.\n"
+            "    out_w: same shape as out_i. Downsampled weights. Fully overwritten.\n"
+            "    in_i: shape (B, F, T). Intensity. Read only.\n"
+            "    in_w: shape (B, F, T). Weights, which must be >= 0. Read only.\n"
+            "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: unless F is divisible by 32*Df and T by 32*Dt (the 32 is the\n"
+            "        output tile size, and the kernel has no edge predication).")
+
+        .def("launch_masked",
+            [](const GpuWiDownsamplingKernel &self, Array<float> &out_i, Array<float> &out_w,
+               const Array<float> &in_i, const Array<uint> &rfi_mask, uintptr_t stream_ptr) {
+                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                self.launch_masked(out_i, out_w, in_i, rfi_mask, stream);
+            },
+            py::arg("out_i"), py::arg("out_w"), py::arg("in_i"), py::arg("rfi_mask"),
+            py::arg("stream_ptr"),
+            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
+            "launch(), with a bit-packed RFI mask in place of the weights (async, does not\n"
+            "sync stream). Not implemented for transpose=True.\n"
+            "\n"
+            "Args:\n"
+            "    out_i: as in launch().\n"
+            "    out_w: shape (B, F_ds, T_ds), float32. The number of good samples in each\n"
+            "        cell. Can be an empty array, if not wanted.\n"
+            "    in_i: as in launch(), but can be anything, including NaN, where masked.\n"
+            "    rfi_mask: shape (B, nfreq_coarse, T/32), uint32, fully contiguous, where nfreq_coarse\n"
+            "        divides F. Read only.\n"
+            "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
         ;
 
     // GpuClipperBase: bound without a constructor. It exists so that the attributes the

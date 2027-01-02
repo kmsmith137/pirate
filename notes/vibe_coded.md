@@ -20,8 +20,8 @@ name, among those with the decorator `@register_transform`.
   pirate_frb/vibe_coded/*.py
 ```
 
-Some ports are here too, since other code in this subpackage uses them, or since every pipeline needs them: the kernels
-`GpuWiDownsamplingKernel` and `GpuWrmsKernel`, and the transforms `RfiMaskPipeline` and `RfiMaskExtractor`.
+Some ports are here too, since other code in this subpackage uses them, or since every pipeline needs them: the kernel
+`GpuWrmsKernel`, and the transforms `RfiMaskPipeline` and `RfiMaskExtractor`.
 
 **Tests.** `pirate_frb test --vibe`. After a change, also run `pirate_frb test --cfrb`, since `chimefrb` is built on this subpackage.
 
@@ -264,7 +264,7 @@ For four of them, `create_tree_arrays()` and `attach_tree_arrays()` know the sha
 ### RfiMaskPipeline
 
 `RfiMaskPipeline` is how a chain runs at 1024 channels. A launch downsamples the intensity
-from `nfreq` to `nfreq_coarse` channels with `GpuWiDownsamplingKernel` (each sample becomes the
+from `nfreq` to `nfreq_coarse` channels (each sample becomes the
 mean of the good samples behind it), and runs the pipeline's transforms on that copy and on the
 same mask as outside, which they modify in place. For this, it calls `ctx.push_scope()` before and `ctx.pop_scope()` after the elements, when they are initialized, and again
 when they are launched. In between, `ctx.intensity` is the copy. `launch()` of each element checks that it is the same array as in the initialization, so a container that forgets this is noticed. So there is nothing to upsample afterwards, and the

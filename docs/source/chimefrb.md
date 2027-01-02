@@ -95,8 +95,8 @@ A class that is a port of old code says so. The others are new. The numpy refere
   - *Subclass.* Masks whole channels or time samples whose variance is an outlier. Port of `rf_kernels::std_dev_clipper`.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuWrmsKernel`](classes/vibe_coded/GpuWrmsKernel.md)
   - *Helper.* Weighted mean and variance of each row, refined by iterated sigma clipping: the statistic both clippers use. Port of `rf_kernels::weighted_mean_rms`.
-* - &emsp;&emsp;&#8627;&nbsp;[`GpuWiDownsamplingKernel`](classes/vibe_coded/GpuWiDownsamplingKernel.md)
-  - *Helper.* Downsamples the intensity by (Df, Dt), weighted by float32 weights or by an RFI mask, and sums the weights. Port of `rf_kernels::wi_downsampler`. (Also used by `RfiMaskPipeline`.)
+* - &emsp;&emsp;&#8627;&nbsp;[`GpuWiDownsamplingKernel`](classes/chimefrb/GpuWiDownsamplingKernel.md)
+  - *Helper.* Downsamples the intensity by (Df, Dt), weighted by float32 weights or by an RFI mask, and sums the weights. Port of `rf_kernels::wi_downsampler`.
 * - &emsp;&#8627;&nbsp;[`GpuNestedBoxClipper`](classes/vibe_coded/GpuNestedBoxClipper.md)
   - *Subclass.* Masks boxes in the (frequency, time) plane with RFI too weak to be seen in single samples, such as digital TV: compares the sums of the smaller boxes inside each box with independent noise.
 * - &emsp;&#8627;&nbsp;[`Pipeline`](classes/vibe_coded/Pipeline.md)

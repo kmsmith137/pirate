@@ -84,8 +84,8 @@ the old search. `pirate_frb cfrb json2yaml` converts the RFI removal of an old j
 `pipeline_yaml_from_legacy_json()`, whose file has everything about the old format.
 
 The port of `rf_pipelines::wi_sub_pipeline` is `RfiMaskPipeline`, and the port of `rf_pipelines::mask_counter_transform`, in its
-mask-saving role, is `RfiMaskExtractor`. Both are in `pirate_frb.vibe_coded`, and described in [notes/vibe_coded.md](vibe_coded.md). Two ported kernels are
-there too, since code in that subpackage uses them: `GpuWiDownsamplingKernel` and `GpuWrmsKernel`.
+mask-saving role, is `RfiMaskExtractor`. Both are in `pirate_frb.vibe_coded`, and described in [notes/vibe_coded.md](vibe_coded.md). One ported kernel is
+there too, since code in that subpackage uses it: `GpuWrmsKernel`.
 
 ## The data files
 

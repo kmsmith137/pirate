@@ -9,7 +9,7 @@ Dispatched from ``python -m pirate_frb test --vibe``.
 WHAT IS TESTED, AND HOW. The transforms themselves are tested by their own files. The
 containers are a few dozen lines of glue, and a mistake in that glue is GROSS: transforms
 run in the wrong order or on the wrong arrays, scratch arrays that overlap, a sub-pipeline that
-touches the full-resolution intensity, downsamples it wrongly or runs its transforms on the wrong mask, a yaml field dropped or misread. So this
+touches the full-resolution intensity, or runs its transforms on the wrong mask, a yaml field dropped or misread. So this
 file uses TOY transforms whose effect is exactly predictable -- add a constant to the
 intensity, multiply it by a constant, mask every k-th channel, mask every sample above a
 threshold -- on integer-valued data, and compares the containers' output against the
@@ -44,7 +44,7 @@ from . import (AspirationalDataWeights, CautiousDetrender, ExamplePythonTransfor
                GpuNestedBoxClipper, PipelineTransform, JointDetrender, RfiMaskPipeline, Pipeline, PipelineContext, PipelineTransformParams)
 from .utils import _registered_transforms, pack_rfi_mask, register_transform, transform_from_yaml_dict, transforms_from_yaml_list, unpack_rfi_mask
 from ..utils import atomic_print
-from .cpp_transforms import GpuWiDownsamplingKernel
+from .test_rfi_mask_pipeline import reference_downsample
 from .testutils import (ToyGlobalSource, ToyStatefulTransform, default_rng as _default_rng, expect_raise, fill_masked_samples, init_context, make_context,
                         make_params, make_plan, random_good_samples, random_nt_postpadding, run_batch)
 
@@ -401,7 +401,6 @@ def _check_arguments():
     init_context(rfi(), make_plan(*G))
     expect_raise(RuntimeError, init_context, rfi(), make_plan(B, C, C, T), match='nfreq == nfreq_coarse')       # nothing to downsample
     expect_raise(RuntimeError, init_context, RfiMaskPipeline([rfi()]), make_plan(*G), match='nfreq == nfreq_coarse')
-    expect_raise(RuntimeError, init_context, rfi(), make_plan(B, 96, 48, T), match='multiple of 32')
 
     # A container refuses elements that see the same arrays (nt_padded) but split them
     # differently into the chunk and its postpadding: the full time geometry must agree.
@@ -613,7 +612,6 @@ def _check_stateful_toys(cp, rng):
         return lambda i, m, k: _launch(t2, ctx2, i, m, ichunk=k)
 
     launch_alone = {id(t): alone(t) for t in inner + outer if not isinstance(t, RfiMaskPipeline)}
-    downsampler = GpuWiDownsamplingKernel(r, 1, False)
     tag = f'_check_stateful_toys: B={B} F={F} C={C} U={U} P={P} {p!r}'
 
     (changed, any_good) = (False, False)
@@ -625,8 +623,7 @@ def _check_stateful_toys(cp, rng):
 
         for t in outer:
             if isinstance(t, RfiMaskPipeline):
-                i_ds = cp.empty((B, C, T), dtype=cp.float32)
-                downsampler.launch_masked(i_ds, None, hi, hm)
+                i_ds = cp.asarray(reference_downsample(hi.get(), unpack_rfi_mask(hm.get()), np.float32))      # exact, since r is 2 or 4
                 for u in inner:
                     (i_ds, hm) = launch_alone[id(u)](i_ds, hm, k)
             else:
