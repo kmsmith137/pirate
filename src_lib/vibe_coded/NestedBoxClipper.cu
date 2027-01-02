@@ -427,7 +427,8 @@ GpuNestedBoxClipper::Geometry GpuNestedBoxClipper::_geometry() const
 void GpuNestedBoxClipper::initialize_inner(PipelineContext &ctx)
 {
     if (nfreq != nfreq_coarse)
-        throw runtime_error(class_name + ": nfreq != nfreq_coarse, but the transform needs an RFI mask with one channel per channel of the intensity."
+        throw runtime_error(class_name + ": the transform needs an RFI mask with one channel per channel of the intensity, got nfreq=" + to_string(nfreq)
+                            + " and nfreq_coarse=" + to_string(nfreq_coarse) + "."
                             " Put it inside an RfiMaskPipeline, which runs its transforms at nfreq_coarse channels");
 
     if (nfreq % outer[0]) {

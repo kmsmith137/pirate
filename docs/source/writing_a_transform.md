@@ -130,6 +130,10 @@ To run a chain by hand, construct its context, and allocate it. (`ChimePipelineR
 needs a dedispersion plan, which also says what the data look like:
 
 ```python
+from pirate_frb import DedispersionConfig
+from pirate_frb.core import BumpAllocator
+from pirate_frb.vibe_coded import Pipeline, PipelineContext
+
 chain = Pipeline.read_yaml_file('my_pipeline.yml')
 config = DedispersionConfig.from_yaml('dedisperser_nosb.yml')
 ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True), [beam_id], initial_t0)
@@ -174,6 +178,10 @@ in seconds. Before it searches the data, `run_acq` runs the chain for twice the 
 If a transform computes the weights of the search (the globals `snrmap_weights_{i}`), then its constructor sets
 `self.uses_dedispersion_weights = True`. A dedisperser of your own also sets `self.uses_dedispersion_kernels = True`, if it runs pirate's
 dedispersion kernels. These flags protect the transform from being used with a dedispersion plan that is only good for RFI removal.
+
+Large GPU memory should be arrays of the context, and then there is nothing more to do. If this isn't possible, e.g. for a dedisperser of your own, then the transform
+allocates it in the method `allocate_inner()`, from the allocators that it gets, and not in `initialize_inner()`. The docstring of
+`PipelineTransform.allocate_inner()` has an example.
 
 A transform that RUNS other transforms subclasses `PipelineContainerBase` instead, one level
 further down. It supplies what containers share.

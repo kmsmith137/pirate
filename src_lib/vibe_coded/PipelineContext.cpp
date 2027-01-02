@@ -5,7 +5,7 @@
 #include "../../include/pirate/DedispersionPlan.hpp"
 #include "../../include/pirate/constants.hpp"
 #include "../../include/pirate/inlines.hpp"   // align_up(), xdiv()
-#include "../../include/pirate/utils.hpp"     // check_launch_stream()
+#include "../../include/pirate/utils.hpp"     // check_gpu_array(), check_launch_stream()
 
 #include <atomic>
 #include <set>
@@ -364,6 +364,9 @@ void PipelineContext::allocate(BumpAllocator &gpu_allocator, BumpAllocator &host
     _scratch_mem = gpu_allocator.allocate_array<char> ({_num_slots * _scratch_nbytes});
     _persistent_mem = gpu_allocator.allocate_array<char> ({_nbatches * _persistent_nbytes});     // must be zeroed
     _global_mem = gpu_allocator.allocate_array<char> ({_num_slots * _global_nbytes});
+
+    // Throws an exception if the pool is on another device. (The input is never empty.)
+    check_gpu_array(_input_mem, {_num_slots * _input_nbytes}, "the memory of gpu_allocator", "PipelineContext.allocate()");
 
     for (PipelineTransform *t: _transforms)
         t->allocate(gpu_allocator, host_allocator);

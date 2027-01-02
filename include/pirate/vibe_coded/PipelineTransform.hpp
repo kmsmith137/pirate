@@ -256,8 +256,8 @@ struct PipelineTransform
     // nt_padded, or throws std::runtime_error with a message prefixed by 'class_name'.
     static long checked_nt_padded(const std::string &class_name, long nt_unpadded, long nt_postpadding);
 
-    // The CUDA device that was current when the transform was initialized. A transform
-    // allocates its GPU memory then, so it can only run there, and launch() throws if another
+    // The CUDA device that was current when the transform was initialized. Its GPU memory
+    // is there, so it can only run there, and launch() throws if another
     // device is current. Note that the current device is per thread, and that a new thread
     // starts on device 0. (-1 before initialize().)
     int cuda_device_id = -1;

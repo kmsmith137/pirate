@@ -157,7 +157,7 @@ struct PipelineContext
 {
     // Calls chain.initialize(plan), which declares the arrays. Nothing large is allocated yet. The context doesn't own the
     // chain. (In python, it keeps a reference. In C++, the caller must not destroy the chain before allocate(), or while the
-    // GPU is using its memory.) Throws an exception if chain.initialize() does, or if a transform
+    // GPU is using its memory.) The same is true for the elements of a container, which the container must keep alive. Throws an exception if chain.initialize() does, or if a transform
     // attaches a persistent global, and nobody creates it.
     //
     //   beam_ids_per_gpu   length beams_per_gpu, all different, in [0, 2^32), in any order. The first beams_per_batch are batch 0, and so on.
@@ -177,13 +177,15 @@ struct PipelineContext
     // What allocate() will allocate: the arrays of the context (keys "pipeline_..."), and the memory of the transforms, see
     // PipelineTransform::resource_tracker. Valid after the constructor. (In PipelineTransform::initialize_inner(), it is incomplete.)
     //
-    // Two things are missing. The tables that transforms upload in their initialization are not counted, since they don't come from the allocators: up to
-    // 0.7 GB in our CHIME pipelines. And most transforms don't report the bandwidths that they use.
+    // GPU memory that doesn't come from the allocators is not counted: the tables that transforms upload in their initialization, and the
+    // memory pool of cupy, which transforms in python use for temporary arrays. In our CHIME pipelines, this is up to 1.5 GB. So a pool must leave some of the GPU free.
+    //
+    // The bandwidths are incomplete, since most transforms don't report any.
     ResourceTracker resource_tracker;
 
     // Allocates the memory of the context and of its transforms. To be called once, with 'cuda_device_id' as the current device.
     //
-    // The flags of the allocators must be (af_gpu | af_zero) and (af_rhost | af_zero). Without a pool, use capacity -1. Other threads can use the host
+    // The memory of 'gpu_allocator' must be on this device. The flags of the allocators must be (af_gpu | af_zero) and (af_rhost | af_zero). Without a pool, use capacity -1. Other threads can use the host
     // allocator at the same time, but not the GPU allocator. The allocators can be destroyed afterwards.
     //
     // Waits for everything that is queued on the device, including what the transforms have uploaded in their initialization. So the first batch can be

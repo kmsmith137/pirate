@@ -228,7 +228,8 @@ The context allocates its arrays in `ctx.allocate(gpu_allocator, host_allocator)
 `PipelineContext` keeps a list of all transforms that were initialized, including those inside a container. So its constructor can add up the trackers, in `ctx.resource_tracker`, and `ctx.allocate()` calls
 `allocate()` of each transform. Containers have nothing to do here, and don't count the memory of their elements.
 
-Not counted are the tables that transforms upload in `initialize_inner()`, with `Array::to_gpu()` or cupy. The largest ones are those of `AspirationalSnrmapWeights`, 0.7 GB, most of it
+Not counted are the tables that transforms upload in `initialize_inner()`, with `Array::to_gpu()` or cupy, and cupy's memory pool, which has the temporary arrays of
+the transforms in python. Together, this is up to 1.5 GB (`pipeline_aspirational.yml`, after the initialization), so a pool must leave some of the GPU free. The largest tables are those of `AspirationalSnrmapWeights`, 0.7 GB, most of it
 one table of `DetrenderLossTable`. They don't depend on the number of beams.
 
 ### The GPU of a chain
@@ -338,7 +339,7 @@ The dedisperser is `ChimeDedisperser` (`pirate_frb/vibe_coded/ChimeDedisperser.p
 python), the last transform of a chain. It is a thin wrapper around `GpuDedisperser`, the dedisperser of the real-time
 server. What the wrapper does:
 
-  - It makes and allocates the `GpuDedisperser` when the context is constructed. This memory (5 to 8 GB at CHIME's size) belongs to the
+  - It makes the `GpuDedisperser` when the context is constructed, and allocates its memory in `ctx.allocate()` (see "Memory" above). This memory (5 to 8 GB at CHIME's size) belongs to the
     transform, and is not a part of the context.
   - It passes the chunk to `GpuDedisperser.launch()`, without the postpadding, in place (`GpuTreeGriddingKernel` takes a frequency stride).
     The input is highest frequency first, as the mask filler writes it. Neither the intensity nor the mask is changed.

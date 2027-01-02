@@ -29,7 +29,7 @@ class Pipeline(PipelineContainerBase):
                 (ctx.intensity[...], ctx.rfi_mask[...]) = (intensity, rfi_mask)
                 pipeline.launch(ctx)
 
-    This is for one batch of beams. :class:`PipelineContext` shows the loop for several.
+    (``BumpAllocator`` is in ``pirate_frb.core``.) This is for one batch of beams. :class:`PipelineContext` shows the loop for several.
 
     The first line needs neither the GPU nor the dedispersion config, and finds nearly all mistakes in the file. The rest is only
     known when the pipeline is initialized, by :class:`PipelineContext` (see "two stages" in :class:`PipelineTransform`).

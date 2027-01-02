@@ -129,7 +129,7 @@ class PythonTransform(PipelineTransform):
     Three things to know about the class hierarchy. A pipeline accepts any
     :class:`PipelineTransform`, C++ or python, so the ``isinstance`` checks in the package test
     that class, not this one. Subclassing one of the C++ transforms in python works for
-    python methods (a different ``to_yaml_dict``, say), but a ``launch_inner()`` or ``initialize_inner()`` defined
+    python methods (a different ``to_yaml_dict``, say), but a ``launch_inner()``, ``initialize_inner()`` or ``allocate_inner()`` defined
     there is NOT called: those classes' computation is C++, and ``launch()`` runs the C++ one.
     And a subclass that forgets ``super().__init__()`` gets pybind11's ``TypeError:
     ...PipelineTransform.__init__() must be called when overriding __init__``, which names the

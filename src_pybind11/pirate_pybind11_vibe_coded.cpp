@@ -488,9 +488,10 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "- ``cuda_device_id`` (int) -- the CUDA device that was current at construction. The chain runs there.\n"
         "- ``is_allocated`` (bool).\n"
         "- ``resource_tracker`` (ResourceTracker) -- what :meth:`allocate` will allocate, e.g. ``resource_tracker.get_gmem_footprint()``: the\n"
-        "  arrays of the context, and the memory of the transforms (see :meth:`PipelineTransform.allocate_inner`). Two things are missing. The\n"
-        "  tables that transforms upload in their initialization are not counted: up to 0.7 GB in our CHIME pipelines. And most transforms don't\n"
-        "  report the bandwidths that they use.\n"
+        "  arrays of the context, and the memory of the transforms (see :meth:`PipelineTransform.allocate_inner`). A copy. GPU memory that doesn't\n"
+        "  come from the allocators is not counted: the tables that transforms upload in their initialization, and the memory pool of cupy, which\n"
+        "  transforms in python use for temporary arrays. In our CHIME pipelines, this is up to 1.5 GB. So a pool must leave some of the GPU free.\n"
+        "  The bandwidths are incomplete, since most transforms don't report any.\n"
         "- ``input_nbytes``, ``scratch_nbytes``, ``persistent_nbytes``, ``global_nbytes`` (int) -- sizes of the memory blocks for ONE batch: the\n"
         "  intensity and the RFI mask; the scratch arrays; all persistent arrays; and the globals that aren't persistent. :meth:`allocate` allocates\n"
         "  nbatches copies of the persistent arrays, and S of the others. The sizes can be used before.\n")
@@ -515,7 +516,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
             "\n"
             "    ctx.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))\n"
             "\n"
-            "A pool needs the same flags, and the capacities that ``resource_tracker`` says. Other threads can use the host allocator at the\n"
+            "A pool needs the same flags, and the capacities that ``resource_tracker`` says. The memory of ``gpu_allocator`` must be on this device. Other threads can use the host allocator at the\n"
             "same time, but not the GPU allocator.\n"
             "\n"
             "Waits for everything that is queued on the device, including what the transforms have uploaded in\n"
@@ -568,7 +569,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         .def_readonly("ibatch", &PipelineContext::ibatch)
         .def_readwrite("scratch_pos", &PipelineContext::scratch_pos)
         .def_readonly("cuda_device_id", &PipelineContext::cuda_device_id)
-        .def_readonly("resource_tracker", &PipelineContext::resource_tracker)
+        .def_property_readonly("resource_tracker", [](const PipelineContext &self) { return self.resource_tracker; })    // a copy
         .def_property_readonly("is_allocated", &PipelineContext::is_allocated)
         .def_property_readonly("input_nbytes", &PipelineContext::input_nbytes)
         .def_property_readonly("scratch_nbytes", &PipelineContext::scratch_nbytes)

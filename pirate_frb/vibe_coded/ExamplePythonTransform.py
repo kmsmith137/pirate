@@ -38,7 +38,7 @@ class ExamplePythonTransform(PythonTransform):
 
     def initialize_inner(self, ctx):
         if self.nfreq != self.nfreq_coarse:
-            raise ValueError('ExamplePythonTransform: nfreq != nfreq_coarse. This transform must be inside an RfiMaskPipeline')
+            raise ValueError(f'ExamplePythonTransform: nfreq={self.nfreq} != nfreq_coarse={self.nfreq_coarse}. This transform must be inside an RfiMaskPipeline')
 
     def launch_inner(self, ctx):
         import cupy as cp

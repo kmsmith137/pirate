@@ -33,7 +33,7 @@ _check_scopes() has containers that make mistakes.
 The containers and transforms of the package are tested in their own files. Several batches with real transforms are tested in
 chimefrb/test_pipeline_batches.py.
 
-MEASURED, by planting mistakes in PipelineContext.cpp: the iterations out of 100 in which the random test fails.
+MEASURED, by planting mistakes in PipelineContext.cpp and PipelineTransform.cpp: the iterations out of 100 in which the random test fails.
 
   - A batch doesn't wait for the last batch with the same beams: 33. (This only matters if nbatches is not a multiple of num_active_batches,
     there are several streams, and a transform reads or writes a persistent array.)
@@ -42,6 +42,11 @@ MEASURED, by planting mistakes in PipelineContext.cpp: the iterations out of 100
   - The persistent arrays have one copy, instead of one per batch: 99.
   - poison_for_test() fills the memory of all slots: 97.
   - With two or more push_scope() calls, ctx.intensity is the array of the first one: 92.
+
+  - The scratch arrays are missing in resource_tracker; the memory of each transform is counted twice; only the last transform is allocated;
+    the globals don't come from the allocator: every iteration (out of 40).
+
+If PipelineTransform::allocate() doesn't check what allocate_inner() has allocated, then only _check_allocate() fails, on iteration 0.
 
 In the first and the second case, the results are only wrong if kernels run at the same time. This needs the slow kernels. And it
 needs launches that don't make other streams wait, see _check_overlap() in chimefrb/test_pipeline_batches.py.
@@ -602,6 +607,10 @@ def _check_random_tree(cp, rng):
     except AssertionError as e:
         raise AssertionError(f'{e} ({driver.what})') from e
 
+    cp.cuda.Device().synchronize()
+    for t in driver.toys:
+        assert all(bool((a == 0xff).all()) for a in t.own_arrays), f'test_pipeline_context: something has written to the memory of a transform ({driver.what})'
+
 
 
 # -------------------------------------------------------------------------------------------------
@@ -829,6 +838,13 @@ def _check_allocate(cp):
         _expect(lambda: allocate(ctx), 'twice', "can't be used any more")
         _expect(lambda: ctx._begin_batch(0, 0, 0), 'no memory')
         assert not ctx.is_allocated
+
+    # A pool on another device.
+    ndev = cp.cuda.runtime.getDeviceCount()
+    if ndev > 1:
+        ctx = _new_context(_A())
+        (rt, dev) = (ctx.resource_tracker, (ctx.cuda_device_id + 1) % ndev)
+        _expect(lambda: ctx.allocate(BumpAllocator(GPU, rt.get_gmem_footprint(), cuda_device=dev), BumpAllocator(HOST, -1)), 'the memory of gpu_allocator')
 
     # A pool that is too small.
     ctx = _new_context(_A())

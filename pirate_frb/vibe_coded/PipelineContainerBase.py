@@ -24,13 +24,16 @@ class PipelineContainerBase(PythonTransform):
     ``launch_inner()``, and its yaml methods.
     This class supplies the pieces those share: the validation, the attributes that follow from the elements, and the yaml list of elements.
 
-    INITIALIZE_CHECKED() of a container declares the container's own arrays, if any, and then calls
+    INITIALIZE_INNER() of a container declares the container's own arrays, if any, and then calls
     :meth:`initialize_transforms`, which initializes the elements::
 
         def initialize_inner(self, ctx):
             # The container's own arrays come first, so that the elements' scratch arrays come after them.
             self.pa_x = self.create_array(ctx, 'x', ...)
             self.initialize_transforms(self.dedispersion_plan, ctx)
+
+    The container must keep its elements alive (this class keeps them in ``transforms``), since ``ctx.allocate()`` uses them. Apart from that, a container has
+    nothing to do with the allocation.
 
     With ``ctx.push_scope(...)`` before the elements and ``ctx.pop_scope()`` after them, the elements have
     globals of their own, as in an RfiMaskPipeline. Without, they share the globals of the pipeline that

@@ -2104,6 +2104,7 @@ def cfrb_time_pipeline(args):
             chain = pipeline.clone()
             (config.beams_per_gpu, config.beams_per_batch, config.num_active_batches) = (nbeams * nbatches, nbeams, S)
             ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True), list(range(nbeams * nbatches)), initial_t0=0)
+            ctx.allocate(core.BumpAllocator('af_gpu | af_zero', -1), core.BumpAllocator('af_rhost | af_zero', -1))
         except (ValueError, RuntimeError) as e:
             hint = ' (--ntransforms N leaves out the last transforms)' if (nbeams * nbatches > 1) else ''
             sys.exit(f'pirate_frb cfrb time_pipeline: {e}{hint}')
@@ -2118,7 +2119,7 @@ def cfrb_time_pipeline(args):
 
         intensity0 = cp.random.standard_normal(shape, dtype=cp.float32)
         rfi_mask0 = cp.full(mask_shape, 0xffffffff, dtype=cp.uint32)
-        ctx.allocate(core.BumpAllocator('af_gpu | af_zero', -1), core.BumpAllocator('af_rhost | af_zero', -1))
+        cp.cuda.Device().synchronize()      # so that these two are ready on all streams
 
         def one_chunk(ichunk):
             # The transforms keep their state from chunk to chunk, as in a stream of data. The chunks here
