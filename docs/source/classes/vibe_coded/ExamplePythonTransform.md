@@ -4,5 +4,5 @@
 .. autoclass:: pirate_frb.vibe_coded.ExamplePythonTransform
    :members:
    :inherited-members:
-   :exclude-members: launch_checked
+   :exclude-members: launch_inner
 ```

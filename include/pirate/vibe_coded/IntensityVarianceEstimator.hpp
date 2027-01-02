@@ -78,10 +78,10 @@ struct IntensityVarianceEstimator : public PipelineTransform
     PipelineArray<float> pa_local_median;   // scratch, (nbeams, nfreq/nfreq_per_group, nvbin_out). 0 = no usable channel
     PipelineArray<float> pa_band_median;    // scratch, (nbeams, 1, nvbin_out)
 
-    void initialize_checked(PipelineContext &ctx) override;
+    void initialize_inner(PipelineContext &ctx) override;
 
     // See PipelineTransform::launch(). The intensity and the mask are only read.
-    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
+    void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function, at CHIME's geometry (called via 'python -m pirate_frb time --vibe').
     static void time_selected();

@@ -58,23 +58,23 @@ static auto _late(const std::string &name, T C::*member)
 
 // PyPipelineTransform: the python side of PipelineTransform (a pybind11 "trampoline"). When a
 // python class subclasses PipelineTransform, pybind11 constructs this class in its place, so
-// that the virtual methods launch_checked() and initialize_checked() reach the python subclass.
+// that the virtual methods launch_inner() and initialize_inner() reach the python subclass.
 struct PyPipelineTransform : public PipelineTransform
 {
     using PipelineTransform::PipelineTransform;
 
     // Called by PipelineTransform::launch() after the argument checks. Hands everything to ONE python method,
-    // PythonTransform._dispatch_launch_checked() (pirate_frb/vibe_coded/PythonTransform.py),
-    // which makes the stream current and calls the subclass's launch_checked(ctx). Keeping that handling in python keeps it readable from
+    // PythonTransform._dispatch_launch_inner() (pirate_frb/vibe_coded/PythonTransform.py),
+    // which makes the stream current and calls the subclass's launch_inner(ctx). Keeping that handling in python keeps it readable from
     // python. A python class that
     // subclasses PipelineTransform directly, rather than PythonTransform, has no such method, and its first
     // launch() is refused here. The context is the caller's python object.
-    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override
+    void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override
     {
         py::gil_scoped_acquire gil;   // launch() is bound with the GIL released
 
         py::function f = py::get_override(static_cast<const PipelineTransform *>(this),
-                                          "_dispatch_launch_checked");
+                                          "_dispatch_launch_inner");
         if (!f)
             throw std::runtime_error(class_name + ": a transform written in python must derive from"
                                      " PythonTransform (pirate_frb.vibe_coded), not from"
@@ -90,15 +90,15 @@ struct PyPipelineTransform : public PipelineTransform
     // error, since PipelineContext is noncopyable), and the declarations would be lost. While its constructor
     // runs, the context has no python object yet. So the python method gets a temporary one, which doesn't own
     // the context, and must not be kept.
-    void initialize_checked(PipelineContext &ctx) override
+    void initialize_inner(PipelineContext &ctx) override
     {
         py::gil_scoped_acquire gil;
 
-        py::function f = py::get_override(static_cast<const PipelineTransform *>(this), "initialize_checked");
+        py::function f = py::get_override(static_cast<const PipelineTransform *>(this), "initialize_inner");
         if (f)
             f(py::cast(&ctx, py::return_value_policy::reference));
         else
-            PipelineTransform::initialize_checked(ctx);
+            PipelineTransform::initialize_inner(ctx);
     }
 };
 
@@ -363,7 +363,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
     //   - batch: a context manager, for begin_batch() and end_batch()
     //
     // The python name of operator[] is __getitem__. The constructor keeps the GIL, since it calls the
-    // initialize_checked() of python transforms. The destructor waits for the GPU, so it releases the GIL: other threads can
+    // initialize_inner() of python transforms. The destructor waits for the GPU, so it releases the GIL: other threads can
     // continue, and a python callback that is queued on a stream can run.
     py::class_<PipelineContext>(m, "PipelineContext", py::release_gil_before_calling_cpp_dtor(),
         "Owns the GPU arrays of a chain of transforms.\n"
@@ -371,7 +371,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "Two of them always exist: the intensity and the RFI mask, ``ctx.intensity`` and ``ctx.rfi_mask``. The *driver* (the code that runs the\n"
         "chain) fills them for each batch of beams, and every transform can modify them in place. :class:`PipelineTransform` describes them.\n"
         "\n"
-        "All others are created by the transforms: each one declares its arrays in ``initialize_checked()``\n"
+        "All others are created by the transforms: each one declares its arrays in ``initialize_inner()``\n"
         "(see :class:`PythonTransform`). Every array has a beam axis, and two independent properties, which the transform\n"
         "that creates it chooses (:meth:`PipelineTransform.create_array`):\n"
         "\n"
@@ -451,12 +451,12 @@ void register_vibe_coded_bindings(pybind11::module &m)
         "\n"
         "**Errors.** If :meth:`batch` or ``launch()`` refuses its arguments, then nothing has happened, and you can correct the mistake\n"
         "and try again. (If ``launch()`` does, then this must be in the same batch.) After any other exception inside a batch, e.g. in the\n"
-        "``launch_checked()`` of a transform, the context can't be used any more, since the persistent arrays may be half updated.\n"
+        "``launch_inner()`` of a transform, the context can't be used any more, since the persistent arrays may be half updated.\n"
         "\n"
         "One thread at a time may use the context.\n"
         "\n"
         "For a container, i.e. a transform that runs others (:class:`PipelineContainerBase`): :meth:`push_scope` and :meth:`pop_scope`, and\n"
-        "in ``initialize_checked()``:\n"
+        "in ``initialize_inner()``:\n"
         "\n"
         "- ``scratch_pos`` (int) -- where the next scratch array starts, in bytes. The elements of a container\n"
         "  run one after another, so they can use the same memory: the container saves the value before the\n"
@@ -511,9 +511,9 @@ void register_vibe_coded_bindings(pybind11::module &m)
             "For a container: until :meth:`pop_scope`, the transforms work on another intensity. This is a :class:`PipelineArray`, usually a scratch\n"
             "array of the container, with ``shape_per_beam`` = (number of channels, nt_padded). To be called twice, with the same array:\n"
             "\n"
-            "- In ``initialize_checked()``, before the elements are initialized. Then they also have globals of their own. They can't see those that\n"
+            "- In ``initialize_inner()``, before the elements are initialized. Then they also have globals of their own. They can't see those that\n"
             "  were created before, and what they create can't be seen afterwards (unless it is exported).\n"
-            "- In ``launch_checked()``, before the elements are launched.")
+            "- In ``launch_inner()``, before the elements are launched.")
         .def("pop_scope", &PipelineContext::pop_scope, "See :meth:`push_scope`.")
 
         .def_property_readonly("intensity", &PipelineContext::intensity)
@@ -651,25 +651,25 @@ void register_vibe_coded_bindings(pybind11::module &m)
 
         // Not called through these bindings for a chain's outermost transform (the PipelineContext constructor
         // is C++), but for the elements of the containers, which are python. It keeps the GIL, since it calls the
-        // initialize_checked() of python transforms.
+        // initialize_inner() of python transforms.
         .def("initialize", &PipelineTransform::initialize, py::arg("plan").none(false), py::arg("ctx"),
             "The second stage of the initialization, see the class docstring. To be called once: by the constructor of\n"
-            ":class:`PipelineContext` for the outermost transform of a chain, and by ``initialize_checked()`` of a container for its\n"
+            ":class:`PipelineContext` for the outermost transform of a chain, and by ``initialize_inner()`` of a container for its\n"
             "elements.\n"
             "\n"
             "Checks the :class:`~pirate_frb.DedispersionPlan` ``plan``, sets the attributes that depend on it (``nbeams``, ``nfreq``, ...), then calls\n"
-            ":meth:`initialize_checked`. Raises RuntimeError if there is no plan, if its config breaks one of the rules in the\n"
+            ":meth:`initialize_inner`. Raises RuntimeError if there is no plan, if its config breaks one of the rules in the\n"
             "class docstring, if the plan doesn't have what ``uses_dedispersion_kernels`` says, or if the transform was\n"
             "initialized before. After an exception, the transform can't be used any more.")
 
-        .def("initialize_checked", &PipelineTransform::initialize_checked, py::arg("ctx"),
+        .def("initialize_inner", &PipelineTransform::initialize_inner, py::arg("ctx"),
             "The transform's own part of :meth:`initialize`, which calls it: computes what depends on the data, and declares the\n"
             "arrays that the transform needs in ``ctx``, a :class:`PipelineContext`. By default, it does nothing.")
 
         .def("require_full_resolution_mask", &PipelineTransform::require_full_resolution_mask,
-            "For ``initialize_checked()``: raises RuntimeError if ``nfreq != nfreq_coarse``.")
+            "For ``initialize_inner()``: raises RuntimeError if ``nfreq != nfreq_coarse``.")
         .def("require_single_batch", &PipelineTransform::require_single_batch,
-            "For ``initialize_checked()`` of a transform that can't keep several batches of beams apart, e.g. since it has state outside\n"
+            "For ``initialize_inner()`` of a transform that can't keep several batches of beams apart, e.g. since it has state outside\n"
             "of the :class:`PipelineContext`: raises RuntimeError if ``nbatches > 1``.")
 
         // The two flags are keyword-only in python, so that one can see in the call what they are.
@@ -681,7 +681,7 @@ void register_vibe_coded_bindings(pybind11::module &m)
             py::arg("ctx"), py::arg("name"), py::arg("shape_per_beam"), py::arg("dtype"), py::kw_only(), py::arg("is_global"),
             py::arg("persistent"), py::arg("export") = false,
             "Declares an array of this transform, and returns a :class:`PipelineArray`. To be called from\n"
-            "``initialize_checked()``, like :meth:`attach_global`. For example::\n"
+            "``initialize_inner()``, like :meth:`attach_global`. For example::\n"
             "\n"
             "    self.pa_avg = self.create_array(ctx, 'avg', (self.nfreq,), 'float32', is_global=False, persistent=True)\n"
             "\n"

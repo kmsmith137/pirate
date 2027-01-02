@@ -53,7 +53,7 @@ from ..vibe_coded.utils import pack_rfi_mask
 class ToyNothing(PythonTransform):
     """Does nothing."""
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         pass
 
 

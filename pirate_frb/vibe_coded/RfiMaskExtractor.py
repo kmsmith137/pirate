@@ -60,11 +60,11 @@ class RfiMaskExtractor(PythonTransform):
             raise ValueError(f'RfiMaskExtractor: expected array_name to be a nonempty string, got {array_name!r}')
         self.array_name = array_name
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.pa_mask = self.create_array(ctx, self.array_name, (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32',
                                          is_global=True, persistent=False, export=True)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         ctx[self.pa_mask][...] = ctx.rfi_mask[:, :, :self.nt_unpadded // 32]
 
     def to_yaml_dict(self):

@@ -75,7 +75,7 @@ class RfiMaskPipeline(PipelineContainerBase):
                                  f' the data at full resolution, so it must come after the RfiMaskPipeline, not inside')
         super().__init__(params, transforms)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         (nfreq, nfreq_coarse) = (self.nfreq, self.nfreq_coarse)
 
         if nfreq == nfreq_coarse:
@@ -102,7 +102,7 @@ class RfiMaskPipeline(PipelineContainerBase):
         self.initialize_transforms(plan, ctx)
         ctx.pop_scope()
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         # Step 1 of the class docstring.
         self._downsampler.launch_masked(ctx[self.pa_i_ds], None, ctx.intensity, ctx.rfi_mask)
 

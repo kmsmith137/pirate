@@ -37,16 +37,16 @@ python. The base class owns the geometry
 members `nbeams`, `nfreq`, `nfreq_coarse`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (see
 "The intensity and the RFI mask" and "Chunks and postpadding" below), the member `params`
 (see "Common parameters" below), and the non-virtual `launch(ctx, stream)`, which makes some
-checks and calls the virtual `launch_checked()` -- overridden in
+checks and calls the virtual `launch_inner()` -- overridden in
 C++ by the C++ transforms, and in python by the others, and by anything a user writes (a pybind11
 trampoline in `src_pybind11/pirate_pybind11_vibe_coded.cpp` carries the call into python). The second
-virtual method is `initialize_checked()` (see "Two stages" below), which the non-virtual `initialize()` calls. The python side
+virtual method is `initialize_inner()` (see "Two stages" below), which the non-virtual `initialize()` calls. The python side
 shared by every transform is injected in `pirate_frb/vibe_coded/cpp_transforms.py`:
 `launch(ctx)`, on the current cupy stream; the `check_yaml_keys()` classmethod; and `__repr__`. A transform with a slow
 running average sets the member `prelude_timescale`
 (the time that the average needs to settle, see "Searching saved data" in [notes/chimefrb.md](chimefrb.md)). A transform written in python subclasses
 `PythonTransform` (`pirate_frb/vibe_coded/PythonTransform.py`), a plain python class on
-top of the base that holds the constructor, the `launch_checked()` and yaml stubs a
+top of the base that holds the constructor, the `launch_inner()` and yaml stubs a
 subclass replaces, the hook the trampoline calls, and the docstring a python author reads.
 One that RUNS other transforms subclasses `PipelineContainerBase` one level further down (the
 two pipeline classes are those): it supplies what they share. A transform that a yaml file can name has the decorator
@@ -76,7 +76,7 @@ beams, the frequency channels and the length of a time sample much later.
      these, so that a bad file is refused immediately. It doesn't use the GPU.
   2. `initialize(plan, ctx)` also gets a dedispersion plan. The constructor of `PipelineContext(chain, plan, beam_ids, initial_t0)` calls it for the chain, and a container calls it
      for its elements. It checks the plan, sets the members that depend on it (`nbeams`, `nfreq`, `nfreq_coarse`, `dt_sample`, `freq_range`), and calls the
-     virtual `initialize_checked(ctx)`, where the transform computes its tables and declares its arrays. Before this stage, these members can't be used. (In
+     virtual `initialize_inner(ctx)`, where the transform computes its tables and declares its arrays. Before this stage, these members can't be used. (In
      C++ they are zero. In python they raise an exception.)
 
 What only the second stage can find: a number of channels that a transform can't work with, a time constant that is too short for the time samples, a data file for another band, or a global
@@ -156,7 +156,7 @@ All arrays of a chain belong to a `PipelineContext`
 (`include/pirate/vibe_coded/PipelineContext.hpp`, whose class comment has the details). Two of them always exist: `ctx.intensity` and `ctx.rfi_mask`. The
 driver (the code that runs the chain) fills them, and every transform can modify them in place.
 
-A transform declares the other arrays that it needs in `initialize_checked(ctx)`, and gets a `PipelineArray` for each.
+A transform declares the other arrays that it needs in `initialize_inner(ctx)`, and gets a `PipelineArray` for each.
 (An exception is the memory of the `GpuDedisperser` inside `ChimeDedisperser`, see "The dedisperser" below.)
 At launch time, `ctx[...]` turns a `PipelineArray` into an array. In the declaration, the shape is per beam. The array has the
 beam axis, so its shape is `(nbeams, *shape_per_beam)`.
@@ -202,18 +202,18 @@ Up to S batches can be in progress on the GPU at the same time. `PipelineContext
 
   - It has one copy of every persistent array for each batch, and S copies ("slots") of all others. Batch number n uses slot `n % S`. Inside the batch, `ctx[...]` is
     the right copy. So a transform doesn't see that there are batches, if all its state is in the context. One that has state elsewhere calls
-    `require_single_batch()` in its `initialize_checked()`.
+    `require_single_batch()` in its `initialize_inner()`.
   - Batch number n must be on the same CUDA stream as batch number n-S. The driver uses S streams in rotation, or one stream for everything. Then batch number n can't overwrite a slot
     before batch number n-S has finished, and the driver can use the arrays of a batch on its stream until batch number n+S begins. No other synchronization is needed for the slots.
   - Persistent arrays are protected by an event: batch number n waits for batch number n-nbatches, the last one with the same beams. So the driver can only use them
     until the batch ends.
 
 `begin_batch()` throws an exception if a batch is skipped or repeated, or if it is on the wrong stream. Then nothing has happened, and the driver can correct its mistake. But
-after an exception inside a batch, e.g. in the `launch_checked()` of a
+after an exception inside a batch, e.g. in the `launch_inner()` of a
 transform, the context can't be used any more. The tests are `pirate_frb/vibe_coded/test_pipeline_context.py`, with toy transforms, slow kernels and random streams, and
 `pirate_frb/chimefrb/test_pipeline_batches.py`, with the real ones.
 
-In C++, the stream is an argument of `launch()` and `launch_checked()`. In python, it is the current cupy stream: `launch()` of a transform takes it from there, and the trampoline
+In C++, the stream is an argument of `launch()` and `launch_inner()`. In python, it is the current cupy stream: `launch()` of a transform takes it from there, and the trampoline
 of a transform in python makes it current. So C++ and python transforms can be mixed in any way, and the driver can be in either language. `launch()` throws an exception if the stream is not the
 one of the batch.
 

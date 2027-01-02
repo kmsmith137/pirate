@@ -88,9 +88,9 @@ struct GpuPolynomialDetrender : public PipelineTransform
     // the first kernel computes for the second (see the .cu file).
     PipelineArray<float> pa_records;
 
-    void initialize_checked(PipelineContext &ctx) override;
+    void initialize_inner(PipelineContext &ctx) override;
 
-    // launch_checked(): asynchronously launch the kernels, and return without synchronizing
+    // launch_inner(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by PipelineTransform::launch(), which makes some checks first.
     //
     //   ctx.intensity()   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. One fit
@@ -101,7 +101,7 @@ struct GpuPolynomialDetrender : public PipelineTransform
     //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). MODIFIED IN
     //                     PLACE: if the gate fails for a (beam, mask channel, window), its nt_window bits
     //                     are cleared. No other bit changes.
-    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
+    void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the
     // production configuration at the two channel counts the old chain runs it at, for

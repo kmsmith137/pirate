@@ -100,7 +100,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 * - &emsp;&#8627;&nbsp;[`GpuNestedBoxClipper`](classes/vibe_coded/GpuNestedBoxClipper.md)
   - *Subclass.* Masks boxes in the (frequency, time) plane with RFI too weak to be seen in single samples, such as digital TV: compares the sums of the smaller boxes inside each box with independent noise.
 * - &emsp;&#8627;&nbsp;[`PythonTransform`](classes/vibe_coded/PythonTransform.md)
-  - *Subclass.* Base class of a transform written in python (cupy): define `launch_checked()` and the yaml methods.
+  - *Subclass.* Base class of a transform written in python (cupy): define `launch_inner()` and the yaml methods.
 * - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](classes/vibe_coded/ExamplePythonTransform.md)
   - *Subclass.* A worked example in fifty lines: a 3-sigma clip per channel.
 * - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](classes/vibe_coded/RfiMaskExtractor.md)

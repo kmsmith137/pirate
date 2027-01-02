@@ -353,12 +353,12 @@ class ToyGlobalSource(PythonTransform):
         (self.arrays, self.persistent) = (arrays, persistent)
         self.values = {}
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.arrays = dict(self.arrays() if callable(self.arrays) else self.arrays)
         self.pa = {name: self.create_array(ctx, name, shape, dtype, is_global=True, persistent=self.persistent)
                    for (name, (shape, dtype)) in self.arrays.items()}
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         import cupy as cp
         for (name, pa) in self.pa.items():
             ctx[pa][...] = cp.asarray(self.values[name])
@@ -402,10 +402,10 @@ class ToyStatefulTransform(PythonTransform):
             raise ValueError(f'ToyStatefulTransform: expected period >= 1, got {period!r}')
         self.period = int(period)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.pa_s = self.create_array(ctx, 's', (self.nfreq,), 'float32', is_global=False, persistent=True)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         import cupy as cp
         (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
 
@@ -469,7 +469,7 @@ class ToyClockTransform(PythonTransform):
         b = cp.asarray(beam_ids, dtype=cp.int64) % n
         return ((s[None, :] * 37 + b[:, None] * 101) % n).astype(cp.float32) * cp.float32(1.0 / 8192)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         intensity = ctx.intensity
         intensity += self.clock(ctx.beam_ids, ctx.t0)[:, None, :]
 

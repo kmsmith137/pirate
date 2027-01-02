@@ -57,7 +57,7 @@ struct MaskFillingJointDetrender : public JointFitTransform
     PipelineArray<float> pa_w2, pa_amp;      // same: fit 2's weights before the mask, and the noise in its data (mf_launch_noise_model())
     PipelineArray<float> pa_vbar;            // (nbeams,)
 
-    void initialize_checked(PipelineContext &ctx) override;
+    void initialize_inner(PipelineContext &ctx) override;
 
 private:
     // launch_for_test() returns

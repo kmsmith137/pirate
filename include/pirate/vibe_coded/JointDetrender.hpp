@@ -33,7 +33,7 @@ struct JointDetrender : public JointFitTransform
 
     PipelineArray<float> pa_W;    // global, (nbeams, nfreq, nt_window/32): starts nt_node samples BEFORE the chunk. Only with weights
 
-    void initialize_checked(PipelineContext &ctx) override;
+    void initialize_inner(PipelineContext &ctx) override;
 
 private:
     void launch_fits(FitWindow &w, PipelineContext &ctx) const override;

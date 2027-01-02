@@ -58,9 +58,9 @@ struct JointFitTransform : public PipelineTransform
 
     // Makes the tables of the fit, and declares the arrays of this class. Throws if the number of channels breaks a rule in
     // the python docstring. A subclass that has more to do overrides it, and calls this one first.
-    void initialize_checked(PipelineContext &ctx) override;
+    void initialize_inner(PipelineContext &ctx) override;
 
-    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const final;
+    void launch_inner(PipelineContext &ctx, cudaStream_t stream) const final;
 
     // FOR TESTS: launch(), which also returns copies of intermediate results, by name. They are new arrays, filled on 'stream'. The
     // header of the subclass lists them, at launch_fits().

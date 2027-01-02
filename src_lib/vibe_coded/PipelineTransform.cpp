@@ -225,17 +225,17 @@ void PipelineTransform::initialize(const shared_ptr<DedispersionPlan> &plan, Pip
 
     const size_t nscopes = ctx._intensities.size();
     const double old_prelude_timescale = prelude_timescale;
-    initialize_checked(ctx);
+    initialize_inner(ctx);
     if (prelude_timescale != old_prelude_timescale)
-        throw runtime_error(class_name + ".initialize_checked() has changed prelude_timescale from " + to_string(old_prelude_timescale) + " to "
+        throw runtime_error(class_name + ".initialize_inner() has changed prelude_timescale from " + to_string(old_prelude_timescale) + " to "
                             + to_string(prelude_timescale) + ". It must be set in the constructor, since the driver reads it before it makes the PipelineContext");
     if (ctx._intensities.size() != nscopes)
-        throw runtime_error(class_name + ".initialize_checked() calls PipelineContext.push_scope() without pop_scope(), or the other way round");
+        throw runtime_error(class_name + ".initialize_inner() calls PipelineContext.push_scope() without pop_scope(), or the other way round");
     _initialized = true;
 }
 
 
-void PipelineTransform::initialize_checked(PipelineContext &ctx) { }
+void PipelineTransform::initialize_inner(PipelineContext &ctx) { }
 
 
 void PipelineTransform::require_full_resolution_mask() const
@@ -300,7 +300,7 @@ void PipelineTransform::_check_launch_args(const PipelineContext &ctx, cudaStrea
     if ((pa.context_id != _pa_intensity.context_id) || (pa.class_name != _pa_intensity.class_name) || (pa.array_name != _pa_intensity.array_name)
         || (pa.offset != _pa_intensity.offset) || (pa.is_global != _pa_intensity.is_global) || (pa.persistent != _pa_intensity.persistent))
         fail("expected the same intensity as in the initialization, which was " + describe(_pa_intensity) + ", got " + describe(pa) + ". (If a transform runs others"
-             " on another intensity, then it must call PipelineContext.push_scope() in its initialize_checked() AND in its launch_checked(), with the same array)");
+             " on another intensity, then it must call PipelineContext.push_scope() in its initialize_inner() AND in its launch_inner(), with the same array)");
 }
 
 
@@ -312,7 +312,7 @@ void PipelineTransform::launch_function(PipelineContext &ctx, cudaStream_t strea
     try {
         f();
         if (ctx._intensities.size() != nscopes)
-            throw runtime_error(class_name + ".launch_checked() calls PipelineContext.push_scope() without pop_scope(), or the other way round");
+            throw runtime_error(class_name + ".launch_inner() calls PipelineContext.push_scope() without pop_scope(), or the other way round");
     } catch (...) {
         ctx._broken = true;
         throw;
@@ -322,7 +322,7 @@ void PipelineTransform::launch_function(PipelineContext &ctx, cudaStream_t strea
 
 void PipelineTransform::launch(PipelineContext &ctx, cudaStream_t stream) const
 {
-    launch_function(ctx, stream, [&]() { launch_checked(ctx, stream); });
+    launch_function(ctx, stream, [&]() { launch_inner(ctx, stream); });
 }
 
 

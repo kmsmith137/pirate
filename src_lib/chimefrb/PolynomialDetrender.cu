@@ -432,7 +432,7 @@ GpuPolynomialDetrender::GpuPolynomialDetrender(const Params &params_, long polyd
 { }
 
 
-void GpuPolynomialDetrender::initialize_checked(PipelineContext &ctx)
+void GpuPolynomialDetrender::initialize_inner(PipelineContext &ctx)
 {
     // One factor record per row of the mask (see poly_gate_kernel).
     const long nrec = factor_record_size(int(polydeg) + 1);
@@ -458,7 +458,7 @@ static void _launch(float *intensity, uint *rfi_mask, float *records, long nrows
 }
 
 
-void GpuPolynomialDetrender::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
+void GpuPolynomialDetrender::launch_inner(PipelineContext &ctx, cudaStream_t stream) const
 {
     Array<float> intensity = ctx.intensity();
     Array<uint> rfi_mask = ctx.rfi_mask();
@@ -488,7 +488,7 @@ void GpuPolynomialDetrender::launch_checked(PipelineContext &ctx, cudaStream_t s
         case 7: _launch<8> (ip, mp, rp, nrows, nwindow, r, n, epsilon, W, stream); break;
         case 8: _launch<9> (ip, mp, rp, nrows, nwindow, r, n, epsilon, W, stream); break;
         default:
-            throw logic_error("GpuPolynomialDetrender::launch_checked(): polydeg out of range (constructor should have caught this)");
+            throw logic_error("GpuPolynomialDetrender::launch_inner(): polydeg out of range (constructor should have caught this)");
     }
 }
 

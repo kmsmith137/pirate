@@ -73,10 +73,10 @@ struct GpuNestedBoxClipper : public PipelineTransform
     // the flagged fraction, per half outer box in frequency.
     PipelineArray<float> pa_average;
 
-    void initialize_checked(PipelineContext &ctx) override;
+    void initialize_inner(PipelineContext &ctx) override;
 
     // See PipelineTransform::launch(). The intensity is only read, and bits of the RFI mask are cleared.
-    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
+    void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --vibe'). Times the four settings
     // in configs/chimefrb/rfi_21_03_07_nested_box.yml.

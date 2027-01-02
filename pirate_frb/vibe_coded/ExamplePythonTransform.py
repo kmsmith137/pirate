@@ -36,10 +36,10 @@ class ExamplePythonTransform(PythonTransform):
             raise ValueError(f'ExamplePythonTransform: expected sigma > 0, got {sigma!r}')
         self.sigma = float(sigma)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.require_full_resolution_mask()
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         import cupy as cp
 
         (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)

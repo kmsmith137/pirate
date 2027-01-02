@@ -13,21 +13,21 @@ class PipelineContainerBase(PythonTransform):
     """Base class of a transform that runs other transforms.
 
     A container is a transform whose work is done by a list of other transforms: it holds
-    them in ``self.transforms``, and its ``launch_checked()`` runs them, possibly with
+    them in ``self.transforms``, and its ``launch_inner()`` runs them, possibly with
     something of its own around them. :class:`Pipeline` runs them in order on its own
     intensity; :class:`RfiMaskPipeline` runs them on a copy of the intensity downsampled to the
     resolution of the mask, and on the same mask. A container is itself a transform, so
     containers nest.
 
     A subclass supplies its ``__init__`` (which calls :meth:`check_transforms` first, then
-    ``super().__init__(params, transforms)``), its ``initialize_checked()`` and
-    ``launch_checked()``, and its yaml methods.
+    ``super().__init__(params, transforms)``), its ``initialize_inner()`` and
+    ``launch_inner()``, and its yaml methods.
     This class supplies the pieces those share: the validation, the attributes that follow from the elements, and the yaml list of elements.
 
     INITIALIZE_CHECKED() of a container declares the container's own arrays, if any, and then calls
     :meth:`initialize_transforms`, which initializes the elements::
 
-        def initialize_checked(self, ctx):
+        def initialize_inner(self, ctx):
             # The container's own arrays come first, so that the elements' scratch arrays come after them.
             self.pa_x = self.create_array(ctx, 'x', ...)
             self.initialize_transforms(self.dedispersion_plan, ctx)
@@ -109,7 +109,7 @@ class PipelineContainerBase(PythonTransform):
         self.prelude_timescale = max(t.prelude_timescale for t in transforms)
 
     def initialize_transforms(self, plan, ctx):
-        """For ``initialize_checked()`` of a subclass: initializes the elements, in launch order.
+        """For ``initialize_inner()`` of a subclass: initializes the elements, in launch order.
 
         They get the dedispersion plan ``plan``, which is the container's own, unless it changes the data. The elements run one after
         another, so they all use the same scratch memory."""

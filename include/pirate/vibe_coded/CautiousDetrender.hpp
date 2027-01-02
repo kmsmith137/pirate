@@ -69,7 +69,7 @@ struct CautiousDetrender : public JointFitTransform
     PipelineArray<float> pa_last_V;         // (nbeams, nfreq): the last V > 0 in the chunk, or 0
     PipelineArray<float> pa_vbar;           // (nbeams,)
 
-    void initialize_checked(PipelineContext &ctx) override;
+    void initialize_inner(PipelineContext &ctx) override;
 
 private:
     ksgpu::Array<float> _spectral_factor;    // (nfreq,), on the GPU: (nu/nu_mid)^(2 spectral_index)

@@ -27,13 +27,13 @@ class PythonTransform(PipelineTransform):
                 super().__init__(params)
                 self.tau = float(tau)
 
-            def initialize_checked(self, ctx):      # self.nbeams, self.nfreq, self.dt_sample, ... are known here
+            def initialize_inner(self, ctx):      # self.nbeams, self.nfreq, self.dt_sample, ... are known here
                 self.decay = math.exp(-self.nt_unpadded * self.dt_sample / self.tau)
                 # Shapes are per beam here.
                 self.pa_avg = self.create_array(ctx, 'avg', (self.nfreq,), 'float32', is_global=False, persistent=True)
                 self.pa_V = self.create_array(ctx, 'V', (self.nfreq,), 'float32', is_global=True, persistent=False)
 
-            def launch_checked(self, ctx):
+            def launch_inner(self, ctx):
                 (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
                 (avg, V) = (ctx[self.pa_avg], ctx[self.pa_V])       # shape (nbeams, nfreq)
                 ...   # cupy code, in place on 'intensity', 'rfi_mask', 'avg' and 'V'
@@ -56,11 +56,11 @@ class PythonTransform(PipelineTransform):
 
     **Two stages.** The constructor only knows what is in the yaml file. It should check everything that can be checked with this, so
     that a bad file is refused immediately, and shouldn't use the GPU. The number of beams, the channels, the length of a time sample and the
-    dedispersion plan (``self.dedispersion_plan``) are known in the second stage, ``initialize_checked(ctx)``. A transform that
+    dedispersion plan (``self.dedispersion_plan``) are known in the second stage, ``initialize_inner(ctx)``. A transform that
     doesn't need it doesn't define it. See :class:`PipelineTransform`.
 
-    - ``initialize_checked()`` is called once, when the context is constructed. **Don't keep its argument
-      ``ctx``:** it is a temporary object. (In ``launch_checked()``, ``ctx`` is the caller's context.)
+    - ``initialize_inner()`` is called once, when the context is constructed. **Don't keep its argument
+      ``ctx``:** it is a temporary object. (In ``launch_inner()``, ``ctx`` is the caller's context.)
 
     **Slow transforms.** A transform with a running average that takes longer than a chunk to settle sets ``self.prelude_timescale``
     (seconds, see :class:`PipelineTransform`) in its constructor.
@@ -70,7 +70,7 @@ class PythonTransform(PipelineTransform):
 
     **Arrays.** Besides ``ctx.intensity`` and ``ctx.rfi_mask``, a transform can create arrays in a
     :class:`PipelineContext`, which describes the kinds: scratch, pstate and globals. The transform declares them
-    in ``initialize_checked()``, with the methods :meth:`~PipelineTransform.create_array` and
+    in ``initialize_inner()``, with the methods :meth:`~PipelineTransform.create_array` and
     :meth:`~PipelineTransform.attach_global`. Each returns a :class:`PipelineArray`, and ``ctx[...]`` turns it into a cupy
     array at launch time.
 
@@ -84,9 +84,9 @@ class PythonTransform(PipelineTransform):
     **All state is in the context.** After the initialization, the attributes of a transform are constants. What it remembers from
     one chunk to the next must be in persistent arrays. To find the position in a ring buffer, use ``ctx.ichunk``, and don't count
     the launches: there is one for each batch of beams, and ``ctx[...]`` is the memory of this batch. (If there is a reason to keep state elsewhere,
-    call ``self.require_single_batch()`` in ``initialize_checked()``. Then the transform can only be used with one batch.)
+    call ``self.require_single_batch()`` in ``initialize_inner()``. Then the transform can only be used with one batch.)
 
-    **What launch_checked() may assume, and must respect:**
+    **What launch_inner() may assume, and must respect:**
 
     - ``ctx.intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), and ``ctx.rfi_mask``
       a cupy uint32 array of shape (nbeams, nfreq_coarse, nt_padded//32), one bit per sample, a set
@@ -126,7 +126,7 @@ class PythonTransform(PipelineTransform):
     Three things to know about the class hierarchy. A pipeline accepts any
     :class:`PipelineTransform`, C++ or python, so the ``isinstance`` checks in the package test
     that class, not this one. Subclassing one of the C++ transforms in python works for
-    python methods (a different ``to_yaml_dict``, say), but a ``launch_checked()`` or ``initialize_checked()`` defined
+    python methods (a different ``to_yaml_dict``, say), but a ``launch_inner()`` or ``initialize_inner()`` defined
     there is NOT called: those classes' computation is C++, and ``launch()`` runs the C++ one.
     And a subclass that forgets ``super().__init__()`` gets pybind11's ``TypeError:
     ...PipelineTransform.__init__() must be called when overriding __init__``, which names the
@@ -159,22 +159,22 @@ class PythonTransform(PipelineTransform):
         # The C++ base class also takes the class name, which prefixes its messages.
         super().__init__(type(self).__name__, params)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         """The computation, defined by the subclass.
 
         Called by :meth:`launch` after the arguments have been validated, with the pipeline's stream made
         current. See the class docstring for the contract."""
-        raise NotImplementedError(f'{type(self).__name__} must define launch_checked(); see PythonTransform')
+        raise NotImplementedError(f'{type(self).__name__} must define launch_inner(); see PythonTransform')
 
-    def _dispatch_launch_checked(self, ctx, stream_ptr):
+    def _dispatch_launch_inner(self, ctx, stream_ptr):
         # Called from C++ -- PipelineTransform::launch(), through the pybind11 trampoline in
         # src_pybind11/pirate_pybind11_vibe_coded.cpp -- after its checks.
-        # Making the stream current is what lets cupy code in launch_checked() run in order with
+        # Making the stream current is what lets cupy code in launch_inner() run in order with
         # the rest of the chain.
         import cupy as cp
 
         with cp.cuda.ExternalStream(stream_ptr):
-            self.launch_checked(ctx)
+            self.launch_inner(ctx)
 
     def to_yaml_dict(self):
         """The transform's yaml form: ``{'class_name': <python class name>, **parameters}``.

@@ -5,14 +5,14 @@ Every transform is a subclass of `PipelineTransform` (the module docstring of
 `pirate_frb.vibe_coded.utils` states the whole interface): it processes one chunk of data after another (an intensity array of shape
 `(nbeams, nfreq, nt_padded)`, and its RFI mask at `nfreq_coarse` channels), through
 `launch(ctx)`, which the base class supplies and which
-makes some checks before running the transform's `launch_checked()`, and it reads and
+makes some checks before running the transform's `launch_inner()`, and it reads and
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The arrays have the `nt_unpadded`
 samples of the chunk, followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
 transform normally treats them all alike. Most of our transforms
 are C++. To write one in python, subclass `PythonTransform`: a constructor that calls
 `super().__init__(params)`, a
-`initialize_checked(ctx)` if it needs to know the shape of the data, or arrays of its own, a
-`launch_checked(ctx)` that does the work in
+`initialize_inner(ctx)` if it needs to know the shape of the data, or arrays of its own, a
+`launch_inner(ctx)` that does the work in
 cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair:
 
 ```python
@@ -31,7 +31,7 @@ class ChannelNormalizer(PythonTransform):
         self.tau = float(tau)
         self.prelude_timescale = self.tau                                    # how long it takes to settle, see below
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         # Unlike the constructor, this method knows the data: self.nbeams, self.nfreq, self.dt_sample, ...
         chunk_seconds = self.nt_unpadded * self.dt_sample
         self.decay = float(np.exp(-chunk_seconds / self.tau))                # from one chunk to the next
@@ -42,7 +42,7 @@ class ChannelNormalizer(PythonTransform):
         self.pa_sum_n = self.create_array(ctx, 'sum_n', shape, 'float32', is_global=False, persistent=True)
         self.pa_var = self.create_array(ctx, 'channel_var', shape, 'float32', is_global=True, persistent=False)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
         # Without the postpadding, which comes again in the next chunk.
         T = self.nt_unpadded
@@ -115,7 +115,7 @@ docstring has more.) Shapes are per beam.
 
 What a transform remembers from one chunk to the next must be in persistent arrays, not in python attributes. Then the transform also works if
 there are several batches of beams: one chain processes all of them, and the context keeps their arrays apart. (If you have a reason to keep state
-elsewhere, call `self.require_single_batch()` in `initialize_checked()`.)
+elsewhere, call `self.require_single_batch()` in `initialize_inner()`.)
 
 `attach_global()` gives a transform access to a global that another transform creates. Two special cases:
 
@@ -154,7 +154,7 @@ the samples where `keep` is False, with `keep` at the mask's resolution,
 docstring states the contract (`ctx.intensity` and `ctx.rfi_mask` are cupy arrays, to be modified in place, and the pipeline's stream is current). `PythonTransform` is plain python, in
 `pirate_frb/vibe_coded/PythonTransform.py`. Its base class is C++.
 Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
-`launch_checked()` is a `NotImplementedError` at the first launch. Forgetting
+`launch_inner()` is a `NotImplementedError` at the first launch. Forgetting
 `@register_transform` is a `ValueError` when the pipeline file is read, or the pipeline is cloned.
 
 The first constructor argument of every transform, `params`, is a `PipelineTransformParams`: what the transforms of a chain have in
@@ -163,7 +163,7 @@ The last two are optional, so a transform that needs them must check: `params.re
 and `params.get_seed('ChannelNormalizer')` raise an exception with a clear message.
 
 A transform is initialized in two stages. The constructor only knows what is in the pipeline file. It should check everything that can be checked with this, so that
-a mistake in the file is found immediately, and it shouldn't use the GPU. What depends on the data belongs in `initialize_checked(ctx)`, which is called when the context is constructed: there, the numbers of
+a mistake in the file is found immediately, and it shouldn't use the GPU. What depends on the data belongs in `initialize_inner(ctx)`, which is called when the context is constructed: there, the numbers of
 beams and channels (`self.nbeams`, `self.nfreq`, `self.nfreq_coarse`), the length of a time sample in seconds (`self.dt_sample`), the band (`self.freq_range`)
 and the dedispersion plan (`self.dedispersion_plan`) are known. In the constructor, these attributes raise an exception.
 

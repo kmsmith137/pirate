@@ -424,7 +424,7 @@ GpuNestedBoxClipper::Geometry GpuNestedBoxClipper::_geometry() const
 }
 
 
-void GpuNestedBoxClipper::initialize_checked(PipelineContext &ctx)
+void GpuNestedBoxClipper::initialize_inner(PipelineContext &ctx)
 {
     require_full_resolution_mask();
 
@@ -450,7 +450,7 @@ void GpuNestedBoxClipper::initialize_checked(PipelineContext &ctx)
 }
 
 
-void GpuNestedBoxClipper::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
+void GpuNestedBoxClipper::launch_inner(PipelineContext &ctx, cudaStream_t stream) const
 {
     Array<float> intensity = ctx.intensity();
     Array<uint> rfi_mask = ctx.rfi_mask();

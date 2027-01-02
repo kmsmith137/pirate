@@ -88,7 +88,7 @@ BonsaiMaskFiller::BonsaiMaskFiller(const Params &params_, double variance_timesc
 // Arrays and launch
 
 
-void BonsaiMaskFiller::initialize_checked(PipelineContext &ctx)
+void BonsaiMaskFiller::initialize_inner(PipelineContext &ctx)
 {
     require_aligned_t0(ctx);
 
@@ -103,7 +103,7 @@ void BonsaiMaskFiller::initialize_checked(PipelineContext &ctx)
 }
 
 
-void BonsaiMaskFiller::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
+void BonsaiMaskFiller::launch_inner(PipelineContext &ctx, cudaStream_t stream) const
 {
     Array<float> intensity = ctx.intensity();
     Array<uint> rfi_mask = ctx.rfi_mask();

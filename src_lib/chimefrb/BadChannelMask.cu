@@ -146,7 +146,7 @@ GpuBadChannelMask::GpuBadChannelMask(const Params &params_, const vector<pair<do
 { }
 
 
-void GpuBadChannelMask::initialize_checked(PipelineContext &ctx)
+void GpuBadChannelMask::initialize_inner(PipelineContext &ctx)
 {
     Array<uint8_t> h = _host_keep(mask_ranges, nfreq_coarse, freq_range);
     nmasked = _count_masked(h);
@@ -154,7 +154,7 @@ void GpuBadChannelMask::initialize_checked(PipelineContext &ctx)
 }
 
 
-void GpuBadChannelMask::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
+void GpuBadChannelMask::launch_inner(PipelineContext &ctx, cudaStream_t stream) const
 {
     // The kernel would do nothing, but it would still cost a launch.
     if (nmasked == 0)

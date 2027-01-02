@@ -49,7 +49,7 @@ static const PipelineTransform::Params &_checked_params(const char *class_name, 
     // strictly necessary -- ClipperAxis::TIME and ::NONE at (Df,Dt)=(1,1) run no downsampler,
     // and so need only nt_padded % 32 == 0 -- but one rule is worth more than the extra
     // freedom, since the tests compare axes against each other on the same geometry. (The rule for
-    // nfreq is in GpuClipperBase::initialize_checked().)
+    // nfreq is in GpuClipperBase::initialize_inner().)
     if (nt_padded % (32*Dt)) {
         stringstream ss;
         ss << class_name << ": expected nt_padded divisible by 32*Dt, got nt_padded=" << nt_padded << " and Dt=" << Dt;
@@ -183,7 +183,7 @@ static void _launch_transpose(Array<float> &out_i, Array<uint> &out_mask,
 // The statistic: steps 1-2 of the comment in ClipperBase.hpp.
 
 
-void GpuClipperBase::initialize_checked(PipelineContext &ctx)
+void GpuClipperBase::initialize_inner(PipelineContext &ctx)
 {
     require_full_resolution_mask();
 

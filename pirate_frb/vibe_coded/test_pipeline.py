@@ -26,7 +26,7 @@ holding an RfiMaskPipeline and two leaves, in a random order -- launches it, che
 prediction, then round-trips it through yaml and launches the reconstruction. At iteration 0
 only: a list of arguments that
 must be refused; the base class's contract for a python subclass (the arguments
-launch_checked() receives, the stream, the error messages); ExamplePythonTransform on planted outliers; PipelineTransformParams, the parameters that the
+launch_inner() receives, the stream, the error messages); ExamplePythonTransform on planted outliers; PipelineTransformParams, the parameters that the
 transforms of a chain have in common (a missing one is refused by the transforms that need it); and the two stages of the
 initialization (what each one refuses, and what is only known after the second).
 
@@ -63,10 +63,10 @@ class _ToyAdd(PythonTransform):
         super().__init__(params)
         self.c = float(c)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.pa_junk = self.create_array(ctx, 'junk', (1024,), 'float32', is_global=False, persistent=False)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         intensity = ctx.intensity
         ctx[self.pa_junk][...] = np.nan
         intensity += self.c
@@ -88,7 +88,7 @@ class _ToyScale(PythonTransform):
         super().__init__(params)
         self.m = float(m)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         intensity = ctx.intensity
         intensity *= self.m
 
@@ -109,7 +109,7 @@ class _ToyZeroChannels(PythonTransform):
         super().__init__(params)
         self.step = int(step)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         rfi_mask = ctx.rfi_mask
         rfi_mask[:, ::self.step, :] = 0
 
@@ -130,10 +130,10 @@ class _ToyThreshold(PythonTransform):
         super().__init__(params)
         self.cutoff = float(cutoff)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.require_full_resolution_mask()
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
         rfi_mask &= pack_rfi_mask(~(intensity > self.cutoff))
 
@@ -157,10 +157,10 @@ class _ToyContainer(PipelineContainerBase):
         (transforms, params) = self.check_transforms(transforms)
         super().__init__(params, transforms)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.initialize_transforms(self.dedispersion_plan, ctx)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         for t in self.transforms:
             t.launch(ctx)
 
@@ -195,7 +195,7 @@ class _DuckTransform:
 
 
 class _ToySpy(PythonTransform):
-    """Records what its launch_checked() was handed, then adds 1 to its state.
+    """Records what its launch_inner() was handed, then adds 1 to its state.
 
     It records what it was handed (the current stream, the device pointers of the two arrays, the mask's
     dtype, the context, and its beam_ids and t0), then adds 1 to its pstate array, which is how a
@@ -206,10 +206,10 @@ class _ToySpy(PythonTransform):
         super().__init__(params)
         self.seen = None
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.pa_count = self.create_array(ctx, 'count', (5,), 'int64', is_global=False, persistent=True)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         import cupy as cp
         (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
         self.seen = dict(stream_ptr=cp.cuda.get_current_stream().ptr, ctx=ctx,
@@ -230,13 +230,13 @@ class _ToyGlobal(PythonTransform):
         self.value = value
         self.kwargs = dict(kwargs, persistent=persistent)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         if self.value is None:
             self.pa_x = self.attach_global(ctx, 'x', (3,), 'float32', **self.kwargs)
         else:
             self.pa_x = self.create_array(ctx, 'x', (3,), 'float32', is_global=True, **self.kwargs)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         if self.value is None:
             self.seen = ctx[self.pa_x][0].get().tolist()
         else:
@@ -422,9 +422,9 @@ def _check_arguments():
 def _check_base_class(cp):
     """PythonTransform's contract for a python transform.
 
-    A launch goes through the C++ base class and back: launch_checked() runs on the launch stream, sees
+    A launch goes through the C++ base class and back: launch_inner() runs on the launch stream, sees
     the arrays of the context (not copies), and the driver's context object; a failed check names the subclass; a missing
-    launch_checked() is a NotImplementedError; a python class that skips PythonTransform is
+    launch_inner() is a NotImplementedError; a python class that skips PythonTransform is
     refused at its first launch; the C++ constructor takes every argument by keyword;
     check_yaml_keys() checks by class name; and every transform, C++ or python, is a
     PipelineTransform."""
@@ -443,12 +443,12 @@ def _check_base_class(cp):
     for n in (1, 2):
         with run_batch(ctx, intensity, rfi_mask, ichunk=n-1, stream=stream) as b:
             spy.launch(ctx)
-            assert spy.seen is not None, 'a python launch_checked() was not called'
-            assert spy.seen['stream_ptr'] == stream.ptr, 'launch_checked() did not run with the launch stream current'
+            assert spy.seen is not None, 'a python launch_inner() was not called'
+            assert spy.seen['stream_ptr'] == stream.ptr, 'launch_inner() did not run with the launch stream current'
             assert (spy.seen['intensity'], spy.seen['rfi_mask']) == (((B, F, T), cp.float32), ((B, C, T // 32), cp.uint32)), spy.seen
             assert spy.seen['ptrs'] == (b.intensity.data.ptr, b.rfi_mask.data.ptr), \
-                'ctx.intensity and ctx.rfi_mask are not the same arrays in launch_checked() as outside'
-            assert spy.seen['ctx'] is ctx, 'launch_checked() did not get the driver\'s context object'
+                'ctx.intensity and ctx.rfi_mask are not the same arrays in launch_inner() as outside'
+            assert spy.seen['ctx'] is ctx, 'launch_inner() did not get the driver\'s context object'
             assert (ctx[spy.pa_count] == n).all(), f'pstate after {n} launch(es): {ctx[spy.pa_count]}'
 
     # Failed checks are RuntimeErrors from C++, naming the class. After them, the right launch works.
@@ -472,7 +472,7 @@ def _check_base_class(cp):
     _launch(other, make_context(other, plan, beam_ids=[(1 << 32) - 1, 0], initial_t0=(1 << 62)), intensity, rfi_mask)
     assert (other.seen['beam_ids'], other.seen['t0']) == ([(1 << 32) - 1, 0], 1 << 62), other.seen
 
-    # The stubs a subclass must replace, reached through the trampoline (launch_checked) or
+    # The stubs a subclass must replace, reached through the trampoline (launch_inner) or
     # directly (to_yaml_dict).
     bare = PythonTransform(make_params(U, P))
     expect_raise(NotImplementedError, _launch, bare, make_context(bare, plan), intensity, rfi_mask)
@@ -480,13 +480,13 @@ def _check_base_class(cp):
 
     # A python class that subclasses the C++ base directly, skipping PythonTransform, is
     # constructible but has no dispatcher for the trampoline to call: its first launch is a
-    # RuntimeError that says where to derive from, and its launch_checked() is never reached.
+    # RuntimeError that says where to derive from, and its launch_inner() is never reached.
     class _Direct(PipelineTransform):
         def __init__(self):
             super().__init__(class_name='_Direct', params=make_params(U, P))
 
-        def launch_checked(self, ctx):
-            raise AssertionError('a launch_checked() defined outside PythonTransform was called')
+        def launch_inner(self, ctx):
+            raise AssertionError('a launch_inner() defined outside PythonTransform was called')
 
     for t in (PipelineTransform('Bare', make_params(U, P)), _Direct()):
         expect_raise(RuntimeError, _launch, t, make_context(t, plan), intensity, rfi_mask, match='PythonTransform')
@@ -827,7 +827,7 @@ class _ToyFlags(PythonTransform):
         super().__init__(params)
         (self.uses_dedispersion_weights, self.uses_dedispersion_kernels) = (weights, kernels)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         pass
 
 

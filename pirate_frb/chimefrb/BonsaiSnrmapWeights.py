@@ -97,7 +97,7 @@ class BonsaiSnrmapWeights(PythonTransform):
 
         (self.nfreq_bins, self.nbins, self._nclip0) = (int(nfreq_bins), int(nbins), nclip0)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.require_single_batch()
         config = get_search_config(self)
         ad = ChimeTreeAdapter(config, nclip0=self._nclip0)
@@ -137,7 +137,7 @@ class BonsaiSnrmapWeights(PythonTransform):
         cls.check_yaml_keys(d, ['nfreq_bins', 'nbins'])
         return cls(params, nfreq_bins=d['nfreq_bins'], nbins=d['nbins'])
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         import cupy as cp
 
         # Chunk k-1.

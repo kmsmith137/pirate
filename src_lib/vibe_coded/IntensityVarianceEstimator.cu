@@ -235,7 +235,7 @@ ive_local_median(const float *line_V, float *median, const int nfreq, const int 
     const int f0 = g*group + group/2 - width/2;
     const int f1 = min(f0 + width, nfreq);
     const int f0c = max(f0, 0);
-    const int n = f1 - f0c;            // at most max_local_channels, see initialize_checked()
+    const int n = f1 - f0c;            // at most max_local_channels, see initialize_inner()
 
     // Per-thread offset. Now shape (n,), stride nout: the values of the thread's vbin.
     line_V += ((long)ib * nfreq + f0c) * nout + i;
@@ -291,7 +291,7 @@ ive_select(const float *line_V, float *V, const float *local_median, const float
 
 // -------------------------------------------------------------------------------------------------
 //
-// Constructor and initialize_checked()
+// Constructor and initialize_inner()
 
 
 // Checks all arguments of the constructor, except 'params'.
@@ -348,7 +348,7 @@ IntensityVarianceEstimator::IntensityVarianceEstimator(
 }
 
 
-void IntensityVarianceEstimator::initialize_checked(PipelineContext &ctx)
+void IntensityVarianceEstimator::initialize_inner(PipelineContext &ctx)
 {
     line_halfwidth = _line_halfwidth(dt_sample, max_drift);
     nfreq_local = _nfreq_local(nfreq, freq_range);
@@ -397,7 +397,7 @@ void IntensityVarianceEstimator::initialize_checked(PipelineContext &ctx)
 // Launch
 
 
-void IntensityVarianceEstimator::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
+void IntensityVarianceEstimator::launch_inner(PipelineContext &ctx, cudaStream_t stream) const
 {
     Array<float> intensity = ctx.intensity();
     Array<uint> rfi_mask = ctx.rfi_mask();

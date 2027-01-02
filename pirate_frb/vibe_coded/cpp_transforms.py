@@ -100,7 +100,7 @@ class PipelineTransformInjections:
 
     The two arrays belong to a :class:`PipelineContext`, ``ctx``, like all others: workspace (scratch), state that is
     kept from one chunk to the next (pstate), and named arrays that one transform passes to later ones
-    (globals). A transform declares the arrays that it needs in :meth:`initialize_checked`, with the methods
+    (globals). A transform declares the arrays that it needs in :meth:`initialize_inner`, with the methods
     :meth:`create_array` and :meth:`attach_global`. So a transform belongs to the one context that is constructed from its chain.
 
     The context also says which chunk and which beams it is: ``ctx.beam_ids``, and ``ctx.t0``, the absolute index
@@ -116,9 +116,9 @@ class PipelineTransformInjections:
     1. All state is in the context. What a transform remembers from one chunk to the next is in persistent arrays, and its
        attributes are constants after the initialization.
     2. Shapes are per beam, when an array is declared.
-    3. ``launch_checked()`` doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
+    3. ``launch_inner()`` doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
 
-    A transform that can't follow them calls :meth:`require_single_batch` in its ``initialize_checked()``. For example, the algorithm of
+    A transform that can't follow them calls :meth:`require_single_batch` in its ``initialize_inner()``. For example, the algorithm of
     :class:`~pirate_frb.chimefrb.BonsaiSnrmapWeights` runs on the CPU, and its state is there. :class:`ChimeDedisperser` has state outside
     of the context, too, but this is in a :class:`~pirate_frb.GpuDedisperser`, which keeps the batches apart itself.
 
@@ -174,7 +174,7 @@ class PipelineTransformInjections:
         """Runs the transform on the current batch of ``ctx``, on the current cupy stream (async; does not sync the stream).
 
         The driver calls this for the chain, and a container for its elements. Makes some checks, then runs the transform's
-        ``launch_checked()``, which works in place on two arrays of the context. It can modify both, or one, or none: its class docstring says which.
+        ``launch_inner()``, which works in place on two arrays of the context. It can modify both, or one, or none: its class docstring says which.
 
         - ``ctx.intensity`` has shape (nbeams, nfreq, nt_padded), float32, C-contiguous, and starts at a multiple of 128 bytes. It can be anything,
           including NaN, where masked.

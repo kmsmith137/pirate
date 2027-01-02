@@ -245,7 +245,7 @@ GpuStdDevClipper::GpuStdDevClipper(const Params &params_, ClipperAxis axis_, dou
 { }
 
 
-void GpuStdDevClipper::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
+void GpuStdDevClipper::launch_inner(PipelineContext &ctx, cudaStream_t stream) const
 {
     Array<float> intensity = ctx.intensity();
     Array<uint> rfi_mask = ctx.rfi_mask();

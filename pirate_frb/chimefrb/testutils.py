@@ -105,7 +105,7 @@ class ToySnrmapWeights(PythonTransform):
         masks = [rng.integers(0, 2, size=(1, n), dtype=np.uint8) for n in self.ndm_out]
         return (weights, masks)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         adapter = ChimeTreeAdapter(self.dedispersion_plan.config)
         (self.wt_shapes, self.ndm_out) = (adapter.wt_shapes, adapter.ndm_out)
         ntrees = len(self.wt_shapes)
@@ -114,7 +114,7 @@ class ToySnrmapWeights(PythonTransform):
         self.pa_masks = [self.create_array(ctx, f'trigger_mask_{i}', (self.ndm_out[i],), 'uint8', is_global=True, persistent=False)
                          for i in range(ntrees if self.trigger_mask else 0)]
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         import cupy as cp
         (weights, masks) = self.values(ctx.ichunk)
         for (pa, a) in zip(self.pa_weights + self.pa_masks, weights + masks):
@@ -137,13 +137,13 @@ class ToyFitCounters(PythonTransform):
         rng = np.random.default_rng([self.toy_seed, ichunk])
         return (*rng.integers(0, 2, size=(2, self.nfits)), int(rng.integers(0, 100)))
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         create = lambda name, shape: self.create_array(ctx, name, shape, 'int64', is_global=False, persistent=True)
         (self.pa_failed_counts, self.pa_flag_counts) = (create('failed_counts', (self.nfits,)), create('flag_counts', (self.nfits,)))
         if self.floor:
             self.pa_floored_counts = create('floored_counts', ())
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         import cupy as cp
         (failed, flagged, floored) = self.values(ctx.ichunk)
         ctx[self.pa_failed_counts][...] += cp.asarray(failed)
@@ -188,13 +188,13 @@ class ToyCautiousWeights(ToySnrmapWeights):
         return (rng.uniform(0.0, 5.0, size=(1, self.nfreq, self.nt_padded // 32)).astype(np.float32),
                 rng.uniform(size=(2 + self.toy_seed % 2, 256, self.nt_unpadded // 512)).astype(np.float32))
 
-    def initialize_checked(self, ctx):
-        super().initialize_checked(ctx)
+    def initialize_inner(self, ctx):
+        super().initialize_inner(ctx)
         self.pa_N_out = self.create_array(ctx, 'N_out', (self.nfreq, self.nt_padded // 32), 'float32', is_global=True, persistent=False)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         import cupy as cp
-        super().launch_checked(ctx)
+        super().launch_inner(ctx)
         ctx[self.pa_N_out][...] = cp.asarray(self.noise(ctx.ichunk)[0])
 
     def group_sums(self, ctx):

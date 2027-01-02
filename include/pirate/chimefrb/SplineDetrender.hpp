@@ -91,9 +91,9 @@ struct GpuSplineDetrender : public PipelineTransform
     PipelineArray<float> pa_gu;       // (nbeams, nfrange, 14, nt_padded): the sums of the normal equations
     PipelineArray<float> pa_acoef;    // (nbeams, N_phi, nt_padded): the coefficients of the spline
 
-    void initialize_checked(PipelineContext &ctx) override;
+    void initialize_inner(PipelineContext &ctx) override;
 
-    // launch_checked(): asynchronously launch the kernels, and return without synchronizing
+    // launch_inner(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by PipelineTransform::launch(), which makes some checks first.
     //
     //   ctx.intensity()   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. The
@@ -101,7 +101,7 @@ struct GpuSplineDetrender : public PipelineTransform
     //                     A time sample that is masked in every channel is left untouched.
     //
     //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (vibe_coded/rfi_mask.hpp). Read only.
-    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
+    void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the
     // two shapes the old search's production RFI chain uses this detrender at, and
@@ -110,7 +110,7 @@ struct GpuSplineDetrender : public PipelineTransform
     static void time_selected();
 
 private:
-    // Two parts of initialize_checked(). The first one computes _bin_edges, channels_per_range and nfrange, and fr_desc.
+    // Two parts of initialize_inner(). The first one computes _bin_edges, channels_per_range and nfrange, and fr_desc.
     void _init_freq_ranges();
     void _init_tables();
 

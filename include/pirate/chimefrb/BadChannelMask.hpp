@@ -70,9 +70,9 @@ struct GpuBadChannelMask : public PipelineTransform
     long nmasked = 0;                                          // number of mask channels with keep == 0
     ksgpu::Array<uint8_t> keep;                                // shape (nfreq_coarse,), IN GPU MEMORY, 0 or 1
 
-    void initialize_checked(PipelineContext &ctx) override;
+    void initialize_inner(PipelineContext &ctx) override;
 
-    // launch_checked(): asynchronously launch the kernel, and return without synchronizing
+    // launch_inner(): asynchronously launch the kernel, and return without synchronizing
     // the stream. Called by PipelineTransform::launch(), which makes some checks first.
     //
     //   ctx.intensity()   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
@@ -82,7 +82,7 @@ struct GpuBadChannelMask : public PipelineTransform
     //                     PLACE: every bit of a masked channel is cleared, and no other bit changes.
     //
     // When nmasked == 0, returns without launching.
-    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
+    void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb').
     // Times the kernel at the production array size, for masks from one channel to all of

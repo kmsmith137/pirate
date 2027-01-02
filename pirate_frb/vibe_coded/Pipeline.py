@@ -82,10 +82,10 @@ class Pipeline(PipelineContainerBase):
         (transforms, params) = self.check_transforms(transforms)
         super().__init__(params, transforms)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.initialize_transforms(self.dedispersion_plan, ctx)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         for t in self.transforms:
             t.launch(ctx)
 

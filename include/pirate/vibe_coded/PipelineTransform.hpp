@@ -59,9 +59,9 @@ namespace vibe_coded {
 //
 //   2. Shapes are per beam, when an array is declared.
 //
-//   3. launch_checked() doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
+//   3. launch_inner() doesn't wait for the GPU. (The result would be right, but all batches would have to wait.)
 //
-// A transform that can't follow them calls require_single_batch() in its initialize_checked(). For example, the algorithm of
+// A transform that can't follow them calls require_single_batch() in its initialize_inner(). For example, the algorithm of
 // BonsaiSnrmapWeights (python, in pirate_frb.chimefrb) runs on the CPU, and its state is there. ChimeDedisperser (python, in
 // pirate_frb.vibe_coded) has state outside of the context, too, but this is in a GpuDedisperser, which keeps the batches apart itself.
 //
@@ -71,7 +71,7 @@ namespace vibe_coded {
 //   1. The constructor knows what is in the yaml file: the transform's own parameters, and Params. It should check everything that
 //      can be checked with these, so that a bad file is refused immediately. It doesn't use the GPU.
 //   2. initialize() also knows the data and the search (a DedispersionPlan): the number of beams, the frequency channels, the
-//      length of a time sample. It calls the virtual initialize_checked(), in which a transform computes what depends on these,
+//      length of a time sample. It calls the virtual initialize_inner(), in which a transform computes what depends on these,
 //      and declares its arrays. The constructor of PipelineContext calls it, once.
 //
 // The transform looks its arrays up when it is launched:
@@ -83,14 +83,14 @@ namespace vibe_coded {
 //       ...
 //   };
 //
-//   void VarianceEstimator::initialize_checked(PipelineContext &ctx)
+//   void VarianceEstimator::initialize_inner(PipelineContext &ctx)
 //   {
 //       // Shapes are per beam here. The arrays below have the beam axis.
 //       pa_state = create_array<float> (ctx, "state", {nfreq}, false, true);          // is_global=false, persistent=true
 //       pa_V = create_array<float> (ctx, "V", {nfreq, nt_padded/32}, true, false);    // is_global=true, persistent=false
 //   }
 //
-//   void VarianceEstimator::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
+//   void VarianceEstimator::launch_inner(PipelineContext &ctx, cudaStream_t stream) const
 //   {
 //       Array<float> intensity = ctx.intensity();
 //       Array<uint> rfi_mask = ctx.rfi_mask();
@@ -104,9 +104,10 @@ namespace vibe_coded {
 // j is then t0 + nt_unpadded + j, the index the next chunk gives it.) And PipelineContext::ichunk counts the chunks 0, 1, 2, ..., from
 // the start of the stream, and PipelineContext::ibatch the batches of a chunk.
 //
-// The base class owns the part of the interface that is the same for every transform: the
-// array geometry, and launch(), which checks its arguments and then calls the virtual
-// launch_checked(), and likewise initialize() and initialize_checked(). A C++ subclass overrides the two virtual methods in
+// The base class owns the part of the interface that is the same for every transform: the array geometry, and the
+// methods initialize() and launch(). These are not virtual. They make checks, and then call the virtual
+// methods initialize_inner() and launch_inner(), which are the transform's own part. So the code that uses a transform calls initialize() and
+// launch(), and a subclass overrides the methods whose names end with _inner. A C++ subclass overrides them in
 // C++; a python subclass overrides them in python, through a pybind11 trampoline in
 // src_pybind11/pirate_pybind11_vibe_coded.cpp (the two pipeline classes, ExamplePythonTransform, and whatever a user writes). Which of
 // the two arrays a transform modifies is the transform's business, stated in its docstring.
@@ -183,8 +184,8 @@ struct PipelineTransform
     bool uses_dedispersion_weights = false;
     bool uses_dedispersion_kernels = false;
 
-    // initialize(): the second stage, see above. Checks 'plan', sets the members below, then calls initialize_checked(). To be
-    // called once, by the constructor of PipelineContext for the outermost transform, and by a container's initialize_checked() for its
+    // initialize(): the second stage, see above. Checks 'plan', sets the members below, then calls initialize_inner(). To be
+    // called once, by the constructor of PipelineContext for the outermost transform, and by a container's initialize_inner() for its
     // elements.
     //
     // The config of the plan defines the data that the transform receives, and the search. (So the transforms inside an RfiMaskPipeline
@@ -203,15 +204,15 @@ struct PipelineTransform
     // plan of the context; if the plan doesn't have what the two flags say; or if the transform was initialized before. If it throws, then the transform can't be used any more.
     void initialize(const std::shared_ptr<DedispersionPlan> &plan, PipelineContext &ctx);
 
-    // initialize_checked(): the subclass's part of the second stage. Computes what depends on the members below, and declares the
+    // initialize_inner(): the subclass's part of the second stage. Computes what depends on the members below, and declares the
     // arrays that the transform needs in 'ctx', by calling create_array() and attach_global(), and keeps the PipelineArrays that they return.
     // It can allocate GPU memory, on the current device. The transforms of a chain are initialized in the order in which they are
     // launched. A transform that needs none of this doesn't override it.
-    virtual void initialize_checked(PipelineContext &ctx);
+    virtual void initialize_inner(PipelineContext &ctx);
 
     bool is_initialized() const { return _initialized; }     // true after a successful initialize()
 
-    // Known after initialize(), and in initialize_checked(). NOT IN THE CONSTRUCTOR, where they are zero. All but the first are from
+    // Known after initialize(), and in initialize_inner(). NOT IN THE CONSTRUCTOR, where they are zero. All but the first are from
     // the plan's config.
     std::shared_ptr<DedispersionPlan> dedispersion_plan;     // empty before initialize()
     long nbeams = 0;                 // beams in one launch (beams_per_batch)
@@ -229,15 +230,15 @@ struct PipelineTransform
     // Same, the other arguments of the constructor of PipelineContext: beam ids 0, 1, ..., nbeams-1. (For initial_t0, use 0.)
     static std::vector<long> make_beam_ids_for_timing(long nbeams);
 
-    // For the initialize_checked() of a transform whose mask must have the resolution of the intensity: throws
+    // For the initialize_inner() of a transform whose mask must have the resolution of the intensity: throws
     // std::runtime_error if nfreq != nfreq_coarse.
     void require_full_resolution_mask() const;
 
-    // For the initialize_checked() of a transform that can't keep several batches apart (see "batches" above): throws
+    // For the initialize_inner() of a transform that can't keep several batches apart (see "batches" above): throws
     // std::runtime_error if nbatches > 1.
     void require_single_batch() const;
 
-    // For the initialize_checked() of a transform that draws random numbers, which are a function of the beam id and the absolute time
+    // For the initialize_inner() of a transform that draws random numbers, which are a function of the beam id and the absolute time
     // sample. 128 samples share one call of the random number generator. So this throws std::runtime_error unless the first sample of every
     // chunk is a multiple of 128, i.e. both PipelineContext::initial_t0 and nt_unpadded are.
     void require_aligned_t0(const PipelineContext &ctx) const;
@@ -263,7 +264,7 @@ struct PipelineTransform
     int cuda_device_id = -1;
 
     // launch(): runs the transform on the current batch of 'ctx'. The driver calls this for the chain, and a container for its elements.
-    // Makes the checks below, then calls launch_checked().
+    // Makes the checks below, then calls launch_inner().
     // Asynchronous on 'stream'. stream=NULL is allowed.
     //
     //   ctx         the context that this transform was initialized with, i.e. the one that was
@@ -280,15 +281,15 @@ struct PipelineTransform
     //
     // A failed check throws std::runtime_error with a message that names the transform and says what
     // was expected and what was received. Then nothing has happened, and the caller can launch again. But after an exception in
-    // launch_checked(), the context can't be used any more. The checks: the transform is initialized, with this context; the current device is
+    // launch_inner(), the context can't be used any more. The checks: the transform is initialized, with this context; the current device is
     // cuda_device_id; the batch and the stream; and the intensity is the one that the transform was initialized for (PipelineContext::push_scope()).
     void launch(PipelineContext &ctx, cudaStream_t stream) const;
 
-    // launch_checked(): the computation. Called by launch() after the checks above. Must launch
+    // launch_inner(): the computation. Called by launch() after the checks above. Must launch
     // asynchronously on 'stream'.
-    virtual void launch_checked(PipelineContext &ctx, cudaStream_t stream) const = 0;
+    virtual void launch_inner(PipelineContext &ctx, cudaStream_t stream) const = 0;
 
-    // create_array(): declares an array of this transform in 'ctx'. To be called from initialize_checked(), like attach_global() below.
+    // create_array(): declares an array of this transform in 'ctx'. To be called from initialize_inner(), like attach_global() below.
     //
     //   name             must be unique among the private arrays of the transform. (If is_global: among the globals of the pipeline.)
     //
@@ -337,7 +338,7 @@ struct PipelineTransform
                                       ksgpu::Dtype dtype, bool persistent = false);
 
 protected:
-    // This is launch(), with f() instead of launch_checked(), for a subclass with another entry point. It makes all checks, then calls f(). If
+    // This is launch(), with f() instead of launch_inner(), for a subclass with another entry point. It makes all checks, then calls f(). If
     // f() throws an exception, then 'ctx' can't be used any more.
     void launch_function(PipelineContext &ctx, cudaStream_t stream, const std::function<void()> &f) const;
 

@@ -200,11 +200,11 @@ CautiousDetrender::CautiousDetrender(
 // Arrays and launch
 
 
-void CautiousDetrender::initialize_checked(PipelineContext &ctx)
+void CautiousDetrender::initialize_inner(PipelineContext &ctx)
 {
     const long nvbin_look = nt_node/32, nvbin_padded = nt_padded/32, nvbin_window = nt_window/32;
 
-    JointFitTransform::initialize_checked(ctx);
+    JointFitTransform::initialize_inner(ctx);
 
     kappa = -expm1(-32.0 * dt_sample / n_out_timescale);
 

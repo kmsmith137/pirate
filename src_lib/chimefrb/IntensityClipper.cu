@@ -125,7 +125,7 @@ GpuIntensityClipper::GpuIntensityClipper(const Params &params_, ClipperAxis axis
 { }
 
 
-void GpuIntensityClipper::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
+void GpuIntensityClipper::launch_inner(PipelineContext &ctx, cudaStream_t stream) const
 {
     Array<float> intensity = ctx.intensity();
     Array<uint> rfi_mask = ctx.rfi_mask();

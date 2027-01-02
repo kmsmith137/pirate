@@ -160,7 +160,7 @@ def _check_rates(rng, ndraws=20):
 @register_transform
 class _Plain(PythonTransform):
     """A leaf that does nothing."""
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         pass
     def to_yaml_dict(self):
         return {'class_name': type(self).__name__}

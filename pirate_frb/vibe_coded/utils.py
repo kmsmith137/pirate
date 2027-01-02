@@ -25,7 +25,7 @@ transform has::
     dt_sample, freq_range    floats: seconds per time sample; (lowest, highest) frequency in MHz
 
     initialize(plan, ctx)                                  inherited from PipelineTransform
-    initialize_checked(ctx)                                computes what depends on the data, and declares the arrays that it needs
+    initialize_inner(ctx)                                computes what depends on the data, and declares the arrays that it needs
     launch(ctx)                                            inherited from PipelineTransform
     to_yaml_dict()                                         -> dict
     from_yaml_dict(d, params)                              classmethod -> instance
@@ -42,13 +42,13 @@ A clipper's mask has the resolution of the intensity, so its initialization rais
 
 ARRAYS. All arrays belong to a :class:`PipelineContext`, ``ctx``. ``ctx.intensity`` and ``ctx.rfi_mask`` always exist. The docstring of the context describes the
 others: scratch, pstate and globals. A
-transform declares them in ``initialize_checked()``, which the context's constructor calls, with
+transform declares them in ``initialize_inner()``, which the context's constructor calls, with
 the methods ``create_array()`` and ``attach_global()`` of :class:`PipelineTransform`. So a transform belongs to one context, and a context to one stream of chunks, for all
 beams of a GPU. A new stream (other beams, or data after a gap) needs a new chain and a new context.
 
 THE launch() CONTRACT. ``launch(ctx)`` is PipelineTransform's. It makes some checks, and
 raises RuntimeError, naming the transform, if one fails. Then it runs the transform's
-``launch_checked(ctx)``.
+``launch_inner(ctx)``.
 
 - ``ctx.intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), C-contiguous. It
   can be anything, including NaN, at a masked sample.
@@ -151,7 +151,7 @@ def check_no_search(chain, where):
 
 
 def get_search_config(transform):
-    """The dedispersion config for one beam, for ``initialize_checked()`` of a transform that computes the weights of the search.
+    """The dedispersion config for one beam, for ``initialize_inner()`` of a transform that computes the weights of the search.
 
     These transforms take one beam per batch, so this raises an exception if there are more. The result is a copy of the config, with one
     beam and one batch: the tables of the weights don't depend on the number of batches."""

@@ -17,9 +17,9 @@ JointDetrender::JointDetrender(const Params &params_, const optional<string> &we
 { }
 
 
-void JointDetrender::initialize_checked(PipelineContext &ctx)
+void JointDetrender::initialize_inner(PipelineContext &ctx)
 {
-    JointFitTransform::initialize_checked(ctx);
+    JointFitTransform::initialize_inner(ctx);
     if (weights)
         pa_W = attach_global<float> (ctx, *weights, vector<long> {nfreq, nt_window/32});
 }

@@ -39,7 +39,7 @@ class ToyUsesDetrender(PythonTransform):
         super().__init__(params)
         params.require_detrender('ToyUsesDetrender')
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         pass
 
     def to_yaml_dict(self):
@@ -286,11 +286,11 @@ class RunningVariance(PythonTransform):
         cls.check_yaml_keys(d, ['tau'])
         return cls(params, d['tau'])
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.pa_avg = self.create_array(ctx, 'avg', (self.nfreq,), 'float32', is_global=False, persistent=True)
         self.pa_V = self.create_array(ctx, 'running_variance', (self.nfreq,), 'float32', is_global=True, persistent=False)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         intensity = ctx.intensity
         v = cp.var(intensity[:, :, :self.nt_unpadded], axis=2)
         avg = ctx[self.pa_avg]
@@ -309,10 +309,10 @@ class DumpGlobal(PythonTransform):
         cls.check_yaml_keys(d, ['array_name', 'outdir'])
         return cls(params, d['array_name'], d['outdir'])
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.pa = self.attach_global(ctx, self.array_name)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         np.save(f'{self.outdir}/{self.array_name}_{ctx.t0}.npy', ctx[self.pa].get())
 '''
 

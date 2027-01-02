@@ -79,15 +79,15 @@ struct BonsaiMaskFiller : public PipelineTransform
     PipelineArray<float> pa_state;     // pstate, (nbeams, 3, nfreq)
     PipelineArray<float> pa_V, pa_W;   // globals, (nbeams, nfreq, nt_padded/32)
 
-    void initialize_checked(PipelineContext &ctx) override;
+    void initialize_inner(PipelineContext &ctx) override;
 
-    // launch_checked(): asynchronously launch the kernel once per beam, and return without
+    // launch_inner(): asynchronously launch the kernel once per beam, and return without
     // synchronizing. Called by PipelineTransform::launch(), which makes some checks first.
     //
     //   ctx.intensity()   shape (nbeams, nfreq, nt_padded). Filled in place on the first nt_unpadded
     //                     samples; the postpadding is not touched.
     //   ctx.rfi_mask()    shape (nbeams, nfreq_coarse, nt_padded/32). Read only.
-    void launch_checked(PipelineContext &ctx, cudaStream_t stream) const override;
+    void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override;
 
     // The rules and formulas above, for MaskFillingJointDetrender, which also runs bonsai's estimator: the checks on
     // nt_unpadded and the times, and the two rates (var_weight is checked). They throw std::runtime_error, with messages

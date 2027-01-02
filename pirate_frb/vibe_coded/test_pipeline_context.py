@@ -125,7 +125,7 @@ class _Toy(PythonTransform):
         self.values = None
         self.fails = False
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         for (method, name, shape, dtype, kwargs) in self.decls:
             self.pas.append(getattr(self, method)(ctx, name, shape, dtype, **kwargs))
 
@@ -134,7 +134,7 @@ class _Toy(PythonTransform):
         for ((method, name, _, _, kwargs), pa) in zip(self.decls, self.pas):
             yield (pa, name if kwargs.get('is_global', True) else (self, name), method == 'create_array')
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         if self.values is None:
             return
         (v, batch) = (self.values, self.values.batches[ctx.ibatch])
@@ -185,8 +185,8 @@ class _ToyContainer(_Toy):
         self.elements = list(elements)
         self.own_globals = own_globals
 
-    def initialize_checked(self, ctx):
-        super().initialize_checked(ctx)
+    def initialize_inner(self, ctx):
+        super().initialize_inner(ctx)
         plan = self.dedispersion_plan
         if self.own_globals:
             nfreq = self.nfreq + _NFREQ_COARSE
@@ -606,7 +606,7 @@ def _check_errors(cp):
 
     # A flag that is missing. Two that are not given by name. An array that is exported, but not global.
     class _Positional(_Toy):
-        def initialize_checked(self, ctx):
+        def initialize_inner(self, ctx):
             self.create_array(ctx, 'x', S, 'float32', False, True)
     for t in [_A([array(**flags)]) for flags in ({}, dict(is_global=False), dict(persistent=True))] + [_Positional()]:
         _expect(context(t), 'create_array', 'is_global: bool, persistent: bool', exc=TypeError)
@@ -689,7 +689,7 @@ def _check_errors(cp):
         def __init__(self, f):
             super().__init__()
             self.f = f
-        def initialize_checked(self, ctx):
+        def initialize_inner(self, ctx):
             self.f(ctx)
             self.create_array(ctx, 'x', S, 'float32', is_global=False, persistent=False)
 
@@ -705,7 +705,7 @@ def _check_errors(cp):
         plan = make_plan(args, *_GEOMETRY, **batches)
         _expect(context(_Bad(lambda ctx: _B().initialize(plan, ctx))), '_B', 'expected a dedispersion plan with beams_per_batch=2, beams_per_gpu=2', match)
 
-    # A python exception in initialize_checked() comes out unchanged.
+    # A python exception in initialize_inner() comes out unchanged.
     def fail(ctx):
         raise KeyError('hello')
     try:
@@ -713,7 +713,7 @@ def _check_errors(cp):
     except KeyError as e:
         assert e.args == ('hello',)
     else:
-        raise AssertionError('test_pipeline_context: an exception in initialize_checked() was lost')
+        raise AssertionError('test_pipeline_context: an exception in initialize_inner() was lost')
 
     # Declaring, and initializing, after the constructor.
     (a, b) = (_A([create(), scratch]), _B())
@@ -760,7 +760,7 @@ def _check_batch_rules(cp):
     """A transform that only works with one batch. And what is only allowed inside a batch, or outside of one."""
 
     class _Single(_Toy):
-        def initialize_checked(self, ctx):
+        def initialize_inner(self, ctx):
             self.require_single_batch()
 
     _new_context(_Single())
@@ -827,7 +827,7 @@ def _check_scopes(cp):
             (self.skip, self.shape, self.plan_nfreq, self.f) = (skip, (nfreq, nt), plan_nfreq, f)
             self.element = _A([('create_array', 'V', (4,), 'float32', dict(is_global=True, persistent=False, export=True))])
 
-        def initialize_checked(self, ctx):
+        def initialize_inner(self, ctx):
             _expect(lambda: ctx.intensity, 'allocate()')
             (self.pa, self.pa2) = (self.create_array(ctx, name, self.shape, 'float32', is_global=False, persistent=False) for name in ('x', 'x2'))
             if 'push' not in self.skip:
@@ -836,7 +836,7 @@ def _check_scopes(cp):
             if 'pop' not in self.skip:
                 ctx.pop_scope()
 
-        def launch_checked(self, ctx):
+        def launch_inner(self, ctx):
             if 'launch push' not in self.skip:
                 ctx.push_scope(self.pa)
                 assert (ctx.intensity.shape == (2,) + self.shape) and (ctx.rfi_mask.shape == (2, _NFREQ_COARSE, _NT_PADDED // 32))
@@ -849,7 +849,7 @@ def _check_scopes(cp):
                 ctx.pop_scope()
 
     # In the constructor of the context.
-    for (kwargs, *match) in ((dict(skip=('pop',)), '_Container.initialize_checked()', 'push_scope() without pop_scope()'),
+    for (kwargs, *match) in ((dict(skip=('pop',)), '_Container.initialize_inner()', 'push_scope() without pop_scope()'),
                              (dict(skip=('push',)), '_A', f'nfreq={_NFREQ}', f'got nfreq={2*_NFREQ}'),
                              (dict(skip=('push',), plan_nfreq=_NFREQ), 'there was no push_scope()'),
                              (dict(plan_nfreq=_NFREQ), '_A', f'nfreq={2*_NFREQ}', f'got nfreq={_NFREQ}'),
@@ -867,7 +867,7 @@ def _check_scopes(cp):
         return ctx
 
     ctx = launch(_Container())
-    _expect(lambda: ctx.push_scope(ctx.find_global('V')), 'launch_checked()')
+    _expect(lambda: ctx.push_scope(ctx.find_global('V')), 'launch_inner()')
     _expect(ctx.pop_scope, 'there was no push_scope()')
     with ctx.batch(1, 0):
         _expect(lambda: ctx.push_scope(ctx.find_global('V')), "'V'", 'number of channels')
@@ -875,8 +875,8 @@ def _check_scopes(cp):
     same_shape = dict(nfreq=_NFREQ, plan_nfreq=_NFREQ)
     for (kwargs, *match) in ((dict(same_shape, skip=('launch push', 'launch pop')), "array 'x' of _Container, got that of the chain"),
                              (dict(f=lambda ctx: ctx.push_scope(t.pa2)), "array 'x' of _Container, got array 'x2' of _Container"),
-                             (dict(skip=('launch push', 'launch pop')), '_A.launch()', "array 'x' of _Container, got that of the chain", 'push_scope() in its initialize_checked() AND'),
-                             (dict(skip=('launch pop',)), '_Container.launch_checked()', 'push_scope() without pop_scope()')):
+                             (dict(skip=('launch push', 'launch pop')), '_A.launch()', "array 'x' of _Container, got that of the chain", 'push_scope() in its initialize_inner() AND'),
+                             (dict(skip=('launch pop',)), '_Container.launch_inner()', 'push_scope() without pop_scope()')):
         t = _Container(**kwargs)
         ctx = _new_context(t)
         ctx.allocate()
@@ -888,7 +888,7 @@ def _check_scopes(cp):
 
     # prelude_timescale can't be changed in the second stage.
     class _Late(_Toy):
-        def initialize_checked(self, ctx):
+        def initialize_inner(self, ctx):
             self.prelude_timescale = 60.0
     _expect(lambda: _new_context(_Late()), '_Late', 'prelude_timescale', 'in the constructor')
 
@@ -920,7 +920,7 @@ def _check_waits(cp):
     stream = cp.cuda.Stream(non_blocking=True)
 
     class _SlowUpload(_Toy):
-        def initialize_checked(self, ctx):
+        def initialize_inner(self, ctx):
             stream.launch_host_func(lambda _: time.sleep(0.1), None)
             with stream:
                 self.table = cp.asarray(np.arange(1000))

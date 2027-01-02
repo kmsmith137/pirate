@@ -48,7 +48,7 @@ JointFitTransform::JointFitTransform(const string &class_name_, const Params &pa
 { }
 
 
-void JointFitTransform::initialize_checked(PipelineContext &ctx)
+void JointFitTransform::initialize_inner(PipelineContext &ctx)
 {
     if (seed && (nbeams > FitNoise::max_nbeams)) {
         stringstream ss;
@@ -104,7 +104,7 @@ void JointFitTransform::_launch(PipelineContext &ctx, cudaStream_t stream,
 }
 
 
-void JointFitTransform::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
+void JointFitTransform::launch_inner(PipelineContext &ctx, cudaStream_t stream) const
 {
     _launch(ctx, stream, nullptr, nullptr, {});
 }

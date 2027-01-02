@@ -27,7 +27,7 @@ struct PipelineTransform;   // defined in PipelineTransform.hpp
 // itself is ctx[a], and has shape (nbeams, *shape_per_beam).
 //
 // A transform gets its PipelineArrays from PipelineTransform::create_array() and attach_global(), which it
-// calls in initialize_checked(), and keeps them as members.
+// calls in initialize_inner(), and keeps them as members.
 //
 // If T=void, the datatype is only known at runtime (as in ksgpu::Array).
 
@@ -145,7 +145,7 @@ struct PipelineArray
 // stream of the batch must wait for the other one, before end_batch() (persistent), or before batch number n+S (otherwise).
 //
 // ERRORS. If begin_batch() or PipelineTransform::launch() refuses its arguments, then nothing has happened, and the driver can correct the mistake and
-// try again. But after any other exception inside a batch, e.g. in the computation of a transform (PipelineTransform::launch_checked()), the context can't
+// try again. But after any other exception inside a batch, e.g. in the computation of a transform (PipelineTransform::launch_inner()), the context can't
 // be used any more, since the persistent arrays may be half updated.
 //
 // One thread at a time may use the context.
@@ -220,13 +220,13 @@ struct PipelineContext
     // push_scope(): until pop_scope(), the transforms work on another intensity, which is usually a scratch array of the container. Its shape
     // is (nbeams, number of channels, nt_padded). To be called twice, with the same array:
     //
-    //   - In initialize_checked(), before the elements are initialized. Then they also have globals of their own. They can't see
+    //   - In initialize_inner(), before the elements are initialized. Then they also have globals of their own. They can't see
     //     those that were created before, and what they create can't be seen afterwards (unless it is exported).
-    //   - In launch_checked(), before the elements are launched.
+    //   - In launch_inner(), before the elements are launched.
     void push_scope(const PipelineArray<float> &intensity);
     void pop_scope();
 
-    // For initialize_checked(). The next scratch array starts at 'scratch_pos' (in bytes, a multiple of 128). The elements of a
+    // For initialize_inner(). The next scratch array starts at 'scratch_pos' (in bytes, a multiple of 128). The elements of a
     // container run one after another, so they can use the same memory: the container saves the value
     // before the first element is initialized, and sets it again before each of the others.
     long scratch_pos = 0;
@@ -259,7 +259,7 @@ private:
     // State of the batches.
     long _nbegun = 0;              // number of begin_batch() calls so far. The current batch is number (_nbegun - 1)
     bool _in_batch = false;        // between begin_batch() and end_batch()
-    bool _broken = false;          // there was an exception in PipelineTransform::launch_checked()
+    bool _broken = false;          // there was an exception in PipelineTransform::launch_inner()
     cudaStream_t _stream = nullptr;                  // of the current batch
     std::vector<unsigned long long> _stream_ids;     // see check_launch_stream() in utils.hpp
     std::unique_ptr<CudaEventRingbuf> _batch_events;        // recorded at the end of each batch

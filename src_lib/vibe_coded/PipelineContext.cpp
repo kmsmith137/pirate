@@ -116,7 +116,7 @@ void PipelineContext::push_scope(const PipelineArray<float> &intensity)
 {
     const string caller = "PipelineContext.push_scope()";
     if (!_declaring && !_in_batch)
-        throw runtime_error(caller + ": this is for the initialize_checked() and the launch_checked() of a transform that runs other transforms");
+        throw runtime_error(caller + ": this is for the initialize_inner() and the launch_inner() of a transform that runs other transforms");
 
     const vector<long> &shape = intensity.shape_per_beam;
     if (intensity.context_id != _context_id)
@@ -147,7 +147,7 @@ void PipelineContext::_check_no_scope(const string &caller) const
 {
     if (!_intensities.empty())
         throw runtime_error(caller + ": this is for the driver, and can't be used between push_scope() and pop_scope(), i.e. by the transforms inside an"
-                            " RfiMaskPipeline. A transform gets a global from attach_global(), in its initialize_checked()");
+                            " RfiMaskPipeline. A transform gets a global from attach_global(), in its initialize_inner()");
 }
 
 
@@ -356,7 +356,7 @@ void PipelineContext::allocate()
     //
     //   - before the memset of the 'af_zero' flag. This is asynchronous on the default stream, for which a stream created
     //     with cudaStreamNonBlocking doesn't wait.
-    //   - before the tables that a transform has uploaded in its initialize_checked() are on the GPU. For example, cupy.asarray()
+    //   - before the tables that a transform has uploaded in its initialize_inner() are on the GPU. For example, cupy.asarray()
     //     returns before its copy has finished. The copy can be on any stream, so we wait for the whole device.
     CUDA_CALL(cudaDeviceSynchronize());
     _allocated = true;
@@ -416,7 +416,7 @@ Array<void> PipelineContext::_view(const PipelineArray<void> &a) const
 {
     if (a.context_id == 0)
         throw runtime_error("PipelineContext: got a PipelineArray that was never created (it should be assigned"
-                            " in the transform's initialize_checked())");
+                            " in the transform's initialize_inner())");
 
     const string what = "PipelineContext: array '" + a.array_name + "' of " + a.class_name;
     if (a.context_id != _context_id)

@@ -254,7 +254,7 @@ class AspirationalSnrmapWeights(PythonTransform):
         self.wt_shapes = [t.wt_shape(1) for t in trees]
 
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         import cupy as cp
         import cupyx.scipy.sparse
 
@@ -349,7 +349,7 @@ class AspirationalSnrmapWeights(PythonTransform):
         return shares
 
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         import cupy as cp
 
         (w, v) = self._average_over_vbins(ctx)             # step A

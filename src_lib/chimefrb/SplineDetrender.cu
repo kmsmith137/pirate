@@ -511,7 +511,7 @@ void GpuSplineDetrender::_init_freq_ranges()
 }
 
 
-void GpuSplineDetrender::initialize_checked(PipelineContext &ctx)
+void GpuSplineDetrender::initialize_inner(PipelineContext &ctx)
 {
     _init_freq_ranges();
     _init_tables();
@@ -577,7 +577,7 @@ vector<long> GpuSplineDetrender::bin_edges() const
 }
 
 
-void GpuSplineDetrender::launch_checked(PipelineContext &ctx, cudaStream_t stream) const
+void GpuSplineDetrender::launch_inner(PipelineContext &ctx, cudaStream_t stream) const
 {
     Array<float> intensity = ctx.intensity();
     Array<uint> rfi_mask = ctx.rfi_mask();

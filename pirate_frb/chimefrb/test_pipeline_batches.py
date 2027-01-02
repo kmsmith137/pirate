@@ -51,14 +51,14 @@ class _ToyWeights(PythonTransform):
         super().__init__(params)
         self.uses_dedispersion_weights = True
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         (self.pa_weights, self.pa_variance) = ([], [])
         for (i, t) in enumerate(self.dedispersion_plan.trees):
             shape = t.wt_shape(1)[1:]
             self.pa_weights.append(self.create_array(ctx, f'snrmap_weights_{i}', shape, 'float32', is_global=True, persistent=False))
             self.pa_variance.append(self.attach_global(ctx, f'unweighted_dd_variance_{i}', shape, 'float32', persistent=True))
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         intensity = ctx.intensity
         x = abs(intensity[:, ::16, :self.nt_unpadded:16]).mean(axis=(1, 2))
         for (pa_weights, pa_variance) in zip(self.pa_weights, self.pa_variance):
@@ -70,7 +70,7 @@ class _ToySlow(PythonTransform):
 
     slow = None
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         if self.slow is not None:
             self.slow.maybe()
 

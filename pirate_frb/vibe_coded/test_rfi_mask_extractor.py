@@ -41,7 +41,7 @@ class ToyClipper(PythonTransform):
         super().__init__(params)
         self.cutoff = float(cutoff)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         (intensity, rfi_mask) = (ctx.intensity, ctx.rfi_mask)
         (B, C, T) = (self.nbeams, self.nfreq_coarse, self.nt_padded)
         bad = (intensity > self.cutoff).reshape(B, C, self.nfreq // C, T).any(axis=2)
@@ -63,7 +63,7 @@ class ToyMaskEveryOther(PythonTransform):
     It is the transform AFTER the extractor in the tests: its effect must not be in the extracted
     mask."""
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         rfi_mask = ctx.rfi_mask
         rfi_mask[:, 1::2, :] = 0
 
@@ -160,10 +160,10 @@ class ToyReadMask(PythonTransform):
         super().__init__(params)
         self.array_name = array_name
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         self.pa = self.attach_global(ctx, self.array_name, (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32')
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         self.seen = ctx[self.pa].get()
 
 

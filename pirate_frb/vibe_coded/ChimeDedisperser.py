@@ -134,7 +134,7 @@ class ChimeDedisperser(PythonTransform):
 
         self.unweighted_dd_variance = bool(unweighted_dd_variance)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         dtype = np.dtype(self.dedispersion_plan.dtype)
         if dtype != np.float32:
             raise ValueError(f'ChimeDedisperser: expected a dedispersion config with dtype float32, which is the dtype of the intensity, got {dtype}')
@@ -169,7 +169,7 @@ class ChimeDedisperser(PythonTransform):
         cls.check_yaml_keys(d, ['unweighted_dd_variance'])
         return cls(params, unweighted_dd_variance=d['unweighted_dd_variance'])
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         arrays = lambda pas: [ctx[pa] for pa in pas]
         self.dd.launch(ctx.intensity[:, :, :self.nt_unpadded], arrays(self.pa_weights), arrays(self.pa_coarse_snr), arrays(self.pa_argmax_token),
                        arrays(self.pa_unweighted_dd_variance), ctx.ichunk, ctx.ibatch)     # an empty list if it isn't wanted

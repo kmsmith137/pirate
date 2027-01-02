@@ -159,9 +159,9 @@ MaskFillingJointDetrender::MaskFillingJointDetrender(
 // Arrays and launch
 
 
-void MaskFillingJointDetrender::initialize_checked(PipelineContext &ctx)
+void MaskFillingJointDetrender::initialize_inner(PipelineContext &ctx)
 {
-    JointFitTransform::initialize_checked(ctx);
+    JointFitTransform::initialize_inner(ctx);
 
     var_weight = BonsaiMaskFiller::checked_var_weight(class_name, dt_sample, variance_timescale);
     w_clamp = BonsaiMaskFiller::w_clamp_from_timescale(dt_sample, reweighting_timescale);

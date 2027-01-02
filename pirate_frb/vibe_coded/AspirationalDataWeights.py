@@ -49,7 +49,7 @@ class AspirationalDataWeights(PythonTransform):
             raise ValueError(f'AspirationalDataWeights: expected spectral_index to be a finite number, got {spectral_index!r}')
         self.spectral_index = float(spectral_index)
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         import cupy as cp
 
         (lo, hi) = self.freq_range
@@ -60,7 +60,7 @@ class AspirationalDataWeights(PythonTransform):
         self.pa_V = self.attach_global(ctx, 'V', shape, 'float32')
         self.pa_W = self.create_array(ctx, 'W', shape, 'float32', is_global=True, persistent=False)
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         import cupy as cp
 
         (V, W) = (ctx[self.pa_V], ctx[self.pa_W])

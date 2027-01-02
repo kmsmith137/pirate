@@ -153,7 +153,7 @@ class CautiousSnrmapWeights(PythonTransform):
         self.nsteps = self.nt_unpadded // NT_STEP
 
 
-    def initialize_checked(self, ctx):
+    def initialize_inner(self, ctx):
         import cupy as cp
 
         self.config = get_search_config(self)
@@ -219,7 +219,7 @@ class CautiousSnrmapWeights(PythonTransform):
         return cls(params, **{k: d[k] for k in keys})
 
 
-    def launch_checked(self, ctx):
+    def launch_inner(self, ctx):
         import cupy as cp
 
         # The noise states of the chunk's steps.

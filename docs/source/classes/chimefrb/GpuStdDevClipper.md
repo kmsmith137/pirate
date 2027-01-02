@@ -4,5 +4,5 @@
 .. autoclass:: pirate_frb.chimefrb.GpuStdDevClipper
    :members:
    :inherited-members:
-   :exclude-members: launch_checked
+   :exclude-members: launch_inner
 ```
