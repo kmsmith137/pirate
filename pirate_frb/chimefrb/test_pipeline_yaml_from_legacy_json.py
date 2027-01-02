@@ -71,7 +71,10 @@ def _random_leaf(rng, nt_unpadded, nt_postpadding):
 
 
 def _random_chain(rng):
-    """Returns (legacy json, dict of arguments of pipeline_yaml_from_legacy_json(), yaml dict that is expected)."""
+    """Returns (legacy json, dict of arguments of pipeline_yaml_from_legacy_json(), yaml dict that is expected).
+
+    The yaml dict is None if the chain must be refused, because something comes after the last mask_counter in its wi_sub_pipeline. 'pirate_frb dev
+    coverage --cfrb' reports how often this happens."""
 
     nfreq_coarse = 2 ** int(rng.integers(5, 11))
     Df = 2 ** int(rng.integers(1, 5))
@@ -101,22 +104,31 @@ def _random_chain(rng):
             js = [*js[:a], {'class_name': 'pipeline', 'name': 'inner', 'elements': js[a:b]}, *js[b:]]
         return {'class_name': 'pipeline', 'name': 'p', 'elements': js}
 
-    # A few leaves, then 0-2 sub-pipelines, each sometimes followed by a mask_counter.
+    # A few leaves, then 0-2 sub-pipelines. Each has a mask_counter at its end, or after it, or neither. (There can be others, at random places.)
     (js, ys) = random_list(int(rng.integers(0, 3)))
     for _ in range(int(rng.integers(0, 3))):
         (sub_js, sub_ys) = random_list(int(rng.integers(1, 6)))
+        where = _choose(rng, ['end', 'after', None])
+        if where == 'end':
+            sub_js.append({'class_name': 'mask_counter', 'nt_chunk': 1024, 'where': 'end'})
+            counters.append((sub_ys, len(sub_ys)))
         sub = sub_js[0] if (len(sub_js) == 1) else random_nesting(sub_js)
         spelling_f = _choose(rng, [{'Df': Df, 'nfreq_out': 0}, {'Df': 0, 'nfreq_out': nfreq_coarse}, {'Df': Df, 'nfreq_out': nfreq_coarse}])
         spelling_t = _choose(rng, [{'Dt': 1, 'nds_out': 0}, {'Dt': 0, 'nds_out': 1}, {'Dt': 1, 'nds_out': 1}])
         js.append({'class_name': 'wi_sub_pipeline', 'sub_pipeline': sub, 'w_cutoff': 0, **spelling_f, **spelling_t})
         ys.append({'class_name': 'RfiMaskPipeline', 'transforms': sub_ys})
-        if rng.integers(2):
+        if where == 'after':
             j = {'class_name': 'mask_counter', 'nt_chunk': 1024, 'where': 'after'}
             js.append(j)
             counters.append((ys, len(ys)))
 
+    # The last mask_counter becomes the extractor. In a sub-pipeline, it must be at the end, and the extractor comes after the sub-pipeline.
+    refused = False
     if counters:
         (l, i) = counters[-1]
+        if l is not ys:
+            refused = (i < len(l))
+            (l, i) = (ys, 1 + next(k for (k, y) in enumerate(ys) if (y.get('transforms') is l)))
         l.insert(i, {'class_name': 'RfiMaskExtractor'})
 
     # The chunk length can be omitted if a clipper has it.
@@ -126,7 +138,22 @@ def _random_chain(rng):
     if nt_postpadding or rng.integers(2):
         args['nt_postpadding'] = nt_postpadding
 
-    return (random_nesting(js), args, {'class_name': 'Pipeline', 'nt_unpadded': nt_unpadded, 'nt_postpadding': nt_postpadding, 'transforms': ys})
+    want = {'class_name': 'Pipeline', 'nt_unpadded': nt_unpadded, 'nt_postpadding': nt_postpadding, 'transforms': ys}
+    return (random_nesting(js), args, None if refused else want)
+
+
+def last_counter_in_sub_pipeline(j):
+    """Whether the last mask_counter of a legacy json chain is in a wi_sub_pipeline. (For 'pirate_frb dev coverage'.)"""
+    found = [False]
+    def walk(e, in_sub):
+        if e['class_name'] == 'mask_counter':
+            found.append(in_sub)
+        for x in e.get('elements', []):
+            walk(x, in_sub)
+        if 'sub_pipeline' in e:
+            walk(e['sub_pipeline'], True)
+    walk(j, False)
+    return found[-1]
 
 
 # -------------------------------------------------------------------------------------------------
@@ -179,6 +206,10 @@ def _check_refused():
     refused(_pipeline(clipper, _sub_pipeline({'class_name': 'plotter_transform'})), 'no element')
     refused(_pipeline(), 'no element', nt_unpadded=1024)
 
+    # A wi_sub_pipeline with nothing but the mask_counter.
+    d = pipeline_yaml_from_legacy_json(_pipeline(_sub_pipeline({'class_name': 'mask_counter'}), _polynomial_detrender()), 512, 128, 1024)
+    assert [t['class_name'] for t in d['transforms']] == ['RfiMaskExtractor', 'GpuPolynomialDetrender'], d
+
     # A parameter that only the transform refuses.
     d = pipeline_yaml_from_legacy_json(_pipeline(_polynomial_detrender(axis='AXIS_FREQ')), 512, 128, 1024)
     expect_raise(ValueError, Pipeline.from_yaml_dict, d, match='transforms[0]: GpuPolynomialDetrender')
@@ -203,7 +234,7 @@ def _check_json2yaml():
             return _json2yaml(filename, '--nfreq', '512', '--nfreq-coarse', '128')
 
     (clipper, sub, detrender) = (_std_dev_clipper(), _sub_pipeline(_std_dev_clipper()), _polynomial_detrender())
-    text = convert(sub, detrender)
+    text = convert(_sub_pipeline(_std_dev_clipper(), {'class_name': 'mask_counter'}), detrender)         # the extractor is left out, like the detrender
     first_line = text.splitlines()[0]
     assert first_line.startswith('# Created with: pirate_frb cfrb json2yaml ') and (' --nt-unpadded 1024 ' in first_line), first_line
     assert yaml.safe_load(text) == pipeline_yaml_from_legacy_json(sub, 512, 128)['transforms'][0]
@@ -241,6 +272,9 @@ def test_pipeline_yaml_from_legacy_json(iteration=0, rng=None):
         (j, args, want) = _random_chain(rng)
         saved = copy.deepcopy(j)
         with mock.patch.object(pyflj, '_message'):       # there would be a line on stderr for every skipped element
+            if want is None:
+                expect_raise(ValueError, pipeline_yaml_from_legacy_json, j, **args, match='come after the last mask_counter')
+                continue
             d = pipeline_yaml_from_legacy_json(j, **args)
         assert d == want, f'\njson: {saved}\narguments: {args}\ngot: {d}\nexpected: {want}'
         assert j == saved, 'pipeline_yaml_from_legacy_json() has changed its argument'

@@ -104,7 +104,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 * - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](classes/vibe_coded/ExamplePythonTransform.md)
   - *Subclass.* A worked example in fifty lines: a 3-sigma clip per channel.
 * - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](classes/vibe_coded/RfiMaskExtractor.md)
-  - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); copies the mask at that point to the global `extracted_rfi_mask`.
+  - *Subclass.* Placed in a pipeline, after the `RfiMaskPipeline`, to mark where the RFI mask is taken (the old mask_counter); copies the mask at that point to the global `extracted_rfi_mask`.
 * - &emsp;&emsp;&#8627;&nbsp;[`AspirationalDataWeights`](classes/vibe_coded/AspirationalDataWeights.md)
   - *Subclass.* Computes the global `W`, the weight of every channel in the search, from the global `V` of `IntensityVarianceEstimator`: 1/`V` times a power of the frequency, or 0 where `V` is 0.
 * - &emsp;&emsp;&#8627;&nbsp;[`PipelineContainerBase`](classes/vibe_coded/PipelineContainerBase.md)

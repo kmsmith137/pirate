@@ -136,5 +136,3 @@ transforms:
 - {class_name: GpuNestedBoxClipper, outer: [64, 64], inner: [64, 4], sigma: 4.5, lags: null, memory: [60.0, 0.003]}
 - {class_name: GpuNestedBoxClipper, outer: [16, 1024], inner: [4, 64], sigma: 7.0, lags: null, memory: null}
 - {class_name: GpuNestedBoxClipper, outer: [16, 1024], inner: [4, 4], sigma: 4.5, lags: [3, 12], memory: null}
-
-- {class_name: RfiMaskExtractor}

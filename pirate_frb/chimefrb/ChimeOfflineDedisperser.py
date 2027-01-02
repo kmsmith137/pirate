@@ -21,7 +21,6 @@ from ..utils import atomic_print
 from .ChimeRunReader import _live_rows, _trigger_mask_percentage
 from .ChimeRunWriter import ChimeRunWriter
 from ..vibe_coded.Pipeline import Pipeline
-from ..vibe_coded.RfiMaskExtractor import RfiMaskExtractor
 from ..vibe_coded.utils import yaml_string
 
 
@@ -417,7 +416,7 @@ class ChimeOfflineDedisperser:
         def take_masks(ctx, saved):
             """Returns the chunk's extracted masks, and the number of samples where they differ from the files' masks 'saved'. None twice if the chain
             has no extractor."""
-            if not ctx.has_global(RfiMaskExtractor.DEFAULT_ARRAY_NAME):
+            if not ctx.has_global('extracted_rfi_mask'):
                 return (None, None)
             new = get_file_masks(ctx, fpch)
             return (new, _count_mask_differences(new, saved))

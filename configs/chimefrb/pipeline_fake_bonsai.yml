@@ -25,6 +25,9 @@ transforms:
 # Finds the bad samples, and masks them. This file has an RfiMaskPipeline with a long list of transforms.
 - include: rfi_21_03_07_nested_box.yml
 
+# Copies the RFI mask, as it is at this point, for the program that runs the pipeline. (run_acq saves it in rfimask.npy.)
+- class_name: RfiMaskExtractor
+
 # Subtracts smooth splines in time and in frequency, replaces masked samples by noise, and multiplies each channel by a
 # slowly varying weight. The statistics of the output don't depend on the mask. Creates V and W (variance and weight).
 # (If a fit fails, the chunk and its postpadding count as masked.)

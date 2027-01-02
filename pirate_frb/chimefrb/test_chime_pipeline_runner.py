@@ -144,14 +144,14 @@ def random_chain_layout(rng, sub_pipeline):
     """Where random_chain() puts its pieces, returned as (toy, extractor, clock).
 
     Here, 'toy' is None, 'outer' or 'inner' (a ToyStatefulTransform in the Pipeline, inside the
-    RfiMaskPipeline, or none), 'extractor' is None, 'outer' or 'inner', and 'clock' is a bool (a
-    ToyClockTransform in the Pipeline, or none). Without a sub-pipeline 'toy' and 'extractor' are
+    RfiMaskPipeline, or none), 'extractor' is a bool (an RfiMaskExtractor in the Pipeline, or none), and 'clock' is a bool (a
+    ToyClockTransform in the Pipeline, or none). Without a sub-pipeline, 'toy' is
     'outer' or None. The stateful toy is in two thirds of the draws, the clock in half, and there is
     no extractor in a fifth ('pirate_frb dev coverage --cfrb' reports the rates)."""
     places = ['outer', 'inner'] if sub_pipeline else ['outer']
     u = rng.uniform()
     toy = None if (u < 1/3) else places[int(rng.integers(len(places)))]
-    extractor = None if (rng.uniform() < 0.2) else str(rng.choice(places))
+    extractor = bool(rng.uniform() < 0.8)
     clock = bool(rng.uniform() < 0.5)
     return (toy, extractor, clock)
 
@@ -162,7 +162,7 @@ def random_chain(rng, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding):
     Its geometry is (1, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding). With nfreq == nfreq_coarse, a plain
     Pipeline of an ExamplePythonTransform and the extractor. Otherwise a Pipeline wrapping an
     RfiMaskPipeline (which needs nfreq_coarse to be a multiple of 32) of an ExamplePythonTransform,
-    with the extractor inside it or after it. In two thirds of the draws a ToyStatefulTransform
+    with the extractor after it. In two thirds of the draws a ToyStatefulTransform
     (testutils), which keeps state between chunks and changes the intensity and the mask on every
     sample, sits at a random position in the Pipeline (before or after the extractor) or in the
     RfiMaskPipeline (random_chain_layout()). Its period is random, 2 to 11. In half of the draws a
@@ -180,7 +180,7 @@ def random_chain(rng, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding):
     G = (1, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding)
     if nfreq == nfreq_coarse:
         outer = [ExamplePythonTransform(make_params(*G[3:]), sigma=3.0)]
-        if extractor is not None:
+        if extractor:
             outer.append(RfiMaskExtractor(make_params(*G[3:])))
         if toy == 'outer':
             outer = insert(outer, ToyStatefulTransform(make_params(*G[3:]), period))
@@ -190,12 +190,10 @@ def random_chain(rng, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding):
 
     g = (1, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding)
     inner = [ExamplePythonTransform(make_params(*g[3:]), sigma=3.0)]
-    if extractor == 'inner':
-        inner.append(RfiMaskExtractor(make_params(*g[3:])))
     if toy == 'inner':
         inner = insert(inner, ToyStatefulTransform(make_params(*g[3:]), period))
     outer = [RfiMaskPipeline(inner)]
-    if extractor == 'outer':
+    if extractor:
         outer.append(RfiMaskExtractor(make_params(*G[3:])))
     if toy == 'outer':
         outer = insert(outer, ToyStatefulTransform(make_params(*G[3:]), period))
@@ -501,11 +499,10 @@ def check_errors(cp, rng):
         assert (pipe.nfiles_put, pipe.nfiles_dropped) == (1, 1)
         _expect_raise(RuntimeError, pipe.put_file, read(1))
 
-        # get_file_masks(): without an extractor of the default name, and for a number of files that doesn't divide the chunk.
-        for c in (Pipeline([ToyNothing(make_params(fpch * nt, 0))]), Pipeline([RfiMaskExtractor(make_params(fpch * nt, 0), 'other_name')])):
-            pipe = new(c, process_chunk=lambda ichunk, ctx: get_file_masks(ctx, fpch))
-            pipe.put_file(read(0))
-            _expect_raise(RuntimeError, pipe.put_file, read(1))
+        # get_file_masks(): without an extractor, and for a number of files that doesn't divide the chunk.
+        pipe = new(Pipeline([ToyNothing(make_params(fpch * nt, 0))]), process_chunk=lambda ichunk, ctx: get_file_masks(ctx, fpch))
+        pipe.put_file(read(0))
+        _expect_raise(RuntimeError, pipe.put_file, read(1))
         pipe = new(chain(), process_chunk=lambda ichunk, ctx: get_file_masks(ctx, 5))
         pipe.put_file(read(0))
         _expect_raise(ValueError, pipe.put_file, read(1))
@@ -602,12 +599,12 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
     files = make_file_sequence(rng, fpch * nchunks, nfreq_coarse, nupfreq, nt_coarse, ifile0)
     g = (1, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding)
     params = make_params(*g[3:])
-    chain = RfiMaskPipeline([ExamplePythonTransform(params, sigma=3.0), RfiMaskExtractor(params)])
+    chain = [RfiMaskPipeline([ExamplePythonTransform(params, sigma=3.0)]), RfiMaskExtractor(params)]
 
     d = tempfile.mkdtemp(prefix=f'pirate_rrm_{os.getpid()}_', dir=_SCRATCH_DIR)
     try:
         def run(nrfifreq, chain):
-            # The files, with saved masks of 'nrfifreq' channels.
+            # The files, with saved masks of 'nrfifreq' channels. 'chain' is a list of transforms.
             for (k, c) in enumerate(files):
                 c.nrfifreq = nrfifreq
                 c.rfi_mask = rng.integers(0, 256, size=(nrfifreq, nt // 8), dtype=np.uint8)
@@ -616,7 +613,7 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
 
             # The transforms before the extractor are run, and those after it are not: a search would be refused.
             path = os.path.join(d, 'p.yml')
-            Pipeline([RfiMaskPipeline([ExamplePythonTransform(params, sigma=5.0)]), chain,
+            Pipeline([RfiMaskPipeline([ExamplePythonTransform(params, sigma=5.0)]), *chain,
                       ChimeDedisperser(params, unweighted_dd_variance=False)]).write_yaml_file(path)
             out = []
 
@@ -647,7 +644,7 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
         assert status in (0, 2), f'test_reproduce_rfimask: expected exit status 0 or 2, got {status!r}'
         err = run(nfreq, chain)
         assert isinstance(err, ValueError), f'test_reproduce_rfimask: expected a ValueError, got {err!r}'
-        err = run(nfreq_coarse, RfiMaskPipeline([ExamplePythonTransform(params, sigma=3.0)]))
+        err = run(nfreq_coarse, chain[:1])
         assert isinstance(err, ValueError) and ('p.yml: the pipeline has no RfiMaskExtractor' in str(err)), \
             f'test_reproduce_rfimask: expected a ValueError about the missing extractor, got {err!r}'
     finally:

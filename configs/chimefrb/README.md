@@ -20,12 +20,14 @@ yaml files describe it:
 | **dedispersion file** | the dedisperser's configuration: trees, frequency subbands, sample length | `dedisperser_*.yml` |
 
 The pipeline file includes the rfi file: in its list of transforms, `include: rfi_21_03_07_nested_box.yml` stands for the contents of that
-file, an `RfiMaskPipeline`. The filename is relative to the pipeline file. (This works for any transform.) The pipeline file doesn't mention
+file, an `RfiMaskPipeline`. The filename is relative to the pipeline file. (This works for any transform.) The next entry, `RfiMaskExtractor`, copies the
+RFI mask at this point, for `run_acq`, which saves it in `rfimask.npy`, and for `reproduce_rfimask`. The pipeline file doesn't mention
 the dedispersion file, which is given on the command line. The transforms that need it get it automatically.
 
 ```
 pipeline file                          rfi file
-  include                <-----------    RfiMaskPipeline: bad channels, clippers, ..., RfiMaskExtractor
+  include                <-----------    RfiMaskPipeline: bad channels, clippers, ...
+  RfiMaskExtractor
   variance estimation, detrender
   weights                <-----------  dedispersion file (--dedispersion)
   ChimeDedisperser       <-----------
@@ -76,7 +78,7 @@ into signal-to-noise ratios:
 ### `rfi_21_03_07_original.yml`
 
 **What it is.** The RFI removal that the CHIME search ran on 2021-03-07: a list of bad channels, 6 rounds of 9 clippers, two
-detrenders, 6 more rounds of 9 clippers, and the point where the RFI mask is taken (`RfiMaskExtractor`).
+detrenders, and 6 more rounds of 9 clippers.
 
 **When to use it.** To reproduce the RFI masks that CHIME saved in its data files (`pirate_frb cfrb reproduce_rfimask ACQDIR
 configs/chimefrb/pipeline_fake_bonsai_original.yml`), or for a search as close as possible to the old one.
@@ -95,7 +97,7 @@ compares the two, without the comments.
 
 The command prints messages to the terminal, which are expected. It skips some parts of the json file, which don't change the
 data (`chime_slow_pulsar_writer`, and every `mask_counter` except the last one, which becomes the `RfiMaskExtractor`). And it leaves out
-the two detrenders after the RFI removal, since they belong in a pipeline file: they are in
+the `RfiMaskExtractor` and the two detrenders after the RFI removal, since they belong in a pipeline file: they are in
 `pipeline_fake_bonsai_original.yml`.
 
 The rules of the conversion are in `pirate_frb/chimefrb/pipeline_yaml_from_legacy_json.py`, which is the only code that knows the old
@@ -131,7 +133,7 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 
    - `weights: null`: all good samples count the same.
 
-2. At the end of the list, insert four lines before the `RfiMaskExtractor`, in this order:
+2. At the end of the list, add four lines, in this order:
 
    ```
    - {class_name: GpuNestedBoxClipper, outer: [16, 16], inner: [16, 1], sigma: 4.5, lags: null, memory: [60.0, 0.003]}
@@ -199,7 +201,7 @@ when it is run twice: the joint detrenders add up numbers in an order that varie
 
 1. The default rfi file is `rfi_21_03_07_original.yml`.
 2. `nt_postpadding: 0`, since the old search had none.
-3. Replace the `JointDetrender` by the two detrenders that `json2yaml` prints as "left out" (see above): a `GpuPolynomialDetrender`,
+3. Replace the `JointDetrender` by the two detrenders that `json2yaml` prints as "left out" (see above), besides the `RfiMaskExtractor`: a `GpuPolynomialDetrender`,
    then a `GpuSplineDetrender`.
 
 The old json file has no mask filler and no weights, since these were steps of bonsai.

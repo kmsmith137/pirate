@@ -1,9 +1,4 @@
-"""RfiMaskExtractor: the transform that marks where in a chain the RFI mask is taken.
-
-It also copies the mask out. This is the pirate counterpart of the old rf_pipelines mask_counter in
-its one interesting role -- the point at which the CHIME L1 server captured the mask it saved. See
-the class docstring for where the mask goes.
-"""
+"""RfiMaskExtractor: the transform that marks where in a pipeline the RFI mask is taken, and copies it out."""
 
 from .PythonTransform import PythonTransform
 from .utils import register_transform
@@ -11,76 +6,52 @@ from .utils import register_transform
 
 @register_transform
 class RfiMaskExtractor(PythonTransform):
-    """Copies the RFI mask at its position in a chain into a global array.
+    """Copies the RFI mask, as it is at this position in the pipeline, to the global ``extracted_rfi_mask``.
 
-    ITS POSITION IN THE CHAIN DEFINES THE MASK: the mask is copied as it is when the chain
-    reaches this transform. Nothing is modified; the intensity and the mask pass through
-    untouched.
+    The data and the mask are not modified.
 
-    This is the pirate form of the old ``mask_counter`` in its mask-saving role. The CHIME L1
-    server saved the mask at the LAST mask_counter of its chain, so ``pirate_frb cfrb
-    json2yaml`` turns that element into one of these and skips the others, which only fed
-    monitoring statistics.
+    An extractor is an element of the toplevel :class:`Pipeline`, normally directly after the :class:`RfiMaskPipeline`. A
+    pipeline can have one, or none if nobody needs the mask.
 
-    WHERE THE MASK GOES. The transform creates the global ``array_name`` (see
-    :class:`PipelineContext`), of shape ``(nbeams, nfreq_coarse, nt_unpadded//32)``, uint32: the mask
-    of the CHUNK, in the mask's own format (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask`). The
-    postpadding (the last ``nt_postpadding`` samples, see :class:`PipelineTransform`) is not copied:
-    it is the next chunk's data, whose mask comes from that chunk.
+    The global has shape ``(nbeams, nfreq_coarse, nt_unpadded//32)``, uint32, in the format of the RFI mask
+    (:func:`~pirate_frb.vibe_coded.utils.pack_rfi_mask`). This is the mask of the CHUNK. The postpadding is not copied: it
+    belongs to the next chunk, whose mask comes from that chunk.
 
-    The global is exported: an extractor inside an :class:`RfiMaskPipeline`, where most chains have it,
-    creates it in the outermost pipeline. So the code that launches the chain gets the mask with
-    ``ctx.get_global(array_name)``, or, if ``array_name`` is the default, with
-    :func:`~pirate_frb.chimefrb.get_file_masks`. A chain can have several extractors with
-    different array names, e.g. to compare the masks at different points of the chain.
+    The driver (the code that launches the pipeline) decides whether to use the mask::
 
-    In a yaml file, ``array_name`` can be omitted if it is the default.
+        ctx = PipelineContext(pipeline, plan, beam_ids, initial_t0)
+        save_rfi_mask = ctx.has_global('extracted_rfi_mask')      # is there an extractor?
+        ...
+        pipeline.launch(ctx)
+        if save_rfi_mask:
+            mask = ctx.get_global('extracted_rfi_mask')
+
+    For one beam of CHIME data, :func:`~pirate_frb.chimefrb.get_file_masks` does this, and splits the mask into those of the data files.
+
+    The old CHIME search marked this point with its last ``mask_counter``.
 
     Attributes (read-only):
 
     - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
       the geometry, see :class:`PipelineTransform`.
-    - ``array_name`` (str) -- the name of the global.
     """
 
-    DEFAULT_ARRAY_NAME = 'extracted_rfi_mask'     # the one that chimefrb.get_file_masks() reads
-
-    def __init__(self, params, array_name=DEFAULT_ARRAY_NAME):
-        """Create an RfiMaskExtractor.
-
-        Parameters
-        ----------
-        params : PipelineTransformParams
-        array_name : str, optional
-            The name of the global that the mask is copied to. The default is the one that
-            :func:`~pirate_frb.chimefrb.get_file_masks` reads.
-        """
-        super().__init__(params)
-        if not (isinstance(array_name, str) and array_name):
-            raise ValueError(f'RfiMaskExtractor: expected array_name to be a nonempty string, got {array_name!r}')
-        self.array_name = array_name
-
     def initialize_inner(self, ctx):
-        self.pa_mask = self.create_array(ctx, self.array_name, (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32',
-                                         is_global=True, persistent=False, export=True)
+        self.pa_mask = self.create_array(ctx, 'extracted_rfi_mask', (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32',
+                                         is_global=True, persistent=False)
 
     def launch_inner(self, ctx):
         ctx[self.pa_mask][...] = ctx.rfi_mask[:, :, :self.nt_unpadded // 32]
 
     def to_yaml_dict(self):
-        """``{'class_name': 'RfiMaskExtractor'}``, and ``array_name`` if it is not the default."""
-        d = {'class_name': 'RfiMaskExtractor'}
-        if self.array_name != self.DEFAULT_ARRAY_NAME:
-            d['array_name'] = self.array_name
-        return d
+        """``{'class_name': 'RfiMaskExtractor'}``."""
+        return {'class_name': 'RfiMaskExtractor'}
 
     @classmethod
     def from_yaml_dict(cls, d, params):
         """The inverse of :meth:`to_yaml_dict`."""
-        has_name = isinstance(d, dict) and ('array_name' in d)
-        cls.check_yaml_keys(d, ['array_name'] if has_name else [])
-        array_name = d['array_name'] if has_name else cls.DEFAULT_ARRAY_NAME
-        return cls(params, array_name)
+        cls.check_yaml_keys(d, [])
+        return cls(params)
 
     def __repr__(self):
-        return f'RfiMaskExtractor({self._repr_geometry()}, array_name={self.array_name!r})'
+        return f'RfiMaskExtractor({self._repr_geometry()})'

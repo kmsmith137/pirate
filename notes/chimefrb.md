@@ -350,7 +350,7 @@ to a driver (the class docstring has the details):
     bytes, is what a data file stores as its `rfi_mask`.
   - *Device.* The class runs on the chain's device (see "The GPU of a chain" in [notes/vibe_coded.md](vibe_coded.md)).
 
-`pirate_frb cfrb reproduce_rfimask` runs the transforms of a pipeline file up to the one with the `RfiMaskExtractor` over an acquisition, and compares
+`pirate_frb cfrb reproduce_rfimask` runs the transforms of a pipeline file up to the `RfiMaskExtractor` over an acquisition, and compares
 against the saved masks (of the processed files: with postpadding, it lists the last chunk's
 files as not compared). `pirate_frb cfrb compare_runs` compares the front end of a search with the old pipeline's on real data,
 from the masks and the filler's state that the two codes' run directories save (see

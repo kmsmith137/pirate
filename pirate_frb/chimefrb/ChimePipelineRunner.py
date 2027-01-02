@@ -13,17 +13,15 @@ import numpy as np
 from ..core import BumpAllocator
 from ..vibe_coded.cpp_transforms import PipelineTransform, PipelineContext
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
-from ..vibe_coded.RfiMaskExtractor import RfiMaskExtractor
 
 
 def get_file_masks(ctx, files_per_chunk):
     """For ``process_chunk()`` of a :class:`ChimePipelineRunner`: the chunk's RFI mask, in the format of CHIME's data files.
 
-    This is the mask that the chain's :class:`~pirate_frb.vibe_coded.RfiMaskExtractor` (with the default ``array_name``) has copied. Returns a list with one numpy array for
-    each of the ``files_per_chunk`` files of the chunk (without the postpadding): uint8, shape (nfreq_coarse, nt_per_file // 8), bit-packed LSB-first, where a SET bit means
+    This is the mask that the chain's :class:`~pirate_frb.vibe_coded.RfiMaskExtractor` has copied. Returns a list with one numpy array for each of the ``files_per_chunk`` files of the chunk (without the postpadding): uint8, shape (nfreq_coarse, nt_per_file // 8), bit-packed LSB-first, where a SET bit means
     GOOD data, as ``MsgpackFile.rfi_mask``. Waits for the GPU. Raises an exception if the chain has no extractor."""
 
-    mask = ctx.get_global(RfiMaskExtractor.DEFAULT_ARRAY_NAME)
+    mask = ctx.get_global('extracted_rfi_mask')
     if (mask.ndim != 3) or (len(mask) != 1) or (mask.dtype != np.uint32) or (mask.shape[2] % files_per_chunk):
         raise ValueError(f'get_file_masks(): expected a uint32 array for one beam and {files_per_chunk} files, got {mask.dtype} {mask.shape}')
 

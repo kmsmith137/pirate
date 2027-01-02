@@ -1738,7 +1738,7 @@ def _sec_chimefrb(rep, ndraw):
     (none_, outer, inner, clock, no_ext) = (0, 0, 0, 0, 0)
     for _ in range(ndraw):
         (toy, extractor, c) = cpt.random_chain_layout(rng, bool(rng.uniform() < 0.5))
-        no_ext += (extractor is None)
+        no_ext += (not extractor)
         none_ += (toy is None)
         outer += (toy == 'outer')
         inner += (toy == 'inner')
@@ -1751,6 +1751,21 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('random_chain_layout: ToyClockTransform in the Pipeline', clock, ndraw, (35, 65),
              'the driver must launch the chain with the chunk\'s own beam_id and t0')
     rep.rate('random_chain_layout: no RfiMaskExtractor', no_ext, ndraw, (8, 35), 'a chain that only changes the data')
+
+    # ---- Where the last mask_counter of a random legacy json chain is. In the files of the old search, it is at the end of the wi_sub_pipeline.
+
+    from ..chimefrb import test_pipeline_yaml_from_legacy_json as pyt
+
+    rep.section('chimefrb pipeline_yaml_from_legacy_json(): the last mask_counter',
+                subtitle=f'{ndraw} draws of test_pipeline_yaml_from_legacy_json._random_chain(), 10 per iteration',
+                consumer='test --cfrb: test_pipeline_yaml_from_legacy_json')
+    (moved, refused) = (0, 0)
+    for _ in range(ndraw):
+        (j, _, want) = pyt._random_chain(rng)
+        refused += (want is None)
+        moved += (want is not None) and pyt.last_counter_in_sub_pipeline(j)
+    rep.rate('at the end of a wi_sub_pipeline', moved, ndraw, (10, 50), 'the extractor moves to the toplevel pipeline')
+    rep.rate('in a wi_sub_pipeline, but not at its end', refused, ndraw, (3, 30), 'the chain is refused')
 
     # ---- The DM bins of bonsai's variance estimator: each must hold a weight cell, so small configs allow only a few
 

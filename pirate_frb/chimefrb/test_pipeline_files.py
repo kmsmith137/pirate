@@ -185,15 +185,16 @@ def _check_errors(tmp):
         seed: 5
         transforms:
         - include: r.yml
+        - {class_name: RfiMaskExtractor}
         - {class_name: BonsaiMaskFiller, variance_timescale: 200.0, reweighting_timescale: 400.0}
         """)
-    good_rfi = 'class_name: RfiMaskPipeline\ntransforms:\n- {class_name: RfiMaskExtractor}\n'
+    good_rfi = 'class_name: RfiMaskPipeline\ntransforms:\n- {class_name: GpuBadChannelMask, mask_ranges: [[500.0, 520.0]]}\n'
 
     def read(text=good, rfi=good_rfi):
         write('r.yml', rfi)
         return Pipeline.read_yaml_file(write('p.yml', text))
 
-    assert len(read().transforms) == 2
+    assert len(read().transforms) == 3
 
     def bad(old, new, match, exc=ValueError):
         """The pipeline file with 'old' replaced by 'new' is refused. The message starts with the filename."""
@@ -214,7 +215,7 @@ def _check_errors(tmp):
     bad('nt_postpadding: 0', 'nt_postpadding: -32', 'nt_postpadding must be an integer >= 0')
     bad('seed: 5', 'seed: -1', 'p.yml: seed must be an integer')
     bad('seed: 5', 'seed: 0', 'p.yml: seed must not be 0')
-    bad('seed: 5\n', '', "p.yml: transforms[1]: BonsaiMaskFiller: the parameter 'seed' is missing", exc=RuntimeError)
+    bad('seed: 5\n', '', "p.yml: transforms[2]: BonsaiMaskFiller: the parameter 'seed' is missing", exc=RuntimeError)
     bad('seed: 5\n', 'seed: 5\ndetrender_nt_node: 512\n', "'detrender_nt_node' and 'detrender_nfreq_intervals' must be given together")
     bad('seed: 5\n', 'seed: 5\ndetrender_nt_node: 512\ndetrender_nfreq_intervals: 0\n', 'detrender_nfreq_intervals must be an integer >= 1')
     bad(good[good.index('transforms:'):], 'transforms: []\n', 'non-empty list')

@@ -273,7 +273,10 @@ def _check_config_files(verbose=False):
     for path in pipelines:
         pipeline = Pipeline.read_yaml_file(path)
         d = pipeline.to_yaml_dict()
-        classes = {type(t).__name__ for t in pipeline.transforms}
+        names = [type(t).__name__ for t in pipeline.transforms]
+        assert (names[:2] == ['RfiMaskPipeline', 'RfiMaskExtractor']) and (names.count('RfiMaskExtractor') == 1), \
+            f'{path}: expected one RfiMaskExtractor, directly after the RfiMaskPipeline (without it, run_acq does not save the RFI masks), got {names}'
+        classes = set(names)
         good = []
         for plan in plans:
             trees = plan.config.primary_trees

@@ -1946,7 +1946,7 @@ def cfrb_json2yaml(args):
     """Convert a legacy rf_pipelines json chain to an rfi file, written to stdout.
 
     The rfi file has the chain's RfiMaskPipeline (the old wi_sub_pipeline), of which there must be
-    exactly one at the top level. The other elements of the chain, such as the detrenders after it,
+    exactly one at the top level. The other elements of the chain, such as the RfiMaskExtractor and the detrenders after it,
     are printed to stderr: they belong in a pipeline file.
 
     The geometry flags are needed since not every chain can run at every geometry, and one that can't is
@@ -2161,8 +2161,8 @@ def parse_cfrb_reproduce_rfimask(subparsers):
                         help='directory of chunk_NNNNNNNN.msg files written by the CHIME L1 server'
                              ' (e.g. /scratch/tweiss_rfi/frb_B0037+56_down3_2026-05-22-09-26/beam_3146)')
     parser.add_argument('pipeline', metavar='PIPELINE_YML',
-                        help='a pipeline file (e.g. configs/chimefrb/pipeline_fake_bonsai_original.yml). Only its transforms up to the one with'
-                             ' the RfiMaskExtractor are run')
+                        help='a pipeline file (e.g. configs/chimefrb/pipeline_fake_bonsai_original.yml). Only its transforms up to the'
+                             ' RfiMaskExtractor are run')
     parser.add_argument('-p', '--prescale', type=float, default=1.0,
                         help=f'multiply the intensity by this at decode time (default 1; the real-time'
                              f' pipeline used {REALTIME_PRESCALE:g})')
@@ -2225,6 +2225,7 @@ def cfrb_run_acq(args):
     """Searches the acqdirs one after the other, and prints a summary line per beam."""
     from .chimefrb import ChimeOfflineDedisperser, ChimeRunReader
     from .chimefrb.acquisition import select_files
+    from .vibe_coded import RfiMaskExtractor
 
     try:
         (pipeline, config) = _read_pipeline(args, args.seed)
@@ -2235,6 +2236,9 @@ def cfrb_run_acq(args):
                                     cuda_device_id=args.gpu, verbose=args.verbose)
     except (ValueError, RuntimeError, TypeError, OSError) as e:
         sys.exit(f'pirate_frb cfrb run_acq: {e}')
+
+    if (not args.no_rfimask) and not any(isinstance(t, RfiMaskExtractor) for t in pipeline.transforms):
+        atomic_print(f'{args.pipeline}: the pipeline has no RfiMaskExtractor, so the RFI masks are not saved (no rfimask.npy)')
 
     names = [os.path.basename(os.path.abspath(a.rstrip('/'))) for a in args.acqdirs]
     if len(set(names)) != len(names):

@@ -27,7 +27,10 @@ def pipeline_yaml_from_legacy_json(j, nfreq, nfreq_coarse, nt_unpadded=None, nt_
       ``nfreq_coarse`` channels, and not in
       time, and have ``w_cutoff = 0``, since an :class:`~pirate_frb.vibe_coded.RfiMaskPipeline` can't do anything else.
     - The LAST ``mask_counter`` becomes an :class:`~pirate_frb.vibe_coded.RfiMaskExtractor`, since the old real-time search saved the RFI
-      mask there. The others are skipped. They were only used for monitoring.
+      mask there. The others are skipped. They were only used for monitoring. If the last one is inside a ``wi_sub_pipeline``, as in all
+      files of the old search, then the extractor comes directly after the :class:`~pirate_frb.vibe_coded.RfiMaskPipeline`, since it must be an
+      element of the toplevel pipeline. This doesn't change the extracted mask, since nothing may come after the ``mask_counter`` in the
+      ``wi_sub_pipeline``, except elements that are skipped. Otherwise the chain is refused.
     - Elements that don't change the data, such as ``chime_slow_pulsar_writer``, are skipped. Other unknown ones are refused.
 
     A message on stderr says what is skipped.
@@ -68,14 +71,32 @@ def pipeline_yaml_from_legacy_json(j, nfreq, nfreq_coarse, nt_unpadded=None, nt_
 
     def convert_list(e):
         """The yaml dicts of the elements that 'e' stands for."""
-        out = [convert(x) for x in _elements(e)]
-        out = [x for x in out if (x is not None)]
+        out = [y for x in _elements(e) for y in convert(x)]
         if not out:
             raise ValueError(f"no element of this {e['class_name']!r} has a counterpart in pirate")
         return out
 
     def convert(e):
-        """The yaml dict of one element, or None if it is skipped. The types are those of to_yaml_dict()."""
+        """The yaml dicts that one element becomes: none if it is skipped, and up to two for a wi_sub_pipeline."""
+        if e['class_name'] == 'wi_sub_pipeline':
+            _check_sub_pipeline(e, nfreq, nfreq_coarse)
+            transforms = convert_list(e['sub_pipeline'])
+            names = [x['class_name'] for x in transforms]
+            extractor = []
+            if 'RfiMaskExtractor' in names:
+                after = names[names.index('RfiMaskExtractor')+1:]
+                if after:
+                    raise ValueError(f'this wi_sub_pipeline cannot be converted: these elements come after the last mask_counter of the chain, and can change'
+                                     f' the mask: {after}. In pirate, the RFI mask is taken after the whole RfiMaskPipeline')
+                extractor = [transforms.pop()]
+            # (If there is nothing but the mask_counter, then no RfiMaskPipeline is needed.)
+            return ([{'class_name': 'RfiMaskPipeline', 'transforms': transforms}] if transforms else []) + extractor
+
+        d = convert_leaf(e)
+        return [] if (d is None) else [d]
+
+    def convert_leaf(e):
+        """The yaml dict of an element that doesn't contain others, or None if it is skipped. The types are those of to_yaml_dict()."""
         name = e['class_name']
 
         if name in _SKIPPED_CLASSES:
@@ -88,10 +109,6 @@ def pipeline_yaml_from_legacy_json(j, nfreq, nfreq_coarse, nt_unpadded=None, nt_
             _message(f"skipping a 'mask_counter' (where={e.get('where')!r}), which was only used for monitoring. (Only the last one becomes"
                      f" an RfiMaskExtractor)")
             return None
-
-        if name == 'wi_sub_pipeline':
-            _check_sub_pipeline(e, nfreq, nfreq_coarse)
-            return {'class_name': 'RfiMaskPipeline', 'transforms': convert_list(e['sub_pipeline'])}
 
         if name == 'badchannel_mask':
             _check_keys(e, ['mask_ranges', 'mask_path'])

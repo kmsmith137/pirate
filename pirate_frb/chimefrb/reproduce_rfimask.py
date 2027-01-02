@@ -87,26 +87,22 @@ def _unpack(packed):
 
 
 def _rfi_removal(filename):
-    """The beginning of the Pipeline in a file, up to the transform that has the RfiMaskExtractor whose mask is compared."""
+    """The beginning of the Pipeline in a file, up to its RfiMaskExtractor."""
 
     from ..vibe_coded import Pipeline, RfiMaskExtractor
 
-    def has_extractor(t):
-        return (isinstance(t, RfiMaskExtractor) and (t.array_name == RfiMaskExtractor.DEFAULT_ARRAY_NAME)) or \
-            any(has_extractor(x) for x in getattr(t, 'transforms', ()))
-
     pipeline = Pipeline.read_yaml_file(filename)
     for (i, t) in enumerate(pipeline.transforms):
-        if has_extractor(t):
+        if isinstance(t, RfiMaskExtractor):
             return Pipeline(pipeline.transforms[:i+1])
-    raise ValueError(f"{filename}: the pipeline has no RfiMaskExtractor (with the default array_name), so there is no RFI mask to compare. Add"
-                     f" one at the point where the mask is to be taken")
+    raise ValueError(f"{filename}: the pipeline has no RfiMaskExtractor, so there is no RFI mask to compare. Add '- class_name: RfiMaskExtractor' at the"
+                     f' point where the mask is to be taken, normally after the RfiMaskPipeline')
 
 
 def reproduce_rfimask(acqdir, pipeline_file, prescale=1.0, nfiles=0, nthreads=4, gpu=0, pinned=False, verbose=False):
     """Run the comparison; returns the exit status (0 identical, 2 different).
 
-    Only the transforms up to the one with the RfiMaskExtractor are run. The files of the last chunk are not compared if the pipeline has
+    Only the transforms up to the RfiMaskExtractor are run. The files of the last chunk are not compared if the pipeline has
     postpadding."""
 
     from . import MsgpackFile, MsgpackReader, ChimePipelineRunner, get_file_masks

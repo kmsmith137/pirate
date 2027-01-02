@@ -83,6 +83,7 @@ seed: 137
 
 transforms:
 - include: $PIRATE/configs/chimefrb/rfi_21_03_07_nested_box.yml
+- class_name: RfiMaskExtractor
 - {class_name: ChannelNormalizer, tau: 60.0}
 - class_name: MaskFillingJointDetrender
   variance_timescale: 200.0

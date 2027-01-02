@@ -246,7 +246,7 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 
 | global | shape | created by | read by |
 |---|---|---|---|
-| `extracted_rfi_mask` | (1, nfreq_coarse, nt_unpadded/32) | `RfiMaskExtractor` (exported) | `chimefrb.get_file_masks()` |
+| `extracted_rfi_mask` | (1, nfreq_coarse, nt_unpadded/32) | `RfiMaskExtractor` | `chimefrb.get_file_masks()` |
 | `V`, `W` | (1, nfreq, nt_padded/32) | the mask filler | `BonsaiSnrmapWeights`, `ChimeRunWriter` |
 | `V` (cautious) | (1, nfreq, (nt_lookback + nt_padded)/32) | `IntensityVarianceEstimator` | `CautiousDetrender`, `ChimeRunWriter` |
 | `N_out` (cautious) | (1, nfreq, nt_padded/32) | `CautiousDetrender` | `CautiousSnrmapWeights`, `ChimeRunWriter` |
@@ -278,11 +278,14 @@ nfreq_coarse`); the production chain is not affected.
 
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/vibe_coded/RfiMaskExtractor.py`, python): it changes nothing, and copies the mask
-it sees (that of the chunk, without the postpadding) to the global `extracted_rfi_mask`. The global is exported, since the
-extractor is normally inside the `RfiMaskPipeline`. A chain can have several extractors, with different names
-(the parameter `array_name`). The transform is the old `mask_counter` in
+it sees (that of the chunk, without the postpadding) to the global `extracted_rfi_mask`. It is an element of the toplevel pipeline, normally directly after
+the `RfiMaskPipeline`. A pipeline has at most one. The driver decides whether to use the mask: it can ask `ctx.has_global('extracted_rfi_mask')` as soon as the context is
+constructed, and gets the mask of each batch from `ctx.get_global()`. The copy on the GPU is always made, but it is small: the mask has 1/512 of the size of the intensity, for CHIME.
+
+The transform is the old `mask_counter` in
 its mask-saving role -- the CHIME L1 server saved the mask at the LAST mask_counter of its
-chain and used the others for statistics, so `cfrb json2yaml` turns that one into an extractor and skips the rest.
+chain and used the others for statistics, so `chimefrb.pipeline_yaml_from_legacy_json()` turns that one into an extractor and skips the rest. In the old files, it is at the end of the
+`wi_sub_pipeline`, and the extractor comes after the `RfiMaskPipeline`, which is the same point.
 
 ### GpuNestedBoxClipper
 

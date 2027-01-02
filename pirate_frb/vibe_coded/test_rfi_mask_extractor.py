@@ -5,9 +5,8 @@ Dispatched from ``python -m pirate_frb test --vibe``.
 The oracle re-implements nothing: the extractor copies the RFI mask that it sees, and in a chain
 of toy transforms with a known effect, that mask is known. Every chain has a masking transform
 before the extractor and another one after it, so that the mask is the one AT the extractor's
-position, and not the chain's input or output. The chains are a plain Pipeline, and an
-RfiMaskPipeline, whose transforms work on the pipeline's mask, at the resolution of the mask. The
-expected bytes come from numpy's packbits(), not from utils.pack_rfi_mask().
+position, and not the chain's input or output. The masking transform before the extractor works on
+the full-resolution intensity, or is inside an RfiMaskPipeline. The expected bytes come from numpy's packbits(), not from utils.pack_rfi_mask().
 
 Half of the draws have a postpadding (nt_postpadding > 0, see PipelineTransform): the toys then act on
 all nt_padded samples, and the extractor must copy the mask of the chunk only.
@@ -18,7 +17,7 @@ import numpy as np
 from . import PythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline
 from ..utils import atomic_print
 from .utils import pack_rfi_mask, register_transform, unpack_rfi_mask
-from .testutils import default_rng as _default_rng, init_context, make_context, random_good_samples, random_nt_postpadding, make_params, make_plan, run_batch
+from .testutils import default_rng as _default_rng, expect_raise, init_context, make_context, random_good_samples, random_nt_postpadding, make_params, make_plan, run_batch
 
 
 @register_transform
@@ -76,14 +75,6 @@ class ToyMaskEveryOther(PythonTransform):
         return cls(params)
 
 
-def _expect_raise(exc, f, *args, **kwds):
-    try:
-        f(*args, **kwds)
-    except exc:
-        return
-    raise AssertionError(f'test_rfi_mask_extractor: expected {exc.__name__} from {f}')
-
-
 def packed_reference(good, nt_unpadded):
     """The array that an extractor should create, from the bool mask it saw.
 
@@ -101,16 +92,16 @@ def random_intensity(rng, shape):
     return intensity
 
 
-def _run(pipeline, g, intensity, good, names=()):
+def _run(pipeline, g, intensity, good):
     """Launch a newly constructed pipeline on numpy inputs. 'g' is the geometry (B, F, C, U, P).
 
-    Returns numpy arrays (intensity, good, masks) after the launch, where 'masks' has the globals with the given names. run_batch()
+    Returns numpy arrays (intensity, good, mask) after the launch, where 'mask' is what the extractor has copied, or None if there is no extractor. run_batch()
     fills the globals with junk before the launch, so a word that the extractor doesn't write is visible."""
     ctx = make_context(pipeline, make_plan(*g))
     with run_batch(ctx, intensity, pack_rfi_mask(good), ichunk=0) as b:
         pipeline.launch(ctx)
-        masks = [ctx.get_global(name).get() for name in names]
-    return (b.intensity.get(), unpack_rfi_mask(b.rfi_mask.get()), masks)
+        mask = ctx.get_global('extracted_rfi_mask').get() if ctx.has_global('extracted_rfi_mask') else None
+    return (b.intensity.get(), unpack_rfi_mask(b.rfi_mask.get()), mask)
 
 
 def _check_mask(got, want_mask, nt_unpadded, tag):
@@ -141,8 +132,9 @@ def _check_plain(rng, verbose):
     tag = f'plain (B,F,nfreq_coarse,T,P)=({B},{F},{C},{T},{P})'
 
     params = make_params(*g[3:])
-    (gi, gg, (mask,)) = _run(Pipeline([ToyClipper(params), RfiMaskExtractor(params), ToyMaskEveryOther(params)]), g, intensity, good, ['extracted_rfi_mask'])
-    (gi2, gg2, _) = _run(Pipeline([ToyClipper(params), ToyMaskEveryOther(params)]), g, intensity, good)
+    (gi, gg, mask) = _run(Pipeline([ToyClipper(params), RfiMaskExtractor(params), ToyMaskEveryOther(params)]), g, intensity, good)
+    (gi2, gg2, no_mask) = _run(Pipeline([ToyClipper(params), ToyMaskEveryOther(params)]), g, intensity, good)
+    assert no_mask is None
     assert np.array_equal(gi, gi2) and np.array_equal(gg, gg2), f'{tag}: the extractor modified the data'
 
     # The mask at the extractor: a mask channel is clipped where any of its r channels is.
@@ -154,26 +146,20 @@ def _check_plain(rng, verbose):
 
 
 class ToyReadMask(PythonTransform):
-    """Attaches the global 'array_name', and keeps a numpy copy of what it reads in the attribute 'seen'."""
-
-    def __init__(self, params, array_name):
-        super().__init__(params)
-        self.array_name = array_name
+    """Attaches the extracted mask, and keeps a numpy copy of it in the attribute 'seen'."""
 
     def initialize_inner(self, ctx):
-        self.pa = self.attach_global(ctx, self.array_name, (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32')
+        self.pa = self.attach_global(ctx, 'extracted_rfi_mask', (self.nfreq_coarse, self.nt_unpadded // 32), 'uint32')
 
     def launch_inner(self, ctx):
         self.seen = ctx[self.pa].get()
 
 
-def _check_sub_pipeline(rng, verbose):
-    """Checks extractors inside and outside of an RfiMaskPipeline.
+def _check_after_rfi_mask_pipeline(rng, verbose):
+    """Checks an extractor after an RfiMaskPipeline, as in our pipeline files.
 
-    There are two in the RfiMaskPipeline, before and after a clipper, and one in the Pipeline around it,
-    after another masking transform. The clipper sees the mean of each mask channel's good samples,
-    and the extractors copy the pipeline's mask (at nfreq_coarse channels) as it is at their positions. A
-    later transform of the outer Pipeline, and the caller, can read all three masks."""
+    Inside the RfiMaskPipeline is a clipper, which sees the mean of each mask channel's good samples. After the extractor comes
+    another masking transform. A later transform, and the driver, can read the extracted mask."""
 
     B = int(rng.integers(1, 3))
     C = 32 * int(rng.integers(1, 3))
@@ -188,68 +174,44 @@ def _check_sub_pipeline(rng, verbose):
     intensity = np.repeat(coarse, r, axis=1)
     good = random_good_samples(rng, B, C, T + P)
 
-    (g, G) = ((B, C, C, T, P), (B, F, C, T, P))
-    inner = [RfiMaskExtractor(make_params(*g[3:]), array_name='before'), ToyClipper(make_params(*g[3:])), RfiMaskExtractor(make_params(*g[3:]))]
-    readers = [ToyReadMask(make_params(*G[3:]), name) for name in ('before', 'extracted_rfi_mask', 'last')]
-    p = Pipeline([RfiMaskPipeline(inner), ToyMaskEveryOther(make_params(*G[3:])), RfiMaskExtractor(make_params(*G[3:]), array_name='last')] + readers)
-    tag = f'sub-pipeline (B,F,nfreq_coarse,T,P)=({B},{F},{C},{T},{P})'
+    params = make_params(T, P)
+    reader = ToyReadMask(params)
+    p = Pipeline([RfiMaskPipeline([ToyClipper(params)]), RfiMaskExtractor(params), ToyMaskEveryOther(params), reader])
+    tag = f'after an RfiMaskPipeline (B,F,nfreq_coarse,T,P)=({B},{F},{C},{T},{P})'
 
-    (gi, gg, masks) = _run(p, G, intensity, good, [t.array_name for t in readers])
+    (gi, gg, mask) = _run(p, (B, F, C, T, P), intensity, good)
     assert np.array_equal(gi, intensity), f'{tag}: RfiMaskPipeline modified the full-resolution intensity'
 
     clipped = good & ~(coarse > 130.0)
     want_out = clipped.copy()
     want_out[:, 1::2, :] = False
     assert np.array_equal(gg, want_out), f'{tag}: the chain\'s output mask is wrong'
-    for (t, mask, want) in zip(readers, masks, (good, clipped, want_out)):
-        _check_mask(t.seen, want, T, f'{tag}, {t.array_name!r} read in the chain')
-        _check_mask(mask, want, T, f'{tag}, {t.array_name!r} read by the caller')
+    _check_mask(reader.seen, clipped, T, f'{tag}, read in the chain')
+    _check_mask(mask, clipped, T, f'{tag}, read by the driver')
 
     if verbose:
         atomic_print(f'    test_rfi_mask_extractor: {tag}: ok')
 
 
-def _check_names():
-    """Who can't read the mask: later transforms inside the RfiMaskPipeline. And two extractors need two names."""
-
-    G = (1, 64, 32, 192, 64)
-    plan = make_plan(*G)
-    params = make_params(*G[3:])
-    name = RfiMaskExtractor.DEFAULT_ARRAY_NAME
-
-    _expect_raise(RuntimeError, init_context, RfiMaskPipeline([RfiMaskExtractor(params), ToyReadMask(params, name)]), plan)
-    _expect_raise(RuntimeError, init_context, Pipeline([RfiMaskExtractor(params), RfiMaskExtractor(params)]), plan)
-    _expect_raise(RuntimeError, init_context, Pipeline([RfiMaskPipeline([RfiMaskExtractor(params)]), RfiMaskExtractor(params)]), plan)
-    for bad in ('', None, 3):
-        _expect_raise(ValueError, RfiMaskExtractor, params, array_name=bad)
+def _check_two():
+    """A pipeline can't have two extractors."""
+    params = make_params(192, 64)
+    expect_raise(RuntimeError, init_context, Pipeline([RfiMaskExtractor(params), RfiMaskExtractor(params)]), make_plan(1, 64, 32, 192),
+                 match="can't create global 'extracted_rfi_mask'")
 
 
 def _check_yaml():
-    """The yaml form, with and without an array name: a bare class_name for the default name.
-
-    Both survive a round trip inside a sub-pipeline."""
-
-    (B, F, C, T, P) = (1, 64, 32, 2048, 512)
-    g = (B, C, C, T, P)
-    inner = [RfiMaskExtractor(make_params(*g[3:]), array_name='before'), ToyClipper(make_params(*g[3:])), RfiMaskExtractor(make_params(*g[3:]))]
-    p = Pipeline([RfiMaskPipeline(inner), ToyMaskEveryOther(make_params(T, P))])
-
+    """The yaml form is a bare class_name, and survives a round trip."""
+    params = make_params(2048, 512)
+    p = Pipeline([RfiMaskPipeline([ToyClipper(params)]), RfiMaskExtractor(params)])
     d = p.to_yaml_dict()
-    assert d['transforms'][0]['transforms'][0] == {'class_name': 'RfiMaskExtractor', 'array_name': 'before'}, d
-    assert d['transforms'][0]['transforms'][-1] == {'class_name': 'RfiMaskExtractor'}, d
-
+    assert d['transforms'][1] == {'class_name': 'RfiMaskExtractor'}, d
     p2 = Pipeline.from_yaml_dict(d)
     assert p2.to_yaml_dict() == d
-    init_context(p2, make_plan(B, F, C, T))
-    (e1, _, e2) = p2.transforms[0].transforms
-    assert (e1.array_name, e2.array_name) == ('before', 'extracted_rfi_mask')
-    for e in (e1, e2):
-        assert isinstance(e, RfiMaskExtractor)
-        assert (e.nbeams, e.nfreq, e.nfreq_coarse, e.nt_unpadded, e.nt_postpadding) == g
+    assert isinstance(p2.transforms[1], RfiMaskExtractor)
 
-    for bad in ({'class_name': 'RfiMaskExtractor', 'x': 1}, {'class_name': 'Pipeline'}, 'not a dict',
-                {'class_name': 'RfiMaskExtractor', 'array_name': None}):
-        _expect_raise(ValueError, RfiMaskExtractor.from_yaml_dict, bad, make_params(T, P))
+    for bad in ({'class_name': 'RfiMaskExtractor', 'x': 1}, {'class_name': 'Pipeline'}, 'not a dict'):
+        expect_raise(ValueError, RfiMaskExtractor.from_yaml_dict, bad, params)
 
 
 # -------------------------------------------------------------------------------------------------
@@ -258,8 +220,8 @@ def _check_yaml():
 def test_rfi_mask_extractor(iteration=0, rng=None, verbose=False):
     """Tests extractors at random geometry, against the known mask at their position.
 
-    There is an extractor in a plain Pipeline, and several with an RfiMaskPipeline. On iteration 0, also
-    the names and the yaml form."""
+    The extractor comes after a toy, or after an RfiMaskPipeline. On iteration 0, also
+    two extractors in one pipeline, and the yaml form."""
 
     try:
         import cupy  # noqa: F401
@@ -272,8 +234,8 @@ def test_rfi_mask_extractor(iteration=0, rng=None, verbose=False):
 
     for _ in range(2):
         _check_plain(rng, verbose)
-    _check_sub_pipeline(rng, verbose)
+    _check_after_rfi_mask_pipeline(rng, verbose)
 
     if iteration == 0:
-        _check_names()
+        _check_two()
         _check_yaml()

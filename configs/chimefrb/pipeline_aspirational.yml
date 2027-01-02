@@ -27,6 +27,9 @@ transforms:
 # Finds the bad samples, and masks them. This file has an RfiMaskPipeline with a long list of transforms.
 - include: rfi_21_03_07_nested_box.yml
 
+# Copies the RFI mask, as it is at this point, for the program that runs the pipeline. (run_acq saves it in rfimask.npy.)
+- class_name: RfiMaskExtractor
+
 # Estimates the noise variance V of every channel, every 32 samples. V = 0 means: don't use these data. Changes neither the data
 # nor the mask. Creates V.
 - class_name: IntensityVarianceEstimator

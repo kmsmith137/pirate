@@ -22,6 +22,9 @@ transforms:
 # Finds the bad samples, and masks them. This file has an RfiMaskPipeline with a long list of transforms.
 - include: rfi_21_03_07_original.yml
 
+# Copies the RFI mask, as it is at this point, for the program that runs the pipeline. (run_acq saves it in rfimask.npy.)
+- class_name: RfiMaskExtractor
+
 # Subtracts a polynomial in time from each channel, then a spline in frequency from each time sample. The parameters are those
 # of the old search.
 - class_name: GpuPolynomialDetrender

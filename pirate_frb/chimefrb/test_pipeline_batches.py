@@ -180,7 +180,7 @@ class _Case:
 
     def make_pipeline(self, slow):
         p = self.params
-        transforms = [RfiMaskPipeline([f() for f in self.rfi] + [RfiMaskExtractor(make_params(p.nt_unpadded, p.nt_postpadding))])]
+        transforms = [RfiMaskPipeline([f() for f in self.rfi]), RfiMaskExtractor(p)]
         if self.name == 'fake_bonsai_original':
             transforms += [BonsaiMaskFiller(p, 2.0, 4.0), _ToyWeights(p)]
         elif self.name == 'fake_bonsai':
