@@ -2103,7 +2103,7 @@ def cfrb_time_pipeline(args):
         try:
             chain = pipeline.clone()
             (config.beams_per_gpu, config.beams_per_batch, config.num_active_batches) = (nbeams * nbatches, nbeams, S)
-            ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True), list(range(nbeams * nbatches)), initial_t0=0)
+            ctx = PipelineContext(chain, DedispersionPlan(config, input_freq_descending=True), list(range(nbeams * nbatches)), initial_t0=0)
             ctx.allocate(core.BumpAllocator('af_gpu | af_zero', -1), core.BumpAllocator('af_rhost | af_zero', -1))
         except (ValueError, RuntimeError) as e:
             hint = ' (--ntransforms N leaves out the last transforms)' if (nbeams * nbatches > 1) else ''

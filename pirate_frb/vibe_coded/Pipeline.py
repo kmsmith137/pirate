@@ -26,7 +26,7 @@ class PipelineInjections:
 
         pipeline = Pipeline.read_yaml_file('configs/chimefrb/pipeline_fake_bonsai.yml')
         config = DedispersionConfig.from_yaml('configs/chimefrb/dedisperser_nosb.yml')
-        plan = pipeline.make_plan(config, input_freq_descending=True)
+        plan = DedispersionPlan(config, input_freq_descending=True)      # the highest frequency first, as in CHIME's data
         ctx = PipelineContext(pipeline, plan, beam_ids, initial_t0)
         ctx.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))
         for (ichunk, (intensity, rfi_mask)) in enumerate(chunks):

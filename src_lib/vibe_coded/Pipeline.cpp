@@ -1,6 +1,4 @@
 #include "../../include/pirate/vibe_coded/Pipeline.hpp"
-#include "../../include/pirate/DedispersionConfig.hpp"
-#include "../../include/pirate/DedispersionPlan.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -72,16 +70,6 @@ Pipeline::Pipeline(const vector<shared_ptr<PipelineTransform>> &transforms_) :
         uses_dedispersion_kernels = uses_dedispersion_kernels || t->uses_dedispersion_kernels;
         prelude_timescale = max(prelude_timescale, t->prelude_timescale);
     }
-}
-
-
-shared_ptr<DedispersionPlan> Pipeline::make_plan(const DedispersionConfig &config, bool input_freq_descending) const
-{
-    DedispersionPlan::Params p;
-    p.mega_ringbuf = uses_dedispersion_kernels;
-    p.gpu_kernels = uses_dedispersion_kernels;
-    p.input_freq_descending = input_freq_descending;
-    return make_shared<DedispersionPlan> (config, p);
 }
 
 

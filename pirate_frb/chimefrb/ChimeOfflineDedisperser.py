@@ -16,7 +16,7 @@ import time
 
 import numpy as np
 
-from ..pirate_pybind11 import DedispersionConfig
+from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
 from .ChimeRunReader import _live_rows, _trigger_mask_percentage
 from .ChimeRunWriter import ChimeRunWriter
@@ -462,7 +462,7 @@ class ChimeOfflineDedisperser:
                 atomic_print(f'    data: {k+1} / {nproc} chunks, {time.time() - t_start:.1f} s')
 
         if self._plan is None:
-            self._plan = self.pipeline.make_plan(self.dedispersion_config, input_freq_descending=True)
+            self._plan = DedispersionPlan(self.dedispersion_config, input_freq_descending=True)
         chain = self.pipeline.clone()
         pipe = ChimePipelineRunner(chain, self._plan, self.prescale, int(first.beam_id), b0 // fpc - nprelude * ntime,
                                    process_chunk)

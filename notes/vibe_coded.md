@@ -94,7 +94,7 @@ For RFI removal without a search, `DedispersionConfig::make_placeholder_for_rfi(
 of the search have `uses_dedispersion_weights`: they need the real config, and not a placeholder. `ChimeDedisperser` also has `uses_dedispersion_kernels`: it
 needs a complete plan, with the ring buffer and the kernels' parameters, and with `input_freq_descending=true`. All others work with a
 minimal plan, which takes no time to construct (a complete one takes a second). A container has the logical "or" of its elements' flags. They are known before the
-plan is made, so `Pipeline.make_plan(dedispersion_config)` makes a complete one only if the chain needs it. `PipelineTransform::initialize()` compares the flags with the plan.
+plan is made, and a complete plan is always good enough. `PipelineTransform::initialize()` compares the flags with the plan.
 It can't recognize a placeholder, so code that makes one (`utils.make_placeholder_plan()`), such as `reproduce_rfimask`, must check that the chain
 has neither flag (`utils.check_no_search()`). An `RfiMaskPipeline` refuses transforms with these flags, since they need the data at full resolution.
 

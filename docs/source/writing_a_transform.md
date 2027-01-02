@@ -130,13 +130,13 @@ To run a chain by hand, construct its context, and allocate it. (`ChimePipelineR
 needs a dedispersion plan, which also says what the data look like:
 
 ```python
-from pirate_frb import DedispersionConfig
+from pirate_frb import DedispersionConfig, DedispersionPlan
 from pirate_frb.core import BumpAllocator
 from pirate_frb.vibe_coded import Pipeline, PipelineContext
 
 chain = Pipeline.read_yaml_file('my_pipeline.yml')
 config = DedispersionConfig.from_yaml('dedisperser_nosb.yml')
-ctx = PipelineContext(chain, chain.make_plan(config, input_freq_descending=True), [beam_id], initial_t0)
+ctx = PipelineContext(chain, DedispersionPlan(config, input_freq_descending=True), [beam_id], initial_t0)
 ctx.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))
 # In time order, and ichunk = 0, 1, 2, ... The arrays have nt_padded samples: a chunk and its postpadding.
 for (ichunk, (intensity, rfi_mask)) in enumerate(chunks):

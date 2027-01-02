@@ -7,9 +7,6 @@
 #include "PipelineTransform.hpp"
 
 namespace pirate {
-
-struct DedispersionConfig;     // defined in DedispersionConfig.hpp
-
 namespace vibe_coded {
 #if 0
 }}  // editor auto-indent
@@ -31,13 +28,6 @@ struct Pipeline : public PipelineTransform
     Pipeline(const std::vector<std::shared_ptr<PipelineTransform>> &transforms);
 
     const std::vector<std::shared_ptr<PipelineTransform>> transforms;     // in the order in which they are launched
-
-    // Makes a dedispersion plan that this pipeline can be initialized with. This takes a second if a transform runs dedispersion kernels,
-    // and no time otherwise. (Any other complete plan is fine, too.)
-    //
-    //   config                  one frequency zone, and time_samples_per_chunk = nt_unpadded. It also has the numbers of beams and batches.
-    //   input_freq_descending   whether the first frequency channel of the data is the highest. (The transforms only support true.)
-    std::shared_ptr<DedispersionPlan> make_plan(const DedispersionConfig &config, bool input_freq_descending) const;
 
     void initialize_inner(PipelineContext &ctx) override;
     void launch_inner(PipelineContext &ctx, cudaStream_t stream) const override;

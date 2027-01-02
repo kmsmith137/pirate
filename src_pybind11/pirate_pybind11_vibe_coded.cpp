@@ -825,22 +825,6 @@ void register_vibe_coded_bindings(pybind11::module &m)
 
         .def_property_readonly("transforms",
             [](const py::object &self) { return _transforms_to_python(self.cast<const Pipeline &>().transforms, self); })
-
-        .def("make_plan", &Pipeline::make_plan, py::arg("dedispersion_config"), py::kw_only(), py::arg("input_freq_descending"),
-            py::call_guard<py::gil_scoped_release>(),
-            "Makes a dedispersion plan that this pipeline can be initialized with.\n"
-            "\n"
-            "This takes a second if a transform runs dedispersion kernels, as :class:`ChimeDedisperser` does, and no time otherwise.\n"
-            "A plan can be used for several pipelines, and does not have to come from this method: any complete plan is fine.\n"
-            "\n"
-            "Args:\n"
-            "    dedispersion_config: a DedispersionConfig with a single frequency zone, and ``time_samples_per_chunk = nt_unpadded``.\n"
-            "        It also has the number of beams and batches.\n"
-            "    input_freq_descending: whether the first frequency channel of the data is the highest, as in CHIME's. (The\n"
-            "        transforms only support True.)\n"
-            "\n"
-            "Returns:\n"
-            "    A :class:`~pirate_frb.DedispersionPlan`.")
         ;
 
     // RfiMaskPipeline: Python injections in cpp_transforms.py: the yaml methods and __repr__.

@@ -7,7 +7,7 @@ with BonsaiSnrmapWeights and ChimeDedisperser at the end), and writes it to a pi
 own, in random directories, which are included. Then:
 
   - the pipeline that is read has the transforms and the parameters that were written, and so does its clone();
-  - it can be initialized with the plan from make_plan(), and its transforms then have the right sample length, seed and dedispersion config;
+  - it can be initialized with a plan for its dedispersion config, and its transforms then have the right sample length and seed;
   - its yaml form, written to a single file, gives the same pipeline.
 
 On iteration 0 also the errors, each identified by its message; and import_transform_file(), with a file that has two
@@ -25,7 +25,7 @@ import numpy as np
 
 from . import MsgpackFile, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimePipelineRunner
 from ..vibe_coded import ChimeDedisperser, Pipeline, PythonTransform
-from ..pirate_pybind11 import DedispersionConfig
+from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
 from ..vibe_coded.testutils import default_rng as _default_rng, expect_raise, init_context
 from ..vibe_coded.utils import _registered_transforms, import_transform_file, register_transform, yaml_string
@@ -143,11 +143,9 @@ def _check_random_pipeline(rng, tmp):
         assert q.params.seed == new_seed and q.to_yaml_dict() == {**d, 'seed': new_seed}, tag
         expect_raise(ValueError, read, seed=0, match='must not be 0')
 
-    # The plan has the kernels if there is a dedisperser. Without a mask filler, or without unweighted_dd_variance, BonsaiSnrmapWeights has
+    # Without a mask filler, or without unweighted_dd_variance, BonsaiSnrmapWeights has
     # no input, so the pipeline can't be initialized. Then the two search transforms are left out.
-    plan = p.make_plan(dd, input_freq_descending=True)
-    assert (plan.mega_ringbuf is not None, plan.gpu_kernels, plan.input_freq_descending) == (search, search, True), tag
-    assert plan.config.to_yaml_string() == dd.to_yaml_string(), tag
+    plan = DedispersionPlan(dd, mega_ringbuf=search, gpu_kernels=search, input_freq_descending=True)
     if search:
         has_filler = any(isinstance(t, BonsaiMaskFiller) for t in p.transforms)
         if not (has_filler and has_variance):
@@ -253,7 +251,7 @@ def _check_errors(tmp):
         config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML['dedisperser_nosb.yml'])          # 4096 samples per chunk
         (config.beams_per_batch, config.beams_per_gpu, config.num_active_batches) = (n, ngpu, active)
         p = read()
-        init_context(p, p.make_plan(config, input_freq_descending=True))
+        init_context(p, DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False))
         assert (p.nbeams, p.nbatches, p.num_active_batches) == (n, ngpu // n, active)
 
     # import_transform_file().
@@ -344,7 +342,7 @@ def _check_module(rng, tmp):
 
     pipeline = Pipeline.from_yaml_dict(d)
     files = make_file_sequence(rng, fpch * nchunks, nfreq_coarse, nupfreq, nt_coarse, ifile0)
-    pipe = ChimePipelineRunner(pipeline, pipeline.make_plan(dd, input_freq_descending=True), 1.0, files[0].beam_id, ifile0 * nt, lambda ichunk, ctx: None)
+    pipe = ChimePipelineRunner(pipeline, DedispersionPlan(dd, mega_ringbuf=False, gpu_kernels=False), 1.0, files[0].beam_id, ifile0 * nt, lambda ichunk, ctx: None)
     avg = np.zeros((1, nfreq))
     with TempMsgpackFiles(files, rng) as filenames:
         files = [MsgpackFile.read(f) for f in filenames]
