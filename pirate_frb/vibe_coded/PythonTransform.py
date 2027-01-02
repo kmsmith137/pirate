@@ -126,6 +126,9 @@ class PythonTransform(PipelineTransform):
 
     ``pirate_frb.vibe_coded.utils`` states the whole interface.
 
+    **Don't keep a reference to the pipeline** (or to the context) in a transform. The pipeline is C++, and python's garbage collector can't
+    see that it has references to its transforms. So neither would ever be freed, including the GPU memory.
+
     Three things to know about the class hierarchy. A pipeline accepts any
     :class:`PipelineTransform`, C++ or python, so the ``isinstance`` checks in the package test
     that class, not this one. Subclassing one of the C++ transforms in python works for

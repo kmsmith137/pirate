@@ -200,7 +200,7 @@ def check_with_variance_estimator(rng):
                                    AspirationalDataWeights(params, spectral_index=-1.0)]
     detrender = lambda: JointDetrender(params, weights='W')
     expect_raise(RuntimeError, init_context, detrender(), plan, match="global 'W'")
-    expect_raise(ValueError, Pipeline, [*make_weights(params.replace(detrender_nt_node=h + 32)), detrender()], match='detrender_nt_node')
+    expect_raise(RuntimeError, Pipeline, [*make_weights(params.replace(detrender_nt_node=h + 32)), detrender()], match='detrender_nt_node')
     # Without splines, the weights start with the chunk.
     no_splines = params.replace(detrender_nt_node=0, detrender_nfreq_intervals=0)
     expect_raise(RuntimeError, init_context, Pipeline([*make_weights(no_splines), detrender()]), plan, match="global 'W'")

@@ -28,7 +28,7 @@ namespace vibe_coded {
 
 
 // PipelineTransform: the base class of every transform -- anything that a
-// Pipeline or RfiMaskPipeline (pirate_frb.vibe_coded) can run. A transform processes one
+// Pipeline or RfiMaskPipeline can run. A transform processes one
 // chunk of data after another: an intensity array of shape (nbeams, nfreq, nt_padded) and
 // its RFI mask, in place, on the GPU.
 //
@@ -115,7 +115,7 @@ namespace vibe_coded {
 // methods initialize_inner(), allocate_inner() and launch_inner(), which are the transform's own part. So the code that uses a transform calls
 // the first three, and a subclass overrides the methods whose names end with _inner. A C++ subclass overrides them in
 // C++; a python subclass overrides them in python, through a pybind11 trampoline in
-// src_pybind11/pirate_pybind11_vibe_coded.cpp (the two pipeline classes, ExamplePythonTransform, and whatever a user writes). Which of
+// src_pybind11/pirate_pybind11_vibe_coded.cpp (for example ExamplePythonTransform, ChimeDedisperser, and whatever a user writes). Which of
 // the two arrays a transform modifies is the transform's business, stated in its docstring.
 //
 // The python side of the interface is in two python files: what every transform shares
@@ -134,6 +134,9 @@ struct PipelineTransform
     // parameter that only one transform needs is an ordinary constructor argument.
     //
     // The python name is pirate_frb.vibe_coded.PipelineTransformParams.
+    //
+    // If you add a member, then also add it to _combined_params() in Pipeline.cpp, and to the python class (the bindings, and 'names' in
+    // cpp_transforms.py).
     struct Params
     {
         // The time samples of the arrays. Both must be set.

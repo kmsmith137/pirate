@@ -381,8 +381,10 @@ LIB_SRCFILES = \
   src_lib/vibe_coded/JointSplineFit.cu \
   src_lib/vibe_coded/MaskFillKernels.cu \
   src_lib/vibe_coded/NestedBoxClipper.cu \
+  src_lib/vibe_coded/Pipeline.cpp \
   src_lib/vibe_coded/PipelineContext.cpp \
   src_lib/vibe_coded/PipelineTransform.cpp \
+  src_lib/vibe_coded/RfiMaskPipeline.cpp \
   src_lib/vibe_coded/SweepWeightKernels.cu \
   src_lib/vibe_coded/WiDownsamplingKernel.cu \
   src_lib/vibe_coded/WrmsKernel.cu \
@@ -521,7 +523,6 @@ PYFILES = \
   pirate_frb/vibe_coded/cpp_transforms.py \
   pirate_frb/vibe_coded/ExamplePythonTransform.py \
   pirate_frb/vibe_coded/Pipeline.py \
-  pirate_frb/vibe_coded/RfiMaskPipeline.py \
   pirate_frb/vibe_coded/RfiMaskExtractor.py \
   pirate_frb/vibe_coded/ChimeDedisperser.py \
   pirate_frb/vibe_coded/CautiousSnrmapWeights.py \
@@ -717,9 +718,11 @@ HFILES = \
   include/pirate/vibe_coded/JointSplineFit.hpp \
   include/pirate/vibe_coded/MaskFillKernels.hpp \
   include/pirate/vibe_coded/NestedBoxClipper.hpp \
+  include/pirate/vibe_coded/Pipeline.hpp \
   include/pirate/vibe_coded/PipelineArray.hpp \
   include/pirate/vibe_coded/PipelineContext.hpp \
   include/pirate/vibe_coded/PipelineTransform.hpp \
+  include/pirate/vibe_coded/RfiMaskPipeline.hpp \
   include/pirate/vibe_coded/SweepWeightKernels.hpp \
   include/pirate/vibe_coded/WiDownsamplingKernel.hpp \
   include/pirate/vibe_coded/WrmsKernel.hpp \

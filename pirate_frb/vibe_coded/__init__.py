@@ -31,7 +31,7 @@ their python side (the method injections) is in ``cpp_transforms.py``; each has 
 # imported first: from here on, these names are the injected classes.
 from .cpp_transforms import (PipelineTransform, PipelineTransformParams, GpuNestedBoxClipper, GpuWiDownsamplingKernel, GpuWrmsKernel,
                              JointFitTransform, JointDetrender, CautiousDetrender, IntensityVarianceEstimator,
-                             PipelineArray, PipelineContext)
+                             PipelineArray, PipelineContext, RfiMaskPipeline)
 
 # The fit that the subclasses of JointFitTransform make, as a function of one array.
 from .JointSplineFit import JointSplineFitSettings, joint_spline_fit
@@ -41,9 +41,8 @@ from .JointSplineFit import JointSplineFitSettings, joint_spline_fit
 from .PythonTransform import PythonTransform
 from .ExamplePythonTransform import ExamplePythonTransform
 
-# The pipeline classes, which run transforms. A Pipeline is constructed from a yaml file.
+# The pipeline, which runs transforms, and is constructed from a yaml file. (The other class that runs transforms, RfiMaskPipeline, is above.)
 from .Pipeline import Pipeline
-from .RfiMaskPipeline import RfiMaskPipeline
 
 # The transform that marks where a chain's RFI mask is taken, and copies it out.
 from .RfiMaskExtractor import RfiMaskExtractor

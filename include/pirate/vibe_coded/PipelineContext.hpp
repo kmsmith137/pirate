@@ -74,7 +74,7 @@ struct PipelineTransform;   // defined in PipelineTransform.hpp
 //
 // The driver:
 //
-//   Pipeline chain(...);                  // or any other PipelineTransform
+//   Pipeline chain(transforms);           // or any other PipelineTransform
 //   PipelineContext ctx(chain, plan, beam_ids, initial_t0);     // initializes all transforms, in order: PipelineTransform::initialize(plan)
 //   ctx.allocate(gpu_allocator, host_allocator);                // ctx.resource_tracker says how much memory this needs
 //
@@ -204,7 +204,7 @@ struct PipelineContext
     long t0 = 0;                   // absolute index of time sample intensity[:,:,0], i.e. initial_t0 + ichunk * nt_unpadded
     std::vector<long> beam_ids;    // of this batch, length nbeams
 
-    // The rest is for a transform that runs other transforms, such as Pipeline and RfiMaskPipeline in python.
+    // The rest is for a transform that runs other transforms, such as RfiMaskPipeline.
     //
     // push_scope(): until pop_scope(), the transforms work on another intensity, which is usually a scratch array of the container. Its shape
     // is (nbeams, number of channels, nt_padded). To be called twice, with the same array:

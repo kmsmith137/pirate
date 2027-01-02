@@ -175,10 +175,12 @@ The rules:
   `PythonGrouper` (see the comment at the `GpuGrouperBase` binding). Don't give such a class
   `std::enable_shared_from_this`: pybind11 3.0 doesn't support it with a trampoline.
 
-  The holder matters only if C++ may keep the object. The `PipelineTransform` hierarchy
-  also has a trampoline (python subclasses `PythonTransform`), but keeps the default holder,
-  since its containers keep their children in python. If C++ ever keeps transforms (e.g. a C++
-  chain runner), switch all of its bound classes to `py::smart_holder` together.
+  The `PipelineTransform` hierarchy also has a trampoline (python subclasses `PythonTransform`), and C++ keeps its objects: a `Pipeline`
+  has `shared_ptr`s to its transforms. But it has the default holder. The bindings make the `shared_ptr` from a python object with
+  `_keep_python_transform()` (`pirate_pybind11_vibe_coded.cpp`), whose deleter drops a reference to the python object. We prefer this to
+  `py::smart_holder` here, since it also works for a python class that subclasses one of the C++ transforms. These have no trampoline, and
+  with `py::smart_holder`, the python half of such an object is silently lost. So a new binding for C++ code that keeps a transform must
+  take a `py::object` and call this function. (With a `shared_ptr` argument, pybind11 raises an exception when it is called.)
 
 - A stoppable object whose C++ code calls into python must not save a `py::error_already_set`
   as its `error` (to rethrow later): pybind11 3.0.3 can raise one in python only once (a second

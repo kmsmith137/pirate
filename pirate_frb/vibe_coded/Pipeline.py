@@ -1,5 +1,7 @@
 """Pipeline: a list of transforms and the parameters that they have in common, usually read from a yaml file.
 
+The class is C++ (include/pirate/vibe_coded/Pipeline.hpp). This file adds the yaml methods.
+
 A transform that runs other transforms is called a container. A Pipeline runs them on its own arrays. The other
 container in this package is RfiMaskPipeline, which is normally an element of a Pipeline, and has a Pipeline inside.
 
@@ -7,42 +9,17 @@ The pipeline files that we use are in configs/chimefrb/, and the README.md there
 test_pipeline.py and, for the files, chimefrb/test_pipeline_files.py and chimefrb/test_real_pipelines.py.
 """
 
-from ..pirate_pybind11 import DedispersionPlan
-from .PythonTransform import PythonTransform
-from .cpp_transforms import PipelineTransform, PipelineTransformParams
+import ksgpu
+
+from ..pirate_pybind11 import Pipeline
+from .cpp_transforms import PipelineTransformParams
 from .utils import (_checked_int, _checked_seed, check_registered, read_transform_yaml, register_transform, transforms_from_yaml_list,
                     write_yaml)
 
 
-def _check_transforms(transforms):
-    """The checks of the constructor of a Pipeline. Returns the parameters that the transforms have in common.
-
-    An optional parameter can be missing in some of the transforms. In the return value, it is only missing if it is missing in all of them."""
-
-    if len(transforms) == 0:
-        raise ValueError('Pipeline: expected at least one transform')
-
-    required = ('nt_unpadded', 'nt_postpadding')
-    params = {}                                    # name -> value, for the parameters that are given
-    for (i, t) in enumerate(transforms):
-        what = f'Pipeline: transforms[{i}] ({type(t).__name__})'
-        if not isinstance(t, PipelineTransform):
-            raise TypeError(f"{what} is not a transform: it does not subclass PipelineTransform; see"
-                            f" pirate_frb.vibe_coded.utils for what a transform is")
-
-        for k in PipelineTransformParams.names:
-            v = getattr(t.params, k)
-            if (k not in required) and not v:
-                continue           # an optional parameter that is missing
-            if params.setdefault(k, v) != v:
-                raise ValueError(f'{what} has the parameter {k}={v}, but an earlier transform has {params[k]}; all transforms'
-                                 f' of a pipeline have the same PipelineTransformParams')
-
-    return PipelineTransformParams(**params)
-
-
 @register_transform
-class Pipeline(PythonTransform):
+@ksgpu.inject_methods(Pipeline)
+class PipelineInjections:
     """An ordered list of transforms, run one after another on the same chunk of data.
 
     Each transform sees the output of the one before it. The pipeline can be anything from RFI removal to a whole search. Usage::
@@ -101,31 +78,6 @@ class Pipeline(PythonTransform):
     if they were elements of the outer pipeline.
     """
 
-    def __init__(self, transforms):
-        """Create a Pipeline.
-
-        Parameters
-        ----------
-        transforms : sequence
-            One or more transforms (:class:`PipelineTransform` subclasses), all with the same
-            :class:`PipelineTransformParams`, and not initialized. E.g. ``Pipeline(p.transforms[:3])`` is the beginning of the
-            pipeline ``p``.
-        """
-        transforms = tuple(transforms)
-        super().__init__(_check_transforms(transforms))
-        self.transforms = transforms
-        self.uses_dedispersion_weights = any(t.uses_dedispersion_weights for t in transforms)
-        self.uses_dedispersion_kernels = any(t.uses_dedispersion_kernels for t in transforms)
-        self.prelude_timescale = max(t.prelude_timescale for t in transforms)
-
-    def initialize_inner(self, ctx):
-        for t in self.transforms:
-            t.initialize(self.dedispersion_plan, ctx)
-
-    def launch_inner(self, ctx):
-        for t in self.transforms:
-            t.launch(ctx)
-
     def clone(self):
         """A new Pipeline with the same transforms and parameters. It is not initialized, even if this one is.
 
@@ -133,27 +85,6 @@ class Pipeline(PythonTransform):
         Raises ValueError if one of them doesn't."""
         check_registered(self)
         return self.from_yaml_dict(self.to_yaml_dict())
-
-    def make_plan(self, dedispersion_config, *, input_freq_descending):
-        """Makes a dedispersion plan that this pipeline can be initialized with.
-
-        This takes a second if a transform runs dedispersion kernels, as :class:`ChimeDedisperser` does, and no time otherwise.
-        A plan can be used for several pipelines, and does not have to come from this method: any complete plan is fine.
-
-        Parameters
-        ----------
-        dedispersion_config : DedispersionConfig
-            With a single frequency zone, and ``time_samples_per_chunk = nt_unpadded``. It also has the number of beams and batches.
-        input_freq_descending : bool
-            Whether the first frequency channel of the data is the highest, as in CHIME's. (The transforms only support True.)
-
-        Returns
-        -------
-        DedispersionPlan
-
-        """
-        kernels = self.uses_dedispersion_kernels
-        return DedispersionPlan(dedispersion_config, mega_ringbuf=kernels, gpu_kernels=kernels, input_freq_descending=input_freq_descending)
 
     # ---------------------------------------------------------------------------------
     #

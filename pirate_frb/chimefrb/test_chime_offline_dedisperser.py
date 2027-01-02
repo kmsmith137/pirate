@@ -258,21 +258,21 @@ def _run_and_check_freed(s, files, rundir):
     It must be freed without the help of python's garbage collector: the next beam needs its GPU
     memory."""
     refs = []
-    clone = s.pipeline.clone
+    clone = Pipeline.clone
 
-    def clone_and_watch():
-        chain = clone()
+    def clone_and_watch(pipeline):
+        chain = clone(pipeline)
         refs.append(weakref.ref(chain))
         return chain
 
-    s.pipeline.clone = clone_and_watch
+    Pipeline.clone = clone_and_watch
     gc.disable()
     try:
         m = s.run(files, rundir)
         assert (len(refs) == 1) and (refs[0]() is None), 'ChimeOfflineDedisperser.run() has not freed its chain'
     finally:
         gc.enable()
-        del s.pipeline.clone
+        Pipeline.clone = clone
     return m
 
 

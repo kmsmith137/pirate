@@ -25,7 +25,7 @@ Every iteration builds one random pipeline in the production chain's shape -- a 
 holding an RfiMaskPipeline and two leaves, in a random order -- launches it, checks the
 prediction, then round-trips it through yaml and launches the reconstruction. At iteration 0
 only: a list of arguments that
-must be refused; the base class's contract for a python subclass (the arguments
+must be refused; who keeps whom alive, since the containers are C++ and many transforms are python (_check_ownership()); the base class's contract for a python subclass (the arguments
 launch_inner() receives, the stream, the error messages); ExamplePythonTransform on planted outliers; PipelineTransformParams, the parameters that the
 transforms of a chain have in common (a missing one is refused by the transforms that need it); and the two stages of the
 initialization (what each one refuses, and what is only known after the second).
@@ -34,11 +34,14 @@ Where the arrays of a chain are in memory is the subject of test_pipeline_contex
 chimefrb/test_real_pipelines.py, since they need the transforms of pirate_frb.chimefrb.
 """
 
+import gc
+import weakref
+
 import numpy as np
 import yaml
 
 from . import (AspirationalDataWeights, CautiousDetrender, ExamplePythonTransform, IntensityVarianceEstimator, PythonTransform,
-               GpuNestedBoxClipper, PipelineTransform, JointDetrender, RfiMaskPipeline, Pipeline, PipelineContext)
+               GpuNestedBoxClipper, PipelineTransform, JointDetrender, RfiMaskPipeline, Pipeline, PipelineContext, PipelineTransformParams)
 from .utils import _registered_transforms, pack_rfi_mask, register_transform, transform_from_yaml_dict, transforms_from_yaml_list, unpack_rfi_mask
 from ..utils import atomic_print
 from .cpp_transforms import GpuWiDownsamplingKernel
@@ -388,21 +391,23 @@ def _check_arguments():
     G = (B, F, C, T, 0)
     add = _ToyAdd(make_params(*G[3:]), 1)
 
-    expect_raise(ValueError, Pipeline, [])
-    expect_raise(TypeError, Pipeline, [add, 'not a transform'])
-    expect_raise(ValueError, RfiMaskPipeline, [])
+    for cls in (Pipeline, RfiMaskPipeline):
+        expect_raise(RuntimeError, cls, [], match='at least one transform')
+        expect_raise(TypeError, cls, [add, 'hello'], match=f'{cls.__name__}: transforms[1] (str) is not a transform')
+        expect_raise(TypeError, cls, [None], match='transforms[0] (NoneType) is not a transform')
+        expect_raise(TypeError, cls, [add, _DuckTransform(make_params(*G[3:]))], match='transforms[1] (_DuckTransform) is not a transform')
+        expect_raise(TypeError, cls, add)
     rfi = lambda: RfiMaskPipeline([_ToyAdd(make_params(T, 0), 1)])
     init_context(rfi(), make_plan(*G))
-    expect_raise(ValueError, init_context, rfi(), make_plan(B, C, C, T), match='nfreq == nfreq_coarse')       # nothing to downsample
-    expect_raise(ValueError, init_context, RfiMaskPipeline([rfi()]), make_plan(*G), match='nfreq == nfreq_coarse')
-    expect_raise(ValueError, init_context, rfi(), make_plan(B, 96, 48, T), match='multiple of 32')
-    expect_raise(TypeError, Pipeline, [add, _DuckTransform(make_params(*G[3:]))])                          # not a PipelineTransform
+    expect_raise(RuntimeError, init_context, rfi(), make_plan(B, C, C, T), match='nfreq == nfreq_coarse')       # nothing to downsample
+    expect_raise(RuntimeError, init_context, RfiMaskPipeline([rfi()]), make_plan(*G), match='nfreq == nfreq_coarse')
+    expect_raise(RuntimeError, init_context, rfi(), make_plan(B, 96, 48, T), match='multiple of 32')
 
     # A container refuses elements that see the same arrays (nt_padded) but split them
     # differently into the chunk and its postpadding: the full time geometry must agree.
     for cls in (Pipeline, RfiMaskPipeline):
-        expect_raise(ValueError, cls, [_ToyAdd(make_params(T, 32), 1), _ToyAdd(make_params(T + 32, 0), 1)], match='nt_unpadded')
-        expect_raise(ValueError, cls, [_ToyAdd(make_params(T, 32), 1), _ToyAdd(make_params(T, 0), 1)], match='nt_postpadding')
+        expect_raise(RuntimeError, cls, [_ToyAdd(make_params(T, 32), 1), _ToyAdd(make_params(T + 32, 0), 1)], match='nt_unpadded')
+        expect_raise(RuntimeError, cls, [_ToyAdd(make_params(T, 32), 1), _ToyAdd(make_params(T, 0), 1)], match='nt_postpadding')
 
     expect_raise(ValueError, transform_from_yaml_dict, {'class_name': 'NoSuchTransform'}, make_params(*G[3:]))
     expect_raise(ValueError, transform_from_yaml_dict, {'class_name': '_ToySpy'}, make_params(*G[3:]))        # not registered
@@ -504,8 +509,7 @@ def _check_base_class(cp):
     clipper = GpuNestedBoxClipper(make_params(U, P), (16, 16), (16, 1), 4.5, None, None)
     for t in (clipper, spy, Pipeline([spy]), RfiMaskPipeline([_ToyAdd(make_params(U, P), 1.0)])):
         assert isinstance(t, PipelineTransform), f'{type(t).__name__} is not a PipelineTransform'
-    assert isinstance(spy, PythonTransform) and isinstance(Pipeline([spy]), PythonTransform)
-    assert not isinstance(clipper, PythonTransform)
+    assert isinstance(spy, PythonTransform) and not isinstance(clipper, PythonTransform)
 
 
 def _check_launch_arguments(cp, rng):
@@ -700,6 +704,94 @@ def _check_outside_container():
     expect_raise(ValueError, Pipeline.from_yaml_dict, d, match='transforms[0] (_ToyContainer): transforms[1]: _ToyScale.from_yaml_dict: unexpected key(s)')
 
 
+class _SubClipper(GpuNestedBoxClipper):
+    """A python class that subclasses a C++ transform, with an attribute and a method of its own."""
+
+    def __init__(self, params):
+        super().__init__(params, (16, 16), (16, 1), 4.5, None, None)
+        self.hello = [5]
+
+    def to_yaml_dict(self):
+        return {'class_name': '_SubClipper', 'hello': self.hello}
+
+
+class _ToyFails(PythonTransform):
+    """Raises a KeyError in the given stage."""
+
+    def __init__(self, params, stage):
+        super().__init__(params)
+        self.stage = stage
+
+    def initialize_inner(self, ctx):
+        if self.stage == 'initialize':
+            raise KeyError('hello', 5)
+
+    def launch_inner(self, ctx):
+        raise KeyError('hello', 5)
+
+
+def _check_ownership():
+    """The two C++ containers keep their elements alive: the python objects, not only the C++ objects behind them. And they free them.
+
+    A transform whose class is a python class would otherwise lose its python half, if the caller has no reference to it. All of this
+    must work without python's garbage collector, since the GPU memory of a pipeline must be freed when it is no longer used."""
+
+    (B, F, C, T) = (1, 64, 32, 64)
+    params = make_params(T, 0)
+
+    def make():
+        """(pipeline, weak references to all transforms in it). Its elements have no other references."""
+        leaves = [_SubClipper(params), _ToyAdd(params, 2.0)]
+        rfi = RfiMaskPipeline(leaves)
+        ts = [_ToyAdd(params, 1.0), rfi, Pipeline([_ToyScale(params, 3.0)]), ExamplePythonTransform(params)]
+        p = Pipeline(t for t in ts)                 # any iterable
+        assert all(a is b for (a, b) in zip(p.transforms, ts, strict=True)) and all(a is b for (a, b) in zip(rfi.transforms, leaves, strict=True))
+        return (p, [weakref.ref(t) for t in ts + leaves])
+
+    gc.collect()
+    gc.disable()
+    try:
+        (p, refs) = make()
+        assert all(r() is not None for r in refs)
+        (rfi, sub) = p.transforms[1:3]
+        assert [type(t) for t in p.transforms] == [_ToyAdd, RfiMaskPipeline, Pipeline, ExamplePythonTransform]
+        assert isinstance(p.transforms, tuple) and isinstance(rfi.transforms, tuple)
+        assert (type(rfi.transforms[0]) is _SubClipper) and (rfi.transforms[0].hello == [5]) and (sub.transforms[0].m == 3.0)
+        assert p.to_yaml_dict()['transforms'][1]['transforms'] == [{'class_name': '_SubClipper', 'hello': [5]}, {'class_name': '_ToyAdd', 'c': 2.0}]
+        del rfi, sub
+
+        # Two pipelines that share the first two transforms. The second one runs after the first one is gone.
+        q = Pipeline(p.transforms[:2])
+        del p
+        assert [r() is not None for r in refs] == [True, True, False, False, True, True]
+        ctx = make_context(q, make_plan(B, F, C, T))
+        (gi, _) = _run(q, ctx, np.zeros((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
+        _assert_equal(gi, np.ones((B, F, T), dtype=np.float32), 'intensity')
+        del q, ctx
+        assert all(r() is None for r in refs), 'a pipeline that is no longer used has not freed its transforms'
+
+        # An element keeps nothing else alive, and can outlive its pipeline.
+        (p, refs) = make()
+        t = p.transforms[1].transforms[1]
+        del p
+        assert [r() is not None for r in refs] == [False]*5 + [True]
+        assert t.c == 2.0
+    finally:
+        gc.enable()
+
+    # A python exception goes through the C++ containers unchanged.
+    for stage in ('initialize', 'launch'):
+        p = Pipeline([RfiMaskPipeline([_ToyAdd(params, 1.0), Pipeline([_ToyFails(params, stage)])])])
+        try:
+            ctx = make_context(p, make_plan(B, F, C, T))
+            assert stage == 'launch'
+            _run(p, ctx, np.zeros((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool))
+        except KeyError as e:
+            assert e.args == ('hello', 5)
+        else:
+            raise AssertionError(f'an exception was lost, stage {stage!r}')
+
+
 def _check_register_transform():
     """The decorator that makes a class known to the yaml reader."""
     d = {'class_name': '_ToyRegistered', 'c': 2.0}
@@ -789,8 +881,11 @@ def _check_params(rng):
     c = Pipeline([_ToyAdd(bare, 1.0), RfiMaskPipeline([_ToyAdd(bare, 1.0)]), JointDetrender(p.replace(seed=0), 'W'), CautiousDetrender(p, 8.0, 0.02, 0.0)])
     assert values(c.params) == values(p)
     assert values(RfiMaskPipeline([_ToyAdd(bare, 1.0), _ToyScale(p, 1.0)]).params) == values(p)
-    for k in ('seed', 'detrender_nt_node', 'detrender_nfreq_intervals'):
-        expect_raise(ValueError, Pipeline, [_ToyAdd(p, 1.0), _ToyAdd(p.replace(**{k: getattr(p, k) + 1}), 1.0)], match=k)
+    for k in PipelineTransformParams.names:
+        step = 32 if k.startswith('nt_') else 1
+        others = p.replace(**{k: getattr(p, k) + step})
+        for ts in ([p, others], [p, p, others], [others, p], [p.replace(seed=0), p, others]):
+            expect_raise(RuntimeError, Pipeline, [_ToyAdd(q, 1.0) for q in ts], match=f'transforms[{len(ts)-1}] (_ToyAdd) has the parameter {k}=')
 
 
 class _ToyFlags(PythonTransform):
@@ -884,7 +979,7 @@ def _check_initialize(rng):
             expect_raise(RuntimeError, init_context, dedisperser, plan, match='ChimeDedisperser: expected a dedispersion plan with')
 
     # The search needs the data at full resolution.
-    expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(params, 1.0), _ToyFlags(params, True, False)], match='_ToyFlags is a part of the search')
+    expect_raise(RuntimeError, RfiMaskPipeline, [_ToyAdd(params, 1.0), _ToyFlags(params, True, False)], match='_ToyFlags is a part of the search')
 
 
 def check_late_attributes(transforms, late_attributes):
@@ -1021,6 +1116,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
         _check_base_class(cp)
         _check_globals()
         _check_outside_container()
+        _check_ownership()
         _check_register_transform()
         _check_devices(cp)
         _check_params(rng)

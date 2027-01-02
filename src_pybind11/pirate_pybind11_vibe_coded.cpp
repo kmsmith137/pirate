@@ -5,7 +5,7 @@
 // methods of the transforms, conversions of arguments. They are in pirate_frb/vibe_coded/cpp_transforms.py. The function
 // joint_spline_fit() has a python wrapper, in JointSplineFit.py.
 //
-// Class docstrings are here (option 1 in notes/docstrings.md), except for that of PipelineTransform, which is in python (option 2).
+// Class docstrings are here (option 1 in notes/docstrings.md), except for those of PipelineTransform and Pipeline, which are in python (option 2).
 //
 // The numpy reference of a transform or kernel is in pirate_frb/vibe_coded/Reference<ClassName>.py.
 
@@ -25,10 +25,12 @@
 #include "../include/pirate/vibe_coded/JointFitTransform.hpp"
 #include "../include/pirate/vibe_coded/JointSplineFit.hpp"
 #include "../include/pirate/vibe_coded/NestedBoxClipper.hpp"
+#include "../include/pirate/vibe_coded/Pipeline.hpp"
 #include "../include/pirate/vibe_coded/PipelineArray.hpp"
 #include "../include/pirate/vibe_coded/PipelineContext.hpp"
 #include "../include/pirate/vibe_coded/SweepWeightKernels.hpp"
 #include "../include/pirate/vibe_coded/PipelineTransform.hpp"
+#include "../include/pirate/vibe_coded/RfiMaskPipeline.hpp"
 #include "../include/pirate/vibe_coded/WiDownsamplingKernel.hpp"
 #include "../include/pirate/vibe_coded/WrmsKernel.hpp"
 #include "../include/pirate/BumpAllocator.hpp"
@@ -55,6 +57,50 @@ static auto _late(const std::string &name, T C::*member)
                                      " a PipelineContext from it (or from the chain that contains it)");
         return self.*member;
     };
+}
+
+
+// A shared_ptr to a transform that comes from python, for C++ code that keeps it. Needs the GIL.
+//
+// It owns a reference to the PYTHON object, which owns the C++ object. This is necessary if the class of the transform is a python class, since its
+// methods and attributes are in the python object. If C++ only kept the C++ object, then python would destroy its half as soon
+// as the caller drops its last reference, and launch_inner() would be lost.
+//
+// Python's garbage collector can't see this reference. So if the transform has a reference to the owner of the shared_ptr, then the
+// two are never freed.
+static std::shared_ptr<PipelineTransform> _keep_python_transform(py::handle h)
+{
+    PipelineTransform *p = h.cast<PipelineTransform *> ();
+    PyObject *obj = h.inc_ref().ptr();
+
+    return std::shared_ptr<PipelineTransform> (p, [obj](PipelineTransform *) {
+        py::gil_scoped_acquire gil;      // the last copy can be destroyed in any thread
+        Py_DECREF(obj);
+    });
+}
+
+
+// For the constructors of Pipeline and RfiMaskPipeline: the C++ form of a list of transforms. 'class_name' is for messages.
+static std::vector<std::shared_ptr<PipelineTransform>> _transforms_from_python(const py::iterable &transforms, const std::string &class_name)
+{
+    std::vector<std::shared_ptr<PipelineTransform>> ret;
+    for (py::handle h: transforms) {
+        if (!py::isinstance<PipelineTransform>(h))
+            throw py::type_error(class_name + ": transforms[" + std::to_string(ret.size()) + "] (" + Py_TYPE(h.ptr())->tp_name + ") is not a transform: it does"
+                                 " not subclass PipelineTransform; see pirate_frb.vibe_coded.utils for what a transform is");
+        ret.push_back(_keep_python_transform(h));
+    }
+    return ret;
+}
+
+
+// The inverse, for the attribute 'transforms': a tuple of the same python objects. 'self' is the container.
+static py::tuple _transforms_to_python(const std::vector<std::shared_ptr<PipelineTransform>> &transforms, const py::object &self)
+{
+    py::tuple ret(transforms.size());
+    for (size_t i = 0; i < transforms.size(); i++)
+        ret[i] = py::cast(transforms[i].get(), py::return_value_policy::reference_internal, self);
+    return ret;
 }
 
 
@@ -669,9 +715,8 @@ void register_vibe_coded_bindings(pybind11::module &m)
             "The raw form of launch(), where stream_ptr is an integer. Python callers use the injected\n"
             "launch(ctx), which wraps this.")
 
-        // Not called through these bindings for a chain's outermost transform (the PipelineContext constructor
-        // is C++), but for the elements of the containers, which are python. It keeps the GIL, since it calls the
-        // initialize_inner() of python transforms.
+        // For a container that is written in python. (The constructor of PipelineContext, and the two pipeline classes, are C++, and don't use
+        // these bindings.) It keeps the GIL, since it calls the initialize_inner() of python transforms.
         .def("initialize", &PipelineTransform::initialize, py::arg("plan").none(false), py::arg("ctx"),
             "The second stage of the initialization, see the class docstring. To be called once: by the constructor of\n"
             ":class:`PipelineContext` for the outermost transform of a chain, and by ``initialize_inner()`` of a container for its\n"
@@ -760,6 +805,102 @@ void register_vibe_coded_bindings(pybind11::module &m)
         ;
 
     const JointSplineFitSettings dflt;
+    // Pipeline: Python injections in pirate_frb/vibe_coded/Pipeline.py, which also has the class docstring (option 2 in
+    // notes/docstrings.md): the yaml methods, clone() and __repr__.
+    py::class_<Pipeline, PipelineTransform>(m, "Pipeline")
+        .def(py::init([](const py::iterable &transforms) {
+                return std::make_unique<Pipeline> (_transforms_from_python(transforms, "Pipeline"));
+            }),
+            py::arg("transforms"),
+            "Create a Pipeline.\n"
+            "\n"
+            "Args:\n"
+            "    transforms: one or more transforms (:class:`PipelineTransform` subclasses), all with the same\n"
+            "        :class:`PipelineTransformParams`, and not initialized. E.g. ``Pipeline(p.transforms[:3])`` is the\n"
+            "        beginning of the pipeline ``p``. An optional parameter can be missing in some of the transforms.\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: if there is no transform, or if the parameters disagree.\n"
+            "    TypeError: if an element is not a transform.")
+
+        .def_property_readonly("transforms",
+            [](const py::object &self) { return _transforms_to_python(self.cast<const Pipeline &>().transforms, self); })
+
+        .def("make_plan", &Pipeline::make_plan, py::arg("dedispersion_config"), py::kw_only(), py::arg("input_freq_descending"),
+            py::call_guard<py::gil_scoped_release>(),
+            "Makes a dedispersion plan that this pipeline can be initialized with.\n"
+            "\n"
+            "This takes a second if a transform runs dedispersion kernels, as :class:`ChimeDedisperser` does, and no time otherwise.\n"
+            "A plan can be used for several pipelines, and does not have to come from this method: any complete plan is fine.\n"
+            "\n"
+            "Args:\n"
+            "    dedispersion_config: a DedispersionConfig with a single frequency zone, and ``time_samples_per_chunk = nt_unpadded``.\n"
+            "        It also has the number of beams and batches.\n"
+            "    input_freq_descending: whether the first frequency channel of the data is the highest, as in CHIME's. (The\n"
+            "        transforms only support True.)\n"
+            "\n"
+            "Returns:\n"
+            "    A :class:`~pirate_frb.DedispersionPlan`.")
+        ;
+
+    // RfiMaskPipeline: Python injections in cpp_transforms.py: the yaml methods and __repr__.
+    //
+    // Skipped: the member 'pipeline', since python has its transforms in the attribute 'transforms'.
+    py::class_<RfiMaskPipeline, PipelineTransform>(m, "RfiMaskPipeline",
+        "An ordered list of transforms, run at the frequency resolution of the RFI mask.\n"
+        "\n"
+        "They run on a downsampled copy of the intensity and on the pipeline's mask.\n"
+        "\n"
+        "A port of rf_pipelines::wi_sub_pipeline. The old CHIME FRB search ran most of its RFI\n"
+        "chain this way: at 1024 channels instead of 16384, so that 108 clippers cost a sixteenth\n"
+        "of what they would at full resolution. One launch does two things:\n"
+        "\n"
+        "1. Downsample the intensity from ``nfreq`` to ``nfreq_coarse`` channels, into a scratch array, with\n"
+        "   :class:`GpuWiDownsamplingKernel`: each downsampled sample is the mean of the good\n"
+        "   samples of its ``nfreq/nfreq_coarse`` channels, or 0 if there are none. The time axis is\n"
+        "   not downsampled.\n"
+        "2. Run the transforms, in order, on the downsampled intensity, which is then their ``ctx.intensity``, and the SAME mask as outside, which\n"
+        "   has ``nfreq_coarse`` channels already. So whatever they mask is masked for the transforms after the RfiMaskPipeline, too.\n"
+        "\n"
+        "Two consequences worth knowing: ``launch()`` never modifies the full-resolution INTENSITY,\n"
+        "and whatever the transforms do to the downsampled intensity is discarded.\n"
+        "The transforms' geometry is (nbeams, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding), so\n"
+        "they are initialized with a dedispersion config that has ``zone_nfreq = zone_nfreq_coarse``. The\n"
+        "pipeline's own is (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding). The downsampled\n"
+        "intensity covers all ``nt_padded`` samples.\n"
+        "\n"
+        "Since the transforms work at another frequency resolution, they can't create or attach globals (see\n"
+        ":class:`PipelineContext`). So a transform that does, such as a variance estimator, or the :class:`RfiMaskExtractor`, must come after the\n"
+        "RfiMaskPipeline, not inside.\n"
+        "\n"
+        "An RfiMaskPipeline is itself a transform, so it is normally\n"
+        "one element of a :class:`Pipeline`.\n"
+        "\n"
+        "Attributes (read-only):\n"
+        "\n"
+        "- ``transforms`` (tuple) -- the transforms, in launch order, at the inner geometry.\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --\n"
+        "  the FULL-RESOLUTION geometry.\n")
+        .def(py::init([](const py::iterable &transforms) {
+                return std::make_unique<RfiMaskPipeline> (_transforms_from_python(transforms, "RfiMaskPipeline"));
+            }),
+            py::arg("transforms"),
+            "Create an RfiMaskPipeline.\n"
+            "\n"
+            "Args:\n"
+            "    transforms: one or more transforms, all with the same :class:`PipelineTransformParams`. The initialization tells them\n"
+            "        that the intensity has one channel per channel of the mask.\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: if the parameters disagree, or if a transform has ``uses_dedispersion_weights=True``: the search needs the\n"
+            "        data at full resolution. The initialization raises it if ``nfreq == nfreq_coarse``, or if ``nfreq_coarse`` is\n"
+            "        not a multiple of 32.\n"
+            "    TypeError: if an element is not a transform.")
+
+        .def_property_readonly("transforms",
+            [](const py::object &self) { return _transforms_to_python(self.cast<const RfiMaskPipeline &>().pipeline->transforms, self); })
+        ;
+
     py::class_<JointSplineFitSettings>(m, "JointSplineFitSettings",
         "The numbers that control the solver of the joint spline fit. Only tests and studies change them.\n"
         "\n"
